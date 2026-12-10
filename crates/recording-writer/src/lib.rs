@@ -15,4 +15,4 @@ pub use forms::{FormTables, Forms, HourIn, KeptForms, NoForms, RunBegin};
 pub use marks::HourTimings;
 pub use spec::{Recorded, recorded_tables, table_spec};
 pub use transpose::{NOT_CONTINUED, NotContinued, Transposer, not_continued};
-pub use writer::{Cadence, HourWriter, OpenRun, RESUME, ResumeBytes, Settings, caller_state, encode_closed_resume, forms_state};
+pub use writer::{Cadence, HourWriter, OpenRun, RESUME, Rebuilt, ResumeBytes, Settings, caller_state, encode_closed_resume, forms_state};

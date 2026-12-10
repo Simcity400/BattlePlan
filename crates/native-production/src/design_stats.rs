@@ -10,14 +10,14 @@ use replay_data::rows::{Recorded, TableId, VariantDesignState, VariantStatsRow};
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, TextValue, Value};
 
-use crate::designs::equipment_type;
+use crate::designs::{as_listed, equipment_type};
 use crate::organisations::{known_text, stirred};
 
 pub const DESIGN: ColumnSpec = ColumnSpec::new(NAME.key, CellKind::Text, "The design's name at the hour, from the recording's own design definitions and localisation, or not recorded naming why").label("Design");
 pub const EQUIPMENT: ColumnSpec = ColumnSpec::new("equipment", CellKind::Text, "The design's underlying equipment type name from LexicalTokens and recorded localisation").label("Equipment");
 pub const STAT: ColumnSpec = ColumnSpec::new("stat", CellKind::Text, "The stat's name as the game labels it, through the recording's executable stat table and localisation; the stat's keyword where the localisation has no entry").label("Stat");
 pub const KEYWORD: ColumnSpec = ColumnSpec::new("keyword", CellKind::Text, "The stat's script keyword, as the recording's executable stat table names it").label("Keyword");
-pub const VALUE: ColumnSpec = ColumnSpec::new("value", CellKind::Value, "The design's value of the stat as the game holds it in the design's own stat cache, five decimals: the equipment's stats with its modules, upgrades and design company, as the production screen's design tooltip shows them. The tank designer shows speed, HP, supply use, suppression, breakthrough and, for role designs, attacks, defence and piercing for a battalion of the design instead, which this is not").label("Value").decimals(5);
+pub const VALUE: ColumnSpec = ColumnSpec::new("value", CellKind::Value, "The design's value of the stat as the game holds it in the design's own stat cache, five decimals: the equipment's stats with its modules, upgrades and design company, as the production screen's design tooltip shows them: that tooltip lists only the stats whose value is not zero, with the build cost always on its own line, so a zero stat other than the build cost is not applicable. The tank designer shows speed, HP, supply use, suppression, breakthrough and, for role designs, attacks, defence and piercing for a battalion of the design instead, which this is not").label("Value").decimals(5);
 
 const COLUMNS: [ColumnSpec; 5] = [DESIGN, EQUIPMENT, STAT, KEYWORD, VALUE];
 
@@ -41,6 +41,7 @@ const EXTRA: usize = FIRST + designs::INPUTS.len();
 const STATS: usize = EXTRA + 1;
 
 const STAT_COUNT: u32 = (VariantStatsRow::LANE_STATS.len() + VariantStatsRow::CACHE_STAT_COUNT) as u32;
+const BUILD_COST: u32 = VariantStatsRow::LANE_STATS[VariantStatsRow::BUILD_COST_IC];
 const DESIGN_FIELDS: [&str; 1] = ["design"];
 const LANE_FIELDS: [&str; 10] = ["values[0]", "values[1]", "values[2]", "values[3]", "values[4]", "values[5]", "values[6]", "values[7]", "values[8]", "values[9]"];
 
@@ -219,6 +220,7 @@ impl DesignStats {
             let token_id = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
             let equipment = equipment_type(&self.names, &lexical, self.literal_col, token_id);
             for (stat, value) in self.values(&extra, &stats, variant) {
+                let value = if stat == BUILD_COST { value } else { as_listed(value) };
                 let (label, keyword) = stat_names.get(stat as usize).cloned().unwrap_or_else(|| {
                     let why = reason(&format!("The recording's executable stat table has no stat {stat}"));
                     (TextValue::NotRecorded(why.clone()), TextValue::NotRecorded(why))

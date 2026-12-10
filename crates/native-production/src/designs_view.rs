@@ -9,7 +9,7 @@ use widget_data::model::{Cell, Valid};
 use widget_data::{Text, TextValue, Value};
 use widget_models::table::{MarkCell, TableBuilder, TableModel, TipLine, Who};
 
-use crate::designs::{COST, CURRENT, CUSTOMISABLE, DESIGN_ART, DESIGN_NAME, DESIGNS, EQUIPMENT, MIO, MIO_ART, RELIABILITY, SPEED, STATE};
+use crate::designs::{COST, CURRENT, CUSTOMISABLE, DESIGN_ART, DESIGN_NAME, DESIGNS, EQUIPMENT, MIO, MIO_ART, RELIABILITY, SPEED, STATE, as_listed};
 use crate::organisations::{filter_country_rows, id_after_slot};
 
 pub const SHOW_ALL: OptionSpec = OptionSpec { name: "all", label: "Show All Equipment", kind: OptionKind::Toggle { default: false } };
@@ -132,8 +132,8 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
             }
             r = r
                 .value(cost_col, value(i, cost))
-                .value(reliability_col, value(i, reliability))
-                .value(speed_col, value(i, speed))
+                .value(reliability_col, as_listed(value(i, reliability)))
+                .value(speed_col, as_listed(value(i, speed)))
                 .tips(tips)
                 .parent(if row.current { &group } else { &folded });
             if !row.current {

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::scan::{column_at, log_at};
 use recording_format::{
-    Birth, CloseRule, CloseRules, Codec, ColumnKind, Field, Hour, OwnedCell, RecordingFile, Refresh, RunId, RunStart, Shape, Sink, StartReason, Standing, TableId,
+    Birth, CloseRule, CloseRules, Codec, ColumnKind, Evidence, Field, Hour, Join, OwnedCell, RecordingFile, Refresh, RunId, RunStart, Shape, Sink, StartReason, Standing, TableId,
 };
 use replay_columnar::manifest::Status;
 use replay_columnar::state::{Cell as Put, Kind as Held};
@@ -14,7 +14,7 @@ use replay_columnar::unit::Discard;
 
 use crate::spec::{Recorded, table_spec};
 use crate::transpose::NOT_READ;
-use crate::{Cadence, HourTimings, HourWriter, NoForms, Settings};
+use crate::{Cadence, HourTimings, HourWriter, NoForms, Rebuilt, Settings};
 
 mod cycled;
 
@@ -799,12 +799,80 @@ fn a_recording_taken_up_by_a_build_that_records_its_tables_differently_is_refuse
     let refused = writer.rebuild(&file, &mut fresh_store(), &mut |_| Ok(())).expect_err("a run recorded with other columns is not continued");
     assert!(crate::not_continued(&refused), "refused by name: {refused}");
     assert!(refused.to_string().starts_with(crate::NOT_CONTINUED), "{refused}");
-    let (mut writer, _) = HourWriter::resume(Stopping::holding(unbroken.bytes[..cut].to_vec()), &file, settings.clone(), Box::new(RefusingForms)).expect("the file writer is taken up though its forms are not");
-    let refused = writer.rebuild(&file, &mut fresh_store(), &mut |_| Ok(())).expect_err("a run whose forms this build cannot take up is not continued");
-    assert!(crate::not_continued(&refused), "refused by name: {refused}");
-    assert!(refused.to_string().starts_with(crate::NOT_CONTINUED) && refused.to_string().contains(REFUSED_FORMS), "{refused}");
     let (mut writer, _) = HourWriter::resume(Stopping::holding(unbroken.bytes[..cut].to_vec()), &file, settings, Box::new(NoForms)).expect("the same build takes it up");
-    writer.rebuild(&file, &mut fresh_store(), &mut |_| Ok(())).expect("the same build continues it");
+    assert!(matches!(writer.rebuild(&file, &mut fresh_store(), &mut |_| Ok(())), Ok(Rebuilt::Continues)), "the same build continues it");
+}
+
+#[test]
+fn a_run_whose_forms_this_build_cannot_take_up_retires_where_it_was_committed_and_its_branch_goes_on_in_a_new_run() {
+    const NEXT: RunId = RunId(1);
+    const CALLER: &[u8] = b"the caller's own state";
+    let history = history(7, 30, 40);
+    let settings = settings(Cadence { hours: 6, bytes: u64::MAX }, CloseRule::START);
+    let (sink, result) = record(Stopping::after(u64::MAX), &history, &settings);
+    result.expect("an unbroken recording");
+    let unbroken = sink.expect("the recording's bytes");
+    let ends = revisions(&unbroken.bytes);
+    let cut = ends[ends.len() / 2] as usize;
+    let file = RecordingFile::open(Arc::new(unbroken.bytes[..cut].to_vec())).expect("a revision part way");
+    let held = *file.root().open.first().expect("the revision part way holds a run under way");
+    let through = (held.through - history.first + 1) as usize;
+    let replayed = |hours: usize| {
+        let mut store = fresh_store();
+        store.begin_run(history.first);
+        for at in 0..hours {
+            apply(&mut store, hour_of(&history, at), &history.steps[at]).expect("the recorder's tables replayed");
+        }
+        store
+    };
+
+    let (mut writer, _) = HourWriter::resume(Stopping::holding(unbroken.bytes[..cut].to_vec()), &file, settings.clone(), Box::new(RefusingForms)).expect("the file writer is taken up though its forms are not");
+    let mut store = fresh_store();
+    let Ok(Rebuilt::Retires(why)) = writer.rebuild(&file, &mut store, &mut |_| Ok(())) else { panic!("a run whose forms are refused retires") };
+    assert!(why.to_string().starts_with(crate::NOT_CONTINUED) && why.to_string().contains(REFUSED_FORMS), "refused by name: {why}");
+    same_store(&store, &replayed(through), held.through);
+    assert_eq!(writer.open_run().map(|open| (open.run, open.next)), Some((RUN, held.through + 1)), "the retiring run is the one under way until the next begins");
+
+    writer.commit(None, CALLER).expect("a revision while the run retires");
+    let retiring = writer.sink().bytes.clone();
+    let committed = RecordingFile::open(Arc::new(retiring.clone())).expect("the revision opens");
+    assert_eq!(committed.root().open.iter().map(|open| (open.run, open.through)).collect::<Vec<_>>(), [(RUN, held.through)], "the retiring run is still under way in it");
+    let (mut again, caller) = HourWriter::resume(Stopping::holding(retiring), &committed, settings.clone(), Box::new(RefusingForms)).expect("taken up again");
+    assert_eq!(caller, CALLER);
+    assert!(matches!(again.rebuild(&committed, &mut fresh_store(), &mut |_| Ok(())), Ok(Rebuilt::Retires(_))), "stopped before the next run begins, the take-up repeats");
+
+    let next = held.through + 1;
+    let continued = RunStart {
+        first: next,
+        reason: StartReason::Continuation,
+        join: Some(Join { parent: RUN, hour: next, evidence: Evidence::Process, carried: true }),
+        candidates: Vec::new(),
+        branch: Some(BRANCH),
+        loaded: None,
+    };
+    assert!(writer.begin_run(NEXT, BRANCH, RunStart { first: next + 1, ..continued.clone() }, Some(&file)).is_err(), "the next run continues the branch from the retiring run's next hour");
+    writer.renew_forms(Box::new(NoForms)).expect("the forms are renewed between runs");
+    writer.begin_run(NEXT, BRANCH, continued, Some(&file)).expect("the branch goes on in a new run");
+    assert!(writer.renew_forms(Box::new(NoForms)).is_err(), "never while a run is under way");
+    let part = through + 3;
+    for at in through..part {
+        let hour = hour_of(&history, at);
+        apply(&mut store, hour, &history.steps[at]).expect("the recorder's tables");
+        writer.timed(timings_of(hour));
+        writer.hour(&store, hour).expect("an hour of the new run");
+    }
+    writer.commit(Some(&store), CALLER).expect("a revision of the new run");
+    let bytes = writer.sink().bytes.clone();
+    let committed = RecordingFile::open(Arc::new(bytes.clone())).expect("the revision opens");
+    let runs = |file: &RecordingFile| file.runs().iter().map(|run| (run.run, run.first, run.through)).collect::<Vec<_>>();
+    assert_eq!(runs(&committed), [(RUN, history.first, held.through), (NEXT, next, hour_of(&history, part - 1))], "the retired run ends where it was committed, in the same revision as the new run's first hours");
+    let (mut taken, _) = HourWriter::resume(Stopping::holding(bytes), &committed, settings, Box::new(NoForms)).expect("the new run is taken up");
+    let mut rebuilt = fresh_store();
+    assert!(matches!(taken.rebuild(&committed, &mut rebuilt, &mut |_| Ok(())), Ok(Rebuilt::Continues)));
+    same_store(&rebuilt, &replayed(part), hour_of(&history, part - 1));
+    write_from(&mut writer, &mut store, &history, part).expect("the recording goes on to its end");
+    let finished = RecordingFile::open(Arc::new(writer.into_sink().bytes)).expect("the finished recording opens");
+    assert_eq!(runs(&finished), [(RUN, history.first, held.through), (NEXT, next, hour_of(&history, history.steps.len() - 1))]);
 }
 
 const REFUSED_FORMS: &str = "saved by another build";

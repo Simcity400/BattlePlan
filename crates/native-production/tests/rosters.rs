@@ -503,6 +503,15 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     let plain_key = format!("KQB#1/{PLAIN}");
     assert!(every.rows().position(&RowKey::from(plain_key.as_str())).is_some(), "with Show All Equipment a design the game does not let the country customise is listed");
     assert_eq!(linked(&every, &plain_key), None, "a design the game has no designer for opens no designer window");
+    let plain_row = every.rows().position(&RowKey::from(plain_key.as_str())).unwrap();
+    let figure = |key: &str| match every.rows().cell(plain_row, every.columns().iter().position(|c| &*c.key == key).unwrap()) {
+        TableCell::Figure(f) => f.value.clone(),
+        other => panic!("expected a figure, got {other:?}"),
+    };
+    for key in [designs::RELIABILITY.key, designs::SPEED.key] {
+        assert!(matches!(figure(key), Value::NotApplicable(why) if why.as_str() == designs::UNLISTED), "a {key} held as zero is blank, as the production tooltip leaves it out: {:?}", figure(key));
+    }
+    assert_eq!(figure(designs::COST.key), Value::Zero, "the tooltip shows the build cost even at zero");
     assert!(every.spec().end_note.as_deref().is_some_and(|note| note.contains("0 Customisable")), "the foot counts the customisable designs while every design shows: {:?}", every.spec().end_note);
     let kqa = all("KQA");
     assert_eq!(linked(&kqa, &carbine_key), Some((designs_view::DETAIL.to_owned(), format!("design:{CARBINE}"))), "a customisable design still opens its designer");
@@ -528,7 +537,8 @@ fn every_designs_stats_come_from_its_stat_cache_and_lanes_and_name_what_is_not_r
     assert!(by_hour[&(BASE_HOUR + 3)].missing.as_deref().is_some_and(|m| m.contains("Variant definitions")));
     let lane = VariantStatsRow::LANE_STATS[0];
     let plain = |stat: u32| cell(h0, &format!("KQB#1/{PLAIN}/zq_stat_{stat}"), design_stats::VALUE.key);
-    assert!(matches!(plain(lane), Cell::Value(v) if v.measured().is_some_and(Fixed::is_zero)), "a lane the game holds as zero is zero: {:?}", plain(lane));
+    assert!(matches!(plain(lane), Cell::Value(Value::NotApplicable(why)) if why.as_str() == designs::UNLISTED), "a stat the game holds as zero is one its production tooltip does not list: {:?}", plain(lane));
+    assert_eq!(plain(77), &Cell::Value(Value::Zero), "the tooltip lists the build cost on its own line even at zero");
     assert!(matches!(plain(3), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("no stat cache")), "a stat outside the lanes of a design with no stat cache is not recorded, never zero: {:?}", plain(3));
     let h6 = &by_hour[&(BASE_HOUR + 6)];
     assert_eq!(cell(h6, &format!("KQA#0/{CARBINE}/zq_stat_3"), design_stats::VALUE.key), &Cell::Value(Value::known(Fixed::from_i64(325_000, 5).unwrap())), "the stat cache stands without VariantStats");
@@ -667,12 +677,12 @@ fn a_design_comparison_reads_designs_from_any_country_and_marks_those_absent() {
     let lane = VariantStatsRow::LANE_STATS[VariantStatsRow::RELIABILITY + 1];
     let carbine = stat(&format!("zq_stat_{lane}"), 0);
     let plain = stat(&format!("zq_stat_{lane}"), 1);
-    assert!(plain.value.measured().is_some_and(Fixed::is_zero), "a lane the recording holds as zero shows zero");
-    assert!(carbine.strong && !plain.strong, "the larger value is best where the game counts higher as better");
-    assert_eq!(plain.note_tone, Tone::Negative, "the difference from the baseline is toned by the game's polarity");
+    assert!(matches!(&plain.value, Value::NotApplicable(why) if why.as_str() == designs::UNLISTED), "a stat held as zero is blank, as the production tooltip leaves it out: {:?}", plain.value);
+    assert!(!carbine.strong && !plain.strong && plain.note.is_none(), "a stat the tooltip does not list is not compared");
     let cost = stat("zq_stat_77", 1);
+    assert!(cost.value.measured().is_some_and(Fixed::is_zero), "the build cost shows even at zero, as the tooltip shows it");
     assert!(cost.strong, "a lower value wins where the game counts lower as better");
-    assert_eq!(cost.note_tone, Tone::Positive);
+    assert_eq!(cost.note_tone, Tone::Positive, "the difference from the baseline is toned by the game's polarity");
     let absent = stat("zq_stat_77", 2);
     assert!(matches!(absent.value, Value::NotApplicable(_)), "an absent design has no values at the hour, never zeros");
     let cache = model.rows().position(&RowKey::new("stat:zq_stat_3")).unwrap();

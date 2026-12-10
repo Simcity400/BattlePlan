@@ -2141,16 +2141,21 @@ impl<S: Sink> FileWriter<S> {
     }
 
     pub fn finish_run(&mut self, run: RunId) -> io::Result<Revision> {
-        let at = self.at(run)?;
-        let finished = self.settle_run(at, true)?;
-        self.runs.remove(at);
-        self.finished.push(finished);
-        self.finished_dirty = true;
+        self.close_run(run)?;
         let mut open = Vec::with_capacity(self.runs.len());
         for at in 0..self.runs.len() {
             open.push(self.settle_run(at, false)?);
         }
         self.publish(open)
+    }
+
+    pub fn close_run(&mut self, run: RunId) -> io::Result<()> {
+        let at = self.at(run)?;
+        let finished = self.settle_run(at, true)?;
+        self.runs.remove(at);
+        self.finished.push(finished);
+        self.finished_dirty = true;
+        Ok(())
     }
 
     fn publish(&mut self, open: Vec<RunRef>) -> io::Result<Revision> {

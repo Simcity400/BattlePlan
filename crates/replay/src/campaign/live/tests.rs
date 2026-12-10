@@ -610,6 +610,73 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
     assert!(resumed == expected, "a writer killed while letting go of the journal resumes to the unbroken file: {}", where_files_differ(&expected, &resumed));
 }
 
+struct Unreadable;
+
+impl Forms for Unreadable {
+    fn begin_run(&mut self, _: &recording_writer::RunBegin<'_>, _: &mut recording_writer::FormTables<'_>) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn hour(&mut self, _: &recording_writer::HourIn<'_>, _: &mut recording_writer::FormTables<'_>) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn end_run(&mut self, _: Hour, _: &mut recording_writer::FormTables<'_>) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn save(&self) -> io::Result<Vec<u8>> {
+        Ok(vec![u8::MAX])
+    }
+
+    fn load(&mut self, _: &[u8], _: &RecordingFile) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn saved_by_another_build(path: &Path) {
+    let file = opened(path);
+    let sink = held().open(path).unwrap();
+    sink.set_len(file.revision().length).unwrap();
+    let (mut writer, caller) = HourWriter::resume(FileSink::new(sink).unwrap(), &file, hour_settings(CaptureMode::Full), Box::new(Unreadable)).unwrap();
+    assert!(writer.open_run().is_some(), "the recording holds a run under way");
+    writer.commit(None, &caller).unwrap();
+}
+
+#[test]
+fn a_run_whose_forms_were_saved_in_a_state_this_build_does_not_take_up_goes_on_in_a_new_run_of_its_branch() {
+    let folder = Folder::new("forms-renewed");
+    let mut records = vec![session(), branch(1, 100)];
+    records.extend(hours(1, 100..=1_100, 19));
+    records.push(detach(1_100));
+    fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records], true).unwrap();
+    let taken = std::cell::Cell::new(0_u32);
+    let (writer, _, progress) = folder.write_until(0, &mut Deciding::everything(true), &|| {
+        taken.set(taken.get() + 1);
+        taken.get() >= 250
+    });
+    assert_eq!(progress, Progress::Paused);
+    drop(writer);
+    let through = newest(&folder.recording()).runs.last().map(|&(_, _, through)| through).expect("a run under way");
+    assert!((100..1_100).contains(&through), "the stop leaves the run under way part way, through hour {through}");
+    saved_by_another_build(&folder.recording());
+
+    let (writer, _, progress) = folder.write(0, &mut Deciding::everything(true));
+    assert_eq!(progress, Progress::Finished);
+    assert!(writer.finished());
+    drop(writer);
+    let written = newest(&folder.recording());
+    assert_eq!(written.runs, [(1, 100, through), (1, through + 1, 1_100)], "the run ends where it was committed and its branch goes on from the next hour");
+    assert_eq!(witnessed(&written.records), (100..=1_100).collect::<Vec<_>>(), "no hour is lost");
+    let next = format!("goes on in a new run from hour {}", through + 1);
+    assert!(written.records.notes.iter().any(|note| note.reason.starts_with(NOT_CONTINUED) && note.reason.contains(&next)), "the new run is explained: {:?}", written.records.notes);
+    let file = opened(&folder.recording());
+    let start = file.run_dir(RunId(1)).unwrap().start;
+    assert_eq!((start.reason, start.join), (StartReason::Continuation, Some(Join { parent: RunId(0), hour: through + 1, evidence: Evidence::Process, carried: true })));
+    assert_eq!(forms_in_every_run(&folder.recording()), live_forms(), "the new run holds this build's forms");
+    reads_whole(&folder.recording());
+}
+
 #[derive(Default)]
 struct Writes {
     began: Vec<u8>,
