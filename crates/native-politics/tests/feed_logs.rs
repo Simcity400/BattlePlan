@@ -384,6 +384,7 @@ const ENVOY_TITLE: &str = "[From.GetNameDef] Sends an Envoy";
 const ENVOY_DESCRIPTION: &str = "The [ROOT.GetAdjective] court receives them.";
 const ENVOY_OPTION: &str = "Welcome the [From.GetAdjective] envoy";
 const DEMAND: &str = "Demand Tribute from [FROM.GetNameDef]";
+const WORKS: &str = "[ROOT.GetAdjective] Works";
 
 struct Scripted;
 
@@ -394,6 +395,7 @@ impl Scripted {
             "synth_event_envoy.d" => Some(ENVOY_DESCRIPTION),
             "synth_event_envoy.a" => Some(ENVOY_OPTION),
             "synth_dec_demand" => Some(DEMAND),
+            "synth_cat_works" => Some(WORKS),
             _ => None,
         }
     }
@@ -532,6 +534,7 @@ fn event_and_decision_text_is_named_in_the_scopes_its_occurrence_recorded() {
     let mut decisions = dataset_fixtures::log(&campaign, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
     let demand = &decisions.page(1, all()).rows[0].occurrence;
     assert_eq!(words(&demand.cells[decision::NAME]).as_deref(), Some("Demand Tribute from slot 1 at hour 1"), "a targeted decision's FROM is its target at the hour it was taken");
+    assert_eq!(words(&demand.cells[decision::CATEGORY]).as_deref(), Some("slot 0 at hour 1 Works"), "a category is named for the deciding country");
 }
 
 #[test]
@@ -551,6 +554,7 @@ fn a_stored_form_from_before_scopes_were_kept_reads_as_it_did() {
     let old_decision = NameKey::List(vec![NameKey::List(vec![NameKey::Code(3), NameKey::Spelling(Arc::from("synth_dec_demand")), NameKey::Recorded(Arc::from("KRR")), NameKey::Code(0), NameKey::Recorded(Arc::from("")), NameKey::Recorded(Arc::from("zz_solar"))]), NameKey::Code(0)]);
     let Some(Named::Cells(cells)) = feed_logs::decisions_named(facts, "", Some(&old_decision), 0) else { panic!("an old decision key reads") };
     assert_eq!(partial(&cells[0]).as_deref(), Some("Demand Tribute from \u{2026}"));
+    assert_eq!(partial(&cells[1]).as_deref(), Some("\u{2026} Works"));
 
     let old_feed = NameKey::List(vec![NameKey::Hour(1), NameKey::List(vec![NameKey::Code(2), event])]);
     let Some(Named::Cells(cells)) = native_politics::feed::named(facts, "", Some(&old_feed), 0) else { panic!("an old feed key reads") };

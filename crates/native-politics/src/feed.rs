@@ -490,7 +490,7 @@ impl Context<'_> {
         }
         let (names, definitions) = (self.names, self.definitions);
         let (said, fired) = match key.list() {
-            [NameKey::Code(code @ (words::EVENT | words::DECISION | words::OPTION | words::DESCRIPTION)), said, fired] => (vec![NameKey::Code(*code), said.clone()], occurrence::fired(fired)?),
+            [NameKey::Code(code @ (words::EVENT | words::DECISION | words::OPTION | words::DESCRIPTION | words::CATEGORY)), said, fired] => (vec![NameKey::Code(*code), said.clone()], occurrence::fired(fired)?),
             other => (other.to_vec(), None),
         };
         let naming = Naming::fired(names, self.scripted, fired.as_ref());
@@ -504,7 +504,7 @@ impl Context<'_> {
                 None => (TextValue::NotRecorded(reason(NO_TOKEN)), Cell::Empty),
             },
             [NameKey::Code(words::DECISION), decision] => {
-                let (name, _, art) = feed_logs::decision_cells(definitions, naming, decision)?;
+                let (name, _, art) = feed_logs::decision_cells(definitions, naming, naming, decision)?;
                 (name, art)
             }
             [NameKey::Code(words::WINDOW), title, picture] => {
@@ -523,7 +523,7 @@ impl Context<'_> {
                 (localised.map_or_else(|| names.text(token), |localised| words(&localised)), Cell::Empty)
             }
             [NameKey::Code(words::STATE), NameKey::Id(state)] => (dataset::definitions::state_template_name(u32::try_from(*state).ok()?, names, definitions), Cell::Empty),
-            [NameKey::Code(words::CATEGORY), NameKey::Spelling(token)] => match feed_logs::decision_category(definitions, names, token) {
+            [NameKey::Code(words::CATEGORY), NameKey::Spelling(token)] => match feed_logs::decision_category(definitions, naming, token) {
                 Cell::Text(text) => (text, Cell::Empty),
                 _ => return None,
             },
@@ -1587,7 +1587,7 @@ impl Feed {
             let scope = feed_logs::decision_scope(&self.definitions, token.as_deref(), actor.slot(), title_target, state_target);
             let event = code(words::DECISION, [feed_logs::decision_key(token.as_deref(), look.as_ref()), occurrence::decision_key(date, scope)]);
             if let Some(token) = &token {
-                details.push(Detail::named(date, "Decision category", code(words::CATEGORY, [spelling(token)])));
+                details.push(Detail::named(date, "Decision category", code(words::CATEGORY, [spelling(token), occurrence::country_key(date, actor.slot())])));
             }
             if matches!(kind, code::DECISION_SELECTED | code::MISSION_ACTIVATED)
                 && let Some(days) = n(f.days).filter(|&days| days > 0)

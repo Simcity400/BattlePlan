@@ -393,9 +393,9 @@ impl DecisionLook {
     }
 }
 
-pub(crate) fn decision_category(definitions: &Definitions, names: &Names, token: &str) -> Cell {
+pub(crate) fn decision_category(definitions: &Definitions, naming: Naming<'_>, token: &str) -> Cell {
     Cell::Text(match definitions.decision(token) {
-        Ok(Some(decision)) => names.text(&decision.category),
+        Ok(Some(decision)) => naming.text(&decision.category),
         Ok(None) => TextValue::NotRecorded(reason("The decision is not defined in the recording's content")),
         Err(why) => TextValue::NotRecorded(reason(&why)),
     })
@@ -441,7 +441,7 @@ fn decision_key_token(key: &NameKey) -> Option<Option<&str>> {
     }
 }
 
-pub(crate) fn decision_cells(definitions: &Definitions, naming: Naming<'_>, key: &NameKey) -> Option<(TextValue, Cell, Cell)> {
+pub(crate) fn decision_cells(definitions: &Definitions, naming: Naming<'_>, owner: Naming<'_>, key: &NameKey) -> Option<(TextValue, Cell, Cell)> {
     let (token, name) = match key.list() {
         [NameKey::Code(KEY_NO_TOKEN)] => return Some((TextValue::NotRecorded(reason(NO_TOKEN)), Cell::Text(TextValue::NotRecorded(reason(NO_TOKEN))), Cell::Empty)),
         [NameKey::Code(KEY_UNOPENED), token] => (token.text()?, TextValue::NotRecorded(reason(UNOPENED))),
@@ -452,7 +452,7 @@ pub(crate) fn decision_cells(definitions: &Definitions, naming: Naming<'_>, key:
         _ => return None,
     };
     let art = decision_art(definitions, token, &name);
-    Some((name, decision_category(definitions, naming.names, token), art))
+    Some((name, decision_category(definitions, owner, token), art))
 }
 
 pub(crate) fn decision_scope(definitions: &Definitions, token: Option<&str>, actor: Option<u32>, target: Option<Option<u32>>, state_target: bool) -> DecisionScope {
@@ -461,12 +461,12 @@ pub(crate) fn decision_scope(definitions: &Definitions, token: Option<&str>, act
 }
 
 fn decision_named_cells(definitions: &Definitions, names: &Names, scripted: &Scripted, key: &NameKey) -> Option<[Cell; 5]> {
-    let (decision, place, fired) = match key.list() {
-        [decision, place] => (decision, place, None),
-        [decision, place, fired] => (decision, place, occurrence::fired(fired)?),
+    let (decision, place, fired, owner) = match key.list() {
+        [decision, place] => (decision, place, None, None),
+        [decision, place, fired, owner] => (decision, place, occurrence::fired(fired)?, occurrence::fired(owner)?),
         _ => return None,
     };
-    let (name, category, art) = decision_cells(definitions, Naming::fired(names, scripted, fired.as_ref()), decision)?;
+    let (name, category, art) = decision_cells(definitions, Naming::fired(names, scripted, fired.as_ref()), Naming::fired(names, scripted, owner.as_ref()), decision)?;
     Some([Cell::Text(name), category, art, place_cell(definitions, names, place)?, token_cell(decision_key_token(decision)?)])
 }
 
@@ -1295,7 +1295,7 @@ impl FeedLog {
                 };
                 let aimed = edge.country_target.map(|id| self.slot(None, Some(id), NO_TARGET).1.and_then(|slot| u32::try_from(slot).ok()));
                 let scope = decision_scope(&self.definitions, edge.token.as_deref(), actor_u32, aimed, edge.numeric_target.is_some_and(|state| state > 0));
-                let named = NameKey::List(vec![decision_key(edge.token.as_deref(), look.as_ref()), place_key(edge), occurrence::decision_key(edge.hour, scope)]);
+                let named = NameKey::List(vec![decision_key(edge.token.as_deref(), look.as_ref()), place_key(edge), occurrence::decision_key(edge.hour, scope), occurrence::country_key(edge.hour, actor_u32)]);
                 let [name, category, art, place, token] = decision_named_cells(&self.definitions, &self.names, &self.scripted, &named).expect("a decision key the fold just made reads");
                 let target = match edge.country_target {
                     Some(target_id) if Some(target_id) != edge.actor => self.slot(None, Some(target_id), NO_TARGET).0,

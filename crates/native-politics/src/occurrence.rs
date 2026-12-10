@@ -99,6 +99,11 @@ pub(crate) fn decision_key(hour: i32, decision: DecisionScope) -> NameKey {
     key(hour, &Occurrence { scopes })
 }
 
+pub(crate) fn country_key(hour: i32, slot: Option<u32>) -> NameKey {
+    let holds = slot.map_or_else(|| Holds::Unproven(Arc::from(NO_ACTOR)), Holds::Country);
+    key(hour, &Occurrence { scopes: vec![OccurrenceScope { holds, root: 0, from: 0, prev: 0, names: None }] })
+}
+
 fn key(hour: i32, occurrence: &Occurrence) -> NameKey {
     NameKey::List(vec![NameKey::Hour(hour), NameKey::Bytes(Arc::from(occurrence.bytes()))])
 }
