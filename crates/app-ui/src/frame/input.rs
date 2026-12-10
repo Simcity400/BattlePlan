@@ -595,6 +595,12 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     frame.look = look;
 }
 
+fn hand_on(ctx: &egui::Context, to: Ctl) {
+    if kit_ui::keyboard_led(ctx) {
+        ctx.memory_mut(|memory| memory.request_focus(id_of(to)));
+    }
+}
+
 pub fn widget_stop_id(placement: app_state::layout::PlacementId) -> egui::Id {
     egui::Id::new(("frame widget stop", placement.0))
 }
@@ -845,7 +851,10 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
                 kit_ui::popover_close(&ctx, speed_id(), false);
             }
         }
-        Ctl::Edit if clicked => app(acts, AppEvent::Pages(PagesEvent::Edit)),
+        Ctl::Edit if clicked => {
+            app(acts, AppEvent::Pages(PagesEvent::Edit));
+            hand_on(&ctx, Ctl::Done);
+        }
         Ctl::Exporting if clicked => app(acts, AppEvent::Export(app_state::export::ExportEvent::Show)),
         Ctl::Agent if clicked => acts.push(Act::AgentStop),
         Ctl::Notices => {
@@ -859,8 +868,14 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
         Ctl::ExportPage if clicked => app(acts, AppEvent::ExportOf(app_state::export::Target::Page(app_ref.pages().shown().clone()))),
         Ctl::AddWidget if clicked => app(acts, AppEvent::Pages(PagesEvent::Picker)),
         Ctl::ResetLayout if clicked => app(acts, AppEvent::Pages(PagesEvent::Reset)),
-        Ctl::Discard if clicked => app(acts, AppEvent::Pages(PagesEvent::Discard)),
-        Ctl::Done if clicked => app(acts, AppEvent::Pages(PagesEvent::Done)),
+        Ctl::Discard if clicked => {
+            app(acts, AppEvent::Pages(PagesEvent::Discard));
+            hand_on(&ctx, Ctl::Edit);
+        }
+        Ctl::Done if clicked => {
+            app(acts, AppEvent::Pages(PagesEvent::Done));
+            hand_on(&ctx, Ctl::Edit);
+        }
         Ctl::DoneMenu => {
             if clicked {
                 kit_ui::popover_toggle(&ctx, done_menu_id(), Some(response.id));
