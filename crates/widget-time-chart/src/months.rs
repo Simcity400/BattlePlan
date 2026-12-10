@@ -200,7 +200,7 @@ pub fn unread_ink(cx: &Ctx<'_>) -> Color {
 }
 
 pub fn unread_entry(cx: &Ctx<'_>) -> widget_core::paint::LegendEntry {
-    widget_core::paint::LegendEntry { pattern: widget_core::paint::Pattern::Hatched, ..widget_core::paint::LegendEntry::new(UNREAD_KEY, unread_ink(cx)) }
+    widget_core::paint::LegendEntry { pattern: widget_core::paint::Pattern::Hatched, ..widget_core::paint::LegendEntry::new(UNREAD_KEY, cx.ink(cx.styles.legend.missing_swatch_mark)) }
 }
 
 pub fn is_unread_entry(e: &widget_core::paint::LegendEntry) -> bool {

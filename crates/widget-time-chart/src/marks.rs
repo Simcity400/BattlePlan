@@ -355,7 +355,7 @@ fn month_slot(m: &MonthsPlace, s: &MonthSlot, l: &ChartLayout, bars: Key, cx: &C
     }
     let col = &cols[0];
     out.b.select_slot(bars);
-    let faded = if col.open || col.lower_bound() { st.month_partial_opacity } else { 1.0 };
+    let faded = if col.open { st.month_partial_opacity } else { 1.0 };
     for (i, p) in col.parts.iter().enumerate().filter(|(_, p)| p.hi > p.lo) {
         let edges = BandEdges { a0: p.hi, a1: p.lo, b0: p.hi, b1: p.lo };
         out.eased(Eased::band(key.child((i, "eased")), bars, Tween::from(edges)));

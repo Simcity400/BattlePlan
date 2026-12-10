@@ -3936,7 +3936,7 @@ impl TimeChartStyle {
         end_label_art: 24.0,
         end_label_inner_gap: 6.0,
         end_label_pad: 6.0,
-        end_label_sample: 12.0,
+        end_label_sample: 15.0,
         pad_top_ratio: 0.08,
         pad_below_ratio: 0.12,
         min_gap_width: 2.0,
