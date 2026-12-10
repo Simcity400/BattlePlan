@@ -142,7 +142,6 @@ impl CellCx<'_, '_> {
 
     fn missing(&mut self, field: Field, f: &Formatted, end: bool, left: f32, right: f32) -> f32 {
         self.shown(field, facts::shown(f));
-        self.partial = true;
         let st = &self.cx.styles.table;
         let need = match f.look {
             Look::Pending => self.cx.styles.frame.skeleton_figure_width,
@@ -191,7 +190,6 @@ impl CellCx<'_, '_> {
 
     fn value_in(&mut self, field: Field, f: &Formatted, value: Option<&Value>, right: f32, room: f32, role: TypeRole, ink: Color) -> f32 {
         self.shown(field, facts::shown(f));
-        self.partial |= f.reason.is_some();
         self.whole_figure(right, f, value, role, ink, room)
     }
 
@@ -504,7 +502,6 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     };
     let role = if cc.strong && status.is_none() { TypeRole::BodyStrong } else { st.name_font };
     cc.shown(Field::Value, facts::shown(f));
-    cc.partial |= f.look.is_missing() || f.reason.is_some();
     let tag = country.filter(|_| !f.look.is_missing());
     let flag_only = tag.is_some() && !cc.col.names && who.is_some_and(|w| w.art.is_some());
     let sub = who.and_then(|w| w.sub.as_ref()).map(crate::facts::name_of).filter(|s| s.drawn != f.drawn);
