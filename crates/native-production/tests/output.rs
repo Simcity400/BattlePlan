@@ -895,7 +895,7 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     });
     let sl = slice(&mut src, 0, 3);
     let holders = Arc::new(holders_table(&[("KQA", 0, 0, None)]));
-    let sides = [Side::Read(holders), Side::Read(Arc::new(types[&BASE_HOUR].clone()))];
+    let sides = [Side::Read(holders), Side::Read(Arc::new(h0.clone())), Side::Read(Arc::new(types[&BASE_HOUR].clone()))];
     let beside = Beside::new(time.beside(), &sides);
     let time_opts = time.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
     let Program::TimeChart(stepping) = time.program else { panic!("expected time chart") };
@@ -907,9 +907,12 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
             _ => None,
         })
         .collect();
-    assert!(line_names.contains(&"Zeqq Carbines"), "part 41 is named from the type names beside: {line_names:?}");
+    assert!(line_names.contains(&"Zeqq Carbines"), "part 41 is named from production.stockpile beside: {line_names:?}");
     assert!(line_names.contains(&"Zeqq Cannons"), "part 42 is named from production.stockpile beside: {line_names:?}");
-    assert!(line_names.contains(&"Zeqq Gliders"), "a type no country holds a stockpile row for at the hour is still named: {line_names:?}");
+    assert!(line_names.contains(&"Zeqq Gliders"), "a type no country holds a stockpile row for at the hour is named from the type names: {line_names:?}");
+    let art_of = |name: &str| (0..chart.looks.len()).find(|&row| chart.looks.cell(row, name_col).text().and_then(TextValue::text).is_some_and(|t| t.as_str() == name)).map(|row| chart.looks.cell(row, widget_models::time_chart::LOOK_COLS.art).clone());
+    let carbines_art = h0.table.cell(h0.table.position(&RowKey::new("KQA#0/t#41")).unwrap(), h0.table.column(dataset::ART.key).unwrap()).clone();
+    assert_eq!(art_of("Zeqq Carbines"), Some(carbines_art), "a type the stockpile holds keeps the stockpile's own picture");
 }
 
 #[test]

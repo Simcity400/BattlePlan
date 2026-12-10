@@ -70,13 +70,24 @@ pub enum Names {
     Arted(&'static Descriptor, &'static [&'static str]),
     Painted(&'static Descriptor, &'static [(u32, Paint)]),
     Labels(&'static Descriptor),
+    LabelsOr(&'static Descriptor, &'static Descriptor),
     Family(&'static Descriptor),
+}
+
+impl Names {
+    fn labels(self, beside: &Beside<'_>) -> Option<Labels> {
+        match self {
+            Names::Labels(source) => Some(Labels::from(beside, source)),
+            Names::LabelsOr(source, fallback) => Some(Labels::from(beside, source).or_else(Labels::from(beside, fallback))),
+            Names::Columns(_) | Names::Arted(..) | Names::Painted(..) | Names::Family(_) => None,
+        }
+    }
 }
 
 fn painted(names: Names, part: u32) -> Option<Paint> {
     match names {
         Names::Painted(_, paints) => paints.iter().find(|(p, _)| *p == part).map(|(_, paint)| *paint),
-        Names::Columns(_) | Names::Arted(..) | Names::Labels(_) | Names::Family(_) => None,
+        Names::Columns(_) | Names::Arted(..) | Names::Labels(_) | Names::LabelsOr(..) | Names::Family(_) => None,
     }
 }
 
@@ -384,13 +395,10 @@ pub fn bar_who(labels: &Labels, slot: u64) -> BarWho {
 const PART_NOT_NAMED: &str = "Not Recorded";
 
 fn part_specs(look: &MixLook, parts: &[u32], beside: &Beside<'_>) -> Vec<PartSpec> {
-    let part_labels = match look.names {
-        Names::Labels(source) => Some(Labels::from(beside, source)),
-        Names::Columns(_) | Names::Arted(..) | Names::Painted(..) | Names::Family(_) => None,
-    };
+    let part_labels = look.names.labels(beside);
     let family = match look.names {
         Names::Family(source) => Some(Family::of(beside, source)),
-        Names::Columns(_) | Names::Arted(..) | Names::Painted(..) | Names::Labels(_) => None,
+        Names::Columns(_) | Names::Arted(..) | Names::Painted(..) | Names::Labels(_) | Names::LabelsOr(..) => None,
     };
     let colours = paints(&parts.iter().map(|&p| u64::from(p)).collect::<Vec<u64>>());
     parts
@@ -402,7 +410,7 @@ fn part_specs(look: &MixLook, parts: &[u32], beside: &Beside<'_>) -> Vec<PartSpe
                     let label = descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map_or_else(|| Arc::from(PART_NOT_NAMED), |c| Arc::from(if c.label.is_empty() { c.key } else { c.label }));
                     (label, painted(look.names, part).unwrap_or(fallback))
                 }
-                Names::Labels(_) => {
+                Names::Labels(_) | Names::LabelsOr(..) => {
                     let (name, paint, _) = part_labels.as_ref().expect("part labels").who(u64::from(part));
                     let label = name.text().map_or_else(|| Arc::from(PART_NOT_NAMED), |t| Arc::from(t.as_str()));
                     (label, data_paint(paint).unwrap_or(fallback))
@@ -839,10 +847,7 @@ impl Lines {
                 }
             }
         };
-        let names = match parts.names {
-            Names::Labels(source) => Labels::from(beside, source),
-            Names::Columns(_) | Names::Arted(..) | Names::Painted(..) | Names::Family(_) => Labels::default(),
-        };
+        let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
         Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, overlay: None, facts: &[], named: None, family, empty: None, other: None }
     }
@@ -850,7 +855,7 @@ impl Lines {
     fn family_of(beside: &Beside<'_>, parts: &Parts) -> Option<Arc<Family>> {
         match parts.names {
             Names::Family(source) => Some(Arc::new(Family::of(beside, source))),
-            Names::Columns(_) | Names::Arted(..) | Names::Painted(..) | Names::Labels(_) => None,
+            Names::Columns(_) | Names::Arted(..) | Names::Painted(..) | Names::Labels(_) | Names::LabelsOr(..) => None,
         }
     }
 
@@ -863,10 +868,7 @@ impl Lines {
             (Some(tag), None, Some(tenancy)) if tenancy.countries(tag).is_empty() => Err(Arc::from(format!("world.holders holds no country {tag} up to this hour, so its parts cannot be found."))),
             (Some(tag), None, Some(_)) => Ok(Arc::from(tag)),
         };
-        let names = match parts.names {
-            Names::Labels(source) => Labels::from(beside, source),
-            Names::Columns(_) | Names::Arted(..) | Names::Painted(..) | Names::Family(_) => Labels::default(),
-        };
+        let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
         Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag, lone }, overlay: None, facts: &[], named: None, family, empty: None, other: None }
     }
@@ -1272,8 +1274,8 @@ impl Lines {
                 return (name, paint, art, role);
             }
             return match parts.names {
-                Names::Labels(_) if names.tenancy().is_some() => (TextValue::NotRecorded(reason(NOBODY)), None, None, role),
-                Names::Labels(_) => {
+                Names::Labels(_) | Names::LabelsOr(..) if names.tenancy().is_some() => (TextValue::NotRecorded(reason(NOBODY)), None, None, role),
+                Names::Labels(_) | Names::LabelsOr(..) => {
                     let (name, paint, art) = names.who(u64::from(part));
                     (name, paint, art, role)
                 }
@@ -1307,7 +1309,7 @@ impl Lines {
     fn part_label(&self, parts: &Parts, names: &Labels, part: u32) -> Option<String> {
         match parts.names {
             Names::Columns(descriptor) | Names::Arted(descriptor, _) | Names::Painted(descriptor, _) => descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map(|c| if c.label.is_empty() { c.key.to_owned() } else { c.label.to_owned() }),
-            Names::Labels(_) => names.who(u64::from(part)).0.text().map(|t| t.as_str().to_owned()),
+            Names::Labels(_) | Names::LabelsOr(..) => names.who(u64::from(part)).0.text().map(|t| t.as_str().to_owned()),
             Names::Family(_) => self.family.as_ref().and_then(|family| family.look(part).0.text().map(|t| t.as_str().to_owned())),
         }
     }

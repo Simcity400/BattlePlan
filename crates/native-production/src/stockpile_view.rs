@@ -13,7 +13,7 @@ use crate::type_names::TYPE_NAMES;
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const TABLE_READS: &[Read] = &[Read { dataset: &STOCKPILE, params: &[] }];
-const TIME_READS: &[Read] = &[Read { dataset: &STOCKPILE, params: &[] }, HOLDERS, Read { dataset: &TYPE_NAMES, params: &[] }];
+const TIME_READS: &[Read] = &[Read { dataset: &STOCKPILE, params: &[] }, HOLDERS, Read { dataset: &STOCKPILE, params: &[] }, Read { dataset: &TYPE_NAMES, params: &[] }];
 const CHOOSE: &str = "Choose a country to see its equipment stockpile.";
 const MISSING: &str = "The dataset holds no equipment stockpile readings";
 const EMPTY: &str = "No Equipment In Stockpile";
@@ -72,7 +72,7 @@ pub static BARS: View = View {
 };
 
 const TIME_LOOK: Look = Look { measure: "In Stock", format: Format::Integer, decimals: STORED.decimals, step: true, absent: ABSENT };
-const PARTS: Parts = Parts::lines(Names::Labels(&TYPE_NAMES));
+const PARTS: Parts = Parts::lines(Names::LabelsOr(&STOCKPILE, &TYPE_NAMES));
 
 fn project_time(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     series::chart(&TIME_LOOK, &Lines::parts(options, beside, &PARTS), slice, hour)

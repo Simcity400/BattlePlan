@@ -198,6 +198,7 @@ pub struct Labels {
     source: Option<&'static str>,
     kind: Kind,
     tenancy: Option<Arc<Tenancy>>,
+    or: Option<Box<Labels>>,
 }
 
 fn slot_of(key: &RowKey) -> Option<u64> {
@@ -231,6 +232,10 @@ impl Labels {
         }
     }
 
+    pub fn or_else(self, fallback: Labels) -> Labels {
+        Labels { or: Some(Box::new(fallback)), ..self }
+    }
+
     pub fn read(state: &Arc<State>) -> Labels {
         if let Some(why) = &state.missing {
             return Labels { why: Some(Arc::clone(why)), ..Labels::default() };
@@ -247,10 +252,10 @@ impl Labels {
                     slots.insert(stint.slot, stint.row);
                 }
             }
-            return Labels { state: Some(Arc::clone(state)), why: None, slots, many, source: None, kind: Kind::Holders, tenancy: Some(Arc::new(tenancy)) };
+            return Labels { state: Some(Arc::clone(state)), why: None, slots, many, source: None, kind: Kind::Holders, tenancy: Some(Arc::new(tenancy)), or: None };
         }
         let slots = state.table.rows().iter().enumerate().filter_map(|(at, row)| Some((slot_of(&row.key)?, at))).collect();
-        Labels { state: Some(Arc::clone(state)), why: None, slots, many: HashMap::new(), source: None, kind: Kind::Other, tenancy: None }
+        Labels { state: Some(Arc::clone(state)), why: None, slots, many: HashMap::new(), source: None, kind: Kind::Other, tenancy: None, or: None }
     }
 
     pub fn tenancy(&self) -> Option<&Tenancy> {
@@ -314,8 +319,9 @@ impl Labels {
             let why = reason(&format!("Slot {key} holds {} at this hour, so its name and colour cannot be given to one of them", tags.join(" and ")));
             return (TextValue::NotRecorded(why), None, None);
         }
-        match self.slots.get(&key) {
-            Some(&row) if self.state.is_some() => self.cells(row),
+        match (self.slots.get(&key), &self.or) {
+            (Some(&row), _) if self.state.is_some() => self.cells(row),
+            (_, Some(fallback)) => fallback.who(key),
             _ => (self.unheld(), None, None),
         }
     }
