@@ -1691,9 +1691,9 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
         let sides = [views::Side::Read(multipliers(raw))];
         let rank = [("rankBy".to_owned(), OptionValue::Choice(Arc::from(by)))];
         let multiplier = match (by, raw[0]) {
-            ("total", 0) => "The total score multiplier is 0".to_owned(),
-            ("total", _) => "The army, navy and air score multipliers are 0".to_owned(),
-            (part, _) => format!("The {part} score multiplier is 0"),
+            ("total", 0) => "This campaign multiplies the total score by 0".to_owned(),
+            ("total", _) => "This campaign multiplies army, navy and air scores by 0".to_owned(),
+            (part, _) => format!("This campaign multiplies {part} scores by 0"),
         };
         let said = |empty: Option<&widget_data::body::Empty>| {
             let label = empty.map(|e| e.label().to_owned());
@@ -1703,7 +1703,7 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
                 Some((words, offer)) => {
                     let empty = empty.unwrap_or_else(|| panic!("ranked by {by} under {raw:?} every score is 0 and the view says so"));
                     assert_eq!(empty.label(), words, "the state states the fact");
-                    assert!(empty.why().is_some_and(|why| why.starts_with(&multiplier) && why.ends_with("score of 0.")), "and its reason names the recorded multiplier: {:?}", empty.why());
+                    assert_eq!(empty.why(), Some(multiplier.as_str()), "and its one short reason names the recorded multiplier in the player's words");
                     let pick = empty.pick().map(|p| (p.option.as_ref(), p.choice.as_ref()));
                     assert_eq!(pick, offer.map(|o| ("rankBy", o)), "it offers ranking by the part the game does score, and nothing when none is");
                 }
