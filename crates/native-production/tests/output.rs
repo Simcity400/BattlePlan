@@ -539,6 +539,12 @@ fn each_country_s_factory_ic_is_the_sum_of_the_types_each_kind_of_factory_builds
     let counted = view.options([("count".to_owned(), OptionValue::Choice(Arc::from("units")))]).unwrap();
     let units_root = (stepping.project)(&counted, &sl, &beside, 3).unwrap();
     assert_eq!((units_root.keys().len(), units_root.spec().empty.as_ref().map(|e| e.label())), (0, Some(produced_view::ONE_TYPE)), "units of different types are never added, so units still ask for one type");
+    let mut older = series_source(0, 3, |h, out| {
+        out.set(produced::key_of(0, produced::WHOLE), Reading::Value(1_000 * i64::from(h)));
+        out.set(produced::key_of(0, 44), Reading::Value(1_000 * i64::from(h)));
+    });
+    let older = slice(&mut older, 0, 3);
+    assert_eq!((stepping.project)(&view.options(Vec::new()).unwrap(), &older, &beside, 3).err().as_deref(), Some(produced_view::TOTALS_UNKEPT), "a series written before it kept factory totals says they are not recorded, never that no country produced");
 }
 
 #[test]
