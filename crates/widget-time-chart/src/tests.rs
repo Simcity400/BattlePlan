@@ -243,6 +243,19 @@ fn a_line_that_has_not_changed_for_months_still_has_its_end_label() {
 }
 
 #[test]
+fn an_end_label_name_takes_plot_width_before_it_is_cut() {
+    let kit = Kit::new();
+    let play = H1936 + 400 * 24;
+    let mut b = TimeChartBuilder::lines(H1936, play, "Command power", Format::Integer);
+    b.line("now", who("Command Power", 0)).readings([(H1936, known(0)), (play, known(180))]);
+    b.line("max", who("Maximum", 1)).readings([(H1936, known(80)), (play, known(180))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 380.0, 300.0);
+    let label = d.layout.labels.iter().find(|e| e.key.as_str() == "now").expect("an end label");
+    assert!(label.name.as_ref().is_some_and(|n| !n.truncated && glyphs(n) == "Command Power"), "a short name beside its value is whole while the plot keeps its room: {:?}", label.name.as_ref().map(glyphs));
+}
+
+#[test]
 fn end_labels_print_compact_figures_keep_names_whole_or_cut_after_a_whole_word_and_no_line_is_filled() {
     let kit = Kit::new();
     let cx = kit.cx();
