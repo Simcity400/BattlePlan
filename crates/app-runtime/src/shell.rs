@@ -632,6 +632,7 @@ pub struct Shell {
     picking: bool,
     export_encoder: Option<Option<String>>,
     export_jobs: u64,
+    previews: crate::export::Previews,
     export_counts: Option<(u64, f64)>,
     export_summary: Option<(app_state::export::Job, Option<video_export::schedule::ScheduleSummary>)>,
     export_bands: Vec<app_base::ui_types::Band>,
@@ -1267,6 +1268,7 @@ impl Shell {
             picking: false,
             export_encoder: None,
             export_jobs: 0,
+            previews: crate::export::Previews::default(),
             export_counts: None,
             export_summary: None,
             export_bands: Vec::new(),
@@ -1489,6 +1491,7 @@ impl Shell {
     pub fn finish(&mut self) -> Result<(), String> {
         use app_state::snapshot::Request;
         self.cancel_opening();
+        self.previews.close();
         let unfinished = match self.app.leaving() {
             app_state::leaving::Leaving::Going { unfinished, .. } => unfinished.unfinished(),
             _ => String::new(),
@@ -2209,13 +2212,14 @@ impl Shell {
         let work = video_export::Work { job: self.export_jobs, generation: 1 };
         self.map_still = Some(MapStillHeld { key: key.clone(), shown: crate::add_widgets::MapStill::Drawing, texture: None });
         let failed = key.clone();
+        let previews = self.previews.clone();
         self.pool.run_named(
             "catalogue map".to_owned(),
             move || {
                 let result = (|| {
+                    let preview = previews.begin()?;
                     let recipe = crate::export::freeze(inputs, &reader)?;
-                    let control = crate::export::Control::default();
-                    let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &control, work };
+                    let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &preview.control, work };
                     crate::export::preview(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(hour))
                 })();
                 Done::MapStill { key, result }
@@ -4307,13 +4311,14 @@ impl Shell {
         self.export_jobs += 1;
         let work = video_export::Work { job: self.export_jobs, generation: 1 };
         let (id, key, hour) = (want.id, want.key, want.hour);
+        let previews = self.previews.clone();
         self.pool.run_named(
             "battle backdrop".to_owned(),
             move || {
                 let result = (|| {
+                    let preview = previews.begin()?;
                     let recipe = crate::export::freeze(inputs, &reader)?;
-                    let control = crate::export::Control::default();
-                    let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &control, work };
+                    let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &preview.control, work };
                     crate::export::preview(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(hour))
                 })();
                 Done::BattleBackdrop { id, key, result }
@@ -6096,13 +6101,14 @@ impl Shell {
         let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.art.loader(), Arc::clone(&self.published));
         self.export_jobs += 1;
         let work = video_export::Work { job: self.export_jobs, generation: 1 };
+        let previews = self.previews.clone();
         self.pool.run_named(
             "export framing thumbnail".to_owned(),
             move || {
                 let shot = (|| {
+                    let preview = previews.begin()?;
                     let recipe = crate::export::freeze(inputs, &reader)?;
-                    let control = crate::export::Control::default();
-                    let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &control, work };
+                    let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &preview.control, work };
                     crate::export::preview(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(framing.hour))
                 })();
                 Done::ExportThumb { framing, shot }
@@ -6149,13 +6155,14 @@ impl Shell {
         self.export_jobs += 1;
         let work = video_export::Work { job: self.export_jobs, generation: 1 };
         let failed = key.clone();
+        let previews = self.previews.clone();
         self.pool.run_named(
             "export size probe".to_owned(),
             move || {
                 let need = (|| {
+                    let preview = previews.begin()?;
                     let recipe = crate::export::freeze(inputs, &reader)?;
-                    let control = crate::export::Control::default();
-                    let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &control, work };
+                    let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &preview.control, work };
                     crate::export::need(&run)
                 })();
                 Done::ExportNeed { key: Box::new(key), need }
@@ -6215,14 +6222,15 @@ impl Shell {
                 let at = job.preview_hour();
                 self.export_jobs += 1;
                 let work = video_export::Work { job: self.export_jobs, generation: 1 };
+                let previews = self.previews.clone();
                 self.pool.run_named(
                     "export preview".to_owned(),
                     move || {
                         let previewed = (|| {
+                            let preview = previews.begin()?;
                             let recipe = crate::export::freeze(inputs, &reader)?;
                             let summary = crate::export::plan(&recipe, &reader)?.summary().schedule.clone();
-                            let control = crate::export::Control::default();
-                            let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &control, work };
+                            let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &preview.control, work };
                             let previewed = crate::export::previewed(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(at))?;
                             Ok((previewed.shot, summary.total_frames, summary.output_seconds, previewed.bands))
                         })();
@@ -6522,6 +6530,10 @@ impl Shell {
             }
             self.held_pool = Some(gate);
         }
+    }
+
+    pub fn hold_previews(&self) {
+        self.previews.hold();
     }
 
     pub fn retry_widget(&mut self, index: usize) -> bool {

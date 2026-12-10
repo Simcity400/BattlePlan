@@ -174,6 +174,7 @@ impl Driver {
                 }
                 Action::HoldFiles(held) => shell.hold_files(held),
                 Action::HoldPool(held) => shell.hold_pool(held),
+                Action::HoldPreviews => shell.hold_previews(),
                 Action::OsClick(label) => {
                     let (drawn, now) = (shell.frames_drawn(), shell.find(&label));
                     let settled = shell.drawn_zoom() == shell.interface_zoom();

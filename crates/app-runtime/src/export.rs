@@ -32,11 +32,13 @@ pub mod dialog {
     pub use app_base::export_meta::{TITLE_LOOP, TITLE_PICTURE, TITLE_VIDEO, crumbs, file_name, job_of};
     pub use app_base::ui_types::ExportShown as Shown;
 }
+mod previews;
 mod follow;
 mod limit;
 mod map;
 mod stamp;
 
+pub use previews::{Preview, Previews};
 pub use map::{MAP, MAP_STALLED, QUIET_TURNS};
 
 pub use app_base::export_meta::{CANCELLED, CROP_MAP_ONLY, NO_AUDIO_SOURCE, NO_MAP_AUDIO, grid, refused};
