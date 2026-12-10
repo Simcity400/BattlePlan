@@ -396,6 +396,14 @@ fn display_precision_rules_for_units_signs_shares_progress_and_recorded_percent(
         ("12.3%", "12.3456789%", "12.3456789%", "12.3456789%"),
         "a recorded percent shows the game's decimals and keeps every recorded digit for the hover, speech and export"
     );
+    let two = Format::Number(NumberFormat::new(2).fixed());
+    let cut = state(&Value::known(f(99.55902)), &two);
+    let whole = state(&Value::known(Fixed::integer(8_000)), &two);
+    assert_eq!(
+        (cut.drawn.as_str(), cut.unabbreviated.as_str(), whole.drawn.as_str(), whole.unabbreviated.as_str()),
+        ("99.55", "99.55902", "8,000.00", "8,000.00"),
+        "a quantity shown at one precision keeps every recorded digit for the hover, and a figure the precision holds whole is not abbreviated"
+    );
     assert_eq!(
         state(&Value::known(Fixed::integer(0)), &Format::Share).exact,
         "0%"

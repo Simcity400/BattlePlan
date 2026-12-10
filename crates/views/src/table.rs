@@ -12,6 +12,7 @@ use crate::{Beside, Options, Population};
 pub enum Shown {
     Figure(&'static str),
     Percent { key: &'static str, decimals: u8 },
+    Fixed { key: &'static str, decimals: u8 },
     OutOf { value: &'static str, of: &'static str, label: Option<&'static str>, tips: &'static [&'static str] },
     Family(&'static str),
     Text(&'static str),
@@ -253,6 +254,12 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
                 let c = column(key_column)?;
                 let spec = &t.columns()[c];
                 columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, Format::RecordedPercent(decimals)).bars().absent(absent.clone()), (key, identity), look.hint(&spec.key))));
+            }
+            Shown::Fixed { key: key_column, decimals } => {
+                let c = column(key_column)?;
+                let spec = &t.columns()[c];
+                let format = Format::Number(widget_data::format::NumberFormat::new(decimals).fixed());
+                columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, format).bars().absent(absent.clone()), (key, identity), look.hint(&spec.key))));
             }
             Shown::OutOf { value, of, label, tips } => {
                 let c = column(value)?;
