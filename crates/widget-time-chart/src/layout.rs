@@ -11,7 +11,7 @@ use widget_core::paint::{LegendEntry, legend_places, legend_rows_at, tick_labels
 use widget_core::{Art, AxisKey, Domain, Previous, Shown, capacity, stamp};
 
 use crate::axis::{Measured, TimeTick, ValueAxis, log_axis, time_ticks, value_axis};
-use crate::facts::{bands_at, data_extent, end_piece, glides, positive_extent};
+use crate::facts::{bands_at, data_extent, end_piece, glides, hold_hours, lit_gaps, positive_extent, runs_hold_alike};
 use crate::family::TimeChart;
 pub use crate::facts::{Piece, Raw, name_of, split, uneven};
 use crate::facts::{said_hovered, said_last};
@@ -336,6 +336,7 @@ pub struct ChartLayout {
     pub grain: u64,
     pub x_origin: f32,
     pub domain: Domain,
+    pub hold: (u64, u64),
     pub scale: Scale,
     pub axis: ValueAxis,
     pub y_ticks: Vec<(Decimal, ShapedText)>,
@@ -962,6 +963,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let px_per_hour = plot.width() / span;
     let months = month_cols.map(|(cols, monthly)| months::place(model, columns, cols, monthly, month_colours, &months::Room { plot, narrow }, month_before.take(), cx));
     let shift = shift_for(1.0 / px_per_hour.max(f32::MIN_POSITIVE)).max(floor);
+    let hold = hold_hours(model, glide, shift);
     let union = |a: Option<(f64, f64)>, b: Option<(f64, f64)>| match (a, b) {
         (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
         (a, b) => a.or(b),
@@ -1262,13 +1264,14 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let same_gaps = b.gaps == gaps && b.last_gap_end == last_gap_end && b.origin == model.origin();
         let line_base = p.extends && b.plot == plot && b.form == spec.form && b.scale == scale;
         let merged_alike = |o: &LinePlace, n: &LinePlace| merge_tolerance(&b.domain, b.plot, o.width) == merge_tolerance(&domain, plot, n.width);
+        let lit = if b.hold == hold { Vec::new() } else { lit_gaps(model) };
         if line_base && b.lines.len() == lines.len() {
             for (o, n) in b.lines.iter().zip(&mut lines) {
                 if !styled(o, n) {
                     continue;
                 }
                 if n.sparse {
-                    if o.sparse && merged_alike(o, n) && b.step == step && b.x_origin == x_origin && same_gaps && o.points == n.points && o.tail == n.tail && (n.tail.is_some() || (p.still && o.head == n.head)) {
+                    if o.sparse && merged_alike(o, n) && b.step == step && b.x_origin == x_origin && same_gaps && o.points == n.points && o.tail == n.tail && (n.tail.is_some() || (p.still && o.head == n.head)) && runs_hold_alike(model, &n.key, &lit, b.hold.0, hold.0) && runs_hold_alike(model, &n.key, &lit, b.hold.1, hold.1) {
                         n.stamp = o.stamp;
                     }
                 } else if !o.sparse && n.tail.is_some() && o.tail == n.tail {
@@ -1283,9 +1286,14 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let hi = (c + 1) * chunk - 1;
             b.lines.iter().zip(&lines).all(|(o, n)| o.sparse == n.sparse && (cap(o) == cap(n) || (cap(o).is_none_or(|v| v > hi) && cap(n).is_none_or(|v| v > hi))))
         };
+        let held_alike = |c: u64| {
+            let (a, z) = ((c * chunk).saturating_sub(1) << shift, ((c + 1) * chunk) << shift);
+            let within = |h: (u64, u64)| (h.0.clamp(a, z), h.1.clamp(a, z));
+            within(b.hold) == within(hold)
+        };
         for c in visible.0..=visible.1 {
             let sealed = ((c + 1) * chunk) << shift < model.covered();
-            let kept = b.stamps.chunks.iter().find(|x| x.0 == c).filter(|x| history && (x.1 || p.still || chunked_quiet) && capped_alike(c)).map(|x| x.2);
+            let kept = b.stamps.chunks.iter().find(|x| x.0 == c).filter(|x| history && (x.1 || p.still || chunked_quiet) && capped_alike(c) && held_alike(c)).map(|x| x.2);
             stamps.chunks.push((c, sealed, kept.unwrap_or_else(fresh), 0));
         }
         if b.bands == bands && b.thresholds == thresholds && b.plot == plot {
@@ -1345,6 +1353,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         grain,
         x_origin,
         domain,
+        hold,
         scale,
         axis,
         y_ticks,

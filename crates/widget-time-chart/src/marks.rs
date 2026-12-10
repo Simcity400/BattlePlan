@@ -884,7 +884,11 @@ fn darkened(model: &TimeChartModel, lo: u64, hi: u64, sum: Summary) -> Summary {
     }
 }
 
-fn line_pieces(model: &TimeChartModel, h: Trace<'_>, l: &ChartLayout, chunk: u64, o: f32, cap: Option<u64>, scratch: &mut Scratch) -> Option<(Option<Point>, bool)> {
+fn holds(l: &ChartLayout, lo: u64, hi: u64) -> bool {
+    l.hold.0 <= lo && hi <= l.hold.1
+}
+
+fn line_pieces(model: &TimeChartModel, h: Trace<'_>, l: &ChartLayout, chunk: u64, o: f32, cap: Option<u64>, scratch: &mut Scratch) -> Option<(Option<(Point, bool)>, bool)> {
     let (s, c) = (l.shift, l.chunk);
     let head = l.covered.saturating_sub(1);
     let last = head >> s;
@@ -901,10 +905,10 @@ fn line_pieces(model: &TimeChartModel, h: Trace<'_>, l: &ChartLayout, chunk: u64
     h.buckets(s, from, usize::try_from(ahead - from + 1).unwrap_or_default(), buf);
     let mut raw = Raw::new(h, from << s, ((ahead + 1) << s).min(l.covered));
     let headf = head as f32;
-    let mut prev: Option<Point> = None;
+    let mut prev: Option<(Point, bool)> = None;
     if lo > 0 {
         split(&mut raw, s, from, buf[0], headf, pieces);
-        prev = pieces.last().map(|p| (p, darkened(model, p.lo, p.hi, p.sum))).filter(|(_, sum)| sum.has_value() && !sum.breaks_after()).map(|(p, sum)| Point::new(p.x - o, sum.last));
+        prev = pieces.last().map(|p| (p, darkened(model, p.lo, p.hi, p.sum))).filter(|(_, sum)| sum.has_value() && !sum.breaks_after()).map(|(p, sum)| (Point::new(p.x - o, sum.last), holds(l, p.lo, p.hi)));
         pieces.clear();
     }
     for b in lo..=hi {
@@ -937,7 +941,7 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
     let pieces = &scratch.pieces;
     let mut run: Option<(Point, f32, Color)> = None;
     let mut lone: Option<(Point, Color)> = None;
-    let tol = sub_pixel(l, line);
+    let merge = sub_pixel(l, line);
     for p in pieces.iter() {
         let (sum, x) = (p.sum, p.x);
         if !sum.has_value() {
@@ -947,13 +951,15 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
             continue;
         }
         let ink = line.colour;
-        let held = prev.filter(|_| !sum.breaks_before()).map(|p| p.y);
+        let inside = holds(l, p.lo, p.hi);
+        let tol = if inside { merge } else { 0.0 };
+        let held = prev.filter(|&(_, kept)| kept && !sum.breaks_before()).map(|(p, _)| p.y);
         let snap = |v: f32| held.filter(|y| (v - y).abs() <= tol).unwrap_or(v);
         let (lo, hi) = (snap(sum.drawn_min()), snap(sum.drawn_max()));
         let flat = hi - lo <= tol;
         let (lo, hi, first, last) = if flat { (snap(sum.first), snap(sum.first), snap(sum.first), snap(sum.first)) } else { (lo, hi, snap(sum.first), snap(sum.last)) };
         match prev.filter(|_| !sum.breaks_before()) {
-            Some(p) => {
+            Some((p, _)) => {
                 lone = None;
                 if let Some(fill) = area {
                     out.b.tiled_area(next(gk, &mut n), Area { x0: p.x, x1: x, top0: p.y, top1: if step { p.y } else { first }, bottom: 0.0 }, &AreaPaint::Solid(fill));
@@ -984,7 +990,7 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
             seg(out, next(gk, &mut n), Point::new(x, lo), Point::new(x, hi), line, ink, o);
             lone = None;
         }
-        prev = if sum.breaks_after() { None } else { Some(Point::new(x, last)) };
+        prev = if sum.breaks_after() { None } else { Some((Point::new(x, last), inside)) };
         if prev.is_none() {
             flush(out, &mut run, line, gk, &mut n, o);
             dot(out, &mut lone, line, gk, &mut n, o);
@@ -1032,15 +1038,7 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
     if covered == 0 {
         return;
     }
-    let gaps: Vec<(u64, u64)> = model
-        .gap_spans()
-        .into_iter()
-        .filter_map(|g| {
-            let a = model.offset(g.first).unwrap_or(0).min(covered);
-            let z = g.last.map_or(covered, |e| model.offset(e).map_or(covered, |o| o.saturating_add(1))).min(covered);
-            (a < z).then_some((a, z))
-        })
-        .collect();
+    let gaps = crate::facts::lit_gaps(model);
     let gk = line_key(line).child("sparse");
     out.b.select_slot(slot);
     out.b.join(gk);
@@ -1050,12 +1048,13 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
         o: f32,
         step: bool,
         tol: f32,
+        hold: (u64, u64),
         covered: u64,
         has_tail: bool,
         n: u32,
         run: Option<(Point, f32, Color)>,
         lone: Option<(Point, Color)>,
-        prev: Option<(Point, Color, u64)>,
+        prev: Option<(Point, Color, u64, bool)>,
         tail_drawn: Option<(f32, Color)>,
     }
     impl Drawer<'_> {
@@ -1065,12 +1064,13 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
             self.prev = None;
         }
         fn emit_lit(&mut self, ra: u64, rz: u64, v: f32, ink: Color, out: &mut Out<ChartTarget>) {
-            let v = self.prev.filter(|(p, c, pz)| *pz == ra && *c == ink && (p.y - v).abs() <= self.tol).map_or(v, |(p, ..)| p.y);
+            let inside = self.hold.0 <= ra && rz <= self.hold.1;
+            let v = self.prev.filter(|(p, c, pz, kept)| *kept && inside && *pz == ra && *c == ink && (p.y - v).abs() <= self.tol).map_or(v, |(p, ..)| p.y);
             let is_tail = rz == self.covered && self.has_tail;
             let xa = ra as f32 - self.o;
             let xz = (rz - 1) as f32 - self.o;
-            match self.prev.filter(|(_, _, pz)| *pz == ra) {
-                Some((p, pink, _)) => {
+            match self.prev.filter(|(_, _, pz, _)| *pz == ra) {
+                Some((p, pink, ..)) => {
                     self.lone = None;
                     if self.step {
                         if p.y == v && pink == ink {
@@ -1085,7 +1085,7 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
                                 if xz > p.x {
                                     self.run = Some(self.run.map_or((p, xz, pink), |(a, _, c)| (a, xz, c)));
                                 }
-                                self.prev = Some((Point::new(xz, v), ink, rz));
+                                self.prev = Some((Point::new(xz, v), ink, rz, inside));
                             }
                         } else {
                             if xa > p.x {
@@ -1102,7 +1102,7 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
                                 if xz > xa {
                                     self.run = Some((Point::new(xa, v), xz, ink));
                                 }
-                                self.prev = Some((Point::new(xz, v), ink, rz));
+                                self.prev = Some((Point::new(xz, v), ink, rz, inside));
                             }
                         }
                     } else if p.y == v && pink == ink {
@@ -1117,7 +1117,7 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
                             if xz > p.x {
                                 self.run = Some(self.run.map_or((p, xz, pink), |(a, _, c)| (a, xz, c)));
                             }
-                            self.prev = Some((Point::new(xz, v), ink, rz));
+                            self.prev = Some((Point::new(xz, v), ink, rz, inside));
                         }
                     } else {
                         flush(out, &mut self.run, self.line, self.gk, &mut self.n, self.o);
@@ -1129,7 +1129,7 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
                             if xz > xa {
                                 self.run = Some((Point::new(xa, v), xz, ink));
                             }
-                            self.prev = Some((Point::new(xz, v), ink, rz));
+                            self.prev = Some((Point::new(xz, v), ink, rz, inside));
                         }
                     }
                 }
@@ -1145,7 +1145,7 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
                         } else {
                             self.lone = Some((Point::new(xa, v), ink));
                         }
-                        self.prev = Some((Point::new(xz, v), ink, rz));
+                        self.prev = Some((Point::new(xz, v), ink, rz, inside));
                     }
                 }
             }
@@ -1157,6 +1157,7 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
         o: l.x_origin,
         step: l.step,
         tol: sub_pixel(l, line),
+        hold: l.hold,
         covered,
         has_tail: line.tail.is_some() && tail_slot.is_some(),
         n: 0,
