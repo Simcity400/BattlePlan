@@ -302,11 +302,11 @@
     "tokens.type_scale": 2
   },
   "crates/scene-controls/src/chip.rs": {
-    "&mutSceneBuilder": 2,
+    "&mutSceneBuilder": 1,
     "SceneBuilder.glass(": 1,
     "SceneBuilder.shadow(": 1,
     "styles.frame": 2,
-    "tokens.colour": 6,
+    "tokens.colour": 5,
     "tokens.radius": 1,
     "tokens.stroke": 1
   },
@@ -449,9 +449,9 @@
   },
   "crates/widget-core/src/states.rs": {
     ".group(Key::": 1,
-    "RectStyle::fill": 5,
+    "RectStyle::fill": 4,
     "out.b.hatch(": 1,
-    "out.b.rect(": 5,
+    "out.b.rect(": 4,
     "out.b.text(": 5,
     "styles.chrome": 1,
     "styles.frame": 8,

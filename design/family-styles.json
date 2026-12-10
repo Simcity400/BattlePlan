@@ -22,6 +22,7 @@
   "summaryFont": "type-body",
   "summaryInk": "text-secondary",
   "panelRadius": "radius-panel",
+  "panelBlur": 16,
   "liveDotSize": 7,
   "spinnerSize": 10,
   "spinnerStroke": 1.5,

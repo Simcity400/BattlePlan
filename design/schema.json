@@ -62,6 +62,7 @@
    "length": 7
   },
   "frame.panelRadius": "radius",
+  "frame.panelBlur": "ratio",
   "frame.chipRadius": "radius",
   "legend.swatchRadius": "radius",
   "table.behindBarRadius": "radius",
@@ -236,6 +237,7 @@
    "summaryInk",
    "panelTint",
    "panelRadius",
+   "panelBlur",
    "liveDotSize",
    "spinnerSize",
    "spinnerStroke",

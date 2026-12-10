@@ -12,8 +12,6 @@ use widget_core::icons::{self, Icon};
 use widget_core::out::{Out, Pulse};
 use widget_core::states;
 
-const PANEL_BLUR: f32 = 16.0;
-
 pub fn install() {
     widget_core::frame::register(FrameImpl {
         layout,
@@ -477,7 +475,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
 
 fn chip<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, radius: f32, lifted: bool, cx: &Ctx<'_>) {
     let lift = if lifted { cx.tokens.lens.hover.lift } else { 1.0 };
-    let face = scene_controls::chip::Face { lifted, lift, through: scene_controls::chip::backdrop(cx.tokens, cx.styles), blur: PANEL_BLUR, source: GlassSource::Backdrop };
+    let face = scene_controls::chip::Face { lifted, lift, through: scene_controls::chip::backdrop(cx.tokens, cx.styles), blur: cx.styles.frame.panel_blur, source: GlassSource::Backdrop };
     scene_controls::chip::face(&mut out.b, cx.tokens, cx.styles, key, rect, radius, &face);
 }
 
@@ -506,7 +504,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             highlight: cx.ink(f.panel_highlight),
             edge: cx.ink(f.panel_edge),
             edge_width: full.edge_width,
-            blur: PANEL_BLUR,
+            blur: cx.styles.frame.panel_blur,
             source: GlassSource::Backdrop,
         },
     );
