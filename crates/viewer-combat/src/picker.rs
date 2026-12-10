@@ -30,6 +30,7 @@ pub struct ModeButton {
     pub name: String,
     pub tooltip: String,
     pub description: String,
+    pub hint: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -792,11 +793,11 @@ fn picker_values(state: &State<'_>, root: &content_reader_gui::gui::native::Elem
             let mut widget = Widget {
                 hidden: shown != selected,
                 enabled: mode.unavailable.is_some().then_some(false),
-                tooltip: hover(&format!(
-                    "{}\n{}",
-                    mode.tooltip,
-                    mode.unavailable.as_deref().unwrap_or(tooltip)
-                )),
+                tooltip: hover(&match (&mode.unavailable, &mode.hint) {
+                    (Some(why), _) => format!("{}\n{why}", mode.tooltip),
+                    (None, Some(hint)) => format!("{}\n{hint}\n{tooltip}", mode.tooltip),
+                    (None, None) => format!("{}\n{tooltip}", mode.tooltip),
+                }),
                 tooltip_description: hover(&mode.description),
                 tooltip_shortcut: hover(&shortcut),
                 hover_owned: true,
@@ -872,9 +873,9 @@ fn entry_values(mode: &ModeButton, selected: bool, shortcut: Option<&str>) -> Va
         Widget {
             text: Some(String::new()),
             enabled: mode.unavailable.is_some().then_some(false),
-            tooltip: hover(&match &mode.unavailable {
-                Some(why) => format!("{}\n{why}", mode.tooltip),
-                None => mode.tooltip.clone(),
+            tooltip: hover(&match (&mode.unavailable, &mode.hint) {
+                (Some(why), _) | (None, Some(why)) => format!("{}\n{why}", mode.tooltip),
+                (None, None) => mode.tooltip.clone(),
             }),
             tooltip_description: hover(&mode.description),
             hover_owned: true,
@@ -1271,6 +1272,7 @@ mod tests {
             name: token.to_owned(),
             tooltip: String::new(),
             description: String::new(),
+            hint: None,
         };
         let modes = [mode("states"), mode("diplomacy"), mode("ideology")];
         let state = State {
@@ -1325,7 +1327,7 @@ mod tests {
             [1920, 1080],
         )
         .unwrap();
-        let mode = ModeButton { token: "states".into(), frame: Some(1), sprite_name: None, unavailable: None, name: "States".into(), tooltip: String::new(), description: String::new() };
+        let mode = ModeButton { token: "states".into(), frame: Some(1), sprite_name: None, unavailable: None, name: "States".into(), tooltip: String::new(), description: String::new(), hint: None };
         let with_text = |template: &str| -> Vec<String> {
             gui::elements(gui::template(&windows, template).unwrap())
                 .into_iter()
@@ -1485,6 +1487,7 @@ mod tests {
             name: String::new(),
             tooltip: String::new(),
             description: String::new(),
+            hint: None,
         };
         let slots = [
             mode("default", 0),
@@ -1575,5 +1578,12 @@ Not available"
         ));
         let entry = &entry_values(&unavailable[1], false, None)["bg"];
         assert_eq!(entry.enabled, Some(false));
+        let mut zoomed_out = slots.clone();
+        zoomed_out[1].hint = Some("Zoom in to see resources".to_owned());
+        let values = picker_values(&State { slots: &zoomed_out, ..state }, root);
+        let resources = &values[&format!("{}/{}", layout_name(false), button_name(1, false))];
+        assert!(resources.tooltip.as_deref().unwrap().contains("\nZoom in to see resources\n"), "a mode that shows nothing at this zoom says why in its own tooltip, above how to click it: {:?}", resources.tooltip);
+        assert_eq!(resources.enabled, None, "and stays a mode the user can choose");
+        assert!(entry_values(&zoomed_out[1], false, None)["bg"].tooltip.as_deref().unwrap().ends_with("\nZoom in to see resources"), "the All Map Modes row says it too");
     }
 }
