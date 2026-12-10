@@ -30,3 +30,7 @@ Air superiority shares, naval dominance shares, convoy efficiency, autonomy prog
 A dataset's own column keeps the one-decimal recorded percentage, because a recording stores its derived forms with their column formats. The view that draws the quantity names the game's decimals, so the body is the same for every recording without rebuilding stored forms.
 
 A ledger of resource amounts follows the rule the other tables use: decimals the figure does not hold are dropped, and a figure too wide for its slot takes its compact form.
+
+## A figure is shown whole or left to the hover
+
+A figure in a widget's body is never cut with an ellipsis. Where it does not fit it takes its compact form; where even that does not fit it is left out and the hover card gives it. A name may be cut after a whole word. A column head takes its declared short label before it is cut, and the unit line under it shows whole or not at all, since the head's hover names the unit. A meter's note is shown whole or left out, so it holds one figure; the autonomy meter's note is the score, and the tier's bounds are in its hover.

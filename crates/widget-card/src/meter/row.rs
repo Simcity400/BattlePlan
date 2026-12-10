@@ -307,11 +307,12 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     pen.shows(Field::Value, printed.shown);
     if columns.note > 0.0 && let Some((label, n)) = facts.note {
         let f = text_of(n, label);
-        let shaped = cx.fit_whole(&f.drawn, st.note_font, columns.note.max(0.0));
-        let ink = if f.look.is_missing() { cx.ink(st.missing_ink) } else { cx.ink(st.note_ink) };
-        let left = x1 - shaped.width;
-        pen.text(left, 0.0, shaped, ink);
-        pen.shows(Field::Note, Shown::of(f.look));
+        if let Some(shaped) = cx.fit_entire(&f.drawn, st.note_font, columns.note.max(0.0)) {
+            let ink = if f.look.is_missing() { cx.ink(st.missing_ink) } else { cx.ink(st.note_ink) };
+            let left = x1 - shaped.width;
+            pen.text(left, 0.0, shaped, ink);
+            pen.shows(Field::Note, Shown::of(f.look));
+        }
     }
     facts.unshown = unshown_names.clone();
     let speech = facts.speech();

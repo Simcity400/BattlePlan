@@ -964,8 +964,7 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     let ink = if sorted.is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.tertiary_ink) };
     let lead = if sorted.is_some() { arrow } else { 0.0 };
     let x = if c.end { x1 - text.width } else { x0 + lead };
-    let unit = head_unit(&col.label, look.unit.as_deref()).map(|u| {
-        let t = cx.fit_whole(u, TypeRole::Label, (x1 - x0).max(0.0));
+    let unit = head_unit(&col.label, look.unit.as_deref()).and_then(|u| cx.fit_entire(u, TypeRole::Label, (x1 - x0).max(0.0))).map(|t| {
         let ux = if c.end { x1 - t.width } else { x0 + lead };
         (ux.round(), t)
     });
