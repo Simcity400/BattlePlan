@@ -359,10 +359,14 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     let shown_by = live.unwrap_or(sort_key);
     let sort_col = cols.iter().find(|(_, k, _)| *k == shown_by).map(|(_, _, id)| *id).ok_or_else(|| TABLE_MISSING.to_owned())?;
     b.sort(sort_col, Direction::Descending);
-    match &zero {
-        Some(zero) => b.end_note(zero.empty.label()).empty(zero.empty.label(), zero.empty.why()),
-        None => b.foot_unit("Points"),
-    };
+    if let Some(zero) = &zero {
+        b.end_note(zero.empty.label()).empty(zero.empty.label(), zero.empty.why());
+        if let Some(why) = zero.empty.why() {
+            b.end_why(why);
+        }
+    } else {
+        b.foot_unit("Points");
+    }
     match withheld(population) {
         Some(why) => {
             b.warn(&why);

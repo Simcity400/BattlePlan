@@ -747,6 +747,11 @@ impl TableBuilder {
         self
     }
 
+    pub fn end_why(&mut self, why: &str) -> &mut Self {
+        self.spec.end_why = Some(why.into());
+        self
+    }
+
     pub fn counted(&mut self, total: u64, one: &str, many: &str) -> &mut Self {
         self.end_note(&format!("{total} {}", if total == 1 { one } else { many }))
     }

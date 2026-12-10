@@ -416,7 +416,8 @@ pub fn foot_in_view(model: &TableModel, state: &TableState, view: Option<(usize,
         Some(unit) => format!("{words} \u{b7} {unit}"),
         None => words,
     };
-    Foot { scope: Some(Scope { text, note: None }), total: spec.total.clone(), share: None }
+    let note = spec.end_why.as_deref().filter(|_| spec.end_note.is_some()).map(str::to_owned);
+    Foot { scope: Some(Scope { text, note }), total: spec.total.clone(), share: None }
 }
 
 pub fn foot_words(model: &TableModel, rows: usize, sorted: Option<usize>, top: Option<u32>) -> (String, Option<String>) {

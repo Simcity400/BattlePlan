@@ -1720,11 +1720,12 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
         let sorted = rows.spec().sort.map(|(c, _)| rows.columns()[usize::from(c)].key.to_string());
         match zeroed {
             None => {
-                assert_eq!((rows.spec().empty.as_ref(), rows.spec().end_note.as_deref()), (None, None), "a live score keeps the ordinary state and foot");
+                assert_eq!((rows.spec().empty.as_ref(), rows.spec().end_note.as_deref(), rows.spec().end_why.as_deref()), (None, None, None), "a live score keeps the ordinary state and foot");
                 assert_eq!(sorted.as_deref(), Some(by), "and its chosen ranking");
             }
             Some((words, offer)) => {
                 assert_eq!(rows.spec().end_note.as_deref(), Some(words), "the foot states the fact");
+                assert!(rows.spec().end_why.as_deref().is_some_and(|w| w.starts_with(&multiplier)), "and its note says why: {:?}", rows.spec().end_why);
                 let empty = rows.spec().empty.as_ref().map(|e| (e.message.to_string(), e.why.as_deref().is_some_and(|w| w.starts_with(&multiplier))));
                 assert_eq!(empty, Some((words.to_owned(), true)), "and so does the body if a top count leaves no row above 0");
                 assert_eq!(sorted.as_deref(), Some(offer.unwrap_or(by)), "tied zeros are ordered by the part the game does score");
