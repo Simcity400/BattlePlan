@@ -172,6 +172,7 @@ pub struct LinePlace {
     pub head: Option<Head>,
     pub now: Option<Answer>,
     pub spoken: Spoken,
+    pub top: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -529,6 +530,18 @@ pub(crate) fn shift_for(hours_per_px: f32) -> u32 {
     s
 }
 
+pub fn lit(state: &ChartState) -> Option<&RowKey> {
+    match &state.over {
+        Some(ChartTarget::Legend(k) | ChartTarget::Label(k)) => Some(k),
+        _ => state.focus.as_ref().or(state.line.as_ref()),
+    }
+}
+
+fn on_top(model: &TimeChartModel, key: &RowKey, state: &ChartState) -> bool {
+    let spec = model.spec();
+    lit(state) == Some(key) || (spec.emphasis && spec.followed.as_ref() == Some(key))
+}
+
 fn line_look(model: &TimeChartModel, key: &RowKey, state: &ChartState, cx: &Ctx<'_>) -> (Color, f32, f32, bool) {
     let st = &cx.styles.time_chart;
     let spec = model.spec();
@@ -537,9 +550,9 @@ fn line_look(model: &TimeChartModel, key: &RowKey, state: &ChartState, cx: &Ctx<
         Role::Tail => cx.ink(st.tail_mark),
         _ => softened(model.paint(key), spec.soft, cx),
     };
-    let emphasised = spec.emphasis && spec.followed.as_ref() == Some(key);
-    let followed = spec.followed.as_ref() == Some(key) || state.focus.as_ref() == Some(key) || state.line.as_ref() == Some(key);
-    let width = cx.stroke(if emphasised || state.focus.as_ref() == Some(key) || state.line.as_ref() == Some(key) {
+    let lit = lit(state);
+    let followed = spec.followed.as_ref() == Some(key) || lit == Some(key);
+    let width = cx.stroke(if on_top(model, key, state) {
         st.focus_stroke
     } else if spec.form != Form::Lines && role == Role::Ceiling {
         st.overlay_stroke
@@ -547,7 +560,7 @@ fn line_look(model: &TimeChartModel, key: &RowKey, state: &ChartState, cx: &Ctx<
         st.series_stroke
     });
     let mut opacity = if role == Role::Comparison || (spec.form == Form::Lines && role == Role::Ceiling) { st.secondary_opacity } else { 1.0 };
-    if state.focus.as_ref().is_some_and(|f| f != key) {
+    if lit.is_some_and(|f| f != key) {
         opacity *= st.dim_opacity;
     }
     let area = spec.area && (spec.followed.is_none() || followed);
@@ -992,7 +1005,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             } else {
                 None
             };
-            LinePlace { index, key: key.clone(), role, lineage: model.lineage(key).unwrap_or_default(), colour, width, dash: crate::model::dash(model.stroke(key), &cx.styles.time_chart), opacity, area, sparse, points, tail, stamp: Stamp::fresh(), head: head_val, now, spoken }
+            LinePlace { index, key: key.clone(), role, lineage: model.lineage(key).unwrap_or_default(), colour, width, dash: crate::model::dash(model.stroke(key), &cx.styles.time_chart), opacity, area, sparse, points, tail, stamp: Stamp::fresh(), head: head_val, now, spoken, top: on_top(model, key, state) }
         })
         .collect();
     let stack_key = Key::of((
@@ -1199,7 +1212,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let mark_ring = cx.ink(st.mark_ring);
     if let Some(p) = &prior {
         let b = &p.layout;
-        let styled = |x: &LinePlace, y: &LinePlace| x.key == y.key && x.role == y.role && x.lineage == y.lineage && x.colour == y.colour && x.width == y.width && x.opacity == y.opacity && x.area == y.area;
+        let styled = |x: &LinePlace, y: &LinePlace| x.key == y.key && x.role == y.role && x.lineage == y.lineage && x.colour == y.colour && x.width == y.width && x.opacity == y.opacity && x.area == y.area && x.top == y.top;
         let styles = b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(x, y)| styled(x, y));
         let same_gaps = b.gaps == gaps && b.last_gap_end == last_gap_end && b.origin == model.origin();
         let line_base = p.extends && b.plot == plot && b.form == spec.form && b.scale == scale;
