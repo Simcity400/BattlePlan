@@ -51,7 +51,7 @@ fn who(state: &State, row: usize) -> Who {
 fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return no_pool(hour, "Pooled", &why),
+        Followed::Absent(why) => return no_pool(hour, "Pooled", &why, None),
     };
     if let Some(why) = &state.missing {
         return Err(why.to_string());
@@ -112,7 +112,7 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
 fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return no_pool(hour, "Pooled", &why),
+        Followed::Absent(why) => return no_pool(hour, "Pooled", &why, None),
     };
     if let Some(why) = &state.missing {
         return Err(why.to_string());
@@ -130,7 +130,8 @@ fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_
         doctrines.push((t.rows()[row].key.as_str(), who(state, row)));
     }
     if doctrines.is_empty() {
-        return no_pool(hour, DOCTRINES_LABEL, NO_DOCTRINES);
+        let why = faction.name.text().map(|name| format!("No member shares a doctrine with {}", name.as_str()));
+        return no_pool(hour, DOCTRINES_LABEL, NO_DOCTRINES, why.as_deref());
     }
     let mut b = BarsBuilder::race(hour, DOCTRINES_LABEL, Format::Integer);
     b.axis(AxisChoice::Off);

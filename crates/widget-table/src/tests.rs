@@ -204,7 +204,7 @@ fn a_missing_value_prints_its_state_and_never_a_digit() {
     assert_eq!(cell_of(lux, 2).printed, "0", "zero prints as 0");
     let fra = d.layout.placed(&RowKey::from("FRA")).unwrap();
     let cell = fra.cells().find(|c| c.column == 3).unwrap();
-    assert_eq!((cell.printed.as_str(), cell.spoken.as_str()), ("\u{2014}", "Not applicable"), "an inapplicable figure prints a dash and speaks its own state");
+    assert_eq!((cell.printed.as_str(), cell.spoken.as_str()), ("None", "None"), "an inapplicable figure says None where its column names no word of its own, never the dash of a reading not recorded");
     assert_eq!(cell_of(tib, 2).printed, "\u{2014}", "a missing figure is a dash");
     let usa = d.layout.placed(&RowKey::from("USA")).unwrap();
     let cell = usa.cells().find(|c| c.column == 2).unwrap();
@@ -546,6 +546,45 @@ fn groups_order_by_their_declared_order_then_label_with_a_header_line_each() {
 }
 
 #[test]
+fn a_reading_that_does_not_apply_says_its_columns_word_and_a_column_holding_nothing_is_hidden_or_folded_into_the_foot() {
+    let kit = Kit::new();
+    let unheld = "This recording does not hold division designer stats";
+    let mut t = TableBuilder::new(1);
+    let name = t.who("name", "Deal").pinned().id();
+    let terms = t.figure("terms", "Terms", Format::Integer).inapplicable("No Terms").id();
+    let cooldown = t.figure("cooldown", "Cooldown", Format::Integer).id();
+    let stats = t.figure("soft", "Soft Attack", Format::Integer).id();
+    let width = t.figure("width", "Width", Format::Integer).id();
+    t.row("all").who(name, Who::named("Every Deal")).value(terms, Value::NotApplicable(reason("A group has no terms"))).value(cooldown, Value::NotApplicable(reason("A group has no cooldown"))).value(stats, Value::NotApplicable(reason("A group has no stats"))).value(width, Value::NotApplicable(reason("A group has no width"))).branch();
+    for (key, deal, term) in [("a", "White Peace", Value::NotApplicable(reason("A white peace has no terms"))), ("b", "Conference", known(3))] {
+        t.row(key).who(name, Who::named(deal)).value(terms, term).value(cooldown, Value::NotApplicable(reason("Not on cooldown"))).value(stats, Value::NotRecorded(reason(unheld))).value(width, known(5)).parent("all");
+    }
+    t.row("a1").who(name, Who::named("Ceded State")).value(terms, known(1)).value(cooldown, Value::NotApplicable(reason("Not on cooldown"))).value(stats, Value::NotRecorded(reason(unheld))).value(width, known(2)).parent("a");
+    let m = t.build().unwrap().into_model();
+    let state = TableState { open: std::sync::Arc::new([(RowKey::from("all"), true)].into_iter().collect()), ..TableState::default() };
+    let d = draw(&kit, &m, None, &state, body(700.0, 300.0));
+    let column = |label: &str| m.columns().iter().position(|c| &*c.label == label).unwrap();
+    let white = d.layout.placed(&RowKey::from("a")).unwrap();
+    let cell = cell_of(white, column("Terms"));
+    assert_eq!((cell.printed.as_str(), cell.spoken.as_str()), ("No Terms", "No Terms"), "a reading that does not apply says the column's word, on a parent row that holds readings of its own too");
+    assert!(d.layout.placed.iter().flat_map(texts).all(|t| t != "\u{2014}"), "and no cell draws the dash of a reading not recorded");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Cell(RowKey::from("a"), std::sync::Arc::from("terms"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Terms" && matches!(&r.value, TipValue::NotApplicable(why) if why.as_str() == "A white peace has no terms")), "its hover keeps the reason: {tip:?}");
+    let group = d.layout.placed(&RowKey::from("all")).unwrap();
+    assert!(texts(group).iter().all(|t| t != "No Terms" && t != "\u{2014}"), "a group heading draws no cell that does not apply to it: {:?}", texts(group));
+    let laid: Vec<usize> = d.layout.fit.cols.iter().map(|c| c.column).collect();
+    assert!(!laid.contains(&column("Cooldown")) && d.layout.fit.hidden.contains(&column("Cooldown")), "a column nothing applies to is hidden and counted: {laid:?}");
+    assert_eq!(d.layout.more.as_ref().map(|m| m.count), Some(1), "in the hidden-columns note");
+    let chooser = crate::menu_laid(&m, &state, Some(&d.layout));
+    assert!(chooser.columns.iter().all(|c| !c.cramped), "and is not hidden for want of room");
+    assert!(!laid.contains(&column("Soft Attack")) && !d.layout.fit.hidden.contains(&column("Soft Attack")), "a column the recording holds for no row is not drawn as dashes");
+    let foot = TableFamily::foot(&m, &state, &kit.cx()).scope.unwrap();
+    assert!(foot.text.ends_with("Soft Attack Not Recorded") && foot.note.as_deref() == Some(unheld), "the foot says it once, with the reason on its hover: {foot:?}");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("b"))).map(|t| t.rows.iter().map(|r| r.label.clone()).collect::<Vec<_>>()).unwrap_or_default();
+    assert!(!tip.iter().any(|l| l == "Cooldown" || l == "Soft Attack"), "and no row's hover repeats them: {tip:?}");
+}
+
+#[test]
 fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_gaps_and_hours_read_in_part() {
     let kit = Kit::new();
     let day = cells::hours_per_day();
@@ -578,8 +617,21 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     assert_eq!(part.name, format!("Read In Part · {}. {blind}", widget_core::date::format_date_range(base + day * 2, base + day * 2)), "an hour read in part is no gap: it says so and why");
     let tip = tooltip(&m, &d.layout, &TableTarget::Gap { pane: 0, first: base + day * 2 }).unwrap();
     assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Read In Part", Some(blind)), "its hover gives the reason");
+    assert!(part.height < d.layout.panes[0].geo.base && part.height < gap.height, "an hour read in part is a thin marker between rows, never a row of its own: {} against {}", part.height, d.layout.panes[0].geo.base);
     let e4 = d.layout.placed(&RowKey::from("e4")).unwrap();
     assert!(e4.height > d.layout.panes[0].geo.base, "the live block ends with a gap");
+
+    let mut loads = m;
+    let mut spec = loads.spec().clone();
+    spec.gaps = (1..=4).map(|k| model::Gap { first: base + day * 3 + 2 + k * 2, last: base + day * 3 + 2 + k * 2, kind: widget_core::model::Darkness::Blind, reason: reason(blind) }).collect::<Vec<_>>().into();
+    loads.spec.0 = spec;
+    let d = draw(&kit, &loads, None, &TableState::default(), body(700.0, 600.0));
+    let kinds: Vec<&LineId> = d.layout.placed.iter().map(|p| &p.id).collect();
+    assert_eq!(kinds, [&row("e4"), &LineId::Gap { pane: 0, first: base + day * 3 + 10 }, &row("e3"), &row("e2"), &row("e1")], "stretches read in part with no event between them are one marker, in date order");
+    let marker = &d.layout.placed[1];
+    assert!(marker.name.starts_with("Read In Part 4 Times \u{b7} ") && marker.name.ends_with(blind), "{}", marker.name);
+    let tip = tooltip(&loads, &d.layout, &TableTarget::Gap { pane: 0, first: base + day * 3 + 10 }).unwrap();
+    assert_eq!((tip.rows.len(), tip.note.as_deref()), (4, Some(blind)), "its hover lists each stretch and says the reason once");
 }
 
 #[test]
@@ -1224,8 +1276,15 @@ proptest! {
             let row = m.rows.position(&p.key).unwrap();
             for c in [2usize, 3] {
                 let v = m.rows.cell(row, c).value().unwrap();
+                if m.heading(row) && !m.rows.cell(row, c).applies() {
+                    prop_assert!(p.cells().find(|x| x.column == c).is_none_or(|x| x.printed.is_empty()), "a group heading draws no cell that does not apply to it");
+                    continue;
+                }
                 if v.measured().is_none() {
-                    let cell = p.cells().find(|x| x.column == c).unwrap();
+                    let Some(cell) = p.cells().find(|x| x.column == c) else {
+                        prop_assert!(m.idle(c) || m.unheld(c).is_some(), "column {} is left out though it holds a reading", c);
+                        continue;
+                    };
                     prop_assert!(!cell.printed.chars().any(|ch| ch.is_ascii_digit()), "{:?} printed {:?}", v, cell.printed);
                     let key = &m.columns()[c].key;
                     let shown = reading.iter().find(|x| x.subject == p.key.0 && x.fact == **key).map(|x| x.shown);
@@ -1299,8 +1358,15 @@ proptest! {
             let row = m.rows.position(&p.key).unwrap();
             for c in [2usize, 3] {
                 let f = compose(&m, row, c, None);
-                let cell = p.cells().find(|x| x.column == c).unwrap();
-                let value = f.item(Field::Value).unwrap().text();
+                let Some(cell) = p.cells().find(|x| x.column == c) else {
+                    prop_assert!(m.idle(c) || m.unheld(c).is_some(), "column {} is left out though it holds a reading", c);
+                    continue;
+                };
+                let Some(value) = f.item(Field::Value).map(|i| i.text().clone()) else {
+                    prop_assert!(m.heading(row) && !m.rows.cell(row, c).applies(), "only a group heading's cell that does not apply holds no fact");
+                    continue;
+                };
+                let value = &value;
                 prop_assert_eq!(&cell.printed, &value.drawn);
                 prop_assert_eq!(&cell.spoken, &f.speech());
             }
@@ -1435,7 +1501,7 @@ proptest! {
         let state = TableState { choices: std::sync::Arc::new(choices.clone()), ..TableState::default() };
         let chosen = draw(&kit, &m, None, &state, body(3000.0, 4000.0));
         let shown: Vec<usize> = chosen.layout.fit.cols.iter().map(|c| c.column).collect();
-        prop_assert_eq!(&shown, &choices.visible(&m), "the columns shown are the chosen ones in the chosen order");
+        prop_assert_eq!(&shown, &crate::fit::kept(&m, &choices).0, "the columns shown are the chosen ones in the chosen order, less those holding nothing that applies or nothing recorded");
         prop_assert!(!shown.is_empty(), "the first column can never be hidden");
         for p in chosen.layout.placed.iter().filter(|p| p.kind == PlacedKind::Row) {
             let q = plain.layout.placed(&p.key).unwrap();
@@ -1656,12 +1722,12 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     let p = &d.layout.placed[0];
     let reading = TableFamily::drawn(&m, &d.layout);
     let shown = |fact: &str| reading.iter().find(|x| &*x.subject == "A" && x.fact == fact).map(|x| x.shown);
-    assert!(!cell_of(p, army.index()).printed.contains("42"), "a column declared not recorded never draws a supplied figure");
-    assert_eq!(shown("army"), Some(widget_core::Shown::Missing), "and shows it as missing");
-    assert_eq!((cell_of(p, army.index()).printed.as_str(), cell_of(p, army.index()).spoken.as_str()), ("\u{2014}", "Not recorded"));
+    assert!(p.cells().all(|c| c.column != army.index()) && !texts(p).iter().any(|t| t.contains("42")), "a column declared not recorded never draws a supplied figure, nor a column of dashes");
+    assert_eq!(shown("army"), None);
     assert_eq!(exact_text(&m, 0, army.index()), "Not recorded");
-    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).expect("a row with a missing value has a card");
-    assert!(tip.rows.iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())), "the tooltip keeps the typed reason for the recording details");
+    let foot = TableFamily::foot(&m, &TableState::default(), &kit.cx()).scope.unwrap();
+    assert_eq!((foot.text.as_str(), foot.note.as_deref()), ("1 Row \u{b7} Army Not Recorded", Some("Army not read")), "the foot says it once, with its typed reason");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).expect("a row with a partial value has a card");
     assert_eq!(cell_of(p, navy.index()).spoken, "7");
     assert_eq!(exact_text(&m, 0, navy.index()), "7");
     assert_eq!(shown("navy"), Some(widget_core::Shown::Exact), "a partial column's figures are plain numbers");
@@ -2710,12 +2776,12 @@ fn shown_truly(m: &TableModel, s: &TableState, l: &TableLayout) -> Result<(), St
     let visible = m.spec().gaps.iter().filter(|g| g.first <= m.hour).count();
     for (p, r) in o.panes.iter().enumerate() {
         let lines = &o.lines[r.start as usize..r.end as usize];
-        let gaps = lines.iter().filter(|x| matches!(x.kind, LineKind::Gap(_))).count();
+        let gaps = lines.iter().filter(|x| matches!(x.kind, LineKind::Gap(..))).count();
         let want = if o.unplaced.is_empty() { visible } else { 0 };
         if gaps != want {
             return Err(format!("pane {p} places {gaps} gap lines of {visible} visible gaps, {} said by the table", o.unplaced.len()));
         }
-        let gaps: Vec<&LineId> = lines.iter().filter(|x| matches!(x.kind, LineKind::Gap(_))).map(|x| &x.id).collect();
+        let gaps: Vec<&LineId> = lines.iter().filter(|x| matches!(x.kind, LineKind::Gap(..))).map(|x| &x.id).collect();
         if gaps.iter().any(|id| !matches!(id, LineId::Gap { pane, .. } if usize::from(*pane) == p)) {
             return Err(format!("pane {p} holds a gap of another pane: {gaps:?}"));
         }
@@ -3309,7 +3375,7 @@ fn gaps_stay_in_chronological_views_and_otherwise_become_a_table_notice() {
     let base = 60_759_360;
     let rows = [("e1", base, 1), ("e2", base + day, 3), ("e3", base + day * 2, 2)];
     let m = dated(base + day * 3, &rows, false);
-    let kinds = |d: &Drawn| d.layout.order.lines.iter().map(|l| if matches!(l.kind, LineKind::Gap(_)) { "gap".to_owned() } else { l.key.as_str().to_owned() }).collect::<Vec<_>>();
+    let kinds = |d: &Drawn| d.layout.order.lines.iter().map(|l| if matches!(l.kind, LineKind::Gap(..)) { "gap".to_owned() } else { l.key.as_str().to_owned() }).collect::<Vec<_>>();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
     assert_eq!(kinds(&d), ["e3", "e2", "gap", "e1"], "sorted newest first by date");
     let up = TableState { sort: Some(("date".into(), Direction::Ascending)), ..TableState::default() };
@@ -3324,7 +3390,7 @@ fn gaps_stay_in_chronological_views_and_otherwise_become_a_table_notice() {
 
     let m = dated(base + day * 3, &[("e1", base, 1), ("e2", base, 3), ("e3", base + day * 2, 2), ("e4", base + day * 2, 2)], true);
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
-    let gaps: Vec<&LineId> = d.layout.order.lines.iter().filter(|l| matches!(l.kind, LineKind::Gap(_))).map(|l| &l.id).collect();
+    let gaps: Vec<&LineId> = d.layout.order.lines.iter().filter(|l| matches!(l.kind, LineKind::Gap(..))).map(|l| &l.id).collect();
     let first = rows[0].1 + 1;
     assert_eq!(gaps, [&LineId::Gap { pane: 0, first }, &LineId::Gap { pane: 1, first }], "each pane keeps the gap in its own time order");
     assert!(d.layout.order.unplaced.is_empty());

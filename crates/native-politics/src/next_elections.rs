@@ -27,6 +27,8 @@ const TABLE_LOOK: TableLook = TableLook {
     empty: "No Upcoming Elections",
     hints: &[],
     noun: None,
+    words: &[],
+    why: None,
 };
 
 fn value_at(table: &Table, row: usize, column: usize) -> Value {

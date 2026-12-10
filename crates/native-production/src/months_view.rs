@@ -21,6 +21,7 @@ const DOCKYARD: MonthTable<'static> = MonthTable {
     measure: "Dockyard IC Spent",
     unit: Some("IC"),
     nothing: "No Dockyard Spending",
+    none: "{country} spent no dockyard output in these months",
     absent: ABSENT,
     fixed: Some(&["new", "refit", "repair", "unrecorded", "converted"]),
     names: Some(&MONTHS),
@@ -33,6 +34,7 @@ const FACTORY: MonthTable<'static> = MonthTable {
     prompt: FACTORY_PROMPT,
     measure: "Military Factory IC Spent",
     nothing: "No Military Factory Spending",
+    none: "{country} spent no military factory output in these months",
     fixed: Some(&["new", "refit", "unrecorded", "converted"]),
     ..DOCKYARD
 };

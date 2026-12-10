@@ -28,6 +28,8 @@ const LOOK: TableLook = TableLook {
     empty: "No Active Lend-Lease Agreements",
     hints: &[],
     noun: Some(("Agreement", "Agreements")),
+    words: &[("monthly", "Not Monthly")],
+    why: None,
 };
 
 fn lend_lease_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

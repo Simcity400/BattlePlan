@@ -15,7 +15,8 @@ use super::model::{INFO, Kind, Order, SortKey, Store, TableCell, TableModel, Tab
 pub enum LineKind {
     Row,
     Group(u16),
-    Gap(u16),
+    /// A stretch of hours: the first and the last of the gaps it stands for. Hours read in part with no row between them are one line (ADR 1397).
+    Gap(u16, u16),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -439,7 +440,7 @@ pub fn retained(model: &TableModel, o: &Ordered, range: Range<usize>, top: Optio
                 keep[k] = after;
                 after = false;
             }
-            LineKind::Gap(_) => keep[k] = after,
+            LineKind::Gap(..) => keep[k] = after,
         }
     }
     let pick = keep.iter().enumerate().filter(|(_, k)| **k).map(|(i, _)| (range.start + i) as u32).collect();
@@ -614,7 +615,17 @@ fn place_gaps(model: &TableModel, lines: &mut Vec<Line>, panes: &mut [Range<u32>
         } else {
             mine.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)));
         }
-        let gap_line = |(i, first, _): (u16, i32, i32)| Line { kind: LineKind::Gap(i), id: LineId::Gap { pane: p16, first }, row: HIDDEN, level: 0, rank: 0, pane: p16, members: 0, key: RowKey::new(""), name: None };
+        let blind = |i: u16| spec.gaps[usize::from(i)].kind == widget_data::model::Darkness::Blind;
+        let place = |out: &mut Vec<Line>, (i, first, _): (u16, i32, i32)| {
+            if let Some(Line { kind: LineKind::Gap(from, through), .. }) = out.last_mut().filter(|l| usize::try_from(l.pane).ok() == Some(pane))
+                && blind(*from)
+                && blind(i)
+            {
+                *through = i;
+                return;
+            }
+            out.push(Line { kind: LineKind::Gap(i, i), id: LineId::Gap { pane: p16, first }, row: HIDDEN, level: 0, rank: 0, pane: p16, members: 0, key: RowKey::new(""), name: None });
+        };
         let mut g = mine.into_iter().peekable();
         for line in rows.by_ref().take(r.len()) {
             if line.is_row()
@@ -625,13 +636,15 @@ fn place_gaps(model: &TableModel, lines: &mut Vec<Line>, panes: &mut [Range<u32>
                 && let Some(h) = info.hour
             {
                 while let Some(&next) = g.peek().filter(|x| if newest { x.2 >= h } else { x.1 <= h }) {
-                    out.push(gap_line(next));
+                    place(&mut out, next);
                     g.next();
                 }
             }
             out.push(line);
         }
-        out.extend(g.map(gap_line));
+        for next in g {
+            place(&mut out, next);
+        }
         *r = start..out.len() as u32;
     }
     *lines = out;

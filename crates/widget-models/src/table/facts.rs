@@ -3,7 +3,7 @@ use std::cell::OnceCell;
 use std::sync::Arc;
 
 use widget_data::date::format_date_time;
-use widget_data::format::{FormatOptions, NOT_APPLICABLE_LABEL, format_text};
+use widget_data::format::{FormatOptions, format_text};
 use widget_data::model::Paint;
 use widget_data::tooltip::{TipRow, TipValue, Tone};
 use widget_data::value::Reason;
@@ -104,6 +104,7 @@ pub struct Item<'a> {
     of: Of<'a>,
     signed: bool,
     count: Option<u32>,
+    word: Option<&'a str>,
     text: OnceCell<Formatted>,
 }
 
@@ -116,6 +117,11 @@ fn signed(mut f: Formatted) -> Formatted {
     f
 }
 
+/// A reading that does not apply, said in its column's own words; it keeps its state and its reason for the hover.
+fn said_as(f: &Formatted, word: &str) -> Formatted {
+    Formatted { look: Look::NotApplicable, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned(), reason: f.reason.clone() }
+}
+
 fn counted(mut f: Formatted, count: u32) -> Formatted {
     let mark = format!(" \u{d7}{count}");
     f.exact.push_str(&mark);
@@ -125,7 +131,12 @@ fn counted(mut f: Formatted, count: u32) -> Formatted {
 
 impl<'a> Item<'a> {
     fn new(field: Field, label: impl Into<Cow<'a, str>>, of: Of<'a>) -> Self {
-        Item { field, label: label.into(), of, signed: false, count: None, text: OnceCell::new() }
+        Item { field, label: label.into(), of, signed: false, count: None, word: None, text: OnceCell::new() }
+    }
+
+    fn worded(mut self, word: Option<&'a str>) -> Self {
+        self.word = word;
+        self
     }
 
     fn figure(field: Field, label: impl Into<Cow<'a, str>>, value: &'a Value, format: &'a Format) -> Self {
@@ -162,25 +173,30 @@ impl<'a> Item<'a> {
     }
 
     pub fn text(&self) -> &Formatted {
+        let base = match &self.of {
+            Of::Figure(f) => f.text(),
+            Of::Rate(s) => s.text(),
+            Of::Ready(t) => t,
+        };
+        let inapplicable = match &self.of {
+            Of::Figure(f) => matches!(f.value(), Value::NotApplicable(_)),
+            _ => base.look == Look::NotApplicable,
+        };
+        if let Some(word) = self.word.filter(|_| inapplicable) {
+            return self.text.get_or_init(|| said_as(base, word));
+        }
         let positive = self.signed && self.value().and_then(Value::measured).is_some_and(|m| !m.is_negative() && !m.is_zero());
         let count = self.count.filter(|&c| c != 1);
-        match &self.of {
-            Of::Figure(f) if !positive && count.is_none() => f.text(),
-            Of::Rate(s) if count.is_none() => s.text(),
-            Of::Ready(t) if count.is_none() => t,
-            of => self.text.get_or_init(|| {
-                let base = match of {
-                    Of::Figure(f) => f.text().clone(),
-                    Of::Rate(s) => s.text().clone(),
-                    Of::Ready(t) => t.clone(),
-                };
-                let base = if positive && !base.look.is_missing() { signed(base) } else { base };
-                match count {
-                    Some(c) => counted(base, c),
-                    None => base,
-                }
-            }),
+        if !positive && count.is_none() {
+            return base;
         }
+        self.text.get_or_init(|| {
+            let base = if positive && !base.look.is_missing() { signed(base.clone()) } else { base.clone() };
+            match count {
+                Some(c) => counted(base, c),
+                None => base,
+            }
+        })
     }
 
     pub fn shown(&self) -> Shown {
@@ -259,14 +275,20 @@ fn note_label(label: &str) -> String {
     if label.is_empty() { "Note".to_owned() } else { format!("{label} note") }
 }
 
-fn list_text(items: &[Item<'_>], partial: Option<&Reason>) -> Formatted {
+fn list_text(items: &[Item<'_>], partial: Option<&Reason>, word: Option<&str>) -> Formatted {
     let joined = |f: fn(&Formatted) -> &str| items.iter().map(|i| f(i.text()).to_owned()).collect::<Vec<_>>().join(", ");
-    let (exact, spoken) = if items.is_empty() { (NONE.to_owned(), NONE.to_owned()) } else { (joined(|f| &f.exact), joined(|f| &f.spoken)) };
-    let drawn = if items.is_empty() { NOT_APPLICABLE_LABEL.to_owned() } else { String::new() };
+    let none = word.unwrap_or(NONE);
+    let (exact, spoken) = if items.is_empty() { (none.to_owned(), none.to_owned()) } else { (joined(|f| &f.exact), joined(|f| &f.spoken)) };
+    let drawn = if items.is_empty() { none.to_owned() } else { String::new() };
     if let Some(r) = partial {
         widget_data::missing::met_reason(r, None);
     }
     Formatted { look: Look::Figure, unabbreviated: drawn.clone(), drawn, exact, spoken, reason: None }
+}
+
+/// The words a reading that does not apply is said in: the column's own, or None, never the dash of a reading not recorded (ADR 1397).
+pub fn inapplicable(look: &super::model::Look) -> &str {
+    look.inapplicable.as_deref().unwrap_or(NONE)
 }
 
 pub fn heads(look: &super::model::Look) -> (&str, &str) {
@@ -284,19 +306,23 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
     let mut art: Vec<(Field, Arc<str>)> = Vec::new();
     let unseen = |a: &Art| unshown.and_then(|f| f(a));
     let mut tips: &'a [TipLine] = &[];
-    let shape = match model.rows().cell(row, column) {
+    let word = Some(inapplicable(look));
+    let cell = model.rows().cell(row, column);
+    let heading = !cell.applies() && model.heading(row);
+    let shape = match cell {
+        _ if heading => Shape::Blank,
         TableCell::Blank | TableCell::Info(_) => Shape::Blank,
         TableCell::Figure(f) => {
             let f: &'a Figure = f;
             tips = &f.tips;
             let format = f.format.as_ref().unwrap_or(format);
-            let mut value = Item::figure(Field::Value, label, &f.value, format);
+            let mut value = Item::figure(Field::Value, label, &f.value, format).worded(word);
             value.signed = matches!(look.kind, Kind::TwoWay | Kind::Shaded);
             let skill = (look.kind == Kind::Skill).then(|| f.art.as_ref().or(look.icon.as_ref())).flatten();
             art.extend(skill.and_then(unseen).map(|n| (Field::Art(0), n)));
             Shape::Figure(Box::new(Figured {
                 value,
-                of: f.of.as_ref().map(|o| Item::figure(Field::Of, format!("{label} (of)"), o, format)),
+                of: f.of.as_ref().map(|o| Item::figure(Field::Of, format!("{label} (of)"), o, format).worded(word)),
                 prefix: f.prefix.as_ref().map(|p| Item::word(Field::Prefix, format!("{label} prefix"), p.as_str())),
                 note: f.note.as_ref().map(|n| Item::word(Field::Note, if f.note_tone == CellTone::Plain { note_label(label) } else { format!("{label} {DIFFERENCE}") }, n.as_str())),
                 bar: f.bar.as_ref(),
@@ -310,12 +336,12 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
                 band: f.band,
             }))
         }
-        TableCell::Text(t, note) => Shape::Text { value: Item::ready(Field::Value, label, text_of(t)), note: note.as_ref().map(|n| Item::word(Field::Note, note_label(label), n.as_str())), who: None, status: None },
+        TableCell::Text(t, note) => Shape::Text { value: Item::ready(Field::Value, label, text_of(t)).worded(word), note: note.as_ref().map(|n| Item::word(Field::Note, note_label(label), n.as_str())), who: None, status: None },
         TableCell::Who(w) => {
             art.extend(w.art.as_ref().and_then(unseen).map(|n| (Field::Art(0), n)));
             Shape::Text { value: Item::ready(Field::Value, label, name_of(&w.name)), note: w.note.as_ref().map(|n| Item::word(Field::Note, note_label(label), n.as_str())), who: Some(w), status: None }
         }
-        TableCell::Status(s) => Shape::Text { value: Item::ready(Field::Value, label, text_of(&s.word)), note: None, who: None, status: Some(s) },
+        TableCell::Status(s) => Shape::Text { value: Item::ready(Field::Value, label, text_of(&s.word)).worded(word), note: None, who: None, status: Some(s) },
         TableCell::Flags(FlagList::Listed(list, partial)) => {
             let items: Vec<Item<'a>> = list.iter().enumerate().map(|(k, w)| Item::ready(Field::Item(k as u32), label, name_of(&w.name))).collect();
             for (k, w) in list.iter().enumerate() {
@@ -325,7 +351,7 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
                 };
                 art.extend(name.map(|n| (Field::Art(k as u32), n)));
             }
-            Shape::List(Listed { list: Item::ready(Field::Value, label, list_text(&items, partial.as_ref())), items, arts: list.iter().map(|w| w.art.as_ref()).collect(), icons: false })
+            Shape::List(Listed { list: Item::ready(Field::Value, label, list_text(&items, partial.as_ref(), word)), items, arts: list.iter().map(|w| w.art.as_ref()).collect(), icons: false })
         }
         TableCell::Icons(Icons::Listed(list, partial)) => {
             let items: Vec<Item<'a>> = list
@@ -340,10 +366,10 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
             for (k, i) in list.iter().enumerate() {
                 art.extend(unseen(&i.art).map(|n| (Field::Art(k as u32), n)));
             }
-            Shape::List(Listed { list: Item::ready(Field::Value, label, list_text(&items, partial.as_ref())), items, arts: list.iter().map(|i| Some(&i.art)).collect(), icons: true })
+            Shape::List(Listed { list: Item::ready(Field::Value, label, list_text(&items, partial.as_ref(), word)), items, arts: list.iter().map(|i| Some(&i.art)).collect(), icons: true })
         }
-        TableCell::Flags(FlagList::Absent(v)) | TableCell::Icons(Icons::Absent(v)) => Shape::Absent(Item::figure(Field::Value, label, v, format)),
-        TableCell::Hour(v) => Shape::Date(Item::ready(Field::Value, if label.is_empty() { DATE } else { label }, date_of(v)), v),
+        TableCell::Flags(FlagList::Absent(v)) | TableCell::Icons(Icons::Absent(v)) => Shape::Absent(Item::figure(Field::Value, label, v, format).worded(word)),
+        TableCell::Hour(v) => Shape::Date(Item::ready(Field::Value, if label.is_empty() { DATE } else { label }, date_of(v)).worded(word), v),
         TableCell::WinRate(w) => Shape::WinRate {
             won: Item::figure(Field::Won, WON, &w.won, format),
             lost: Item::figure(Field::Lost, LOST, &w.lost, format),
@@ -351,7 +377,7 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
         },
         TableCell::Pair(p) => {
             let (la, lb) = heads(look);
-            Shape::Pair { a: Item::figure(Field::A, format!("{label} ({la})"), &p.a, format), b: Item::figure(Field::B, format!("{label} ({lb})"), &p.b, format), heads: (la, lb), split: &p.split }
+            Shape::Pair { a: Item::figure(Field::A, format!("{label} ({la})"), &p.a, format).worded(word), b: Item::figure(Field::B, format!("{label} ({lb})"), &p.b, format).worded(word), heads: (la, lb), split: &p.split }
         }
         TableCell::Action(t) => Shape::Action(Item::word(Field::Value, label, t.as_str())),
         TableCell::Mark(m) => Shape::Mark(m),

@@ -15,6 +15,7 @@ use crate::contributions::{
 };
 use crate::war_choice::{self, MemberRow, NO_SHARE, UNREAD, WAR_OPTION, as_of_text, data_paint, partial_reason, select_war, share_value};
 
+const NOT_SUMMED: &str = "Not Summed";
 pub const PARTICIPATION_IS_A_SHARE: &str = "Participation is already each country's share of its side";
 
 struct SideMeasure {
@@ -117,8 +118,8 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
     let country_col = b.who("country", "Country").pinned().priority(0).id();
     let mut cols: Vec<widget_models::table::Col<kind::Figure>> = Vec::with_capacity(specs.len());
     for (at, spec) in specs.iter().enumerate() {
-        let col = b.figure_as(spec.key, spec.label, Format::Share, widget_models::table::Kind::Share).hint(spec.hint).priority((at + 1) as u16).id();
-        cols.push(col);
+        let col = b.figure_as(spec.key, spec.label, Format::Share, widget_models::table::Kind::Share).hint(spec.hint).priority((at + 1) as u16);
+        cols.push(if spec.column == PARTICIPATION { col.inapplicable(NOT_SUMMED).id() } else { col.id() });
     }
     b.sort(cols[0], Direction::Descending);
 

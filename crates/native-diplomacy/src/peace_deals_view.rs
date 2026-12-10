@@ -39,12 +39,12 @@ fn sides(cells: &[Cell]) -> Vec<Who> {
     who(&cells[peace_log::WINNER], &cells[peace_log::WINNER_ART]).into_iter().chain(who(&cells[peace_log::LOSER], &cells[peace_log::LOSER_ART])).collect()
 }
 
-pub fn peace_table(_: &Options, page: &Page, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn peace_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
     let kind = t.text("kind", "Kind").id();
     let parties = t.flags("sides", "Sides").id();
-    let terms = t.text("terms", "Terms").id();
+    let terms = t.text("terms", "Terms").inapplicable("No Terms").id();
     t.title(PEACE_LOG.title);
     for gap in &page.gaps {
         t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
@@ -75,7 +75,14 @@ pub fn peace_table(_: &Options, page: &Page, _: &Beside<'_>, hour: i32) -> Resul
     t.counted(page.total, "Peace Deal", "Peace Deals");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(EMPTY, None);
+        let chosen = options.countries(COUNTRIES.name);
+        let why = match chosen.len() {
+            _ if !page.gaps.is_empty() => None,
+            0 => Some("No peace deal has been made".to_owned()),
+            1 => chosen.first().and_then(|tag| views::series::Labels::of(beside).tag_name(tag)).map(|name| format!("{name} has made no peace deal")),
+            _ => None,
+        };
+        t.empty(EMPTY, why.as_deref());
     }
     t.build().map_err(|e| e.to_string())
 }

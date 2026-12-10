@@ -151,6 +151,7 @@ pub struct Look {
     pub partial: Option<Reason>,
     pub sort_by: Option<u16>,
     pub subject: Option<Subject>,
+    pub inapplicable: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -189,6 +190,7 @@ impl Look {
             partial: None,
             sort_by: None,
             subject: None,
+            inapplicable: None,
         }
     }
 }
@@ -795,6 +797,45 @@ impl TableCell {
         }
     }
 
+    /// Whether the cell holds a reading that applies to its row: a blank cell or one whose reading does not apply holds none.
+    pub fn applies(&self) -> bool {
+        let applies = |v: &Value| !matches!(v, Value::NotApplicable(_));
+        let says = |t: &TextValue| !matches!(t, TextValue::NotApplicable(_));
+        match self {
+            TableCell::Info(_) | TableCell::Blank => false,
+            TableCell::Figure(f) => applies(&f.value),
+            TableCell::Text(t, _) => says(t),
+            TableCell::Who(w) => says(&w.name),
+            TableCell::Status(s) => says(&s.word),
+            TableCell::Hour(v) | TableCell::Flags(FlagList::Absent(v)) | TableCell::Icons(Icons::Absent(v)) => applies(v),
+            TableCell::Pair(p) => applies(&p.a) || applies(&p.b),
+            TableCell::WinRate(w) => applies(&w.won) || applies(&w.lost),
+            TableCell::Flags(FlagList::Listed(..)) | TableCell::Icons(Icons::Listed(..)) | TableCell::Action(_) | TableCell::Mark(_) => true,
+        }
+    }
+
+    /// The reason the cell's reading was not recorded, when that is all the cell holds.
+    pub fn unrecorded(&self) -> Option<&Reason> {
+        fn unread(v: &Value) -> Option<&Reason> {
+            match v {
+                Value::NotRecorded(reason) => Some(reason),
+                _ => None,
+            }
+        }
+        match self {
+            TableCell::Figure(f) => unread(&f.value),
+            TableCell::Text(TextValue::NotRecorded(reason), _) => Some(reason),
+            TableCell::Status(s) => match &s.word {
+                TextValue::NotRecorded(reason) => Some(reason),
+                _ => None,
+            },
+            TableCell::Hour(v) | TableCell::Flags(FlagList::Absent(v)) | TableCell::Icons(Icons::Absent(v)) => unread(v),
+            TableCell::Pair(p) => unread(&p.a).filter(|_| unread(&p.b).is_some()),
+            TableCell::WinRate(w) => unread(&w.won).filter(|_| unread(&w.lost).is_some()),
+            _ => None,
+        }
+    }
+
     /// The figures the cell draws, for the foot's Part Not Recorded (ADR 1422).
     pub fn shown_values(&self) -> impl Iterator<Item = &Value> {
         let (a, b) = match self {
@@ -1024,6 +1065,36 @@ impl TableModel {
         self.columns().iter().position(|c| &*c.key == key)
     }
 
+    /// A group heading: a parent row that holds no reading of its own beside its name, such as a category of designs.
+    pub fn heading(&self, row: usize) -> bool {
+        self.rows.info(row).branch && (INFO + 2..self.columns().len()).all(|c| self.look(c).kind.decorative() || !self.rows.cell(row, c).applies())
+    }
+
+    fn readings(&self, column: usize) -> impl Iterator<Item = &TableCell> {
+        (0..self.rows.len()).filter(|&row| !self.rows.info(row).total && !self.heading(row)).map(move |row| self.rows.cell(row, column))
+    }
+
+    /// Nothing in the column applies to any row it lists, so the table hides it and counts it with the columns hidden for room.
+    pub fn idle(&self, column: usize) -> bool {
+        let mut readings = self.readings(column).peekable();
+        readings.peek().is_some() && readings.all(|cell| !cell.applies())
+    }
+
+    /// The reasons a column holds no recorded reading for any row it lists, so the table folds it into one note in its foot.
+    pub fn unheld(&self, column: usize) -> Option<Vec<Reason>> {
+        if let Some(reason) = &self.look(column).missing {
+            return Some(vec![reason.clone()]);
+        }
+        let mut reasons: Vec<Reason> = Vec::new();
+        for cell in self.readings(column) {
+            let reason = cell.unrecorded()?;
+            if !reasons.contains(reason) {
+                reasons.push(reason.clone());
+            }
+        }
+        (!reasons.is_empty()).then_some(reasons)
+    }
+
     pub fn body(&self) -> Option<widget_data::Body> {
         use widget_data::body::{EmptyReason, Refusal};
         let spec = self.spec();
@@ -1227,6 +1298,7 @@ impl Codec for Look {
         w.opt(&self.partial, |w, m| m.encode(w));
         w.opt(&self.sort_by, |w, c| put_u16(w, *c));
         w.opt(&self.subject, |w, s| s.encode(w));
+        opt_str(w, &self.inapplicable);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1260,6 +1332,7 @@ impl Codec for Look {
             partial: r.opt(Reason::decode)?,
             sort_by: r.opt(u16_of)?,
             subject: r.opt(Subject::decode)?,
+            inapplicable: read_opt_str(r)?,
         })
     }
 }

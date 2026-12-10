@@ -328,7 +328,7 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
     let content = match look.kind {
         Kind::Figure => widest(&sample),
         Kind::OutOf => {
-            let w = widest(&sample);
+            let w = widest(&sample).max(cx.text.width(crate::facts::inapplicable(look), &figure));
             w + w + cx.text.width(" / ", &figure)
         }
         Kind::Track => widest(&sample) + st.track_width + st.bar_gap,
@@ -375,6 +375,8 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
             w + w + st.bar_gap
         }
     };
+    let worded = !matches!(look.kind, Kind::Who | Kind::Flags | Kind::Icons | Kind::Action | Kind::Mark | Kind::WinRate);
+    let content = if worded { content.max(cx.text.width(crate::facts::inapplicable(look), &figure)) } else { content };
     let floor = match look.width {
         Width::Auto | Width::Cut => 0.0,
         Width::Slim => st.slim_width,
@@ -449,10 +451,36 @@ pub fn fit(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorted
     Fit { terse: true, ..fit_in(model, (width - terse).max(0.0), sorted, placed, choices, cx) }
 }
 
+/// The chosen columns the table lays out, and apart from them the columns where nothing applies to any row, which it hides and counts with those hidden for room.
+/// A column holding no recorded reading for any row is in neither: the foot says it once (ADR 1397).
+pub(crate) fn kept(model: &TableModel, choices: &Choices) -> (Vec<usize>, Vec<usize>) {
+    let chosen = choices.visible(model);
+    let identity = chosen.first().copied();
+    let mut idle = Vec::new();
+    let kept = chosen
+        .into_iter()
+        .filter(|&c| {
+            if Some(c) == identity {
+                return true;
+            }
+            if model.idle(c) {
+                idle.push(c);
+                return false;
+            }
+            let Some(reasons) = model.unheld(c) else { return true };
+            for reason in &reasons {
+                widget_core::missing::met_as(&model.columns()[c].label, reason.as_str(), reason.cause(), Some(model.hour));
+            }
+            false
+        })
+        .collect();
+    (kept, idle)
+}
+
 fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize], choices: &Choices, cx: &Ctx<'_>) -> Fit {
     let st = &cx.styles.table;
     let (rank_w, markers) = rank_width(model, choices, cx);
-    let candidates = choices.visible(model);
+    let (candidates, idle) = kept(model, choices);
     let identity = candidates.first().copied();
     let tree = candidates.iter().copied().find(|&c| model.look(c).kind != Kind::Mark);
     let lanes = tree_lanes(model, placed, st);
@@ -536,6 +564,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
             hidden.push(shown.remove(i).0);
         }
     }
+    hidden.splice(0..0, idle);
     let mut sized: Vec<(usize, f32)> = shown;
     let mut flags_only = Vec::new();
     if model.spec().narrow == NarrowMode::Hide {

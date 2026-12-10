@@ -27,6 +27,8 @@ const LOOK: TableLook = TableLook {
     empty: "No Active Market Contracts",
     hints: &[],
     noun: Some(("Contract", "Contracts")),
+    words: &[],
+    why: None,
 };
 
 pub const LINK: Link = Link { detail: crate::market::DETAIL, subject: Subject::Key(|key| Some(format!("{}{key}", crate::market::CONTRACT_SUBJECT))) };

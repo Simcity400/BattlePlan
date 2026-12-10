@@ -333,6 +333,7 @@
   "childRowHeight": 36,
   "groupHeadHeight": 30,
   "gapRowHeight": 30,
+  "markerRowHeight": 20,
   "liveEndGap": 9,
   "rowMarginX": 1,
   "sortArrowWidth": 16,

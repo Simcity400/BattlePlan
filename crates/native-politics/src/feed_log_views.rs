@@ -363,6 +363,7 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
     t.build().map_err(|e| e.to_string())
 }
 
+
 pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);

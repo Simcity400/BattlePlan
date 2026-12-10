@@ -237,7 +237,8 @@ pub fn heights(model: &TableModel, order: &Ordered, width: f32, density: Density
                     };
                     lead_height(feed, lead(model, order, i, span.start as usize), cx) + band
                 }
-                LineKind::Gap(_) => row_h,
+                LineKind::Gap(from, _) if crate::layout::is_marker(model, from) => cx.styles.table.marker_row_height,
+                LineKind::Gap(..) => row_h,
                 LineKind::Group(_) => st.group_head_height,
             };
         }
