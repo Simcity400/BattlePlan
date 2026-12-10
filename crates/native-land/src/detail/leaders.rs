@@ -26,11 +26,11 @@ pub const DETAIL: &str = "leaders:dossier";
 
 pub const INVALID_REFERENCE: &str = "That item names no recorded commander.";
 pub const NOT_SERVING: &str = "This commander is not serving at this hour";
-pub const MISSING_CAREER_COLUMN: &str = "land.leader-career is missing a required column";
+pub const MISSING_CAREER_COLUMN: &str = "This commander's career was not read";
 pub const PORTRAIT_NOT_RECORDED: &str = "Portrait not recorded";
-pub const ASSIGNMENTS_NOT_READ: &str = "Commander assignments (land.leader-commands) were not read";
-pub const ASSIGNMENTS_NOT_HISTORY: &str = "Commander assignments were not read as a history stream";
-pub const COMMAND_NAMES_NOT_READ: &str = "Formation names (land.leader-command-names) were not read";
+pub const ASSIGNMENTS_NOT_READ: &str = "Commander assignments were not read";
+pub const ASSIGNMENTS_NOT_HISTORY: &str = "Commander assignments over time were not read";
+pub const COMMAND_NAMES_NOT_READ: &str = "Formation names were not read";
 pub const UNNAMED_FORMATION: &str = "The formation's name was not recorded";
 pub const UNNAMED_TRAIT: &str = "The trait's name was not recorded";
 pub const UNREASONED: &str = "The recording gives no reason.";

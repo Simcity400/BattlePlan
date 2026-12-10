@@ -27,20 +27,20 @@ pub const COL_EXCLUDED: &str = "excluded";
 pub const COL_SERIES: &str = "series";
 
 pub const SIDE_SCORE_UNKNOWN: &str = "One or more sides had unrecorded air superiority scores in this region at this hour";
-pub const UNSCALED: &str = "The recorded air superiority score does not fit a number the table can show";
-const FACTION_NO_ROW: &str = "Factions holds no row for this faction at this hour, so it is shown by its id";
+pub const UNSCALED: &str = "This air superiority score is too large to show";
+const FACTION_NO_ROW: &str = "This faction's name was not recorded at this hour, so it is shown by number";
 const FACTION_NOT_TEXT: &str = "The faction's recorded name is not text";
 const FACTION_NO_NAME: &str = "The game stored no name and no template for this faction";
 const FACTION_EMPTY_TEMPLATE: &str = "The faction's template in the recording's content gives it no name";
-const UNLINKED_MEMBER: &str = "Per-side air superiority is not known at this hour: a faction member has no country link or holder";
-const UNLINKED_WAR: &str = "Per-side air superiority is not known at this hour: an active war relation has no country link or holder";
+const UNLINKED_MEMBER: &str = "Per-side air superiority is not known at this hour because a faction member's country is not known";
+const UNLINKED_WAR: &str = "Per-side air superiority is not known at this hour because a country at war is not known";
 pub const SIDE_ABSENT: &str = "Air superiority holds no reading for this war side in this region at this hour";
-const UNKEYED: &str = "A war side's id does not fit the per-side series key, so per-side air superiority over time is not known at this hour";
+const UNKEYED: &str = "Per-side air superiority over time cannot be shown for this side at this hour";
 const DUPLICATE_FACTION_MEMBER: &str = "Per-side air superiority is not known at this hour: a country belongs to more than one faction";
 
 pub static SUPERIORITY_SIDES: Descriptor = Descriptor {
     name: "air.superiority-sides",
-    version: 2,
+    version: 3,
     title: "Air superiority by region and war side",
     shape: Shape::Table,
     key: "The strategic region's recorded id and the assigned war side's key (region>side), one row per active or unknown side in each active strategic region; its companion series is keyed by (region << 32) | (kind << 30) | id, or, for an id of 30 bits or more such as a faction's handle, (1 << 63) | (region << 42) | (kind << 40) | id (kind 0 a faction's id, 1 a war leader's slot, 2 a country's slot, 3 the region's own refusal with id 0) and holds the side's friendly score in hundred-thousandths",
@@ -251,10 +251,10 @@ impl AirSuperioritySides {
             Some(token) => match self.lexicon.spelling(tokens, token) {
                 Ok(Some(spelling)) => match self.definitions.faction_template(spelling, &mut self.lexicon, tokens) {
                     Ok(Some(name)) => Ok(Some(name)),
-                    Ok(None) => Err(format!("Faction template {spelling} is not in the recording's content, so it is shown by its id")),
+                    Ok(None) => Err(dataset::faction_names::UNDEFINED_WHY.to_owned()),
                     Err(why) => Err(why),
                 },
-                Ok(None) => Err(format!("Faction template token {token} has no recorded spelling, so it is shown by its id")),
+                Ok(None) => Err(dataset::faction_names::UNSPELLED_WHY.to_owned()),
                 Err(why) => Err(why),
             },
         });
@@ -379,12 +379,12 @@ impl Fold for AirSuperioritySides {
             (&members, TableId::FactionMembers),
             (&wars, TableId::WarRelations),
         ];
-        if let Some(why) = holding.refused() {
-            self.refuse(format!("Per-side air superiority is not known at this hour: {why}"));
+        if let Some(_) = holding.refused() {
+            self.refuse("Per-side air superiority is not known at this hour".to_owned());
             return;
         }
-        if let Some((table, id)) = required.iter().find(|(table, _)| !table.complete()) {
-            self.refuse(format!("Per-side air superiority is not known at this hour: {}", table.refusal(*id)));
+        if let Some((table, _)) = required.iter().find(|(table, _)| !table.complete()) {
+            self.refuse(table.refused("Per-side air superiority is"));
             return;
         }
 
@@ -400,8 +400,8 @@ impl Fold for AirSuperioritySides {
             return;
         }
 
-        if let Some(why) = holding.unresolved() {
-            self.refuse(format!("Per-side air superiority is not known at this hour: {why}"));
+        if let Some(_) = holding.unresolved() {
+            self.refuse("Per-side air superiority is not known at this hour".to_owned());
             return;
         }
 
@@ -416,8 +416,8 @@ impl Fold for AirSuperioritySides {
                     tag_slot.entry(owned.clone()).and_modify(|prev| *prev = (*prev).min(slot)).or_insert(slot);
                     present.insert(owned);
                 }
-                Some(Holder::Many(tags)) => {
-                    self.refuse(format!("Per-side air superiority is not known at this hour: slot {slot} holds {}", tags.join(" and ")));
+                Some(Holder::Many(_)) => {
+                    self.refuse("Per-side air superiority is not known at this hour because two countries could not be told apart".to_owned());
                     return;
                 }
                 None => {}

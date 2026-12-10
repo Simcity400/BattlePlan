@@ -173,11 +173,11 @@ impl Fold for Volunteers {
         let aid = at.input(0);
         let changed = self.update_aid(&aid);
         if !aid.complete() {
-            self.refuse(aid.refusal(TableId::MilitaryAid));
+            self.refuse(aid.refusal());
             return;
         }
-        if let Some(&(_, _, channel)) = self.rows.keys().find(|&&(_, _, channel)| channel != MilitaryAidRow::VOLUNTEERS && channel != MilitaryAidRow::EXPEDITIONARIES) {
-            self.refuse(format!("Military aid holds unsupported channel {channel} at this hour"));
+        if self.rows.keys().any(|&(_, _, channel)| channel != MilitaryAidRow::VOLUNTEERS && channel != MilitaryAidRow::EXPEDITIONARIES) {
+            self.refuse("This kind of military aid is not one the recording names".to_owned());
             return;
         }
         if self.refused.is_none() && !changed {
@@ -391,7 +391,7 @@ mod tests {
         assert_eq!(pop1.refused.as_ref().map(|r| r.as_str()), Some(NOT_RECORDED));
 
         assert_eq!(states[&2].missing.as_deref(), Some(UNLINKED), "only an unlinked marker refuses the hour instead of showing empty");
-        assert!(states[&3].missing.as_deref().is_some_and(|m| m.contains("Military aid not recorded")), "got {:?}", states[&3].missing);
+        assert!(states[&3].missing.as_deref().is_some_and(|m| m.ends_with("not recorded at this hour")), "got {:?}", states[&3].missing);
 
         assert_eq!(states[&4].missing, None);
         assert_eq!(cell(&states[&4], "1>2", COL_DIVISIONS), &Cell::Value(Value::known(Fixed::integer(5))));
@@ -399,7 +399,7 @@ mod tests {
         assert_eq!(pop4.unplaced, 1);
         assert_eq!(pop4.refused.as_ref().map(|r| r.as_str()), Some(UNLINKED));
 
-        assert!(states[&5].missing.as_deref().is_some_and(|m| m.contains("unsupported channel 7")), "got {:?}", states[&5].missing);
+        assert!(states[&5].missing.as_deref().is_some_and(|m| m.contains("not one the recording names")), "got {:?}", states[&5].missing);
         assert!(states[&6].missing.is_some(), "gap hour is refused");
 
         assert_eq!(states[&7].missing, None);

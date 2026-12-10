@@ -32,7 +32,7 @@ pub const CONVOYS_COL: ColumnSpec = ColumnSpec::new("convoys", CellKind::Value, 
 
 pub static SUNK_CLASSES: Descriptor = Descriptor {
     name: "naval.sunk-classes",
-    version: 2,
+    version: 3,
     title: "Naval losses by ship class",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded naval loss totals",
@@ -543,7 +543,7 @@ impl SunkClasses {
             None => Ok(Vec::new()),
             Some(&(slot, _)) => match sunk.opaque::<Vec<SunkShipEntry>>(self.col_entries, slot) {
                 Some(Ok(list)) => Ok(list),
-                Some(Err(e)) => Err(format!("Sunk ships list could not be decoded: {e}")),
+                Some(Err(_)) => Err("Sunk ships could not be read from the recording".to_owned()),
                 None => Ok(Vec::new()),
             },
         };
@@ -840,7 +840,7 @@ impl Fold for SunkClasses {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!totals_in.complete()).then(|| format!("Naval losses are not known at this hour: {}", totals_in.refusal(TableId::NavalLossTotals))))
+            .or_else(|| (!totals_in.complete()).then(|| totals_in.refused("Naval losses are")))
             .or_else(|| (!counting).then(|| NOT_COUNTING.to_owned()));
         if let Some(why) = why {
             if !self.refused || totals_in.moved || holders_in.moved || changed || self.shown.shown().missing.as_deref() != Some(why.as_str()) {
@@ -857,8 +857,8 @@ impl Fold for SunkClasses {
         let mix_refused = self
             .sunk_decode_err
             .clone()
-            .or_else(|| (!sunk_in.complete()).then(|| format!("Ship class breakdown is not known at this hour: {}", sunk_in.refusal(TableId::SunkShips))))
-            .or_else(|| (!tokens_in.complete()).then(|| format!("Ship class names are not known at this hour: {}", tokens_in.refusal(TableId::LexicalTokens))));
+            .or_else(|| (!sunk_in.complete()).then(|| sunk_in.refused("Ship class breakdown is")))
+            .or_else(|| (!tokens_in.complete()).then(|| tokens_in.refused("Ship class names are")));
         if mix_refused != self.mix_refused {
             self.mix_refused = mix_refused;
             changed = true;

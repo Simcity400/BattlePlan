@@ -22,13 +22,13 @@ pub const WORLD_SLOT: u64 = 0;
 pub const WORLD_SCALE_FACTOR: i64 = 100;
 pub const FIXED5: u8 = 5;
 
-pub const ABSENT: &str = "ThreatCountryAggregates holds no row for this country at this hour";
+pub const ABSENT: &str = "World tension was not recorded for this country at this hour";
 pub const CONTRIBUTION_MISSING: &str = "The country's threat contribution was not recorded at this hour";
 pub const TOTAL_MISSING: &str = "World tension was not recorded at this hour";
-pub const NO_WORLD_ROW: &str = "WorldTension held no row at this hour";
+pub const NO_WORLD_ROW: &str = "World tension was not recorded at this hour";
 pub const OVERFLOW: &str = "World tension overflows the stored percentage-point scale";
 pub const SUM_UNKNOWN: &str = "The sum of threat contributions was not recorded at this hour";
-pub const NO_SUM_ROW: &str = "ThreatTotals held no row at this hour";
+pub const NO_SUM_ROW: &str = "World tension totals were not recorded at this hour";
 pub const NO_SHARE: &str = "Threat contributions sum to zero or less at this hour, so no share is defined";
 pub const SHARE_OVERFLOW: &str = "The country's share of world tension overflows the stored percentage-point scale";
 const NOT_SERIES_STATE: &str = "This race reads a series at the playhead, and its table holds no series keys";
@@ -51,7 +51,7 @@ pub const SHARE: ColumnSpec = ColumnSpec::new("share", CellKind::Value, "The cou
 
 pub static TENSION: Descriptor = Descriptor {
     name: "world.tension",
-    version: 1,
+    version: 2,
     title: "World tension and country contributions",
     shape: Shape::Series,
     key: "(slot << 32) | part: part 0 is a country's signed threat contribution keyed by holder slot (the slot of world.holders and world.countries); part 1 on slot 0 is the capped world tension total; part 2 is the country's share of world tension, keyed like part 0",
@@ -150,7 +150,7 @@ impl WorldTensionStream {
 
     fn set_world(&mut self, world: &In<'_>) {
         self.total = if !world.complete() {
-            Err(Arc::from(world.refusal(TableId::WorldTension)))
+            Err(Arc::from(world.refusal()))
         } else {
             match one_row(world) {
                 None => Err(Arc::from(NO_WORLD_ROW)),
@@ -169,7 +169,7 @@ impl WorldTensionStream {
 
     fn set_sum(&mut self, totals: &In<'_>) {
         self.sum = if !totals.complete() {
-            Err(Arc::from(totals.refusal(TableId::ThreatTotals)))
+            Err(Arc::from(totals.refusal()))
         } else {
             match one_row(totals) {
                 None => Err(Arc::from(NO_SUM_ROW)),
@@ -192,7 +192,7 @@ impl Stream for WorldTensionStream {
         let world = at.input(1);
         let totals = at.input(2);
         if !agg.complete() {
-            self.out.dark(Dark::Blind(Arc::from(agg.refusal(TableId::ThreatCountryAggregates))));
+            self.out.dark(Dark::Blind(Arc::from(agg.refusal())));
             self.contributions.clear();
             return;
         }
@@ -644,19 +644,19 @@ mod tests {
         assert_eq!(series.at(2, part_key(4, PART_SHARE)), Held::Value(736_000), "1.6M of a 1.25M sum, scaled to 575k of world tension");
         assert_eq!(series.at(2, part_key(1, PART_SHARE)), Held::Value(-161_000));
         assert_eq!(series.at(2, part_key(2, PART_SHARE)), Held::Value(0));
-        assert!(matches!(series.at(3, part_key(4, PART_SHARE)), Held::Missing(why) if why.contains("Threat totals not recorded")), "{:?}", series.at(3, part_key(4, PART_SHARE)));
+        assert!(matches!(series.at(3, part_key(4, PART_SHARE)), Held::Missing(why) if why.ends_with("not recorded at this hour")), "{:?}", series.at(3, part_key(4, PART_SHARE)));
         assert_eq!(series.at(3, part_key(4, PART_CONTRIBUTION)), Held::Value(1_650_000), "a missing sum withholds only the share");
         assert!(matches!(series.at(4, part_key(1, PART_SHARE)), Held::Missing(why) if why.as_ref() == SUM_UNKNOWN));
-        assert!(matches!(series.at(5, part_key(4, PART_SHARE)), Held::Missing(why) if why.contains("World tension not recorded")));
+        assert!(matches!(series.at(5, part_key(4, PART_SHARE)), Held::Missing(why) if why.ends_with("not recorded at this hour")));
         assert_eq!(series.at(8, part_key(4, PART_SHARE)), Held::Value(1_900_000), "shares come back once every input is recorded");
 
         assert_eq!(series.dark(5), None, "missing WorldTension does not blind country contributions");
         assert_eq!(series.at(5, part_key(4, PART_CONTRIBUTION)), Held::Value(1_750_000));
-        assert!(matches!(series.at(5, part_key(WORLD_SLOT, PART_TOTAL)), Held::Missing(why) if why.contains("World tension not recorded")));
+        assert!(matches!(series.at(5, part_key(WORLD_SLOT, PART_TOTAL)), Held::Missing(why) if why.ends_with("not recorded at this hour")));
 
         assert!(matches!(series.at(6, part_key(WORLD_SLOT, PART_TOTAL)), Held::Missing(why) if why.as_ref() == OVERFLOW));
 
-        assert!(matches!(series.dark(7), Some(Dark::Blind(why)) if why.contains("Threat country aggregates not recorded")), "incomplete ThreatCountryAggregates blinds the hour: {:?}", series.dark(7));
+        assert!(matches!(series.dark(7), Some(Dark::Blind(why)) if why.ends_with("not recorded at this hour")), "incomplete ThreatCountryAggregates blinds the hour: {:?}", series.dark(7));
 
         assert_eq!(series.at(11, part_key(2, PART_CONTRIBUTION)), Held::Absent, "deleted country row becomes absent");
         assert_eq!(series.at(11, part_key(2, PART_SHARE)), Held::Absent, "its share goes with it");

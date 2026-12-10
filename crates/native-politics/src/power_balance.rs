@@ -14,10 +14,10 @@ use widget_data::{Fixed, Text, TextValue, Value};
 
 pub use crate::parties::{UNNAMED_PART, part_of};
 
-pub const ABSENT: &str = "PowerBalanceMembers holds no active balance of power for this country at this hour";
+pub const ABSENT: &str = "No balance of power was recorded for this country at this hour";
 const VALUE_NOT_RECORDED: &str = "Power balance value was not recorded at this hour";
-const TOKEN_NOT_RECORDED: &str = "Power balance token was not recorded at this hour";
-const TOKEN_INVALID_UTF8: &str = "Power balance token is not valid UTF-8";
+const TOKEN_NOT_RECORDED: &str = "This balance of power's name was not recorded at this hour";
+const TOKEN_INVALID_UTF8: &str = "This balance of power's name could not be read from the recording";
 const DEFAULT_MIN_RAW: i64 = -100_000;
 const DEFAULT_MAX_RAW: i64 = 100_000;
 
@@ -30,7 +30,7 @@ pub const RANGES: ColumnSpec = ColumnSpec::new("ranges", CellKind::Text, "Author
 
 pub static POWER_BALANCE: Descriptor = Descriptor {
     name: "politics.power-balance",
-    version: 1,
+    version: 2,
     title: "Balance of power by country",
     shape: Shape::Table,
     key: "Table rows are keyed by #<part> (one row per active power balance token with its localised name, side names, axis bounds and authored ranges from the recording's content); the series is keyed by (slot << 32) | part where slot is the holder slot and part is the balance token's deterministic hash (0 for unnamed/invalid or unresolved records)",
@@ -235,7 +235,7 @@ impl PowerBalance {
         let mut out: BTreeMap<u32, (Reading, Option<String>)> = BTreeMap::new();
         for record in records {
             let Some(entry) = self.balances.get(&record) else {
-                out.entry(UNNAMED_PART).or_insert_with(|| (Reading::Missing(Arc::from(format!("PowerBalances holds no row for balance record {record} at this hour"))), None));
+                out.entry(UNNAMED_PART).or_insert_with(|| (Reading::Missing(Arc::from("This balance of power was not recorded at this hour".to_owned())), None));
                 continue;
             };
             match &entry.balance {
@@ -254,7 +254,7 @@ impl PowerBalance {
                         }
                         std::collections::btree_map::Entry::Occupied(mut slot_entry) => {
                             if slot_entry.get().1.as_deref() != Some(token.as_str()) {
-                                slot_entry.insert((Reading::Missing(Arc::from(format!("Two power balance tokens collide on part id {part}"))), None));
+                                slot_entry.insert((Reading::Missing(Arc::from("Two balances of power could not be told apart at this hour".to_owned())), None));
                             }
                         }
                     }
@@ -320,7 +320,7 @@ impl PowerBalance {
         };
         let def = match self.definitions.power_balance(token) {
             Ok(Some(def)) => def,
-            Ok(None) => return missing(&format!("Power balance {token} is not defined in the recording's content")),
+            Ok(None) => return missing("This balance of power is not in the recording's game content"),
             Err(why) => return missing(&why),
         };
         let scripted = [def.left.as_deref(), def.right.as_deref()].into_iter().flatten().any(|key| self.names.is_scripted(key));
@@ -329,23 +329,23 @@ impl PowerBalance {
         } else {
             self.scripted_parts.remove(&part);
         }
-        let side = |key: Option<&str>, which: &str| match (key, holder) {
+        let side = |key: Option<&str>| match (key, holder) {
             (Some(key), Some(tag)) => Cell::Text(self.names.text_in(key, &self.scripted, Scope::Tag(tag), self.hour)),
             (Some(key), None) => Cell::Text(self.names.text(key)),
-            (None, _) => Cell::Text(TextValue::NotRecorded(reason(&format!("Power balance {token} defines no {which} side")))),
+            (None, _) => Cell::Text(TextValue::NotRecorded(reason("This balance of power defines no side here"))),
         };
         let (lo, hi) = axis_bounds(&def.ranges);
         let bound = |raw: i64| {
             Fixed::from_i64(raw, 5).map_or_else(
-                |_| Cell::Value(Value::NotRecorded(reason("The balance axis bound does not fit a fixed-point number"))),
+                |_| Cell::Value(Value::NotRecorded(reason("This bound is too large to show"))),
                 |fixed| Cell::Value(Value::known(fixed)),
             )
         };
         let ranges = match format_ranges(&self.names, &def.ranges).and_then(|text| Text::new(text.as_str()).ok()) {
             Some(text) => Cell::Text(TextValue::Known(text)),
-            None => Cell::Text(TextValue::NotRecorded(reason(&format!("Power balance {token} defines no ranges")))),
+            None => Cell::Text(TextValue::NotRecorded(reason("This balance of power defines no ranges"))),
         };
-        [side(def.left.as_deref(), "left"), side(def.right.as_deref(), "right"), bound(lo), bound(hi), ranges]
+        [side(def.left.as_deref()), side(def.right.as_deref()), bound(lo), bound(hi), ranges]
     }
 
     fn sync_label(&mut self, part: u32, held: &Holders) {
@@ -365,8 +365,8 @@ impl PowerBalance {
                 [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty],
             ),
             [only] => (self.names.text(only), token_cell(only), self.definition_cells(only, part, holder.as_deref())),
-            many => (
-                TextValue::NotRecorded(reason(&format!("Power balance tokens ({}) collide on part id {part}", many.join(", ")))),
+            _ => (
+                TextValue::NotRecorded(reason("Two balances of power could not be told apart at this hour")),
                 Cell::Empty,
                 [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty],
             ),
@@ -446,8 +446,8 @@ impl Fold for PowerBalance {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!balances.complete()).then(|| balances.refusal(TableId::PowerBalances)))
-            .or_else(|| (!members.complete()).then(|| members.refusal(TableId::PowerBalanceMembers)));
+            .or_else(|| (!balances.complete()).then(|| balances.refusal()))
+            .or_else(|| (!members.complete()).then(|| members.refusal()));
         if let Some(why) = why {
             self.series.dark(Dark::Blind(Arc::from(why.as_str())));
             self.emitted_slot_parts.clear();

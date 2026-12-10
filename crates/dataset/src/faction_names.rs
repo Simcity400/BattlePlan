@@ -7,8 +7,8 @@ use crate::fold::In;
 use crate::keyed::NameKey;
 use crate::rows::reason;
 
-const NO_ROW: &str = "Factions holds no row for this faction at this hour, so it is shown by its id";
-const NOT_TEXT: &str = "The faction's recorded name is not text";
+const NO_ROW: &str = "This faction's name was not recorded at this hour, so it is shown by number";
+const NOT_TEXT: &str = "This faction's name could not be read from the recording";
 const NO_NAME: &str = "The game stored no name and no template for this faction";
 const EMPTY_TEMPLATE: &str = "The faction's template in the recording's content gives it no name";
 
@@ -36,14 +36,13 @@ pub fn name(faction: u64, stored: Option<&[u8]>, template: Template) -> TextValu
     }
 }
 
-fn unspelled(token: u32) -> String {
-    format!("Faction template token {token} has no recorded spelling, so it is shown by its id")
-}
+pub const UNSPELLED_WHY: &str = "This faction's name was not recorded, so it is shown by number";
+pub const UNDEFINED_WHY: &str = "This faction's kind is not in the recording's game content, so it is shown by number";
 
 fn template_name(definitions: &Definitions, spelling: &str, token_of: &mut TokenOf<'_>) -> Result<Option<String>, String> {
     match definitions.faction_template_with(spelling, token_of) {
         Ok(Some(name)) => Ok(Some(name)),
-        Ok(None) => Err(format!("Faction template {spelling} is not in the recording's content, so it is shown by its id")),
+        Ok(None) => Err(UNDEFINED_WHY.to_owned()),
         Err(why) => Err(why),
     }
 }
@@ -71,7 +70,7 @@ pub fn keyed(definitions: &Definitions, lexicon: &mut Lexicon, tokens: &In<'_>, 
             }
             Ok(None) => {
                 key.extend([NameKey::Code(UNSPELLED), NameKey::Id(u64::from(token))]);
-                Err(unspelled(token))
+                Err(UNSPELLED_WHY.to_owned())
             }
             Err(why) => {
                 key.extend([NameKey::Code(UNREAD), NameKey::Recorded(Arc::from(why.as_str()))]);
@@ -91,7 +90,7 @@ fn replayed<'k>(lookups: &'k [NameKey]) -> impl FnMut(&[u8]) -> Result<Option<u3
         };
         at += 2;
         match found {
-            NameKey::Id(token) => u32::try_from(*token).map(Some).map_err(|_| "A kept lexical token is out of range".to_owned()),
+            NameKey::Id(token) => u32::try_from(*token).map(Some).map_err(|_| "This faction's name could not be read from the recording".to_owned()),
             NameKey::Recorded(why) => Err(why.to_string()),
             _ => Ok(None),
         }
@@ -104,7 +103,7 @@ pub fn of_key(definitions: &Definitions, faction: u64, key: &NameKey) -> Option<
     let template = match &key[1..] {
         [NameKey::Code(NO_TEMPLATE)] => Ok(None),
         [NameKey::Code(TEMPLATE), NameKey::Spelling(spelling), lookups @ ..] => template_name(definitions, spelling, &mut replayed(lookups)),
-        [NameKey::Code(UNSPELLED), NameKey::Id(token)] => Err(unspelled(u32::try_from(*token).ok()?)),
+        [NameKey::Code(UNSPELLED), NameKey::Id(token)] => u32::try_from(*token).ok().map(|_| Err(UNSPELLED_WHY.to_owned()))?,
         [NameKey::Code(UNREAD), NameKey::Recorded(why)] => Err(why.to_string()),
         _ => return None,
     };

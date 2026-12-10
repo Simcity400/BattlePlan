@@ -15,7 +15,7 @@ const LOOK: TableLook = TableLook {
     shown: &[Shown::Who { name: "equipment", art: "equipment-art" }, Shown::Figure("amount"), Shown::Text("level")],
     sort: Some(("amount", Direction::Descending)),
     ranked: false,
-    absent: "The recording holds no market listing for this item at this hour.",
+    absent: "This listing was not recorded at this hour",
     missing: "The dataset holds no market inventory",
     empty: "No Equipment On The Market",
     hints: &[],

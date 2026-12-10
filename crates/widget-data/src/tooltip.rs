@@ -262,7 +262,7 @@ mod tests {
     fn a_card_says_each_reason_once_and_its_note_keeps_only_what_the_card_has_not_said() {
         use super::{Line, State, Why};
         use crate::value::Reason;
-        let why = "Power spend payments not available at this hour: politics observation restarted";
+        let why = "Political power spending is not available at this hour";
         let partial = |label: &str, figure: &str| TipRow::new(label, TipValue::Partial { figure: figure.into(), reason: Reason::from(why) });
         let tip = Tooltip::new("Advisors", Some(100), vec![partial("PP Spent", "550"), TipRow::new("Share Of Total", TipValue::Figure("13%".into())), partial("Political Advisor", "450"), partial("Chief of Army", "100")], Rect::new(0.0, 0.0, 1.0, 1.0))
             .said_once(vec![Why { state: State::Partial, reason: Reason::from(why) }])

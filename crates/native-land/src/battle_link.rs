@@ -29,11 +29,11 @@ pub const COL_LEAD_TAG: usize = 7;
 pub const COL_LIVE_SPANS: usize = 8;
 pub const COL_OPEN_FROM: usize = 9;
 
-const MULTIPLE_LEAD_TAGS: &str = "More than one tag held the attacker's slot at this hour";
+const MULTIPLE_LEAD_TAGS: &str = "More than one country held the attacker's place at this hour, so which one attacked is not known";
 
 pub static BATTLE_LINKS: Descriptor = Descriptor {
     name: "land.battle-links",
-    version: 1,
+    version: 2,
     title: "Land battle links",
     shape: Shape::Log,
     key: "One occurrence per land battle incarnation (land:<combat>:<start> or land:<combat>:<start>:<written>) in each stretch, indexed by combat handle for O(log T) lookup at any as-of hour",
@@ -355,9 +355,9 @@ impl Stream for LandBattleLinksFold {
                 }
             }
             let why = if !battles.complete() {
-                battles.refusal(TableId::LandBattles)
+                battles.refusal()
             } else {
-                ends.refusal(TableId::LandBattleEnds)
+                ends.refusal()
             };
             self.out.dark(Dark::Blind(Arc::from(why)));
             return;
@@ -442,12 +442,12 @@ impl Stream for LandBattleLinksFold {
             if state.lead_tag.is_none() {
                 if state.lead_slot.is_none() {
                     if !sides.complete() {
-                        state.lead_missing = Some(sides.refusal(TableId::LandCombatSides));
+                        state.lead_missing = Some(sides.refusal());
                     } else if let Some(sr) = sides.find(u128::from(combat)) {
                         let primary = sides.u32s(self.fields.sides_attacker_primary, sr).and_then(Result::ok).unwrap_or_default();
                         if let Some(&raw_owner) = primary.first() {
                             if !links.complete() {
-                                state.lead_missing = Some(links.refusal(TableId::CountryLinks));
+                                state.lead_missing = Some(links.refusal());
                             } else if let Some(lr) = links.find(u128::from(raw_owner))
                                 && let Some(slot) = links
                                     .number(self.fields.link_slot, lr)

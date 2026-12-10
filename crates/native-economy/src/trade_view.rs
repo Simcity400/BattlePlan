@@ -29,7 +29,7 @@ pub const IC_TOTAL: &str = "IC";
 pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: views::MEASURE, kind: OptionKind::Choice { choices: &[(UNITS, "Resources"), (IC, "IC")], default: UNITS } };
 
 const OUT_OF_RANGE: &str = "The recorded trade balance is out of range";
-const UNHELD: &str = "No country holds this tag at this hour.";
+const UNHELD: &str = "This country was not held at this hour.";
 const FLOW_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS, Read { dataset: &TRADE_TOTALS, params: &[] }, Read { dataset: &TRADE_TOTALS, params: &[("at", views::Param::RangeStart)] }];
 const TABLE_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS];
 const MATRIX_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS];
@@ -120,7 +120,7 @@ pub(crate) fn chosen_slot(options: &Options, beside: &Beside<'_>, prompt: &str) 
     let slots = labels.slots(tag);
     match slots.as_slice() {
         [slot] => Ok((*slot, labels.who(*slot).0)),
-        [] => Err(format!("No country holds {tag} at this hour")),
+        [] => Err("This country was not held at this hour".to_owned()),
         many => Err(format!("{tag} is held by {} countries at this hour; choose one of them", many.len())),
     }
 }

@@ -42,7 +42,7 @@ pub const REQUEST_SUBJECT: &str = "request:";
 pub const INVENTORY_SUBJECT: &str = "inventory:";
 
 pub fn text(value: &str) -> TextValue {
-    Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds blank text here")), TextValue::Known)
+    Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
 }
 
 pub fn not_recorded(why: &str) -> TextValue {
@@ -189,7 +189,7 @@ impl Cx<'_, '_> {
                 let [name, paint, art, tag] = country.cells.clone();
                 Party { name, paint, art, tag }
             }
-            None => Party::unplaced(raw, &format!("No country holds slot {slot} at this hour")),
+            None => Party::unplaced(raw, "This country was not held at this hour"),
         }
     }
 
@@ -372,7 +372,7 @@ impl<R: Rows> Fold for Market<R> {
             return self.refuse(why.to_owned());
         }
         if !main.complete() {
-            return self.refuse(format!("{} are not known at this hour: {}", R::WHAT, main.refusal(R::TABLE)));
+            return self.refuse(main.refused(&format!("{} are", R::WHAT)));
         }
         let mut all = main.whole || main.moved;
         if self.refused.take().is_some() {

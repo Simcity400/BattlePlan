@@ -14,7 +14,7 @@ use widget_data::model::{Cell, Column, Paint, RowKey};
 
 pub static PACTS: Descriptor = Descriptor {
     name: "diplomacy.pacts",
-    version: 1,
+    version: 2,
     title: "Diplomatic agreements",
     shape: Shape::History,
     key: "Normalized agreement key (first_slot << 48 | second_slot << 32 | kind_token) with lane (first_slot << 32 | second_slot) for active agreements between distinct held country slots; offer relations are merged into their access kind with endpoints reversed, mutual non-aggression pacts are canonicalized by slot order, and relations shown in other views are excluded; a run's id holds the agreement's start hour (0 where not written) in its low 32 bits and, where the game dates an end later than the start, that end hour in its high 32 bits, so a changed end date is a new run",
@@ -61,8 +61,8 @@ pub static KINDS_DATASET: Dataset = Dataset {
     open: |_, facts| Box::new(PactKinds::new(Arc::clone(&facts.names))),
 };
 
-pub const UNREADABLE: &str = "RelationTuples holds an agreement whose endpoints, start or end date are not recorded at this hour";
-pub const SLOT_OVERFLOW: &str = "A country's holder slot exceeds the 16-bit key capacity of diplomacy.pacts";
+pub const UNREADABLE: &str = "An agreement's countries or dates were not recorded at this hour";
+pub const SLOT_OVERFLOW: &str = "This country cannot be shown on the pacts timeline";
 
 fn open_pacts(_: &Instance, _: &Facts) -> Box<dyn Stream> {
     Box::new(Pacts::default())
@@ -253,7 +253,7 @@ impl Stream for Pacts {
         let links_changed = self.update_links(&at.input(2));
         let tuples = at.input(3);
         if !tuples.complete() {
-            self.dark(Dark::Blind(Arc::from(tuples.refusal(TableId::RelationTuples))));
+            self.dark(Dark::Blind(Arc::from(tuples.refusal())));
             return;
         }
         if let Some(why) = self.holding.refused() {

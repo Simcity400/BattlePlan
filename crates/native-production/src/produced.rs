@@ -12,7 +12,7 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Sh
 use replay_data::rows::{ProducedValueRow, TableId};
 use widget_data::model::{CodecError, Reader, Writer};
 
-pub const ABSENT: &str = "ProducedValues holds no total of this equipment for this country at this hour";
+pub const ABSENT: &str = "Production of this equipment was not recorded for this country at this hour";
 pub const INCOMPLETE: &str = "The recording does not hold this whole period for this country";
 pub const RESTARTED: &str = "The recording began counting production again inside this period";
 pub const MISSED_AT_LOAD: &str = "Production in hours the recording missed at a load is not counted";
@@ -67,7 +67,7 @@ pub const AMOUNT: ColumnSpec = ColumnSpec::new(
 
 pub static PRODUCED: Descriptor = Descriptor {
     name: "production.produced",
-    version: 2,
+    version: 3,
     title: "Equipment produced by country",
     shape: Shape::Series,
     key: "(slot << 32) | equipment type: the slot holding the country's id (matching #slot in world.holders and world.countries) and the recorded token of the equipment type's name, or 4294967295 for every type together; counting factory IC, 4294967292 for every type military factories build and 4294967293 for every type dockyards build, each the sum of those types' amounts, at least that when a produced type's factories are not known; a country whose id no slot holds is not shown",
@@ -572,7 +572,7 @@ impl Stream for Produced {
         let lexical = at.input(3);
         if !rows.complete() {
             self.bank.stale();
-            self.out.dark(Dark::Blind(Arc::from(rows.refusal(TableId::ProducedValues))));
+            self.out.dark(Dark::Blind(Arc::from(rows.refusal())));
             self.settle();
             return;
         }

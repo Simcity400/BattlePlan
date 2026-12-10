@@ -282,7 +282,7 @@ fn differs(old: &Result<Answer, Refusal>, new: &Result<Answer, Refusal>, standin
 }
 
 fn named_cell(cell: &Cell) -> bool {
-    let named = |reason: &widget_core::Reason| reason.as_str().starts_with(recorder_forms::named::UNRESOLVED);
+    let named = |reason: &widget_core::Reason| recorder_forms::named::unresolved(reason.as_str());
     match cell {
         Cell::Empty => true,
         Cell::Text(TextValue::NotRecorded(reason)) => named(reason),
@@ -368,7 +368,7 @@ const HOLDERS_RETURNED: &str = "wars.faction-pools";
 
 const FEED: &str = "politics.feed";
 
-const HOLDERS_UNKNOWN: &str = "Who holds each tag is not known at this hour";
+const HOLDERS_UNKNOWN: &str = dataset::fold::COUNTRIES_ARE;
 
 fn holders_recorded(on: &OnReader, hour: i32) -> bool {
     let mut batch = on.reader().batch(&Generation::new(1));

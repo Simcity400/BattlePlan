@@ -138,7 +138,7 @@ fn land_experience_tracks_army_navy_and_air_parts_per_holder_slot_with_overflow_
     assert!(matches!(read.at(6, key(0, ARMY_PART)), Held::Missing(why) if why.contains("overflow") || why.contains("range")));
     assert_eq!(read.at(6, key(0, NAVY_PART)), Held::Value(502_999));
 
-    assert!(matches!(read.dark(16), Some(Dark::Blind(why)) if why.contains("Country experience")));
+    assert!(matches!(read.dark(16), Some(Dark::Blind(why)) if why.ends_with("at this hour")));
     assert!(matches!(read.dark(18), Some(Dark::Blind(_))));
     assert!(matches!(read.dark(21), Some(Dark::Gap(_))));
 

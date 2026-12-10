@@ -184,17 +184,17 @@ fn politics_power_balance_joins_members_picks_earliest_record_and_handles_missin
     assert!(matches!(s0.table.cell(council_row, ranges_col), Cell::Text(TextValue::Known(t)) if t.as_str().contains("Crown Ascendant")));
     let mod_row = s0.table.position(&RowKey::new(format!("#{mod_bop}"))).unwrap();
     assert_eq!(s0.table.cell(mod_row, name_col), &Cell::Text(known("vxx_mod_bop")));
-    assert!(matches!(s0.table.cell(mod_row, left_col), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("not defined")));
+    assert!(matches!(s0.table.cell(mod_row, left_col), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("not in the recording's game content")));
 
-    assert!(matches!(series.at(10, key(1, UNNAMED_PART)), Held::Missing(why) if why.contains("token")));
-    assert!(matches!(series.at(11, key(1, UNNAMED_PART)), Held::Missing(why) if why.contains("PowerBalances")));
+    assert!(matches!(series.at(10, key(1, UNNAMED_PART)), Held::Missing(why) if why.contains("name was not recorded")));
+    assert!(matches!(series.at(11, key(1, UNNAMED_PART)), Held::Missing(why) if why.contains("balance of power was not recorded")));
 
-    assert!(matches!(series.dark(15), Some(Dark::Blind(why)) if why.contains("Power balances")));
-    assert!(states[&15].missing.as_deref().is_some_and(|why| why.contains("Power balances")));
+    assert!(matches!(series.dark(15), Some(Dark::Blind(why)) if why.ends_with("at this hour")));
+    assert!(states[&15].missing.as_deref().is_some_and(|why| why.ends_with("at this hour")));
     assert!(states[&15].table.rows().is_empty());
 
-    assert!(matches!(series.dark(16), Some(Dark::Blind(why)) if why.contains("Power balance members")));
-    assert!(states[&16].missing.as_deref().is_some_and(|why| why.contains("Power balance members")));
+    assert!(matches!(series.dark(16), Some(Dark::Blind(why)) if why.ends_with("at this hour")));
+    assert!(states[&16].missing.as_deref().is_some_and(|why| why.ends_with("at this hour")));
 
     assert!(matches!(series.dark(18), Some(Dark::Blind(_))));
     assert!(matches!(series.dark(21), Some(Dark::Gap(_))));

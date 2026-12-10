@@ -445,9 +445,9 @@ impl FromReader<'_> {
             Key::Object => vec![(cells.table, cells.source), (holders, held_by)],
         };
         let mut standings = Vec::with_capacity(tables.len());
-        for &(table, source) in &tables {
+        for &(table, _) in &tables {
             match on.standings(table, from, through, self.generation) {
-                Ok(s) => standings.push(pieces_of(&s, source)),
+                Ok(s) => standings.push(pieces_of(&s)),
                 Err(why) => return refused(why),
             }
         }
@@ -915,7 +915,7 @@ fn raw_filtered(on: &OnReader, registration: Registration, instance: &Instance, 
         tables.push((TableId::from(held_by), held_by));
     }
     let head = line.stretches.first().map_or(hour, |stretch| stretch.first);
-    let standings: Vec<Vec<Piece>> = tables.iter().map(|&(table, src)| taken(&name, on.standings(table, head, hour, generation)).map(|s| pieces_of(&s, src))).collect::<Result<_, _>>()?;
+    let standings: Vec<Vec<Piece>> = tables.iter().map(|&(table, _)| taken(&name, on.standings(table, head, hour, generation)).map(|s| pieces_of(&s))).collect::<Result<_, _>>()?;
     let sets: Vec<&[Piece]> = standings.iter().map(Vec::as_slice).collect();
     let mut all_gaps: Vec<dataset::log::Run> = Vec::new();
     let mut lit_hours: Vec<(i32, i32)> = Vec::new();
@@ -1029,7 +1029,7 @@ fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour
         if hour == prev.hour {
             return Ok(RawLogCursor { hour: prev.hour, page: prev.page.clone(), gaps: prev.gaps.clone(), head: prev.head });
         }
-        let delta_standings: Vec<Vec<Piece>> = tables.iter().map(|&(table, src)| taken(&name, on.standings(table, prev.hour + 1, hour, generation)).map(|s| pieces_of(&s, src))).collect::<Result<_, _>>()?;
+        let delta_standings: Vec<Vec<Piece>> = tables.iter().map(|&(table, _)| taken(&name, on.standings(table, prev.hour + 1, hour, generation)).map(|s| pieces_of(&s))).collect::<Result<_, _>>()?;
         let sets: Vec<&[Piece]> = delta_standings.iter().map(Vec::as_slice).collect();
         let pieces = joint(&sets);
         let mut gaps = prev.gaps.clone();
@@ -1130,7 +1130,7 @@ fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour
         on.counted(4, hours.len() as u64, hours.len() as u64);
         return Ok(RawLogCursor { hour, page, gaps, head: prev.head });
     }
-    let standings: Vec<Vec<Piece>> = tables.iter().map(|&(table, src)| taken(&name, on.standings(table, head, hour, generation)).map(|s| pieces_of(&s, src))).collect::<Result<_, _>>()?;
+    let standings: Vec<Vec<Piece>> = tables.iter().map(|&(table, _)| taken(&name, on.standings(table, head, hour, generation)).map(|s| pieces_of(&s))).collect::<Result<_, _>>()?;
     let sets: Vec<&[Piece]> = standings.iter().map(Vec::as_slice).collect();
     let pieces = joint(&sets);
     let mut all_gaps: Vec<dataset::log::Run> = Vec::new();

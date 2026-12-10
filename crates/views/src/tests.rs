@@ -310,8 +310,8 @@ fn the_army_table_is_one_row_per_country_with_its_total_and_parts_sorted_by_the_
     assert!(model.rows().cell(pinned, total).value().is_some_and(|v| matches!(v, Value::NotRecorded(_))), "and its figures are not recorded, never zero");
     let mut bare = army();
     bare.table = Table::new(vec![Column::new("name", "name")]);
-    assert!(program(&battalions, &bare, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err().contains("no line battalion counts"));
-    assert!(program(&view.options(Vec::new()).unwrap(), &army(), &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err().contains("no fielded manpower"), "the table shows the chosen measure, never battalions in its place");
+    assert!(program(&battalions, &bare, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err().contains("Line battalion counts were not recorded"));
+    assert!(program(&view.options(Vec::new()).unwrap(), &army(), &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err().contains("Fielded manpower was not recorded"), "the table shows the chosen measure, never battalions in its place");
 }
 
 struct Hours {
@@ -1379,9 +1379,9 @@ fn a_line_is_named_painted_and_flagged_by_the_labels_and_falls_back_with_the_rea
     let three = RowKey::from("3");
     let playhead = crate::series::chart(&score_look(), &countries_lines(crate::Side::Read(labels(&[("AAA#3", Some("Alpha"), 4)])), all.clone()), &played.slice(10), 10).unwrap();
     assert!(matches!(playhead.name(&three), Some(TextValue::NotRecorded(why)) if why.as_str().contains("names a slot's holder only at the playhead")), "a chart that reads only world.countries never names a slot's history after its holder at the playhead: {:?}", playhead.name(&three));
-    let refused = Arc::new(State::refused(&holders_state(&[]).table, "Who holds each tag is not known at this hour: withheld"));
+    let refused = Arc::new(State::refused(&holders_state(&[]).table, "Countries are not recorded at this hour"));
     let model = crate::series::chart(&score_look(), &lines_with(crate::Side::Read(refused), all.clone()), &played.slice(10), 10).unwrap();
-    assert!(matches!(model.name(&three), Some(TextValue::NotRecorded(why)) if why.as_str().contains("Who holds each tag")), "a refused labels hour names every line missing with its reason");
+    assert!(matches!(model.name(&three), Some(TextValue::NotRecorded(why)) if why.as_str().contains("Countries are")), "a refused labels hour names every line missing with its reason");
     let model = crate::series::chart(&score_look(), &lines_with(crate::Side::Without(Arc::from("The labels failed to read")), all), &played.slice(10), 10).unwrap();
     assert!(matches!(model.name(&three), Some(TextValue::NotRecorded(why)) if why.as_str() == "The labels failed to read"));
 }
@@ -1585,7 +1585,7 @@ fn a_countrys_parts_are_drawn_in_the_parts_form_named_by_a_labels_table_and_a_pa
     step(&score_look(), &stacked, &played.slice(20), &mut model, &gains, 20).unwrap();
     assert_eq!(*model, *chart(&score_look(), &stacked, &played.slice(20), 20).unwrap(), "a part entering during play steps in as a projection draws it");
     let unnamed = model.name(&RowKey::new("part7"));
-    assert!(matches!(unnamed, Some(TextValue::NotRecorded(why)) if why.as_str().contains("No single country held this line's slot")), "a part no country holds is named missing with the reason: {unnamed:?}");
+    assert!(matches!(unnamed, Some(TextValue::NotRecorded(why)) if why.as_str().contains("No single country held this line")), "a part no country holds is named missing with the reason: {unnamed:?}");
     let share = Lines::parts(&options, &beside, &SHARE_WITH_CEILING);
     let model = chart(&score_look(), &share, &played.slice(20), 20).unwrap();
     let roles: Vec<(String, Role)> = model.keys().map(|k| (k.as_str().to_owned(), model.role(k))).collect();
@@ -1672,7 +1672,7 @@ fn heat_lanes_tile_each_key_from_its_buckets_show_a_gap_as_a_gap_and_step_as_the
     assert_eq!(lane(&runs, "11"), [(0, Some(31), level(30)), (32, Some(47), level(70)), (64, None, level(70))], "a bucket's tile is its last value; the gap splits the run");
     let twelve = lane(&runs, "12");
     assert!(matches!(&twelve[0], (0, Some(15), Tile::Level(Value::NotRecorded(why))) if why.as_str() == "Control of this region was not recorded"), "a value not recorded is a missing tile with its reason, never zero: {twelve:?}");
-    assert!(matches!(&twelve[1], (16, Some(31), Tile::Level(Value::Partial { value, reason, .. })) if *value == Fixed::from(50) && reason.as_str().contains("not recorded at its start") && reason.as_str().contains("Control of this region was not recorded")), "a bucket holding missing hours and then a value is drawn as mixed, never as the value alone: {twelve:?}");
+    assert!(matches!(&twelve[1], (16, Some(31), Tile::Level(Value::Partial { value, reason, .. })) if *value == Fixed::from(50) && reason.as_str().contains("not recorded at its start") && reason.as_str().contains("Control of this region was")), "a bucket holding missing hours and then a value is drawn as mixed, never as the value alone: {twelve:?}");
     assert_eq!(twelve[2..], [(32, Some(47), level(50)), (64, None, level(50))]);
     assert_eq!(lane(&runs, "13"), [(64, None, level(10))], "a key with no row before the gap has no run there");
     let mut stepped = lanes(&SHARE_LANES, &beside, &played.slice(70), 70, None, widget_data::legend_at::LegendAt::Top, &[]).unwrap();
@@ -1691,7 +1691,7 @@ fn heat_lanes_tile_each_key_from_its_buckets_show_a_gap_as_a_gap_and_step_as_the
     let weather = lanes(&WEATHER_LANES, &beside, &played.slice(90), 90, None, widget_data::legend_at::LegendAt::Top, &[]).unwrap();
     let weather = runs_of(&weather);
     assert_eq!(lane(&weather, "11")[0], (0, Some(31), Tile::Category(Arc::from("storm"))), "a code is its category");
-    assert!(matches!(&lane(&weather, "11")[1].2, Tile::Level(Value::NotRecorded(why)) if why.as_str().contains("code 70")), "a code the lanes do not name is missing with the code, never another category");
+    assert!(matches!(&lane(&weather, "11")[1].2, Tile::Level(Value::NotRecorded(why)) if why.as_str().contains("do not name")), "a code the lanes do not name is missing, never another category");
 }
 
 #[test]
@@ -1816,7 +1816,7 @@ fn a_pairs_table_flows_from_each_from_end_to_each_to_end_with_its_parts_and_neve
     assert!(matches!(edge("l:3", "r:9", col::AMOUNT), Value::NotRecorded(why) if why.as_str() == "This route was not read at this hour"), "a figure not recorded stays missing with its reason, never zero");
     assert!(matches!(edge("l:5", "r:9", col::AMOUNT), Value::NotApplicable(why) if why.as_str().contains("below zero")), "a negative figure is withheld by name, never drawn as a flow");
     let refused = State::with_missing(Table::default(), "Trade routes are not known at this hour");
-    assert!(routes(&refused, &crate::Beside::new(&reads, &sides)).is_err_and(|why| why.contains("Trade routes are not known")));
+    assert!(routes(&refused, &crate::Beside::new(&reads, &sides)).is_err_and(|why| why.contains("Trade routes are")));
 }
 
 static COMPOSITE_SERIES: dataset::Descriptor = dataset::Descriptor {

@@ -24,7 +24,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(SPENT);
 
 pub static CONSTRUCTION: Descriptor = Descriptor {
     name: "production.construction",
-    version: 1,
+    version: 2,
     title: "Construction spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), new buildings or repairs (TAG#slot/new, TAG#slot/repair) and the building type under each (TAG#slot/new/type)",
@@ -101,7 +101,7 @@ fn railway_text(names: &Names, definitions: &Definitions) -> TextValue {
             Ok(None) => names.text(&building.name_key),
             Err(why) => partial(&why),
         },
-        Ok(None) => partial("Building rail_way is absent from recorded content"),
+        Ok(None) => partial("Railways are not in the recording's game content"),
         Err(why) => partial(&why),
     }
 }
@@ -203,7 +203,7 @@ impl Construction {
         }
         let (code, key) = (MID_BUILDING | u64::from(token), format!("b{token}"));
         if !lexical.complete() {
-            return Part::missing(code, key, &lexical.refusal(TableId::LexicalTokens));
+            return Part::missing(code, key, &lexical.refusal());
         }
         match lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|t| !t.is_empty()).map(std::str::from_utf8) {
             Some(Ok(spelling)) => Part {
@@ -215,8 +215,8 @@ impl Construction {
                 named: Some(SharedKey::new(NameKey::List(vec![NameKey::Code(BUILDING_NAME), NameKey::Spelling(Arc::from(spelling))]))),
                 category: None,
             },
-            Some(Err(_)) => Part::missing(code, key, "The building type token is not UTF-8"),
-            None => Part::missing(code, key, &format!("Lexical tokens lack building type token {token}")),
+            Some(Err(_)) => Part::missing(code, key, "This building's name could not be read from the recording"),
+            None => Part::missing(code, key, "This building's name was not recorded"),
         }
     }
 
@@ -358,7 +358,7 @@ impl Fold for Construction {
         }
         let spend = at.input(SPEND);
         if !spend.complete() {
-            let why = spend.refusal(TableId::ConstructionSpend);
+            let why = spend.refusal();
             return self.refuse(&why);
         }
         let rebuild_all = self.refused

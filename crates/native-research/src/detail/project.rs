@@ -6,8 +6,8 @@ use crate::projects::COMPLETION_MARKER;
 
 pub const VISIBILITY_STATE: &str = "Scientist retained visibility-template state is unavailable";
 pub const VISIBILITY_ORIGIN: &str = "Scientist visibility: nonempty retained role has no recorded authored origin";
-pub const VISIBILITY_PATH: &str = "Scientist visibility origin is not UTF-8";
-pub const VISIBILITY_ABSENT: &str = "Scientist visibility: retained role origin is absent from recorded content";
+pub const VISIBILITY_PATH: &str = "Where this scientist came from could not be read from the recording";
+pub const VISIBILITY_ABSENT: &str = "Where this scientist came from is not in the recording's game content";
 pub const VISIBILITY_MANY: &str = "Scientist visibility: retained role origin identifies multiple bodies";
 pub const FACILITY_SCALAR: &str = "Facility speed lacks a required scalar";
 pub const FACILITY_ASSIGNMENTS: &str = "Facility speed lacks its assignment occurrences";

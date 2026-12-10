@@ -20,7 +20,7 @@ use crate::war_view::{self, Follow, Reader, RelationKey, Seen, War, WarId};
 
 pub static PARTICIPANTS: Descriptor = Descriptor {
     name: "wars.participants",
-    version: 1,
+    version: 2,
     title: "War participants",
     shape: Shape::History,
     key: "The war's index among the wars followed on the branch and the participant's canonical holder slot (index << 32 | slot) as key; the war as lane (its hour.number as a 64-bit rank, named by wars.war-labels); the side as id: 0 the recording client's side of the war, 1 the opposing side",
@@ -66,7 +66,7 @@ const LAST_COLUMNS: [ColumnSpec; 1] = [HOUR];
 
 pub static WAR_LABELS: Descriptor = Descriptor {
     name: "wars.war-labels",
-    version: 1,
+    version: 2,
     title: "War labels",
     shape: Shape::Table,
     key: "w:hour.number for a war's own row; c:hour.number:TAG#slot@hour for a country that capitulated during the war, at the hour it capitulated; every war the recording client's viewpoint was in since the branch began keeps its row, and a war fought across a gap or a load is one war, as wars.participants follows it",
@@ -327,17 +327,17 @@ impl Fields {
     }
 }
 
-const NAMING_TABLES: [(usize, TableId); 10] = [
-    (war_view::LINKS, TableId::CountryLinks),
-    (OWNED_INPUT, TableId::WarOwnedRelations),
-    (RULES_INPUT, TableId::WarNameRules),
-    (GOALS_INPUT, TableId::WarRelationGoals),
-    (TOKENS_INPUT, TableId::LexicalTokens),
-    (STATES_INPUT, TableId::States),
-    (APPEARANCE_INPUT, TableId::CountryAppearance),
-    (POLITICS_INPUT, TableId::Politics),
-    (PARTIES_INPUT, TableId::PoliticalParties),
-    (AUTONOMY_INPUT, TableId::Autonomy),
+const NAMING_TABLES: [usize; 10] = [
+    war_view::LINKS,
+    OWNED_INPUT,
+    RULES_INPUT,
+    GOALS_INPUT,
+    TOKENS_INPUT,
+    STATES_INPUT,
+    APPEARANCE_INPUT,
+    POLITICS_INPUT,
+    PARTIES_INPUT,
+    AUTONOMY_INPUT,
 ];
 
 #[derive(Clone, PartialEq, Eq)]
@@ -490,7 +490,7 @@ impl Labeller {
 
     pub fn quiet(at: &Hour<'_>, previous: Option<i32>) -> bool {
         let held = at.holders();
-        NAMING_TABLES.iter().all(|&(index, _)| {
+        NAMING_TABLES.iter().all(|&index| {
             let input = at.input(index);
             input.quiet() && !input.moved
         }) && held.changed().is_empty()
@@ -523,7 +523,7 @@ impl Labeller {
         match held.holding().holder(slot) {
             Some(Holder::One { tag, .. }) => Ok(tag),
             Some(Holder::Many(_)) => Err(format!("Not recorded: several tags hold slot {slot} at this hour")),
-            None => Err(format!("Not recorded: the country in slot {slot} holds no tag at this hour")),
+            None => Err("This country was not held at this hour".to_owned()),
         }
     }
 
@@ -534,11 +534,11 @@ impl Labeller {
         for id in held.holding().ids_of_slot(slot) {
             let Some(row) = appearance.find(u128::from(id)) else { continue };
             let overlord = appearance.number(f.appearance[3], row).unwrap_or(0);
-            let politics_row = politics.find(u128::from(id)).ok_or("Not recorded: no politics row recorded for the country")?;
+            let politics_row = politics.find(u128::from(id)).ok_or("Not recorded because this country's politics were not recorded")?;
             let ruling_group = match politics.number(f.ruling_party, politics_row) {
                 Some(party) => {
                     let key = u128::from(id) << 32 | u128::from(party as u32);
-                    let party_row = parties.find(key).ok_or("Not recorded: the ruling party has no recorded row")?;
+                    let party_row = parties.find(key).ok_or("Not recorded because the ruling party was not recorded")?;
                     Some(parties.text(f.party_token, party_row).unwrap_or_default().to_vec())
                 }
                 None if politics.recorded(f.ruling_party, politics_row) => None,
@@ -576,14 +576,14 @@ impl Labeller {
     fn country_name_step(held: &Holders, slot: u32) -> Result<NameKey, String> {
         match held.holding().holder(slot) {
             Some(Holder::One { tag, .. }) => Ok(step(STEP_COUNTRY_NAME, [slot_key(slot), recorded(tag)])),
-            _ => Err(country_text(held.country(slot).map(|country| &country.cells[0]), slot).err().unwrap_or_else(|| format!("Not recorded: the name of the country in slot {slot}"))),
+            _ => Err(country_text(held.country(slot).map(|country| &country.cells[0])).err().unwrap_or_else(|| "This country's name was not recorded".to_owned())),
         }
     }
 
     fn label_steps(&self, at: &Hour<'_>, seen: &Seen, war: &War, steps: &mut Vec<NameKey>, canonical: usize) -> Result<(), String> {
         let held = at.holders();
-        for (index, table) in NAMING_TABLES {
-            complete(at, index, table)?;
+        for index in NAMING_TABLES {
+            complete(at, index)?;
         }
         let first = war.groups.first().map(|&g| &seen.groups[g]).ok_or(NO_REPRESENTATIVE)?;
         let (pair, _) = first.representative.ok_or(NO_REPRESENTATIVE)?;
@@ -593,9 +593,9 @@ impl Labeller {
         let goal = if war_overview::goal_count(first_goals, second_goals, side) == 0 { None } else { Some(self.goal(at, war_overview::goal_key(owner, ordinal, side))?) }.filter(WarGoal::names);
         let rules = at.input(RULES_INPUT);
         let prefix = rules.rows().into_iter().find(|&(_, key)| key == 0).and_then(|(row, _)| rules.text(self.fields.prefix, row)).ok_or(NO_PREFIX)?;
-        let prefix = std::str::from_utf8(prefix).map_err(|_| "The war name prefix is not UTF-8".to_owned())?;
+        let prefix = std::str::from_utf8(prefix).map_err(|_| "This war's name could not be read from the recording".to_owned())?;
         let token = match goal {
-            Some(goal) => Some(self.lexicon.spelling(&at.input(TOKENS_INPUT), goal.type_token)?.ok_or("Not recorded: the war goal type token")?),
+            Some(goal) => Some(self.lexicon.spelling(&at.input(TOKENS_INPUT), goal.type_token)?.ok_or("This war goal's name was not recorded")?),
             None => None,
         };
         steps.push(step(STEP_PREFIX, [recorded(prefix), optional_key(token.map(recorded))]));
@@ -817,12 +817,12 @@ fn look_of_key(key: &NameKey) -> Option<NamingLook> {
     })
 }
 
-fn country_text(cell: Option<&Cell>, slot: u32) -> Result<String, String> {
+fn country_text(cell: Option<&Cell>) -> Result<String, String> {
     match cell {
-        None => Err(format!("Not recorded: the country in slot {slot} holds no tag at this hour")),
+        None => Err("This country was not held at this hour".to_owned()),
         Some(Cell::Text(TextValue::Known(name))) => Ok(name.as_str().to_owned()),
         Some(Cell::Text(TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason))) => Err(reason.as_str().to_owned()),
-        Some(_) => Err(format!("Not recorded: the name of the country in slot {slot}")),
+        Some(_) => Err("This country's name was not recorded".to_owned()),
     }
 }
 
@@ -861,11 +861,11 @@ fn walked(names: &dataset::Names, walk: &mut Walk<'_>, made: i32, country: &mut 
         None => None,
     };
     let (first, second) = (adjectives.next()?, adjectives.next()?);
-    let first_country = match country_text(country(instigator, instigator_tag, made).as_ref(), instigator) {
+    let first_country = match country_text(country(instigator, instigator_tag, made).as_ref()) {
         Ok(name) => name,
         Err(why) => return Some(Err(why)),
     };
-    let second_country = match country_text(country(defender, defender_tag, made).as_ref(), defender) {
+    let second_country = match country_text(country(defender, defender_tag, made).as_ref()) {
         Ok(name) => name,
         Err(why) => return Some(Err(why)),
     };
@@ -930,7 +930,7 @@ fn label_of(names: &dataset::Names, definitions: &Definitions, key: &NameKey, co
             }
             [NameKey::Code(STEP_COUNTRY_NAME), slot, tag] => {
                 let slot = slot_of_key(slot)?;
-                match country_text(country(slot, tag.text()?, *made).as_ref(), slot) {
+                match country_text(country(slot, tag.text()?, *made).as_ref()) {
                     Ok(name) => {
                         walk.country = Some(name);
                         None
@@ -981,9 +981,9 @@ fn text(value: &str) -> Cell {
     Cell::Text(Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("The text is empty")), TextValue::Known))
 }
 
-fn complete(at: &Hour<'_>, index: usize, table: TableId) -> Result<(), String> {
+fn complete(at: &Hour<'_>, index: usize) -> Result<(), String> {
     let input = at.input(index);
-    if input.complete() { Ok(()) } else { Err(format!("Not recorded: {}", input.refusal(table))) }
+    if input.complete() { Ok(()) } else { Err(input.refusal()) }
 }
 
 impl WarLabels {

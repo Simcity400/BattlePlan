@@ -20,8 +20,8 @@ use crate::decryption::{
 pub const STARTED: &str = "Started";
 pub const BROKEN: &str = "Broken";
 
-pub const UNHELD: &str = "No country holds this tag at this hour.";
-const NO_SLOT: &str = "The cipher's country slot was not recorded";
+pub const UNHELD: &str = "This country was not held at this hour.";
+const NO_SLOT: &str = "This cipher's country was not recorded";
 
 const READS: &[Read] = &[Read { dataset: &DECRYPTION, params: &[] }, LABELS];
 pub const ROLE: OptionSpec = OptionSpec {

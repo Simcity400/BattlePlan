@@ -48,7 +48,7 @@ pub const KIND_REMOVED: &str = "removed";
 
 pub static SERVICE_RECORD: Descriptor = Descriptor {
     name: "land.service-record",
-    version: 1,
+    version: 2,
     title: "Division service record",
     shape: Shape::Log,
     key: "One occurrence for every recorded battle participation, history career entry, medal award, creation or removal of a division, indexed by division id for all, career and awards filtering",
@@ -249,7 +249,7 @@ fn career_title(names: &Names, definitions: &Definitions, key: &NameKey) -> Opti
         Err(why) => return Some(TextValue::NotRecorded(reason(&why))),
     };
     let Ok(event_key) = std::str::from_utf8(key_bytes) else {
-        return Some(TextValue::NotRecorded(reason("Division history event key is not UTF-8")));
+        return Some(TextValue::NotRecorded(reason("This event's name could not be read from the recording")));
     };
     let country = match country {
         NameKey::Code(NONE) => String::new(),
@@ -257,7 +257,7 @@ fn career_title(names: &Names, definitions: &Definitions, key: &NameKey) -> Opti
         _ => return Some(TextValue::NotRecorded(reason("The entry's country is not recorded"))),
     };
     let listed = match provinces {
-        NameKey::Recorded(why) => return Some(TextValue::NotRecorded(reason(&format!("History provinces are unreadable: {why}")))),
+        NameKey::Recorded(_) => return Some(TextValue::NotRecorded(reason("Where this happened could not be read from the recording"))),
         listed => listed.list(),
     };
     let mut prov_names = Vec::with_capacity(listed.len());
@@ -479,16 +479,16 @@ impl Stream for ServiceRecord {
             self.out.dark(Dark::Blind(Arc::from(why)));
             return;
         }
-        for (table, id) in [
-            (divisions, TableId::Divisions),
-            (history, TableId::DivisionHistory),
-            (combats, TableId::LandCombats),
-            (battles, TableId::LandBattles),
-            (events, TableId::DivisionEvents),
+        for table in [
+            divisions,
+            history,
+            combats,
+            battles,
+            events,
         ] {
             if !table.complete() {
                 self.was_dark = true;
-                self.out.dark(Dark::Blind(Arc::from(table.refusal(id))));
+                self.out.dark(Dark::Blind(Arc::from(table.refusal())));
                 return;
             }
         }

@@ -17,7 +17,7 @@ impl Tenure {
     }
 }
 
-const UNREAD: &str = "The recording's holder history was not recorded, so no value can be given to the country that held its slot";
+const UNREAD: &str = "Which country held this over time was not recorded, so no value can be given to a country";
 
 pub type Held = Vec<(u32, Arc<str>)>;
 

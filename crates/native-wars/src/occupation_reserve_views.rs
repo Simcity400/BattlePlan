@@ -184,13 +184,13 @@ mod tests {
         assert_eq!(read.at(75, part_key(1, 4)), Held::Absent, "a source's part sums only its positive entries");
         assert_eq!(read.at(75, part_key(1, NEGATIVE)), Held::Value(-50), "negative recorded amounts are kept honestly, as their own sum");
         assert_eq!(read.at(75, part_key(1, TOTAL)), Held::Value(0), "a holder whose entries are all negative holds no reserve");
-        assert!(matches!(read.at(22, part_key(1, TOTAL)), Held::Missing(ref why) if why.contains(&format!("country {UNLINKED}"))), "an unlinked source leaves the reserve held not recorded");
+        assert!(matches!(read.at(22, part_key(1, TOTAL)), Held::Missing(ref why) if why.contains("A source country is not known")), "an unlinked source leaves the reserve held not recorded");
         assert_eq!(read.at(10, part_key(5, 2)), Held::Absent, "a country with zero owned states is excluded");
         assert_eq!((read.at(10, part_key(2, TOTAL)), read.at(10, part_key(5, TOTAL))), (Held::Value(0), Held::Absent), "a holder that owns states and holds no entry holds no reserve: zero, while a holder of no state is still left out");
-        assert!(matches!(read.at(22, part_key(1, UNLINKED_SOURCE)), Held::Missing(ref why) if why.contains(&format!("country {UNLINKED}"))), "an unlinked source marks a missing reading on the holder");
+        assert!(matches!(read.at(22, part_key(1, UNLINKED_SOURCE)), Held::Missing(ref why) if why.contains("A source country is not known")), "an unlinked source marks a missing reading on the holder");
         assert_eq!(read.at(30, part_key(1, UNLINKED_SOURCE)), Held::Absent, "the missing source clears once absent");
         assert!(matches!(read.dark(42), Some(Dark::Gap(_))), "gap hours are dark");
-        assert!(matches!(read.dark(81), Some(Dark::Blind(why)) if why.contains("reserve") || why.contains("Occupation")), "blind hours carry the table refusal: {:?}", read.dark(81));
+        assert!(matches!(read.dark(81), Some(Dark::Blind(why)) if why.ends_with("at this hour")), "blind hours carry the table refusal: {:?}", read.dark(81));
         assert_eq!(read.at(90, part_key(0, 2)), Held::Value(2100), "readings recover after blind hours");
     }
 
@@ -254,7 +254,7 @@ mod tests {
 
         let m22 = main_at_hour(22).unwrap();
         let r1 = m22.rows.position(&RowKey::from("R01#1")).unwrap();
-        assert!(matches!(m22.rows.cell(r1, whole_col), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(&format!("country {UNLINKED}"))), "unlinked source makes holder total NotRecorded");
+        assert!(matches!(m22.rows.cell(r1, whole_col), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("A source country is not known")), "unlinked source makes holder total NotRecorded");
 
         assert!(m10.rows.columns().iter().all(|c| !c.key.starts_with(&format!("{}{}", col::PART, TOTAL)) && !c.key.starts_with(&format!("{}{}", col::PART, NEGATIVE))), "the reserve held and the negative entries are never stacked as a source");
         let m75 = main_at_hour(75).unwrap();

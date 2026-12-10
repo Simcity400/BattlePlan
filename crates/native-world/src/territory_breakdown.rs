@@ -90,7 +90,7 @@ const SOME_UNREAD: &str = "States were not recorded in some strategic regions at
 const UNSUMMED: &str = "This country's regional amounts cannot be added exactly, so its recorded total is shown whole";
 const ROUNDED: &str = "Shown to six decimal places: this state share is not an exact decimal";
 const NO_TERRITORY: &str = "No territory recorded at this hour";
-const NO_WORLD: &str = "Territory by strategic region holds no whole-world row at this hour";
+const NO_WORLD: &str = "Territory for the whole world was not recorded at this hour";
 const UNHELD_NAME: &str = "Held by no country";
 const NO_REGION_NAME: &str = "Region not recorded";
 const UNREAD_NAME: &str = "Regions not read";
@@ -215,7 +215,7 @@ fn resolve_region_name(region: u32, names: &Names, definitions: &Definitions) ->
             TextValue::Known(text) => TextValue::Known(text),
             TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => partial_region_name(region, reason.as_str()),
         },
-        Ok(None) => partial_region_name(region, &format!("Strategic region {region} is absent from the recording's content definitions")),
+        Ok(None) => partial_region_name(region, "This strategic region is not in the recording's game content"),
         Err(why) => partial_region_name(region, &why),
     }
 }
@@ -506,7 +506,7 @@ impl Fold for TerritoryRegions {
         let reg = at.input(2);
         let tot = at.input(3);
         if !reg.complete() {
-            let why = format!("Territory by strategic region is not known at this hour: {}", reg.refusal(TableId::TerritoryRegionTotals));
+            let why = reg.refused("Territory by strategic region is");
             if self.refusal.as_deref() != Some(why.as_str()) {
                 self.refuse(&why);
             }

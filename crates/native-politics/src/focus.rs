@@ -14,10 +14,10 @@ use widget_data::{Art, Fixed, Format, TextValue, Value};
 pub const UNDATED: &str = "The focus was already complete when the list was first read, or was completed while the list was not recorded";
 pub const BEFORE_THE_GAME: &str = "The focus was complete when the game began, so it has no completion date";
 const BEGAN_COMPLETE: i32 = i32::MIN;
-pub const NO_ROW: &str = "No focus row was recorded for this country";
+pub const NO_ROW: &str = "No focus was recorded for this country";
 pub const INCOMPLETE: &str = "The country's completed focus list was not recorded whole";
-pub const UNREAD: &str = "The country's focus row was not recorded at this hour";
-pub const NONE_IN_PROGRESS: &str = "No focus is in progress; the game saves the progress made meanwhile, up to NFocus.MAX_SAVED_FOCUS_PROGRESS, for the next focus";
+pub const UNREAD: &str = "This country's focus was not recorded at this hour";
+pub const NONE_IN_PROGRESS: &str = "No focus is in progress; the game saves the progress made meanwhile, up to the game's limit, for the next focus";
 pub const NO_DURATION: &str = game_model::focus::NO_DURATION;
 pub const NO_GAIN: &str = game_model::focus::NO_GAIN;
 
@@ -27,7 +27,7 @@ pub const CONTINUOUS: i64 = 2;
 
 pub static FOCUS: Descriptor = Descriptor {
     name: "politics.focus",
-    version: 2,
+    version: 3,
     title: "National focus",
     shape: Shape::Table,
     key: "The holder's TAG#slot, then /current for the focus in progress (or the continuous focus, or none) and /done/<ordinal> for each completed focus in the order the recording lists them; a country with no focus row has no rows",
@@ -578,11 +578,11 @@ impl Fold for Focuses {
         }
         let (focus, done) = (at.input(2), at.input(3));
         if !focus.complete() {
-            self.refuse(format!("National focuses are not known at this hour: {}", focus.refusal(TableId::Focus)));
+            self.refuse(focus.refused("National focuses are"));
             return;
         }
         if !done.complete() {
-            self.refuse(format!("Completed national focuses are not known at this hour: {}", done.refusal(TableId::CompletedFocuses)));
+            self.refuse(done.refused("Completed national focuses are"));
             return;
         }
         let (all, dirty) = self.read(&focus, &done);
@@ -619,7 +619,7 @@ impl Fold for Focuses {
         }
         let unplaced = self.rows.keys().filter(|&&id| holding.slots_of_id(id).all(|slot| !holding.held(slot))).count();
         let unplaced = u32::try_from(unplaced).unwrap_or(u32::MAX);
-        let refused = holding.unresolved().map(|why| reason(&why)).or_else(|| (unplaced > 0).then(|| reason("Some countries' focuses could not be placed on a holder slot at this hour")));
+        let refused = holding.unresolved().map(|why| reason(&why)).or_else(|| (unplaced > 0).then(|| reason("Some countries' focuses could not be placed on a country at this hour")));
         self.shown.populate(Population { refused, unplaced, breakdown: None });
     }
 

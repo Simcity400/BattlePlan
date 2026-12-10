@@ -29,9 +29,9 @@ pub const NO_BONUS: &str = "No decryption bonus active";
 pub const NO_CURRENT_ATTEMPT: &str = "No attempt on this cipher is under way";
 pub const NOT_BROKEN: &str = "The current attempt has not broken this cipher";
 pub const SEEN_LATE: &str = "The recording first saw this at this hour, after an hour it did not read or an attempt it did not see begin, so it happened no later than this";
-const UNPLACED_WHY: &str = "Some ciphers could not be placed on a country because no slot holds their decryptor or target at this hour";
-const NO_STRENGTH: &str = "Raid intel inputs holds no cryptology strength for the target";
-const NO_TARGET_ROW: &str = "The target's raid intel inputs row is not recorded at this hour";
+const UNPLACED_WHY: &str = "Some ciphers could not be placed on a country at this hour";
+const NO_STRENGTH: &str = "The target's cryptology strength was not recorded";
+const NO_TARGET_ROW: &str = "The target's intelligence was not recorded at this hour";
 const PROGRESS_OVERFLOW: &str = "Decryption progress could not be computed from this threshold";
 
 const ATTEMPTS: u8 = handover::OWN;
@@ -73,7 +73,7 @@ const FIXED5_SCALE: u8 = 5;
 
 pub static DECRYPTION: Descriptor = Descriptor {
     name: "intelligence.decryption",
-    version: 1,
+    version: 2,
     title: "Decryption ciphers",
     shape: Shape::Table,
     key: "A participating country's canonical slot (from) for its coverage row, or from>to for a directed cipher with active decryption, progress, or an active decryption bonus between distinct held slots",
@@ -304,7 +304,7 @@ impl DecryptionFold {
     pub fn new(facts: &Facts) -> Self {
         Self {
             shown: Shown::new(table_columns()),
-            defines: CipherDefines::read(&facts.definitions).map_err(|why| format!("Cipher defines unknown: {why}")),
+            defines: CipherDefines::read(&facts.definitions).map_err(|_| "The game's cipher rules could not be read from the recording".to_owned()),
             link_col: fold::column(TableId::CountryLinks, "canonical_slot"),
             crypto_cols: CRYPTO_FIELDS.map(|name| fold::column(TableId::Cryptology, name)),
             strength_col: fold::column(TableId::RaidIntelInputs, "crypto_strength"),
@@ -431,7 +431,7 @@ impl DecryptionFold {
 
     fn update_strengths(&mut self, inputs: &In<'_>) -> bool {
         if !inputs.complete() {
-            let why = inputs.refusal(TableId::RaidIntelInputs);
+            let why = inputs.refusal();
             let changed = self.strengths_complete || self.strengths_refusal.as_deref() != Some(why.as_str());
             self.strengths.clear();
             self.strengths_complete = false;
@@ -617,7 +617,7 @@ impl Fold for DecryptionFold {
             return;
         }
         if !self.ciphers_complete {
-            self.refuse(format!("Ciphers are not known at this hour: {}", crypto.refusal(TableId::Cryptology)));
+            self.refuse(crypto.refused("Ciphers are"));
             return;
         }
         if self.refused.is_some() {

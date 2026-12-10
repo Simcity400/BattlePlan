@@ -15,7 +15,7 @@ const LOOK: TableLook = TableLook {
     shown: &[Shown::Who { name: "seller", art: "seller-art" }, Shown::Who { name: "equipment", art: "equipment-art" }, Shown::Figure("amount"), Shown::Text("level")],
     sort: Some(("amount", Direction::Descending)),
     ranked: false,
-    absent: "The recording holds no open request for this row at this hour.",
+    absent: "This request was not recorded at this hour",
     missing: "The dataset holds no market requests",
     empty: "No Open Market Requests",
     hints: &[],

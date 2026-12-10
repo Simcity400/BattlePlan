@@ -78,8 +78,8 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(Equipment::with_definitions(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
-pub const UNPLACED: &str = "Some countries' division equipment is not listed: no slot holds them at this hour";
-pub const UNRESOLVED: &str = "A division's country has no recorded link, so this country's counts may miss its divisions";
+pub const UNPLACED: &str = "Some countries' division equipment is not listed because the countries are not known at this hour";
+pub const UNRESOLVED: &str = "A division's country is not known at this hour, so this country's counts may miss its divisions";
 const NOT_HELD: &str = "Holdings were not recorded";
 const NOT_NEEDED: &str = "Need not recorded";
 const NO_SHORTFALL: &str = "Shortfall not recorded";
@@ -213,7 +213,7 @@ impl Equipment {
                 let art = Cell::Art(dataset::art::equipment_type(&self.definitions, &key, tag, short));
                 (name, art)
             }
-            Err(why) => (TextValue::NotRecorded(reason(&format!("The equipment type is not named: {why}"))), Cell::Empty),
+            Err(_) => (TextValue::NotRecorded(reason("This equipment type's name is not known")), Cell::Empty),
         }
     }
 
@@ -253,7 +253,7 @@ impl Equipment {
         let why = coverage(unknown).or_else(|| unresolved.then(|| UNRESOLVED.to_owned()));
         let unread = Cell::Value(count(unknown, NO_UNKNOWN));
         let stock_hour = Cell::Value(count_row.and_then(|row| counts.number(self.counts[2], row)).map_or_else(|| Value::NotRecorded(reason(NO_STOCK_HOUR)), |hour| Value::known(Fixed::integer(i128::from(hour)))));
-        let designs_missing = (!design_rows.complete()).then(|| format!("Designs held were not recorded at this hour: {}", design_rows.refusal(TableId::DivisionEquipmentByDesign)));
+        let designs_missing = (!design_rows.complete()).then(|| design_rows.refused("Designs held were"));
         let mut by_type: BTreeMap<Option<u32>, Vec<u128>> = BTreeMap::new();
         if designs_missing.is_none() {
             for &key in self.held.get(&slot).into_iter().flatten() {
@@ -335,7 +335,7 @@ impl Fold for Equipment {
         dirty.extend(index(&mut self.held, &design_rows, 66));
         let changes = self.designs.changes(at, held.whole() || held.renamed() || holding.version() != self.seen);
         let why = holding.refused().map(str::to_owned).or_else(|| {
-            [(counts, TableId::DivisionEquipmentCounts), (types, TableId::DivisionEquipmentByType)].into_iter().find(|(table, _)| !table.complete()).map(|(table, id)| format!("Division equipment was not recorded at this hour: {}", table.refusal(id)))
+            [(counts, TableId::DivisionEquipmentCounts), (types, TableId::DivisionEquipmentByType)].into_iter().find(|(table, _)| !table.complete()).map(|(table, _)| table.refused("Division equipment was"))
         });
         if let Some(why) = why {
             if !self.refused || counts.moved || types.moved || holders.moved {

@@ -14,10 +14,10 @@ use widget_models::heat::{Entry, Head, MatrixBuilder, MatrixModel, Scale};
 use crate::agencies::AGENCIES;
 use crate::operative_pairs::PAIRS;
 
-pub const UNHELD: &str = "No country holds this tag at this hour.";
+pub const UNHELD: &str = "This country was not held at this hour.";
 const UNKNOWN_COL: &str = "unknown";
 const UNKNOWN_LABEL: &str = "Target not known";
-const TARGET_MISSING: &str = "An operative's target country was not recorded or could not be resolved at this hour";
+const TARGET_MISSING: &str = "An operative's target country is not known at this hour";
 const NO_OPERATIVES: &str = "No working operatives in this target at this hour";
 const NAMES: &str = "Names";
 

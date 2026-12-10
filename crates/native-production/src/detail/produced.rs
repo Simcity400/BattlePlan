@@ -43,7 +43,7 @@ const UNNAMED: [Cell; NAMED] = [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Emp
 
 pub static PRODUCED_MODELS: Descriptor = Descriptor {
     name: "production.produced-models",
-    version: 1,
+    version: 2,
     title: "Equipment produced by model",
     shape: Shape::Table,
     key: "Country summary row C/TAG#slot and model rows M/TAG#slot/d:variant or M/TAG#slot/r:variant for every held country with recorded production in the branch",
@@ -169,8 +169,8 @@ fn type_look(names: &Names, definitions: &Definitions, key: &NameKey) -> (TextVa
             };
             (names.text(&archetype), Text::new(archetype.as_str()).map_or_else(|_| TextValue::NotRecorded(reason(TYPE_UNRECORDED)), TextValue::Known))
         }
-        Some(Spelled::Unspelled(token)) => {
-            let why = TextValue::NotRecorded(reason(&format!("Lexical tokens lack equipment type token {token}")));
+        Some(Spelled::Unspelled(_)) => {
+            let why = TextValue::NotRecorded(reason("This equipment type's name was not recorded"));
             (why.clone(), why)
         }
         Some(Spelled::Unread(why)) => (TextValue::NotRecorded(reason(why)), TextValue::NotRecorded(reason(why))),
@@ -765,14 +765,14 @@ impl Fold for ProducedModels {
         }
         let links = at.input(LINKS);
         if !links.complete() {
-            let why = links.refusal(TableId::CountryLinks);
+            let why = links.refusal();
             self.unread();
             return self.refuse(&why);
         }
         let (totals, countries, coverage, rockets) = (at.input(TOTALS), at.input(COUNTRIES), at.input(COVERAGE), at.input(ROCKETS));
         if !totals.complete() && !countries.complete() {
             self.designs_bank.stale();
-            let why = totals.refusal(TableId::ProductionTotals);
+            let why = totals.refusal();
             return self.refuse(&why);
         }
         let targets_changed = self.targets.refresh(&at.input(DEFINITIONS), &at.input(LEXICAL), at.fresh || self.refused);
@@ -1179,7 +1179,7 @@ pub fn read_country_snapshot(state: &State, subject: &str, hour: i32, allow_tag_
     let (Some(c_name), Some(c_type), Some(c_flags), Some(c_payload)) =
         (table.column(NAME.key), table.column(TYPE_NAME.key), table.column(FLAGS.key), table.column(PAYLOAD.key))
     else {
-        return Err("The produced-models table lacks expected columns".to_owned());
+        return Err("Produced models were not read".to_owned());
     };
     let exact = RowKey::new(format!("C/{subject}"));
     let holder_row = if let Some(pos) = table.position(&exact) {

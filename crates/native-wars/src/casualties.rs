@@ -24,7 +24,7 @@ pub const BUTTERFLY_OPTIONS: &[OptionSpec] = &[INCLUDE_UNKNOWN, TOP, FOLLOW, COU
 pub const COUNTRY_HEAD: &str = "Country";
 const READS: &[Read] = &[Read { dataset: &CASUALTY_TOTALS, params: &[] }];
 const NO_ROW: &str = "The recording holds no reading for this country at this hour.";
-const NO_NAME: &str = "The recording holds no name for this row.";
+const NO_NAME: &str = "This recording does not hold this name";
 const LOWER_BOUND: &str = "known only as a lower bound";
 
 fn whole(cell: &Cell) -> Option<i32> {

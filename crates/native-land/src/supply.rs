@@ -13,7 +13,7 @@ pub const NO_SUPPLY_PART: u32 = 0;
 pub const STRAINED_PART: u32 = 1;
 pub const IN_SUPPLY_PART: u32 = 2;
 
-pub const ABSENT: &str = "SupplyHealth holds no row for this country at this hour";
+pub const ABSENT: &str = "Supply was not recorded for this country at this hour";
 const NEGATIVE_COUNT: &str = "Recorded supply division count is negative at this hour";
 
 pub const NO_SUPPLY_COL: ColumnSpec = ColumnSpec::new(
@@ -130,7 +130,7 @@ impl Stream for Supply {
         self.out.begin(at.hour);
         let rows = at.input(0);
         if !rows.complete() {
-            self.out.dark(Dark::Blind(Arc::from(rows.refusal(TableId::SupplyHealth))));
+            self.out.dark(Dark::Blind(Arc::from(rows.refusal())));
             return;
         }
         if self.out.lit() || rows.whole {

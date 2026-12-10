@@ -107,7 +107,7 @@ fn the_peace_log_holds_each_captured_settlement_once_with_its_terms_named_and_it
     assert!(page.rows[2].occurrence.children.is_empty());
     let failed = &page.rows[1].occurrence;
     assert_eq!(shown(&failed.cells[KIND]), Some(NOT_CAPTURED));
-    assert!(why(&failed.cells[TERMS]).contains("conference vanished"), "a failed capture names why: {:?}", failed.cells[TERMS]);
+    assert!(why(&failed.cells[TERMS]).contains("not recorded in full"), "a failed capture names why: {:?}", failed.cells[TERMS]);
     let last = &page.rows[0].occurrence.children[0];
     assert_eq!(
         (shown(&last.cells[TERMS]), why(&last.cells[TERMS])),

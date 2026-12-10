@@ -10,8 +10,8 @@ use crate::aces::{ACES, AIRCRAFT, CALLSIGN, COUNTRY, COUNTRY_TAG, FLAG, KILLED_A
 
 const OPTIONS: &[OptionSpec] = &[COUNTRIES];
 const READS: &[Read] = &[Read { dataset: &ACES, params: &[] }];
-const ABSENT: &str = "The dataset holds no value here for this ace at this hour.";
-const MISSING: &str = "The dataset holds no aces";
+const ABSENT: &str = "Not recorded for this ace at this hour";
+const MISSING: &str = "Aces were not recorded";
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(text)

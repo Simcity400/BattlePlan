@@ -11,8 +11,8 @@ use widget_data::model::{Cell, RowKey, Table, Valid};
 use widget_data::value::{Direction, compare_rows, ranks_zero};
 use widget_data::{Fixed, Format, TextValue, Value, ValueKind};
 
-const NOT_A_VALUE: &str = "The dataset holds no value for this row.";
-const NO_NAME: &str = "The recording holds no name for this row.";
+const NOT_A_VALUE: &str = "This figure was not recorded";
+const NO_NAME: &str = "This recording does not hold this name";
 const LOWER_BOUND: &str = "known only as a lower bound";
 pub const COUNTRY_HEAD: &str = "Country";
 

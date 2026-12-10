@@ -162,7 +162,7 @@ fn missions_dataset_records_regional_counts_localised_labels_unplaced_refusals_r
     assert_eq!(cell(h0, "KRR#0/42", dataset::NAME.key), &Cell::Text(TextValue::Known(Text::new("High Ridge").unwrap())));
     assert!(matches!(
         cell(h0, "KRR#0/77", dataset::NAME.key),
-        Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 77" && reason.as_str().contains("absent")
+        Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 77" && reason.as_str().contains("not in the recording's game content")
     ));
     assert_eq!(cell(h0, "KRR#0/42", WINGS.key), &Cell::Value(Value::known(Fixed::from(3))));
     assert_eq!(cell(h0, "KRR#0/42", "m0"), &Cell::Value(Value::known(Fixed::from(100))));
@@ -174,8 +174,8 @@ fn missions_dataset_records_regional_counts_localised_labels_unplaced_refusals_r
     assert_eq!(cell(h3, "KRR#0/42", "m0"), &Cell::Value(Value::known(Fixed::from(120))));
     assert!(h3.table.position(&RowKey::from("KRR#0/77")).is_none());
 
-    assert!(by_hour[&4].missing.as_deref().is_some_and(|why| why.contains("Air mission counts")));
-    assert!(by_hour[&5].missing.as_deref().is_some_and(|why| why.contains("Who holds")));
+    assert!(by_hour[&4].missing.as_deref().is_some_and(|why| why.contains("Air missions are")));
+    assert!(by_hour[&5].missing.as_deref().is_some_and(|why| why.contains("Countries are")));
 
     let h6 = &by_hour[&6];
     assert_eq!(h6.missing, None);

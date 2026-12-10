@@ -181,13 +181,13 @@ fn lend_lease_balance_sums_each_countrys_histories_and_lists_roster_countries_at
     assert_eq!(cell(at(&states, MOVED), "KRR#0", INDUSTRY_SENT), &value(800_000, 5));
 
     let refused = at(&states, HISTORIES_GONE);
-    assert!(refused.missing.as_ref().is_some_and(|why| why.contains("Lend-lease histories are not recorded")));
+    assert!(refused.missing.as_ref().is_some_and(|why| why.contains("Lend-lease histories are")));
     assert_eq!(refused.table.len(), 0);
 
     let rosters = at(&states, ROSTERS_GONE);
     assert_eq!(rosters.missing, None);
     assert!(rosters.table.position(&RowKey::from("MNN#1")).is_none(), "without the rosters a country with no history is not known to have none");
-    assert!(rosters.population.refused.as_ref().is_some_and(|why| why.as_str().contains("war rosters are not recorded")));
+    assert!(rosters.population.refused.as_ref().is_some_and(|why| why.as_str().contains("Wars are not recorded")));
 
     let handed = at(&states, HANDOVER);
     assert!(handed.table.position(&RowKey::from("QRR#1")).is_some(), "the roster's country is named by who holds its slot at the hour");
@@ -236,7 +236,7 @@ fn resource_series_holds_each_countrys_net_balance_per_resource_and_names_resour
     assert_eq!(series.at(0, part_key(1, 2)), Held::Absent, "no row is absent, never zero");
     assert_eq!(series.keys(0).len(), 3, "the unlinked country's row is on no slot");
     assert_eq!(series.at(hour(MOVED), part_key(0, 1)), Held::Value(5));
-    assert!(matches!(series.dark(hour(RESOURCES_GONE)), Some(Dark::Blind(why)) if why.contains("Resources are not known")));
+    assert!(matches!(series.dark(hour(RESOURCES_GONE)), Some(Dark::Blind(why)) if why.contains("Resources are")));
     assert_eq!(series.at(hour(HANDOVER), part_key(1, 1)), Held::Value(4), "the slot's new holder reads the same country's rows");
     assert!(matches!(series.dark(21), Some(Dark::Gap(_))));
     assert_eq!(series.at(23, part_key(0, 1)), Held::Value(5));
@@ -245,8 +245,8 @@ fn resource_series_holds_each_countrys_net_balance_per_resource_and_names_resour
     let h0 = at(&names, 0);
     assert_eq!(cell(h0, "r#1", "name"), &known("Zeqq Amber"));
     assert_eq!(cell(h0, "r#1", "art"), &Cell::Art(art::resource("zq_amber", 1, "zq_amber")));
-    assert!(says(cell(h0, "r#3", "name"), "no recorded spelling"));
-    assert!(at(&names, DEFINITIONS_GONE).missing.as_ref().is_some_and(|why| why.contains("Resource definitions are not known")));
+    assert!(says(cell(h0, "r#3", "name"), "name was not recorded"));
+    assert!(at(&names, DEFINITIONS_GONE).missing.as_ref().is_some_and(|why| why.contains("Resources are")));
 }
 
 #[test]

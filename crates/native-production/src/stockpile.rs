@@ -35,7 +35,7 @@ const COLUMNS: [ColumnSpec; 6] = [NAME, ART, STORED, PRODUCED, NEED, BALANCE];
 
 pub static STOCKPILE: Descriptor = Descriptor {
     name: "production.stockpile",
-    version: 2,
+    version: 3,
     title: "Equipment stockpile",
     shape: Shape::Table,
     key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token); the companion series is keyed by (slot << 32) | token and holds units stored in hundred-thousandths",
@@ -213,7 +213,7 @@ impl Stockpile {
         }
         match spell_token(lexical, self.fields.literal, token) {
             Ok(Some(spelled)) => self.names.text(&spelled),
-            Ok(None) => TextValue::NotRecorded(reason(&format!("Lexical tokens lack equipment type token {token}"))),
+            Ok(None) => TextValue::NotRecorded(reason("This equipment type's name was not recorded")),
             Err(why) => TextValue::NotRecorded(reason(&why)),
         }
     }
@@ -232,18 +232,18 @@ impl Stockpile {
         let holders = at.holders();
         let (archetypes, lexical, links, stock, lines, logistics) =
             (at.input(ARCHETYPES), at.input(LEXICAL), at.input(LINKS), at.input(STOCK), at.input(PROD_LINES), at.input(LOGISTICS));
-        let stock_refusal = (!stock.complete()).then(|| stock.refusal(TableId::StockByVariant));
+        let stock_refusal = (!stock.complete()).then(|| stock.refusal());
         let lines_refusal = if !lines.complete() {
-            Some(lines.refusal(TableId::ProductionLines))
+            Some(lines.refusal())
         } else if !links.complete() {
-            Some(links.refusal(TableId::CountryLinks))
+            Some(links.refusal())
         } else {
             None
         };
         let logistics_refusal = if !logistics.complete() {
-            Some(logistics.refusal(TableId::LogisticsEquipment))
+            Some(logistics.refusal())
         } else if !links.complete() {
-            Some(links.refusal(TableId::CountryLinks))
+            Some(links.refusal())
         } else {
             None
         };
@@ -451,7 +451,7 @@ impl Fold for Stockpile {
         }
         let (stock, lines, logistics) = (at.input(STOCK), at.input(PROD_LINES), at.input(LOGISTICS));
         if !stock.complete() && !lines.complete() && !logistics.complete() {
-            let why = stock.refusal(TableId::StockByVariant);
+            let why = stock.refusal();
             self.series.dark(Dark::Blind(Arc::from(why.as_str())));
             return self.refuse(&why);
         }

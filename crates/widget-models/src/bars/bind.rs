@@ -172,7 +172,7 @@ impl fmt::Display for BindError {
 
 impl std::error::Error for BindError {}
 
-const NOT_A_VALUE: &str = "The dataset holds no value for this row.";
+const NOT_A_VALUE: &str = "This figure was not recorded";
 const NO_ROW: &str = "The recording holds no reading for this country at this hour.";
 
 fn no_row(bind: &Bind) -> Value {
@@ -375,7 +375,7 @@ pub struct Population {
     pub breakdown: Option<Reason>,
 }
 
-const NO_PARTS: &str = "The breakdown is not recorded: the dataset holds no part columns for it.";
+const NO_PARTS: &str = "This breakdown was not recorded.";
 
 pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<Valid<BarsModel>, BindError> {
     project_population(bind, table, &Population::default(), hour)

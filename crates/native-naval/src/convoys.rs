@@ -30,15 +30,15 @@ const NAVAL_ROUTE: u8 = 2;
 
 pub const ABSENT: &str = "No convoy traffic crossed this sea region for this country at this hour";
 pub const NEGATIVE_EFFICIENCY: &str = "Recorded regional convoy efficiency is negative";
-pub const UNSCALED: &str = "The recorded convoy efficiency does not fit a number the table can show";
+pub const UNSCALED: &str = "This convoy efficiency is too large to show";
 pub const ROUTE_NOT_RECORDED: &str = "A convoy route was not recorded at this hour";
 pub const PORTS_NOT_RECORDED: &str = "A naval convoy route's ports were not recorded at this hour";
 pub const PATH_UNREADABLE: &str = "A convoy route's sea-region path could not be decoded at this hour";
-const EFFICIENCY_MISSING: &str = "Regional convoy efficiency was not recorded on this row";
+const EFFICIENCY_MISSING: &str = "Convoy efficiency in this region was not recorded";
 
 pub static CONVOYS: Descriptor = Descriptor {
     name: "naval.convoys",
-    version: 1,
+    version: 2,
     title: "Convoy health by sea region",
     shape: Shape::Table,
     key: "The country's canonical holder slot and sea region id (slot>region); the companion series is keyed by (slot << 32) | region and holds convoy efficiency in thousandths of a percent (0..=100_000), with (slot << 32) | u32::MAX and (u32::MAX << 32) carrying traffic-proof refusals",
@@ -120,7 +120,7 @@ fn resolve_region_name(region: u32, names: &Names, definitions: &Definitions) ->
             | TextValue::NotApplicable(reason)
             | TextValue::Pending(reason) => partial_region_name(region, reason.as_str()),
         },
-        Ok(None) => partial_region_name(region, &format!("Strategic region {region} is absent from the recording's content definitions")),
+        Ok(None) => partial_region_name(region, "This strategic region is not in the recording's game content"),
         Err(why) => partial_region_name(region, &why),
     }
 }
@@ -294,7 +294,7 @@ impl ConvoyFold {
     fn sync_clients(&mut self, table: &In<'_>) -> bool {
         if !table.complete() {
             self.clients.clear();
-            return set_err(&mut self.clients_ok, format!("Convoy clients were not recorded at this hour: {}", table.refusal(TableId::ConvoyClients)));
+            return set_err(&mut self.clients_ok, table.refused("Convoy clients were"));
         }
         if self.needs_sync || table.whole || table.moved || self.clients_ok.is_err() {
             self.clients.clear();
@@ -330,7 +330,7 @@ impl ConvoyFold {
     fn sync_origins(&mut self, table: &In<'_>) -> bool {
         if !table.complete() {
             self.origins.clear();
-            return set_err(&mut self.origins_ok, format!("Resource origins were not recorded at this hour: {}", table.refusal(TableId::ResourceOrigins)));
+            return set_err(&mut self.origins_ok, table.refused("Resource origins were"));
         }
         if self.needs_sync || table.whole || table.moved || self.origins_ok.is_err() {
             self.origins.clear();
@@ -368,7 +368,7 @@ impl ConvoyFold {
     fn sync_routes(&mut self, table: &In<'_>) -> bool {
         if !table.complete() {
             self.routes.clear();
-            return set_err(&mut self.routes_ok, format!("Trade routes were not recorded at this hour: {}", table.refusal(TableId::TradeRoutes)));
+            return set_err(&mut self.routes_ok, table.refused("Trade routes were"));
         }
         if self.needs_sync || table.whole || table.moved || self.routes_ok.is_err() {
             self.routes.clear();
@@ -605,9 +605,9 @@ impl Fold for ConvoyFold {
             self.efficiencies.clear();
             self.links.clear();
             let why = if !eff.complete() {
-                format!("Convoy health is not known at this hour: {}", eff.refusal(TableId::RegionalConvoyEfficiency))
+                eff.refused("Convoy health is")
             } else {
-                format!("Convoy health cannot be attributed at this hour: {}", links.refusal(TableId::CountryLinks))
+                String::from("Convoy health cannot be placed on a country at this hour")
             };
             self.series.dark(Dark::Blind(Arc::from(why.as_str())));
             if !self.refused || eff.moved || links.moved || self.shown.shown().missing.as_deref() != Some(why.as_str()) {

@@ -173,7 +173,7 @@ fn superiority_dataset_v3_records_scores_share_series_refusals_and_gaps() {
     assert!(not_recorded(h1.table.cell(r12, col(COL_FRIENDLY)), SHARED_SLOT));
     assert!(not_recorded(h1.table.cell(r12, col(COL_SHARE)), SHARED_SLOT));
 
-    assert!(by_hour[&2].missing.as_deref().is_some_and(|why| why.contains("Air superiority is not known")));
+    assert!(by_hour[&2].missing.as_deref().is_some_and(|why| why.contains("Air superiority is")));
     assert!(by_hour[&4].missing.is_some());
     assert_eq!(by_hour[&5].missing, None);
 
@@ -183,7 +183,7 @@ fn superiority_dataset_v3_records_scores_share_series_refusals_and_gaps() {
     assert!(matches!(s.at(0, row_id(4, 12)), ReadHeld::Missing(why) if why.contains(NEGATIVE_SCORE)));
     assert_eq!(s.at(1, row_id(4, 7)), ReadHeld::Value(5_000));
     assert!(matches!(s.at(1, row_id(4, 12)), ReadHeld::Missing(why) if why.contains(SHARED_SLOT)));
-    assert!(matches!(s.dark(2), Some(ReadDark::Blind(why)) if why.contains("Air superiority is not known")));
+    assert!(matches!(s.dark(2), Some(ReadDark::Blind(why)) if why.contains("Air superiority is")));
     assert!(matches!(s.dark(4), Some(ReadDark::Gap(_))));
     assert_eq!(s.at(5, row_id(4, 7)), ReadHeld::Value(8_333));
 
@@ -298,7 +298,7 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     assert_eq!(side_series.at(0, side_key(7, superiority_sides::KIND_FACTION, 7)), ReadHeld::Value(850_000), "the series holds each side's own score per region");
     assert_eq!(side_series.at(0, side_key(7, superiority_sides::KIND_COUNTRY, 6)), ReadHeld::Value(150_000));
     assert_eq!(side_series.at(0, side_key(8, superiority_sides::KIND_COUNTRY, 6)), ReadHeld::Value(290_000));
-    assert!(matches!(side_series.dark(2), Some(ReadDark::Blind(why)) if why.contains("Tag holders")));
+    assert!(matches!(side_series.dark(2), Some(ReadDark::Blind(why)) if why.ends_with("at this hour")));
     assert!(matches!(side_series.dark(6), Some(ReadDark::Gap(_))));
     assert_eq!(superiority_sides::split_series_key(side_key(8, superiority_sides::KIND_COUNTRY, 6)), (8, superiority_sides::KIND_COUNTRY, 6));
     let handle = (1 << 32) | 88;
@@ -309,9 +309,9 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     let wide = side_key(8, superiority_sides::KIND_FACTION, handle);
     assert_eq!(superiority_sides::split_series_key(superiority_sides::side_part(wide)), (0, superiority_sides::KIND_FACTION, handle), "a wide side's part keeps its kind and id");
 
-    assert!(side_hours[&2].missing.as_deref().is_some_and(|why| why.contains("Tag holders")));
-    assert!(side_hours[&3].missing.as_deref().is_some_and(|why| why.contains("War relations")));
-    assert!(side_hours[&4].missing.as_deref().is_some_and(|why| why.contains("Raid air scores")));
+    assert!(side_hours[&2].missing.as_deref().is_some_and(|why| why.ends_with("at this hour")));
+    assert!(side_hours[&3].missing.as_deref().is_some_and(|why| why.contains("Per-side air superiority is")));
+    assert!(side_hours[&4].missing.as_deref().is_some_and(|why| why.contains("Per-side air superiority is")));
 
     let view_camp = campaign();
     let view_hours = states(&view_camp, Registration::Chain(&superiority::DATASET), &SUPERIORITY.instance(SUPERIORITY.defaults()));
@@ -393,7 +393,7 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     assert_eq!(superiority_region::project(&vp_no_country, &view_hours[&0], &Population::default(), &beside, 0).unwrap_err(), superiority_region::CHOOSE_PROMPT);
     assert!(superiority_region::project(&vp_opts("KZZ", "contested"), &view_hours[&0], &Population::default(), &beside, 0).unwrap_err().contains("KZZ"));
     assert!(superiority_region::project(&vp_opts("KQD", "contested"), &view_hours[&0], &Population::default(), &beside, 0).unwrap_err().contains("More than one"));
-    assert!(superiority_region::project(&vp_opts("KQA", "contested"), &view_hours[&2], &Population::default(), &beside, 2).unwrap_err().contains("Air superiority is not known"));
+    assert!(superiority_region::project(&vp_opts("KQA", "contested"), &view_hours[&2], &Population::default(), &beside, 2).unwrap_err().contains("Air superiority is"));
 
     let wing = |region: u32, wings: i64| AirRegionWingRow { region, wings };
     let wings_rec = recording(3, |s, h| match h {
@@ -406,7 +406,7 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     let wings_inst = REGION_WINGS.instance(REGION_WINGS.defaults());
     let wings_hours = states(&wings_camp, wings_reg, &wings_inst);
     assert!(wings_hours[&1].table.position(&RowKey::from("8")).is_none(), "a region whose wings all left holds no row");
-    assert!(wings_hours[&2].missing.as_deref().is_some_and(|why| why.contains("Air wings by region are not known")));
+    assert!(wings_hours[&2].missing.as_deref().is_some_and(|why| why.contains("Air wings by region are")));
     let notes = |hour: i32, opts: &views::Options| {
         let sides = [Side::Read(Arc::clone(&country_table)), Side::Read(Arc::new(side_hours[&0].clone())), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))), Side::Read(Arc::new(wings_hours[&hour].clone()))];
         let model = superiority_region::project(opts, &view_hours[&0], &Population::default(), &Beside::new(REGION.beside(), &sides), 0).unwrap();

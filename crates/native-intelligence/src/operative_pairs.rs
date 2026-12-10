@@ -55,9 +55,9 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(Pairs::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
 };
 
-const UNPLACED_WHY: &str = "Some working operatives could not be placed on a country because no slot holds their own country at this hour";
+const UNPLACED_WHY: &str = "Some working operatives could not be placed on a country at this hour";
 const TARGET_NONE: &str = "An operative's target country is recorded as none at this hour";
-const TARGET_UNHELD: &str = "An operative's target country is held by no slot at this hour";
+const TARGET_UNHELD: &str = "An operative's target country is not known at this hour";
 const TARGET_UNRECORDED: &str = "An operative's target country was not recorded at this hour";
 const NO_NAME: &str = "The recording holds no name for this country";
 const UNKNOWN: u32 = u32::MAX;
@@ -293,7 +293,7 @@ impl Fold for Pairs {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!members.complete()).then(|| format!("Operatives are not known at this hour: {}", members.refusal(TableId::OperativeMemberships))));
+            .or_else(|| (!members.complete()).then(|| members.refused("Operatives are")));
         if let Some(why) = why {
             if !self.refused || members.moved || holders.moved {
                 self.shown.clear();

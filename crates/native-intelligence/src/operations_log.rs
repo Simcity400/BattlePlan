@@ -16,7 +16,7 @@ use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 pub static OPERATIONS_LOG: Descriptor = Descriptor {
     name: "intelligence.operations-log",
-    version: 1,
+    version: 2,
     title: "Espionage operations",
     shape: Shape::Log,
     key: "One occurrence for every espionage operation episode observed in Operations or OperationCompletions within a stretch, amended as its preparation, execution, completion or disappearance is recorded",
@@ -62,11 +62,11 @@ pub const STATUS_ENDED: &str = "Ended";
 
 pub const NOT_COMPLETED: &str = "Operation has not completed";
 pub const NOT_PREPARING: &str = "Not preparing";
-const NO_PARTY: &str = "The operation's country is not recorded or held by no slot at this hour";
+const NO_PARTY: &str = "This operation's country is not known at this hour";
 const NO_PREP: &str = "Preparation was not recorded";
 const NO_COMP_OUTCOME: &str = "Operation outcome was not recorded because operation completions were not complete";
 const BLIND_DISAPPEARED: &str = "Operation outcome was not recorded while operations were not recorded";
-const NO_DEF_TOKEN: &str = "Operation has no recorded definition token";
+const NO_DEF_TOKEN: &str = "This operation's kind was not recorded";
 
 const OP_FIELDS: [&str; 10] = [
     "owner",
@@ -136,13 +136,13 @@ fn completion_description(error: Option<i64>, bytes: Option<&[u8]>) -> Result<St
             Some(raw) => match std::str::from_utf8(raw) {
                 Ok(text) if !text.trim().is_empty() => Ok(text.to_owned()),
                 Ok(_) => Err("Stored operation description was empty".to_owned()),
-                Err(_) => Err("Stored operation description refused: non-UTF-8 recorded bytes".to_owned()),
+                Err(_) => Err("This operation's description could not be read from the recording".to_owned()),
             },
             None => Err("Stored operation description not recorded".to_owned()),
         },
         Some(code @ 1..=2) => Err(OperationCompletionRow { description_error: code as u8, ..OperationCompletionRow::default() }
             .description_refusal()
-            .unwrap_or("Stored operation description refused")
+            .unwrap_or("This operation's description could not be read from the recording")
             .to_owned()),
         Some(other) => Err(format!("Stored operation description refused: unknown error code {other}")),
         None => Err("Stored operation description not recorded".to_owned()),
@@ -256,7 +256,7 @@ fn op_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<(
                 (Cell::Text(name), art)
             }
             Ok(None) => {
-                let why = format!("Operation {spelling} is absent from recorded content");
+                let why = "This operation is not in the recording's game content".to_owned();
                 let name = match Text::new(spelling) {
                     Ok(text) => TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial },
                     Err(_) => TextValue::NotRecorded(reason(&why)),
@@ -271,7 +271,7 @@ fn op_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<(
                 (Cell::Text(name), Cell::Empty)
             }
         },
-        Spelled::Unspelled(token) => (Cell::Text(TextValue::NotRecorded(reason(&format!("Lexical tokens lack operation definition token {token}")))), Cell::Empty),
+        Spelled::Unspelled(_) => (Cell::Text(TextValue::NotRecorded(reason("This operation's name was not recorded"))), Cell::Empty),
         Spelled::Unread(why) => (Cell::Text(TextValue::NotRecorded(reason(why))), Cell::Empty),
     })
 }
@@ -616,7 +616,7 @@ impl Stream for OperationsLog {
 
         if !self.ops_complete {
             self.comps_complete = false;
-            let why = format!("Operations are not known at this hour: {}", ops.refusal(TableId::Operations));
+            let why = ops.refused("Operations are");
             self.out.dark(Dark::Blind(Arc::from(why.as_str())));
             let ids: Vec<u64> = self.open.keys().copied().collect();
             for op_id in ids {

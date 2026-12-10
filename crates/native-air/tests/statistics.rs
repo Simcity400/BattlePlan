@@ -179,7 +179,7 @@ fn statistics_dataset_scales_divisors_names_channels_refuses_shared_and_survives
     let h1 = &by_hour[&1];
     let r12 = h1.table.position(&RowKey::from("4>12")).expect("4>12");
     assert!(matches!(h1.table.cell(r12, col(CHANNEL_COLS[3])), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(SHARED_SLOT)));
-    assert!(by_hour[&2].missing.as_deref().is_some_and(|why| why.contains("Air statistics are not known")));
+    assert!(by_hour[&2].missing.as_deref().is_some_and(|why| why.contains("Air statistics are")));
     assert!(by_hour[&4].missing.is_some());
     assert_eq!(by_hour[&5].missing, None);
 
@@ -199,7 +199,7 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     assert!(listed.contains(&("3".to_owned(), "Our scouts lost / Enemy scouts lost".to_owned())), "a choice is named from the recording's localisation, ours / enemy: {listed:?}");
     let raw = format!("{} / {}", localisation_key(1, false).unwrap(), localisation_key(1, true).unwrap());
     assert!(listed.contains(&("1".to_owned(), raw)), "a statistic the localisation does not name shows its key");
-    assert!(channel_hours[&2].missing.as_deref().is_some_and(|why| why.contains("Air statistics are not known")));
+    assert!(channel_hours[&2].missing.as_deref().is_some_and(|why| why.contains("Air statistics are")));
     let with_channels = |mut sides: Vec<Side>| {
         while sides.len() < 4 {
             sides.push(Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))));
@@ -249,7 +249,7 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
 
     let no_country = DEFAULT.options([]).unwrap();
     assert_eq!(statistics_view::project(&no_country, &by_hour[&0], &Population::default(), &beside, 0).unwrap_err(), statistics_view::CHOOSE_PROMPT);
-    assert!(statistics_view::project(&opts, &by_hour[&2], &Population::default(), &beside, 2).unwrap_err().contains("Air statistics are not known"));
+    assert!(statistics_view::project(&opts, &by_hour[&2], &Population::default(), &beside, 2).unwrap_err().contains("Air statistics are"));
 
     let theatre_rec = recording(3, |s, h| {
         if h == 2 {
@@ -269,7 +269,7 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     let pairs = |hour: i32| placed[&hour].table.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<String>>();
     assert_eq!(pairs(0), ["1/8", "2/7"], "a theatre holds the regions its wings fly their missions in");
     assert_eq!(pairs(1), ["1/7", "2/7"], "and follows a wing that moves");
-    assert!(placed[&2].missing.as_deref().is_some_and(|why| why.contains("not known")));
+    assert!(placed[&2].missing.as_deref().is_some_and(|why| why.contains("The regions of the air theatres are")));
     let in_theatre = |hour: i32, theatre: &str| {
         let sides = with_channels(vec![Side::Read(countries(&[(4, "KQA", "Zedland", Paint::Series(3)), (5, "KQB", "Bexmark", Paint::Series(1))])), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))), Side::Read(Arc::new(named[&0].clone())), Side::Read(Arc::new(placed[&hour].clone()))]);
         let opts = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("theatres".to_owned(), OptionValue::Rows(vec![Arc::from(theatre)]))]).unwrap();
@@ -277,6 +277,6 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     };
     assert_eq!(in_theatre(0, "1").unwrap(), ["8"], "only the regions of the chosen theatres are drawn");
     assert_eq!(in_theatre(1, "1").unwrap(), ["7"]);
-    assert!(in_theatre(2, "1").unwrap_err().contains("not known"), "a theatre filter the recording cannot answer refuses the view, naming why");
+    assert!(in_theatre(2, "1").unwrap_err().contains("The regions of the air theatres are"), "a theatre filter the recording cannot answer refuses the view, naming why");
     assert_eq!(statistics_view::project(&opts, &by_hour[&0], &Population::default(), &beside, 0).unwrap().rows.len(), 2, "with no theatre chosen every region is drawn");
 }

@@ -4,7 +4,7 @@ use views::Options;
 use widget_data::model::{Cell, Table};
 use widget_data::{Reason, TextValue, Value};
 
-pub const ABSENT: &str = "The dataset holds no value here at this hour.";
+pub const ABSENT: &str = "Not recorded at this hour";
 
 pub fn absent() -> Reason {
     dataset::rows::reason(ABSENT)

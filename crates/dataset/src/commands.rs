@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::mem::size_of;
 use std::sync::Arc;
 
-const NO_COUNTRY_LINKS: &str = "Country links were not recorded at this hour";
-const ZERO_COUNTRY_REF: &str = "Actor has no country reference (country 0)";
+const NO_COUNTRY_LINKS: &str = "Countries were not recorded at this hour";
+const ZERO_COUNTRY_REF: &str = "This order names no country";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {

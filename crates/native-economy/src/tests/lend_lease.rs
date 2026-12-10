@@ -80,7 +80,7 @@ fn the_last_delivery_is_the_recorded_date_and_otherwise_says_whether_anything_wa
     assert!(matches!(last_delivery(0, true, none), Value::NotRecorded(why) if why.as_str() == LAST_UNKNOWN), "equipment sent without a date");
     assert!(matches!(last_delivery(0, false, Fuel { sent: Some(5), ..none }), Value::NotRecorded(why) if why.as_str() == LAST_UNKNOWN), "fuel sent without a date");
     assert!(matches!(last_delivery(0, false, Fuel { last_delivered_raw: 9, ..none }), Value::NotRecorded(why) if why.as_str() == LAST_UNKNOWN));
-    assert!(matches!(last_delivery(0, false, Fuel { sunk: None, ..none }), Value::NotRecorded(why) if why.as_str().contains("whether fuel was sent is not known")));
+    assert!(matches!(last_delivery(0, false, Fuel { sunk: None, ..none }), Value::NotRecorded(why) if why.as_str().contains("fuel sent or lost was not recorded")));
     assert!(matches!(last_delivery(0, false, Fuel { sent: Some(5), sunk: None, ..none }), Value::NotRecorded(why) if why.as_str() == LAST_UNKNOWN), "fuel known to be sent outranks fuel not read");
     assert!(matches!(last_delivery(0, false, none), Value::NotApplicable(why) if why.as_str() == NO_DELIVERY));
 }
@@ -113,7 +113,7 @@ fn lend_lease_lists_each_agreements_equipment_and_fuel_with_schedule_deliveries_
     assert!(says(cell(h0, &share, "monthly"), "Production share 12.5%"));
     assert_eq!(cell(h0, &share, "delivered"), &Cell::Value(Value::Zero));
     assert!(says(cell(h0, &share, "last"), NO_DELIVERY));
-    assert!(says(cell(h0, &share, "receiver"), "Country 999 has no country link"));
+    assert!(says(cell(h0, &share, "receiver"), "This country is not known"));
     assert!(says(cell(h0, &format!("{}:{OWN_NAME}", key(MNN, 0x31)), "monthly"), "Once 7"));
     assert!(h0.table.position(&RowKey::from(format!("{}:fuel", key(MNN, 0x31)).as_str())).is_none(), "no fuel row without a fuel schedule or delivery");
 
@@ -129,7 +129,7 @@ fn lend_lease_lists_each_agreements_equipment_and_fuel_with_schedule_deliveries_
     assert_eq!(cell(later, &fuel, "last"), &hour(180));
 
     let gone = at(&states, AGREEMENTS_GONE);
-    assert!(gone.missing.as_deref().is_some_and(|why| why.starts_with("Lend-lease agreements are not known at this hour")), "{:?}", gone.missing);
+    assert!(gone.missing.as_deref().is_some_and(|why| why.starts_with("Lend-lease agreements are")), "{:?}", gone.missing);
     assert!(gone.table.is_empty());
     assert_eq!(cell(at(&states, HANDOVER), &rifle, "receiver"), &known("Qorr Commonwealth"));
     assert!(at(&states, 21).missing.is_some());
@@ -144,7 +144,7 @@ fn an_hour_without_country_links_names_no_party_even_on_an_agreement_that_lists_
     assert_eq!(cell(at(&states, LINKS_GONE - 1), &bare, "name"), &known("Peqq Freeholds"));
     let gone = at(&states, LINKS_GONE);
     for column in ["name", "receiver"] {
-        assert!(says(cell(gone, &bare, column), "Country links"), "{column} at the hour without country links: {:?}", cell(gone, &bare, column));
+        assert!(says(cell(gone, &bare, column), "at this hour"), "{column} at the hour without country links: {:?}", cell(gone, &bare, column));
     }
     let back = at(&states, LINKS_GONE + 1);
     assert_eq!((cell(back, &bare, "name"), cell(back, &bare, "receiver")), (&known("Peqq Freeholds"), &known("Korr Republic")));

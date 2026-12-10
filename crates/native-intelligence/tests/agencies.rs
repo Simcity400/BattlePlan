@@ -214,7 +214,7 @@ fn intelligence_agencies_covers_created_upgrades_defense_withheld_names_refusals
     assert_eq!(h10.table.len(), 0);
 
     let h12 = &states[&12];
-    assert!(h12.missing.as_deref().is_some_and(|why| why.contains("Who holds each tag")), "missing holders refuses hour: {:?}", h12.missing);
+    assert!(h12.missing.as_deref().is_some_and(|why| why.contains("Countries are")), "missing holders refuses hour: {:?}", h12.missing);
 
     let h15 = &states[&15];
     assert_eq!(h15.missing, None);
@@ -234,7 +234,7 @@ fn intelligence_agencies_covers_created_upgrades_defense_withheld_names_refusals
     let bare_states = capture(&bare);
     let bare_h0 = &bare_states[&0];
     assert_eq!(&*bare_h0.table.columns()[bare_h0.table.column("defense").unwrap()].label, "Counter-Intelligence");
-    assert!(matches!(cell(bare_h0, "KRR#0", "defense"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("AGENCY_DEFENSE_LEVEL")));
+    assert!(matches!(cell(bare_h0, "KRR#0", "defense"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("defense level")));
     assert_eq!(cell(bare_h0, "KRR#0", "defense-level"), &Cell::Value(Value::known(Fixed::new(250_000, 5).unwrap())), "the recorded level stays when its text cannot be formatted");
 }
 
@@ -543,8 +543,8 @@ fn the_upgrade_in_progress_reads_a_mod_key_level_progress_and_cost_and_names_eve
     assert_eq!(cell(h0, "KRR#0", "upgrade-cost"), &whole(33), "45 days times 0.75, truncated as the game truncates");
     assert!(matches!(cell(h0, "MNN#1", "upgrade-key"), Cell::Text(TextValue::NotApplicable(why)) if why.as_str().contains("No agency upgrade")));
     assert!(matches!(cell(h0, "MNN#1", "upgrade-cost"), Cell::Value(Value::NotApplicable(_))));
-    assert!(matches!(cell(h0, "PQQ#2", "upgrade-key"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("status 6")));
-    assert!(matches!(cell(h0, "VXX#3", "upgrade-cost"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("agency_upgrade_time")));
+    assert!(matches!(cell(h0, "PQQ#2", "upgrade-key"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("could not be identified")));
+    assert!(matches!(cell(h0, "VXX#3", "upgrade-cost"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("agency upgrade time")));
     assert_eq!(cell(h0, "VXX#3", "upgrade-level"), &whole(2));
     assert!(matches!(cell(h0, "ZYY#4", "upgrade-level"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("predates")));
     assert_eq!(
@@ -554,13 +554,13 @@ fn the_upgrade_in_progress_reads_a_mod_key_level_progress_and_cost_and_names_eve
     );
     assert!(matches!(cell(h0, "QRR#5", "upgrade-days-left"), Cell::Value(Value::NotApplicable(why)) if why.as_str().contains("blocked")));
     assert!(matches!(cell(h0, "MNN#1", "upgrade-days-left"), Cell::Value(Value::NotApplicable(_))));
-    assert!(matches!(cell(h0, "VXX#3", "upgrade-days-left"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("agency_upgrade_time")));
+    assert!(matches!(cell(h0, "VXX#3", "upgrade-days-left"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("agency upgrade time")));
     assert!(matches!(cell(h0, "ZYY#4", "upgrade-days-left"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("predates")));
 
     let mut undefined = campaign;
     undefined.facts.definitions = Arc::new(dataset::definitions::Definitions::default());
     let h0 = &capture(&undefined)[&0];
-    assert!(matches!(cell(h0, "KRR#0", "upgrade-cost"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("AGENCY_UPGRADE_DAYS")));
+    assert!(matches!(cell(h0, "KRR#0", "upgrade-cost"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("agency upgrade time")));
 }
 
 #[test]
@@ -618,7 +618,7 @@ fn agency_upgrade_levels_date_every_level_and_the_level_worked_toward_by_when_it
     assert!(late(h0, &offensive(1), "reached", 0), "a level held at the branch's first hour was reached no later than it");
     assert_eq!(cell(h0, &offensive(1), "country"), &hour(0), "the holder's slot, which world.countries names");
     assert!(unreached(h0, &offensive(2)) && late(h0, &offensive(2), "started", 0), "work already under way at the branch's first hour was started no later than it");
-    assert!(matches!(cell(h0, "0/#2", "upgrade"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("status 6")));
+    assert!(matches!(cell(h0, "0/#2", "upgrade"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("could not be identified")));
     assert_eq!(cell(h0, "0/#2", "level"), &hour(4), "a refused identity keeps its recorded level");
     assert!(late(&states[&2], &offensive(2), "started", 0), "an unbroken run keeps the hour it began");
     let h3 = &states[&3];

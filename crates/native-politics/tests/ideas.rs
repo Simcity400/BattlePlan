@@ -375,7 +375,7 @@ fn politics_ideas_run_per_holder_slot_and_idea_through_ends_blind_hours_gaps_and
     let rain = history.at(4).open.iter().find(|run| run.key == key(0, "synth_spirit_rain")).unwrap();
     assert!(rain.held_before, "an idea held at the first hour was held before it");
     assert!(!open(5).contains(&key(0, "synth_spirit_rain")), "an idea no longer held ends its run");
-    assert!(matches!(history.at(6).dark, Some(Dark::Blind(ref why)) if why.contains("Ideas are not known at this hour")), "an hour whose ideas are not complete is dark, naming why: {:?}", history.at(6).dark);
+    assert!(matches!(history.at(6).dark, Some(Dark::Blind(ref why)) if why.contains("Ideas are")), "an hour whose ideas are not complete is dark, naming why: {:?}", history.at(6).dark);
     assert!(matches!(history.at(8).dark, Some(Dark::Gap(_))), "an hour no session recorded is a gap");
     let at13 = open(13);
     assert!(at13.contains(&key(0, "synth_spirit_rain")), "the slot's new holder's idea is a run of the same slot");
@@ -430,7 +430,7 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     assert_eq!((number(cell(&active[&4], &held(4, "synth_spirit_rain"), ideas::SINCE_AT)), number(cell(&active[&4], &held(4, "synth_spirit_rain"), ideas::HELD_BEFORE_AT))), (Some(0), Some(1)));
     assert_eq!((number(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::SINCE_AT)), number(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::HELD_BEFORE_AT))), (Some(3), Some(0)));
     assert!(active[&5].table.position(&RowKey::from(held(5, "synth_spirit_rain").as_str())).is_none(), "an idea no longer held has no row");
-    assert!(active[&6].missing.as_deref().is_some_and(|why| why.starts_with("Ideas are not known at this hour")), "an unread hour is refused, naming why");
+    assert!(active[&6].missing.as_deref().is_some_and(|why| why.starts_with("Ideas are")), "an unread hour is refused, naming why");
     assert_eq!(number(cell(&active[&7], &held(7, "synth_spirit_mill"), ideas::SINCE_AT)), Some(3), "a holding read on both sides of an unread hour keeps its start");
     assert_eq!((number(cell(&active[&7], &held(7, "synth_spirit_dawn"), ideas::SINCE_AT)), number(cell(&active[&7], &held(7, "synth_spirit_dawn"), ideas::HELD_BEFORE_AT))), (Some(7), Some(1)), "an idea first seen after an unread hour was held before");
     assert_eq!(active[&10].missing, None, "the first recorded hour after a session gap is not refused");
@@ -519,7 +519,7 @@ fn national_spirits_card_lists_the_chosen_countrys_spirits_with_since_and_keeps_
     assert_eq!(at(&id("synth_mystery"), col::ART), Cell::Art(dataset::art::sprite(dataset::art::IDEA_UNKNOWN, "synth_mystery")), "an idea without a picture draws the game's idea placeholder");
     let none = card(&campaign, Some("MNN"), 4).unwrap();
     assert_eq!(words(&none.rows.cell(none.rows.position(&RowKey::from("none")).unwrap(), none.rows.column(col::NONE).unwrap()).clone()).as_deref(), Some(national_spirits::NONE));
-    assert!(card(&campaign, Some("KRR"), 6).err().is_some_and(|why| why.starts_with("Ideas are not known at this hour")));
+    assert!(card(&campaign, Some("KRR"), 6).err().is_some_and(|why| why.starts_with("Ideas are")));
     assert_eq!(card(&campaign, Some("KZZ"), 4).err().as_deref(), Some("No country holds KZZ at this hour."));
 }
 

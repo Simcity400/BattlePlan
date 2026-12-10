@@ -16,7 +16,7 @@ use widget_data::{Text, TextValue};
 
 pub static LEADER_COMMANDS: Descriptor = Descriptor {
     name: "land.leader-commands",
-    version: 1,
+    version: 2,
     title: "Commander command and trait history",
     shape: Shape::History,
     key: "Each run's lane is the commander's 64-bit leader reference; bit 63 of key is 0 for a command span (bits 62..61 = kind, bit 60 = source, id = formation) and 1 for a trait milestone (id = class << 32 | token_id)",
@@ -43,7 +43,7 @@ pub const NAME_COLUMNS: [ColumnSpec; 3] = [NAME, KIND_COL, ART];
 
 pub static LEADER_COMMAND_NAMES: Descriptor = Descriptor {
     name: "land.leader-command-names",
-    version: 1,
+    version: 2,
     title: "Commander formation and trait names",
     shape: Shape::Table,
     key: "One row per formation ever commanded on the branch (c:<source>:<formation>) and per trait token ever gained (t:<token_id>)",
@@ -66,7 +66,7 @@ pub static NAMES_DATASET: Dataset = Dataset {
     open: |_, facts| Box::new(LeaderCommandNamesFold::new(Arc::clone(&facts.names))),
 };
 
-pub const SHARED_LANE: &str = "Two formations the recording keeps apart share one command lane here, so which leader commanded each at this hour is not recorded";
+pub const SHARED_LANE: &str = "Two formations are drawn together here, so which commander led each at this hour is not recorded";
 
 pub fn is_trait_key(key: u64) -> bool {
     (key >> 63) != 0
@@ -180,11 +180,11 @@ impl Stream for LeaderCommandsFold {
         self.out.begin(at.hour);
         let (spans, gains) = (at.input(0), at.input(1));
         if !spans.complete() {
-            self.dark(Dark::Blind(Arc::from(spans.refusal(TableId::LeaderCommandSpans))));
+            self.dark(Dark::Blind(Arc::from(spans.refusal())));
             return;
         }
         if !gains.complete() {
-            self.dark(Dark::Blind(Arc::from(gains.refusal(TableId::LeaderTraitGains))));
+            self.dark(Dark::Blind(Arc::from(gains.refusal())));
             return;
         }
         let was_dark = self.out.lit();
@@ -301,7 +301,7 @@ impl Stream for LeaderCommandsFold {
 
 const UNNAMED_FORMATION: &str = "The formation's name was not recorded";
 const BAD_FORMATION_NAME: &str = "The formation's recorded name is not text";
-const BAD_TRAIT_TOKEN: &str = "The trait's recorded token is not text";
+const BAD_TRAIT_TOKEN: &str = "This trait's name could not be read from the recording";
 
 fn kind_word(kind: u8) -> &'static str {
     match kind {
@@ -337,7 +337,7 @@ fn formation_name(key: &NameKey) -> Option<TextValue> {
             Err(_) => TextValue::NotRecorded(reason(BAD_FORMATION_NAME)),
         },
         NameKey::Bytes(_) | NameKey::Code(NO_TEXT) => TextValue::NotRecorded(reason(UNNAMED_FORMATION)),
-        NameKey::Recorded(err) => TextValue::NotRecorded(reason(&format!("The formation's name could not be decoded: {err}"))),
+        NameKey::Recorded(_) => TextValue::NotRecorded(reason("This formation's name could not be read from the recording")),
         _ => return None,
     })
 }
@@ -433,7 +433,7 @@ impl Fold for LeaderCommandNamesFold {
         let (spans, gains) = (at.input(0), at.input(1));
         if !spans.complete() && !gains.complete() {
             if !self.refused || spans.moved || gains.moved {
-                self.refuse(&spans.refusal(TableId::LeaderCommandSpans));
+                self.refuse(&spans.refusal());
             }
             return;
         }

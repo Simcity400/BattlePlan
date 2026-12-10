@@ -27,7 +27,7 @@ pub const MANPOWER: ColumnSpec = ColumnSpec::new(
 
 pub static OCCUPATION_RESERVE: Descriptor = Descriptor {
     name: "wars.occupation-reserve",
-    version: 2,
+    version: 3,
     title: "Occupation reserve manpower",
     shape: Shape::Series,
     key: "(holder_slot << 32) | source_slot: the holder's canonical slot and the source country's canonical slot (world.countries / world.holders give each country's name, colour and flag); source slot u32::MAX carries a missing reading when a source country has no link or an entry is unrecorded; part u32::MAX - 1 holds the sum of the holder's negative entries, written only when it has one; part u32::MAX - 2 holds the reserve manpower held, the sum of its positive entries, missing when any entry is unrecorded or unlinked, and zero for a holder that owns states and holds no entry",
@@ -108,7 +108,7 @@ impl OccupationReserve {
                 continue;
             };
             let Some(source_slot) = link(links, self.canonical_col, source_raw) else {
-                let why: Arc<str> = Arc::from(format!("A source country (country {source_raw}) has no link at this hour"));
+                let why: Arc<str> = Arc::from("A source country is not known at this hour".to_owned());
                 *held = Reading::Missing(Arc::clone(&why));
                 totals.entry(part_key(holder, UNLINKED_SOURCE)).or_insert_with(|| Reading::Missing(why));
                 continue;
@@ -143,17 +143,17 @@ impl Stream for OccupationReserve {
         self.out.begin(at.hour);
         let (reserve, settings, counter, links) = (at.input(RESERVE_AT), at.input(SETTINGS_AT), at.input(COUNTER_AT), at.input(LINKS_AT));
         let inputs = [
-            (&reserve, TableId::CountryOccupationReserveManpower),
-            (&settings, TableId::OccupationSettings),
-            (&counter, TableId::CountryCounterInputs),
-            (&links, TableId::CountryLinks),
+            &reserve,
+            &settings,
+            &counter,
+            &links,
         ];
-        if let Some((table, id)) = inputs.iter().find(|(table, _)| !table.complete()) {
-            self.out.dark(Dark::Blind(Arc::from(table.refusal(*id))));
+        if let Some(table) = inputs.iter().find(|table| !table.complete()) {
+            self.out.dark(Dark::Blind(Arc::from(table.refusal())));
             return;
         }
         let lit = self.out.lit();
-        let quiet = inputs.iter().all(|(table, _)| table.quiet() && !table.moved);
+        let quiet = inputs.iter().all(|table| table.quiet() && !table.moved);
         if quiet && !lit {
             return;
         }

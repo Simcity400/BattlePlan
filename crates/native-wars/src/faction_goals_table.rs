@@ -12,7 +12,7 @@ use crate::factions::{FACTION, FACTION_NAME, FACTIONS, of_country};
 pub const NO_COUNTRY: &str = "Choose a country to see its faction's goals";
 pub const NO_FACTION: &str = "Not in a faction at this date.";
 const ABSENT: &str = "The recording holds no figure for this goal at this hour.";
-const MISSING: &str = "The dataset holds no faction goals";
+const MISSING: &str = "Faction goals were not recorded";
 const NO_NAME: &str = "The recording holds no name for this goal.";
 
 fn faction_of(country: &str, members: &State) -> Result<Followed<String>, String> {

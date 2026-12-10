@@ -35,7 +35,7 @@ pub const DEFENSE: ColumnSpec = figure("defense", "Defense", "The commander's de
 pub const THIRD: ColumnSpec = figure("third", "Planning", "The third skill: planning for an army commander, maneuvering for a navy commander");
 pub const FOURTH: ColumnSpec = figure("fourth", "Logistics", "The fourth skill: logistics for an army commander, coordination for a navy commander");
 
-pub const TRAIT_DATE: ColumnSpec = figure("trait-date", "Trait Date", "On a trait row, the hour the trait was gained, or the first hour it was seen held, from LeaderTraitDates; empty when the recording dates it nowhere");
+pub const TRAIT_DATE: ColumnSpec = figure("trait-date", "Trait Date", "On a trait row, the hour the trait was gained, or the first hour it was seen held, from the recorded trait dates; empty when the recording dates it nowhere");
 pub const TRAIT_GAIN: ColumnSpec = figure("trait-gain", "Trait Gained", "On a trait row, how the trait date was read: 0 held before it, 1 gained at it, 2 first observed at it; empty when the recording dates the trait nowhere");
 
 pub const COLUMNS: [ColumnSpec; 14] = [PARENT, NAME, ART, RANK, COUNTRY, FLAG, TRAITS, SKILL, ATTACK, DEFENSE, THIRD, FOURTH, TRAIT_DATE, TRAIT_GAIN];
@@ -77,12 +77,12 @@ pub static DATASET: Dataset = Dataset {
     },
 };
 
-pub const HIDDEN_VISIBILITY: &str = "Some commanders are not shown: whether the game shows them depends on a scripted condition this table does not evaluate";
-pub const UNPLACED_OWNER: &str = "Some commanders are not shown because no slot holds their country at this hour";
+pub const HIDDEN_VISIBILITY: &str = "Some commanders are not shown because whether the game shows them depends on a scripted condition";
+pub const UNPLACED_OWNER: &str = "Some commanders are not shown because their country is not known at this hour";
 const SKILL_MISSING: &str = "The commander's skill was not recorded at this hour";
 const NO_CHARACTER: &str = "The commander's character is not recorded at this hour";
 const AUTHORED_NAME: &str = "The commander's name comes from its character's definition, which the recording's names do not hold";
-const BAD_TOKEN: &str = "The recorded trait token is not text";
+const BAD_TOKEN: &str = "This trait's name could not be read from the recording";
 pub const MISSED_AT_LOAD: &str = "Battles in hours the recording missed at a load are not counted";
 
 pub(crate) type BattleBank = Banked<u64, 3>;
@@ -101,7 +101,7 @@ pub(crate) fn hold_battles(bank: &mut BattleBank, battles: &In<'_>, columns: [us
 
 pub(crate) fn battle_counts(bank: &BattleBank, battles: &In<'_>, columns: [usize; 3], handle: u64) -> [Value; 3] {
     if !battles.complete() {
-        let why = reason(&format!("Battle counts are not known at this hour: {}", battles.refusal(TableId::LeaderBattleTotals)));
+        let why = reason(&battles.refused("Battle counts are"));
         return [Value::NotRecorded(why.clone()), Value::NotRecorded(why.clone()), Value::NotRecorded(why)];
     }
     let now = battles.find(u128::from(handle)).map_or([0; 3], |slot| battles_of(battles, columns, slot));
@@ -173,7 +173,7 @@ pub fn rank_key(kind: u8, category: i32) -> Option<&'static str> {
 pub fn rank(names: &Names, kind: u8, category: i32) -> TextValue {
     match rank_key(kind, category) {
         Some(key) => names.text(key),
-        None => TextValue::NotRecorded(reason(&format!("Rank category {category} is not one this table names"))),
+        None => TextValue::NotRecorded(reason("This rank is not one the game names")),
     }
 }
 
@@ -204,7 +204,7 @@ pub fn person(names: &Names, character: Option<Person<'_>>) -> TextValue {
         Some(Person { token: [], .. }) => TextValue::NotRecorded(reason(AUTHORED_NAME)),
         Some(Person { token, .. }) => match std::str::from_utf8(token) {
             Ok(key) => names.text(key),
-            Err(_) => TextValue::NotRecorded(reason("The character's recorded name key is not text")),
+            Err(_) => TextValue::NotRecorded(reason("This name could not be read from the recording")),
         },
     }
 }
@@ -455,7 +455,7 @@ impl Leaders {
         let name = if characters.complete() {
             person(&self.names, person_of(&characters, self.character, leader.character))
         } else {
-            TextValue::NotRecorded(reason(&format!("The commander's name is not known at this hour: {}", characters.refusal(TableId::Characters))))
+            TextValue::NotRecorded(reason(&characters.refused("The commander's name is")))
         };
         let traits = at.input(4);
         let portrait = portrait_cell(&at.input(5), self.portraits, leader.character, leader.kind, "LD");
@@ -468,7 +468,7 @@ impl Leaders {
             Cell::Text(rank(&self.names, leader.kind, leader.category)),
             tag,
             flag,
-            if traits.complete() { Cell::Empty } else { Cell::Text(TextValue::NotRecorded(reason(&format!("The commander's traits are not known at this hour: {}", traits.refusal(TableId::UnitLeaderTraits))))) },
+            if traits.complete() { Cell::Empty } else { Cell::Text(TextValue::NotRecorded(reason(&traits.refused("The commander's traits are")))) },
             Cell::Value(leader.skill.map_or_else(|| Value::NotRecorded(reason(SKILL_MISSING)), integer)),
         ];
         cells.extend(leader.components.map(|n| Cell::Value(integer(n))));
@@ -547,7 +547,7 @@ impl Fold for Leaders {
             dirty.extend(self.by_character.get(&(key as u32)).into_iter().flatten().copied());
         }
         self.absorb_trait_dates(&at.input(6), &mut dirty);
-        let why = holding.refused().map(str::to_owned).or_else(|| (!leaders.complete()).then(|| format!("Commanders are not known at this hour: {}", leaders.refusal(TableId::UnitLeaders))));
+        let why = holding.refused().map(str::to_owned).or_else(|| (!leaders.complete()).then(|| leaders.refused("Commanders are")));
         if let Some(why) = why {
             if !self.refused || leaders.moved || holders.moved {
                 self.refuse(&why);

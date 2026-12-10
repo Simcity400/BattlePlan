@@ -21,7 +21,7 @@ pub const DAYS: &str = "Days";
 const NO_AGENCY: &str = "The recording holds no intelligence agency reading for this country at this hour";
 const NO_START: &str = "The hour this upgrade was started is not recorded at this hour";
 const NO_NAME: &str = "The recording holds no name for this entry";
-const UNREAD: &str = "This dataset was not read beside the agency";
+const UNREAD: &str = "This was not read with the agency";
 const READS: &[Read] = &[Read { dataset: &AGENCIES, params: &[] }, Read { dataset: &AGENCY_UPGRADES, params: &[] }, Read { dataset: &AGENCY_UPGRADE_DEFINITIONS, params: &[] }];
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 
@@ -61,7 +61,7 @@ struct Column<'a>(&'a State);
 
 impl Column<'_> {
     fn at(&self, key: &str) -> Result<usize, String> {
-        self.0.table.column(key).ok_or_else(|| format!("The dataset read beside the agency holds no {key} column"))
+        self.0.table.column(key).ok_or_else(|| "This was not read with the agency".to_owned())
     }
 }
 

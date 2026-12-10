@@ -267,7 +267,7 @@ fn refits_list_each_line_with_its_design_progress_and_dockyards_and_the_ships_on
     assert_eq!(cell(h1, "KRR#0/l501", "progress"), &points(2_750));
     assert_eq!(cell(h1, "KRR#0/l501/s11", "strength"), &points(3_000));
 
-    assert!(by_hour[&4].missing.as_deref().is_some_and(|why| why.starts_with("Refits are not known at this hour")));
+    assert!(by_hour[&4].missing.as_deref().is_some_and(|why| why.starts_with("Refits are")));
     let h5 = &by_hour[&5];
     assert_eq!(h5.missing, None);
     assert!(h5.table.position(&RowKey::from("KRR#0/l501")).is_some());
@@ -340,7 +340,7 @@ fn repairs_list_each_ports_priority_and_dockyards_with_the_ships_waiting_and_nam
     assert!(h3.table.position(&RowKey::from("KRR#0/p7002")).is_none(), "with the queue unread, a port with no repair order is not listed");
     assert!(not_recorded(cell(h3, "KRR#0/p7001", "waiting")).is_some());
     assert!(h3.population.refused.as_ref().is_some_and(|why| why.as_str().contains("ships waiting are not listed")));
-    assert!(by_hour[&4].missing.as_deref().is_some_and(|why| why.starts_with("Repair ports are not known at this hour")));
+    assert!(by_hour[&4].missing.as_deref().is_some_and(|why| why.starts_with("Repair ports are")));
     assert!(by_hour[&(GAP as i32)].missing.is_some());
     assert_eq!(cell(&by_hour[&8], "KRR#0/p7001/q0", "strength"), &points(6_500));
 

@@ -9,7 +9,7 @@ use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View, When};
 use widget_models::bars::{Bind, Parts};
 
-pub const ABSENT: &str = "AirForceTotals holds no row for this country at this hour";
+pub const ABSENT: &str = "Air force figures were not recorded for this country at this hour";
 
 pub const PLANES: ColumnSpec = ColumnSpec::new("planes", CellKind::Value, "Aircraft in the country's air wings, or its air wings when the measure is wings, counted for the roster owner or for the country the wings fight for as the ownership param says").label("Aircraft").unit("Aircraft");
 

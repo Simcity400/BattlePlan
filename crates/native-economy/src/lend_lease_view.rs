@@ -23,7 +23,7 @@ const LOOK: TableLook = TableLook {
     ],
     sort: Some(("delivered", Direction::Descending)),
     ranked: false,
-    absent: "The recording holds no lend-lease agreement for this row at this hour.",
+    absent: "This lend-lease agreement was not recorded at this hour",
     missing: "The dataset holds no lend-lease agreements",
     empty: "No Active Lend-Lease Agreements",
     hints: &[],

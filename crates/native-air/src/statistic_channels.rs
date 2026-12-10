@@ -77,7 +77,7 @@ impl Fold for StatisticChannels {
         let table = at.input(0);
         if !table.complete() {
             if !self.stale || self.shown.shown().missing.is_none() || table.moved {
-                self.refuse(&format!("Air statistics are not known at this hour: {}", table.refusal(TableId::AirStatistics)));
+                self.refuse(&table.refused("Air statistics are"));
             }
             return;
         }

@@ -3,7 +3,7 @@ use widget_data::model::{Cell, Table};
 use widget_data::{Fixed, Format, NumberFormat, Reason, TextValue, Value};
 use widget_models::table::{Figure, TipLine, Who};
 
-pub const ABSENT: &str = "The dataset holds no value here at this hour.";
+pub const ABSENT: &str = "Not recorded at this hour";
 
 pub fn absent() -> Reason {
     dataset::rows::reason(ABSENT)

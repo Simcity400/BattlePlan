@@ -20,8 +20,8 @@ pub const NEGATIVE_MINES: &str = "Recorded mine count is negative";
 pub const OWNER_EXTENT_SHORT: &str = "This country's minefields were not recorded past its extent at this hour";
 pub const OWNER_EXTENTS_DISAGREE: &str = "This country's minefields were recorded with more than one extent at this hour";
 pub const OVERFLOW_MINES: &str = "Recorded mine count overflows Fixed";
-pub const REGION_NOT_IN_DEFINITIONS: &str = "This sea region is absent from the recording's strategic region definitions";
-const AMOUNT_MISSING: &str = "Mine amount was not recorded on this row";
+pub const REGION_NOT_IN_DEFINITIONS: &str = "This sea region is not in the recording's game content";
+const AMOUNT_MISSING: &str = "This mine amount was not recorded";
 
 pub static MINES: Descriptor = Descriptor {
     name: "naval.mines",
@@ -437,7 +437,7 @@ impl Fold for MinesFold {
 
         if !mines.complete() {
             self.clear_mirrors();
-            let why: Arc<str> = Arc::from(format!("Minefields are not known at this hour: {}", mines.refusal(TableId::NavalRegionalMines)));
+            let why: Arc<str> = Arc::from(mines.refused("Minefields are"));
             self.reset_empty(Some(why));
             return;
         }
@@ -459,7 +459,7 @@ impl Fold for MinesFold {
         if !links.complete() {
             self.links.clear();
             self.links_synced = false;
-            let why: Arc<str> = Arc::from(format!("Minefields cannot be attributed at this hour: {}", links.refusal(TableId::CountryLinks)));
+            let why: Arc<str> = Arc::from(String::from("Minefields cannot be placed on a country at this hour"));
             self.reset_empty(Some(why));
             return;
         }
@@ -659,11 +659,11 @@ mod tests {
         assert!(matches!(h2.table.cell(r10, h2.table.column(COL_TOTAL).unwrap()), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("negative")));
 
         let h3 = &states[&3];
-        assert!(h3.missing.as_deref().is_some_and(|why| why.contains("Naval regional mines")));
+        assert!(h3.missing.as_deref().is_some_and(|why| why.ends_with("at this hour")));
         assert_eq!(h3.table.len(), 0);
 
         let h4 = &states[&4];
-        assert!(h4.missing.as_deref().is_some_and(|why| why.contains("Country links")));
+        assert!(h4.missing.as_deref().is_some_and(|why| why.ends_with("at this hour")));
         assert_eq!(h4.table.len(), 0);
 
         let h5 = &states[&5];

@@ -53,7 +53,7 @@ pub static DATASET: Dataset = Dataset {
 
 pub const NO_TAG: &str = "No tag names this country at this hour";
 const TAGS_UNKNOWN: &str = "Country tags are not known at this hour";
-const NO_WORLD: &str = "TerritoryTotals holds no whole-world row at this hour";
+const NO_WORLD: &str = "Territory for the whole world was not recorded at this hour";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Id {
@@ -161,7 +161,7 @@ impl Fold for TerritoryShare {
         let table = at.input(2);
         if !table.complete() {
             if !self.refused || table.moved {
-                self.refuse(&format!("Territory totals are not known at this hour: {}", table.refusal(TableId::TerritoryTotals)));
+                self.refuse(&table.refused("Territory totals are"));
             }
             return;
         }
@@ -327,7 +327,7 @@ pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i
             ordered.push(part);
         }
         if let (Some(world), true) = (parts.whole.exact(), unread.is_empty()) {
-            let left = world.checked_sub(held).map_err(|_| "The territory no country holds does not fit a number the breakdown can show".to_owned())?;
+            let left = world.checked_sub(held).map_err(|_| "The territory no country holds is too large to show".to_owned())?;
             if left > Fixed::integer(0) {
                 let (key, label) = if chosen.is_empty() { (UNHELD, UNHELD_NAME) } else { (REST_OF_WORLD, REST_NAME) };
                 ordered.push(neutral_part(key, label, left));

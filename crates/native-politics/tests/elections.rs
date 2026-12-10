@@ -188,7 +188,7 @@ fn politics_elections_covers_eligibility_cache_missing_refusal_gap_and_rekey() {
     assert_eq!(h10.table.len(), 0);
 
     let h12 = &states[&12];
-    assert!(h12.missing.as_deref().is_some_and(|why| why.contains("Who holds each tag")), "missing holders refuses the hour: {:?}", h12.missing);
+    assert!(h12.missing.as_deref().is_some_and(|why| why.contains("Countries are")), "missing holders refuses the hour: {:?}", h12.missing);
     assert_eq!(h12.table.len(), 0);
 
     let h15 = &states[&15];
@@ -284,5 +284,5 @@ fn next_elections_view_derives_days_and_term_served_and_propagates_not_recorded(
     assert_eq!(filtered.rows().key(0).as_str(), "KRR#0");
 
     let bare = State::new(Table::new(vec![Column::new("name", "name")]));
-    assert!(program(&options, &bare, &Population::default(), &Beside::NONE, hour_a).unwrap_err().contains("election dates"));
+    assert!(program(&options, &bare, &Population::default(), &Beside::NONE, hour_a).unwrap_err().contains("Election dates"));
 }

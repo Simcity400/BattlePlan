@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(model.lanes.cell(l1, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Zedland"));
         assert_eq!(model.lanes.cell(l1, L::Swatch.at()), &Cell::Paint(Paint::Series(1)));
         assert_eq!(model.lanes.cell(l1, L::Flag.at()).art().map(|a| a.handle.as_ref()), Some("flag-chain/1/KQA"));
-        assert!(matches!(model.lanes.cell(l8, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held slot 8")), "missing overlord stays NotRecorded with reason");
+        assert!(matches!(model.lanes.cell(l8, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held this")), "missing overlord stays NotRecorded with reason");
 
         let r12 = model.runs.row(&run_key("o:c:KQA:c:KQB", &format!("{}@1#1", pair(1, 2)))).expect("subject 2 run");
         let r19 = model.runs.row(&run_key("o:c:KQA:s:9", &format!("{}@4#4", pair(1, 9)))).expect("one-hour subject 9 run");
@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(r12.cells[R::Paint.at()], Cell::Paint(Paint::Series(2)));
         assert_eq!(pick(widget_models::timeline::SHAPES, &r12.cells[R::Shape.at()]), Some(Shape::Bar));
         assert_eq!(pick(widget_models::timeline::SHAPES, &r19.cells[R::Shape.at()]), Some(Shape::Event), "one-hour subject relation draws as an event");
-        assert!(matches!(&r19.cells[R::Label.at()], Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held slot 9")), "missing subject stays NotRecorded with reason");
+        assert!(matches!(&r19.cells[R::Label.at()], Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held this")), "missing subject stays NotRecorded with reason");
 
         let mut stepped = project(&options, &Slice { window: Arc::clone(&window), through: 4 }, &beside, 4).unwrap();
         step(&options, &Slice { window: Arc::clone(&window), through: 8 }, &beside, &mut stepped, &gains, 8).unwrap();

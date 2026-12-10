@@ -80,7 +80,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(RefitHistory::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
-pub const UNPLACED: &str = "Some refit lines are not listed: their country has no recorded link, or no slot holds it, at this hour";
+pub const UNPLACED: &str = "Some refit lines are not listed because their country is not known at this hour";
 pub const NOT_SPLIT: &str = "The game spends a refit line's IC on the line as a whole, so it is shown on the line";
 pub const SEVERAL: &str = "Shown on each design refitted from";
 pub const NO_SHIP: &str = "No ship on this line was read";
@@ -208,9 +208,7 @@ impl RefitHistory {
                 line.dockyards = lines.number(c.active, row);
             }
         } else {
-            let table = if progress.complete() { TableId::ProductionLines } else { TableId::NavalRefitProgress };
-            let input = if progress.complete() { &lines } else { &progress };
-            self.stale.push(format!("Which refit lines run is shown as last read: {}", input.refusal(table)));
+            self.stale.push(String::from("Which refit lines run is shown as last read"));
         }
         if output.complete() {
             for (row, key) in output.rows() {
@@ -229,7 +227,7 @@ impl RefitHistory {
                 line.runs.insert((since, key as u32), run);
             }
         } else {
-            self.stale.push(format!("Refit IC is shown as last read: {}", output.refusal(TableId::ProductionLineOutput)));
+            self.stale.push(String::from("Refit IC is shown as last read"));
         }
         if on_line.complete() && models.complete() {
             for (row, ship) in on_line.rows() {
@@ -242,8 +240,7 @@ impl RefitHistory {
                 }
             }
         } else {
-            let (input, table) = if on_line.complete() { (&models, TableId::ShipModels) } else { (&on_line, TableId::NavalRefitShips) };
-            self.stale.push(format!("The designs refitted from are shown as last read: {}", input.refusal(table)));
+            self.stale.push(String::from("The designs refitted from are shown as last read"));
         }
     }
 
@@ -349,9 +346,9 @@ fn equipment_type(names: &Names, lexical: &In<'_>, literal: usize, token: u32) -
     }
     match lexical.find(u128::from(token)).and_then(|row| lexical.text(literal, row)).filter(|text| !text.is_empty()).map(std::str::from_utf8) {
         Some(Ok(spelling)) => names.text(spelling),
-        Some(Err(_)) => TextValue::NotRecorded(reason("The equipment type token is not UTF-8")),
-        None if !lexical.complete() => TextValue::NotRecorded(reason(&lexical.refusal(TableId::LexicalTokens))),
-        None => TextValue::NotRecorded(reason(&format!("Lexical tokens lack equipment type token {token}"))),
+        Some(Err(_)) => TextValue::NotRecorded(reason("This equipment type's name could not be read from the recording")),
+        None if !lexical.complete() => TextValue::NotRecorded(reason(&lexical.refusal())),
+        None => TextValue::NotRecorded(reason("This equipment type's name was not recorded")),
     }
 }
 
@@ -371,7 +368,7 @@ impl Fold for RefitHistory {
         }
         let links = at.input(LINKS);
         if !links.complete() {
-            let why = links.refusal(TableId::CountryLinks);
+            let why = links.refusal();
             return self.refuse(&why);
         }
         let others = [LEXICAL, ARCHETYPES, LINKS].iter().any(|&input| stirred(&at.input(input)));

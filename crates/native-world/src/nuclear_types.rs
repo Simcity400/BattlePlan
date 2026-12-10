@@ -74,7 +74,7 @@ pub static MIX: View = View {
 const NO_TOTAL: &str = "The nuclear weapon count was not recorded at this hour";
 const NOT_COUNTED: &str = "The count of a nuclear weapon type was not recorded at this hour";
 pub(crate) const NOT_RECONCILED: &str = "Weapon type breakdown does not reconcile with the recorded total at this hour";
-const UNPLACED_WHY: &str = "Some nuclear stockpiles could not be placed on a country because who holds a tag is not known at this hour";
+const UNPLACED_WHY: &str = "Some nuclear stockpiles could not be placed on a country at this hour";
 pub(crate) const UNAVAILABLE: &str = "Nuclear weapon type name unavailable";
 pub(crate) const UNNAMED: &str = "Unnamed nuclear type";
 const FIGURES: usize = 4;
@@ -311,7 +311,7 @@ impl Fold for NuclearTypes {
             shape = true;
             all = true;
         }
-        let why = holding.refused().map(str::to_owned).or_else(|| (!nukes.complete()).then(|| format!("Nuclear stockpiles are not known at this hour: {}", nukes.refusal(TableId::Nukes))));
+        let why = holding.refused().map(str::to_owned).or_else(|| (!nukes.complete()).then(|| nukes.refused("Nuclear stockpiles are")));
         if let Some(why) = why {
             if !self.refused || self.shown.shown().missing.as_deref() != Some(why.as_str()) {
                 self.shown.clear();
@@ -332,7 +332,7 @@ impl Fold for NuclearTypes {
             all = true;
             shape = true;
         }
-        let mix_refused = (!tokens.complete()).then(|| tokens.refusal(TableId::LexicalTokens));
+        let mix_refused = (!tokens.complete()).then(|| tokens.refusal());
         if mix_refused != self.mix_refused {
             self.mix_refused = mix_refused;
             all = true;

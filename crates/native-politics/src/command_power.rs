@@ -11,7 +11,7 @@ use views::series::part_key;
 pub const VALUE_PART: u32 = 0;
 pub const CEILING_PART: u32 = 1;
 
-pub const ABSENT: &str = "Countries holds no row for this country at this hour";
+pub const ABSENT: &str = "This country was not recorded at this hour";
 const VALUE_NOT_RECORDED: &str = "Command power was not recorded at this hour";
 const CEILING_NOT_RECORDED: &str = "Maximum command power was not recorded at this hour";
 
@@ -35,7 +35,7 @@ pub const MAXIMUM: ColumnSpec = ColumnSpec::new(
 
 pub static COMMAND_POWER: Descriptor = Descriptor {
     name: "politics.command-power",
-    version: 1,
+    version: 2,
     title: "Command power and maximum by country",
     shape: Shape::Series,
     key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the part (0 command power, 1 maximum)",
@@ -183,8 +183,8 @@ impl Stream for CommandPower {
             }
         }
 
-        let next_countries = (!countries.complete()).then(|| countries.refusal(TableId::Countries));
-        let next_stability = (!stability.complete()).then(|| stability.refusal(TableId::CountryStability));
+        let next_countries = (!countries.complete()).then(|| countries.refusal());
+        let next_stability = (!stability.complete()).then(|| stability.refusal());
         let refusal_changed = next_countries != self.countries_refusal || next_stability != self.stability_refusal;
         self.countries_refusal = next_countries;
         self.stability_refusal = next_stability;

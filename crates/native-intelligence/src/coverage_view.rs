@@ -9,7 +9,7 @@ use widget_models::heat::{MatrixModel, Scale};
 
 use crate::coverage::{COL_COVERED_CONTROLLED, COL_COVERED_CORE, COL_STRENGTH_CONTROLLED, COL_STRENGTH_CORE, COL_STRONGEST, COVERAGE, NOT_READ};
 
-pub const UNHELD: &str = "No country holds this tag at this hour.";
+pub const UNHELD: &str = "This country was not held at this hour.";
 const NO_FACTORIES: &str = "This view reads no factory totals (world.factories) to rank top countries.";
 
 pub const MEASURE: OptionSpec = OptionSpec {

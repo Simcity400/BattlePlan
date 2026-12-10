@@ -18,7 +18,7 @@ use crate::casualty_pairs::{CASUALTY_PAIRS, DEALT, FROM, NOT_AT_WAR, TO};
 use crate::casualty_totals::LAST_HOUR;
 
 pub const NOT_READ: &str = "This country's casualties were not read at this hour";
-pub const UNHELD: &str = "No country holds this tag at this hour.";
+pub const UNHELD: &str = "This country was not held at this hour.";
 pub const NONE_YET: &str = "No casualties between these countries yet.";
 pub const OUTSIDE_SELECTION: &str = "Outside selected group";
 pub const NO_COUNTRY: &str = "Choose a country to see its casualties with each opponent";
@@ -328,7 +328,7 @@ pub(crate) fn resolve_subject(owners: &BTreeMap<u64, Owner>, tag: &str) -> Resul
     }
     let matched: Vec<&Owner> = owners.values().filter(|o| matches_owner(o, tag)).collect();
     if matched.is_empty() {
-        return Err(format!("No country holds {tag} at this hour"));
+        return Err("This country was not held at this hour".to_owned());
     }
     let live: Vec<&Owner> = matched.iter().copied().filter(|o| o.last_hour.is_none()).collect();
     match live.as_slice() {

@@ -57,7 +57,7 @@ fn part_words(key: &str) -> Option<String> {
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "naval.losses",
-    version: 2,
+    version: 3,
     title: "Naval losses by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded naval loss totals; the series is keyed by (slot << 32) | part, part = attribution * 3 + kind (attribution 0 lost, 1 sunk by; kind 0 ships, 1 convoys, 2 both)",
@@ -82,16 +82,16 @@ pub static DATASET: Dataset = Dataset {
     },
 };
 
-pub const ABSENT: &str = "NavalLossTotals holds no naval losses for this country at this hour";
+pub const ABSENT: &str = "Naval losses were not recorded for this country at this hour";
 pub const MISSED_AT_LOAD: &str = "Sinkings in hours the recording missed at a load are not counted";
 pub const MONTH_BEFORE_LOAD: &str = "Losses this month before the last load are not counted";
-pub const NOT_COUNTING: &str = "Naval losses are not known at this hour: their tables were not read whole after the counting began.";
+pub const NOT_COUNTING: &str = "Naval losses are not known at this hour because they were not read in full after counting began.";
 pub const SHIPS_NOT_COUNTING: &str = "Ships sunk are not known at this hour: their losses were not read whole after the counting began";
 pub const CONVOYS_NOT_COUNTING: &str = "Convoys sunk are not known at this hour: their losses were not read whole after the counting began";
 pub const TOTAL_LOST: &str = "The recording could not keep this naval loss total at this hour";
 pub const MONTH_OPENING_MISSING: &str = "The month's opening count was not recorded";
 pub const NEGATIVE_TOTAL: &str = "The recorded naval loss total is negative at this hour";
-pub(crate) const UNPLACED_WHY: &str = "Some naval losses could not be placed on a country because the country has no recorded link or holder at this hour";
+pub(crate) const UNPLACED_WHY: &str = "Some naval losses could not be placed on a country at this hour";
 
 const COLUMN_KEYS: [(&str, &str); 6] = [("lost", "Lost"), ("sunk", "Sunk By"), ("lost:ships", "Ships"), ("lost:convoys", "Convoys"), ("sunk:ships", "Ships"), ("sunk:convoys", "Convoys")];
 const COLUMN_PARTS: [(u8, u8); 6] = [(LOST, BOTH), (SUNK_BY, BOTH), (LOST, SHIPS), (LOST, CONVOYS), (SUNK_BY, SHIPS), (SUNK_BY, CONVOYS)];
@@ -752,10 +752,10 @@ impl Fold for NavalLosses {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!table.complete()).then(|| format!("Naval losses are not known at this hour: {}", table.refusal(TableId::NavalLossTotals))))
+            .or_else(|| (!table.complete()).then(|| table.refused("Naval losses are")))
             .or_else(|| (!counting).then(|| NOT_COUNTING.to_owned()));
         if let Some(why) = why {
-            let dark: Arc<str> = if table.complete() || holding.refused().is_some() { Arc::from(why.as_str()) } else { Arc::from(table.refusal(TableId::NavalLossTotals)) };
+            let dark: Arc<str> = if table.complete() || holding.refused().is_some() { Arc::from(why.as_str()) } else { Arc::from(table.refusal()) };
             self.series.dark(Dark::Blind(dark));
             if !self.refused || table.moved || holders_in.moved || changed {
                 self.refuse(&why);

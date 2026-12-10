@@ -23,7 +23,7 @@ fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_h
     assert_eq!(text(cell(at(10), &held(0), "term")), Some(("Long Term".to_owned(), true)), "goal term name is carried");
     assert_eq!(text(cell(at(10), &held(0), "description")), Some(("Unite every member under one banner.".to_owned(), true)), "goal description is carried");
     assert_eq!(text(cell(at(10), &held(1), "name")), None, "a goal the recorded content does not define is not recorded, never shown by its token");
-    assert!(why(cell(at(10), &held(1), "name")).is_some_and(|why| why.contains("not in the recording's content")), "and says why");
+    assert!(why(cell(at(10), &held(1), "name")).is_some_and(|why| why.contains("not in the recording's game content")), "and says why");
     assert!(why(cell(at(10), &held(2), "name")).is_some_and(|why| why.contains("scripted expression")), "a name its definition cannot give says why");
     assert_eq!(text(cell(at(10), &held(2), "description")), Some(("Ember Pact rises".to_owned(), true)), "a scripted description is evaluated for the goal's faction");
     assert!(why(cell(at(10), &pool_row(EMBER, "completed#0"), "name")).is_some_and(|why| why.contains("gives it no name")), "a definition with an empty name is never shown as a name");
@@ -37,7 +37,7 @@ fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_h
     assert_eq!(why(cell(at(10), &held(2), "state")).as_deref(), Some("State 9 is not one this app knows"), "an unknown state is named, never shown as in progress");
     assert_eq!(figure(cell(at(10), &pool_row(GREY, "held#0"), "progress")), Some(Fixed::from(100)));
     assert!(at(46).missing.is_some() && keys(at(46)).is_empty(), "an hour no session recorded is refused");
-    assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Faction goals are not known at this hour")), "the hour is refused, naming why: {:?}", at(101).missing);
+    assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Faction goals are")), "the hour is refused, naming why: {:?}", at(101).missing);
     assert_eq!(keys(at(110)).len(), 8, "the rows come back with the table: six goals and both factions' manifests");
 }
 
@@ -77,7 +77,7 @@ fn faction_strength_sums_its_members_available_factories_hour_by_hour() {
     assert!(matches!(at(85, GREY), Held::Missing(ref why) if why.contains(&tag(5))), "a member whose factories are not recorded leaves the total not recorded, naming it: {:?}", at(85, GREY));
     assert_eq!(at(10, 0), Held::Absent, "a country outside every faction draws no line");
     assert!(matches!(read.dark(46), Some(Dark::Gap(_))), "an hour no session recorded is a gap");
-    assert!(matches!(read.dark(101), Some(Dark::Blind(why)) if why.contains("action members")), "the hour is blind while FactionMembers is not recorded, naming it: {:?}", read.dark(101));
+    assert!(matches!(read.dark(101), Some(Dark::Blind(why)) if why.ends_with("at this hour")), "the hour is blind while FactionMembers is not recorded, naming it: {:?}", read.dark(101));
     assert_eq!(at(110, EMBER), sum(&[0, 1, 6]), "the lines come back with the table");
 }
 
@@ -103,7 +103,7 @@ fn faction_territory_reads_the_recorded_faction_totals_under_the_chosen_measure_
     assert_eq!(states.at(75, GREY), Held::Value(9), "and comes back with its row");
     assert!(matches!(states.at(85, GREY), Held::Missing(ref why) if why.as_ref() == TERRITORY_MISSING), "a total FactionTotals does not hold is not recorded, naming why: {:?}", states.at(85, GREY));
     assert!(matches!(states.dark(46), Some(Dark::Gap(_))), "an hour no session recorded is a gap");
-    assert!(matches!(states.dark(101), Some(Dark::Blind(why)) if why.contains("action totals")), "the hour is blind while FactionTotals is not recorded, naming it: {:?}", states.dark(101));
+    assert!(matches!(states.dark(101), Some(Dark::Blind(why)) if why.ends_with("at this hour")), "the hour is blind while FactionTotals is not recorded, naming it: {:?}", states.dark(101));
     assert_eq!(territory(&[("measure", "territory"), ("rule", "owned")]).at(10, EMBER), Held::Value(18), "the rule picks the owned count");
     assert_eq!(territory(&[("measure", "territory"), ("territoryMeasure", "provinces"), ("rule", "owned")]).at(10, EMBER), Held::Value(70), "the territory measure picks provinces");
     assert_eq!(territory(&[("rule", "owned")]).at(10, EMBER), Held::Value(built(0) + built(1) + built(2)), "territory choices leave the factory count alone");

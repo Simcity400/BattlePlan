@@ -190,7 +190,7 @@ fn leaders_show_each_commander_of_the_force_with_its_traits_and_withhold_those_i
 #[test]
 fn a_rank_or_name_the_table_cannot_give_says_why() {
     let names = names();
-    assert!(matches!(leaders::rank(&names, ARMY, 7), TextValue::NotRecorded(why) if why.as_str() == "Rank category 7 is not one this table names"));
+    assert!(matches!(leaders::rank(&names, ARMY, 7), TextValue::NotRecorded(why) if why.as_str() == "This rank is not one the game names"));
     assert!(matches!(leaders::rank(&names, NAVY, 0), TextValue::NotRecorded(_)), "a navy commander is never a field marshal");
     let person = |name: &'static [u8], token: &'static [u8]| leaders::person(&names, Some(leaders::Person { name, token }));
     assert!(matches!(person(b"", b""), TextValue::NotRecorded(why) if why.as_str().contains("character's definition")));

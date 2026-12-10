@@ -11,7 +11,7 @@ use replay_columnar::manifest::Status;
 use replay_columnar::store::Store;
 use replay_data::rows::TableId;
 
-pub(crate) const GAP: &str = "No session of this branch was recorded at this hour";
+pub(crate) const GAP: &str = "This hour was not recorded";
 
 pub(crate) enum Folding {
     Chain(Box<dyn Fold>),

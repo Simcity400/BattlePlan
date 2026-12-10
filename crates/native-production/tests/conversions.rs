@@ -140,7 +140,7 @@ fn a_recording_without_conversion_sources_shows_one_unread_row_per_line() {
     let h3 = &by_hour[&3];
     assert_eq!(h3.missing, None);
     let unread = "KRR#0/t7/v1003/l501/unread";
-    assert!(why(cell(h3, unread, "from")).is_some_and(|why| why.starts_with("Production line conversions not")), "{:?}", cell(h3, unread, "from"));
+    assert!(why(cell(h3, unread, "from")).is_some_and(|why| why.ends_with("at this hour")), "{:?}", cell(h3, unread, "from"));
     assert_eq!(cell(h3, unread, "ic"), &ic(400_000), "the line's whole Converted IC, not split by source");
     assert!(h3.table.position(&RowKey::from(FROM_OLD)).is_none());
 }

@@ -80,7 +80,7 @@ fn market_requests_list_each_open_request_with_buyer_seller_wanted_design_amount
     assert!(says(cell(h0, &origin, "level"), NO_LEVEL));
 
     let empty = terms_key(KRR, 0x12, 0);
-    assert!(says(cell(h0, &empty, "name"), "Country 999 has no country link"));
+    assert!(says(cell(h0, &empty, "name"), "This country is not known"));
     assert!(says(cell(h0, &empty, "equipment"), crate::market::NO_EQUIPMENT));
     assert!(says(cell(h0, &empty, "amount"), crate::market::NO_EQUIPMENT));
 
@@ -92,7 +92,7 @@ fn market_requests_list_each_open_request_with_buyer_seller_wanted_design_amount
     assert_eq!(cell(filled, &new, "seller"), &known("Menn Directorate"));
 
     let gone = at(&states, TERMS_GONE);
-    assert!(gone.missing.as_deref().is_some_and(|why| why.starts_with("Market requests and contracts are not known at this hour")), "{:?}", gone.missing);
+    assert!(gone.missing.as_deref().is_some_and(|why| why.starts_with("Market requests and contracts are")), "{:?}", gone.missing);
     assert!(gone.table.is_empty());
     assert_eq!(cell(at(&states, HANDOVER), &new, "seller"), &known("Qorr Commonwealth"));
     assert!(at(&states, 21).missing.is_some());

@@ -75,8 +75,7 @@ pub fn last_delivery(last_delivery: i32, equipment_moved: bool, fuel: Fuel) -> V
         return Value::NotRecorded(reason(LAST_UNKNOWN));
     }
     if fuel.sent.is_none() || fuel.sunk.is_none() {
-        let unread = if fuel.sent.is_none() { FUEL_SENT_NOT_RECORDED } else { FUEL_LOST_NOT_RECORDED };
-        return Value::NotRecorded(reason(&format!("The last delivery date was not recorded, and whether fuel was sent is not known: {unread}")));
+        return Value::NotRecorded(reason("The last delivery date is not known because the fuel sent or lost was not recorded at this hour"));
     }
     Value::NotApplicable(reason(NO_DELIVERY))
 }

@@ -71,7 +71,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(Decorated::with_definitions(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
-pub const UNPLACED: &str = "Some divisions are not ranked: the game refused their history, or no slot holds their country, at this hour";
+pub const UNPLACED: &str = "Some divisions are not ranked because their history or their country is not known at this hour";
 const CASUALTIES_MISSING: &str = "The division's casualties taken were not recorded at this hour";
 const EXPERIENCE_MISSING: &str = "The division's experience was not recorded at this hour";
 const MANPOWER_MISSING: &str = "The division's manpower was not recorded at this hour";
@@ -248,7 +248,7 @@ impl Decorated {
         let template_name = match templates.find(u128::from(template)) {
             Some(slot) => template::name(&self.names, template::tag(held, owner), templates.text(self.template[0], slot), templates.text(self.template[1], slot)),
             None if templates.complete() => TextValue::NotRecorded(reason(NO_TEMPLATE)),
-            None => TextValue::NotRecorded(reason(&format!("The division's template is not known at this hour: {}", templates.refusal(TableId::DivisionTemplates)))),
+            None => TextValue::NotRecorded(reason(&templates.refused("The division's template is"))),
         };
         let status_slot = status.find(u128::from(division)).filter(|&slot| status.witnessed(slot));
         let name = match status_slot {
@@ -265,7 +265,7 @@ impl Decorated {
                 let why = if status.complete() {
                     "The division's status was not read at this hour".to_owned()
                 } else {
-                    format!("The division's status is not known at this hour: {}", status.refusal(TableId::DivisionStatus))
+                    status.refused("The division's status is")
                 };
                 division_name::text_or_partial(Err(why), || template_name.text().map(|t| t.as_str().to_owned()))
             }
@@ -276,21 +276,21 @@ impl Decorated {
         let casualties = match status_slot {
             Some(slot) => status.number(self.status[0], slot).map_or_else(|| Value::NotRecorded(reason(CASUALTIES_MISSING)), |n| Value::known(Fixed::integer(i128::from(n)))),
             None if status.complete() => Value::NotRecorded(reason(CASUALTIES_MISSING)),
-            None => Value::NotRecorded(reason(&format!("The division's casualties are not known at this hour: {}", status.refusal(TableId::DivisionStatus)))),
+            None => Value::NotRecorded(reason(&status.refused("The division's casualties are"))),
         };
         let experience_raw = match status_slot {
             Some(slot) => status.number(self.status[3], slot).ok_or_else(|| EXPERIENCE_MISSING.to_owned()),
             None if status.complete() => Err(EXPERIENCE_MISSING.to_owned()),
-            None => Err(format!("The division's experience is not known at this hour: {}", status.refusal(TableId::DivisionStatus))),
+            None => Err(status.refused("The division's experience is")),
         };
         let manpower_read = match land_inputs.find(u128::from(division)).filter(|&slot| land_inputs.witnessed(slot)) {
             Some(slot) => match land_inputs.opaque::<Vec<DivisionManpowerContributor>>(self.manpower, slot) {
                 Some(Ok(parts)) => Ok(manpower_sum(parts.into_iter().map(|part| part.amount))),
-                Some(Err(why)) => Err(format!("Division manpower is unreadable: {why}")),
+                Some(Err(_)) => Err("Division manpower could not be read from the recording".to_owned()),
                 None => Err(MANPOWER_MISSING.to_owned()),
             },
             None if land_inputs.complete() => Err(MANPOWER_MISSING.to_owned()),
-            None => Err(format!("The division's manpower is not known at this hour: {}", land_inputs.refusal(TableId::DivisionLandInputs))),
+            None => Err(land_inputs.refused("The division's manpower is")),
         };
         let (experience, _, level_name) = division_name::resolve_experience(experience_raw, manpower_read, &self.definitions, &self.names);
         let [_, _, flag, tag] = country.cells.clone();
@@ -455,7 +455,7 @@ impl Fold for Decorated {
             [(divisions, TableId::Divisions), (history, TableId::DivisionHistory)]
                 .into_iter()
                 .find(|(table, _)| !table.complete())
-                .map(|(table, id)| format!("Decorated divisions are not known at this hour: {}", table.refusal(id)))
+                .map(|(table, _)| table.refused("Decorated divisions are"))
         });
         if let Some(why) = why {
             if !self.refused || divisions.moved || history.moved || holders.moved {

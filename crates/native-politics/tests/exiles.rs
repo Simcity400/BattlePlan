@@ -175,7 +175,7 @@ fn politics_exiles_covers_host_identity_missing_figures_refusals_and_host_rekey(
     assert_eq!(h10.table.len(), 0);
 
     let h12 = &states[&12];
-    assert!(h12.missing.as_deref().is_some_and(|why| why.contains("Who holds each tag")), "missing holders refuses hour: {:?}", h12.missing);
+    assert!(h12.missing.as_deref().is_some_and(|why| why.contains("Countries are")), "missing holders refuses hour: {:?}", h12.missing);
 
     let h15 = &states[&15];
     assert_eq!(h15.missing, None);
@@ -293,5 +293,5 @@ fn governments_in_exile_view_shows_host_legitimacy_track_and_manpower_of_cap_sor
     assert_eq!(filtered.rows().key(0).as_str(), "KRR#0");
 
     let bare = State::new(Table::new(vec![Column::new("name", "name")]));
-    assert!(program(&options, &bare, &Population::default(), &Beside::NONE, 10).unwrap_err().contains("exile readings"));
+    assert!(program(&options, &bare, &Population::default(), &Beside::NONE, 10).unwrap_err().contains("Governments in exile"));
 }

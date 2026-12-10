@@ -22,7 +22,7 @@ const LOOK: TableLook = TableLook {
     ],
     sort: Some(("collected", Direction::Descending)),
     ranked: false,
-    absent: "The recording holds no market contract for this row at this hour.",
+    absent: "This contract was not recorded at this hour",
     missing: "The dataset holds no market contracts",
     empty: "No Active Market Contracts",
     hints: &[],

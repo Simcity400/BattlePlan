@@ -172,7 +172,7 @@ enum Backing {
 }
 
 const NOT_MADE: &str = "The recording's names could not be read";
-const NO_KEY: &str = "The name's key is not recorded";
+const NO_KEY: &str = "This name was not recorded";
 
 impl fmt::Debug for Backing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

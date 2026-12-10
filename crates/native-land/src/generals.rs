@@ -19,12 +19,12 @@ pub const LEADERS_OPTION: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("army", "Generals"), ("navy", "Admirals")], default: "army" },
 };
 
-const ABSENT: &str = "The dataset holds no value here for this commander at this hour.";
-const MISSING: &str = "The dataset holds no commanders";
+const ABSENT: &str = "Not recorded for this commander at this hour";
+const MISSING: &str = "Commanders were not recorded";
 const NO_TRAITS_NAMED: &str = "The trait has no name in the recording";
 const UNRESOLVED_WHY: &str = "The recorded battles won and lost exceed the battles fought";
 const NO_CAREER: &str = "The commanders' careers, which hold their battle counts, were not read";
-const NOT_IN_CAREER: &str = "The commander's career, which holds its battle counts, has no row at this hour";
+const NOT_IN_CAREER: &str = "This commander's battle counts were not recorded at this hour";
 const FOUGHT_LABEL: &str = "Battles Fought";
 const UNRESOLVED_LABEL: &str = "Unresolved";
 const TRAITS_LABEL: &str = "Traits";

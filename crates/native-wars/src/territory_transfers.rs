@@ -14,7 +14,7 @@ use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 use crate::casualty_totals::{hour_of, number_of, one_record, put_why, why_of};
 
-pub const PARTIAL: &str = "Settlements or ownership were not recorded for part of the campaign before this date: only the transfers observed are counted";
+pub const PARTIAL: &str = "Peace deals or ownership were not recorded for part of the campaign before this date, so only the transfers seen are counted";
 pub const VP_NOT_RECORDED: &str = "Victory points of a transferred state are not recorded by this date";
 const NO_TAG: &str = "The recording holds no tag for this country";
 
@@ -58,7 +58,7 @@ pub const VICTORY_POINTS: ColumnSpec = ColumnSpec::new(
 
 pub static TERRITORY_TRANSFERS: Descriptor = Descriptor {
     name: "wars.territory-transfers",
-    version: 1,
+    version: 2,
     title: "Territory transfers",
     shape: Shape::Table,
     key: "The country's tag at its latest transfer read and its slot (TAG#slot, or TAG#slot.N when more than one country identity held that tag and slot); one row for every country with at least one observed peace state transfer through the hour",

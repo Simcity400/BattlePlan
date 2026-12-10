@@ -55,7 +55,7 @@ pub struct LanesLook {
 
 const NOT_SERIES: &str = "These lanes read a series window, and their source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
-const UNSCALED: &str = "The stored value does not fit the lane's number at this scale.";
+const UNSCALED: &str = "This figure is too large to show at this scale.";
 const RECOVERED: &str = "The recording's coverage changes at this hour, so the lanes are projected again";
 const NEW_LANE: &str = "A lane enters at this hour, so the lanes are projected again";
 const BACKWARD: &str = "The lanes are stepped only forward";
@@ -73,7 +73,7 @@ fn known(look: &LanesLook, v: i64) -> Tile {
         Tiles::Level(_) => Tile::Level(Fixed::new(i128::from(v), look.decimals).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known)),
         Tiles::Category(codes) => match codes.iter().find(|c| c.value == v) {
             Some(code) => Tile::Category(Arc::from(code.key)),
-            None => Tile::Level(Value::NotRecorded(reason(&format!("The recording holds the code {v}, which these lanes do not name.")))),
+            None => Tile::Level(Value::NotRecorded(reason("This recording holds a value these lanes do not name."))),
         },
     }
 }
@@ -260,7 +260,7 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, on
     b.build().map_err(|e| e.to_string())
 }
 
-const UNHELD: &str = "No single country held this slot at these hours, so these readings are not given to a country.";
+const UNHELD: &str = "No single country held this at these hours, so these readings are not given to a country.";
 const REHELD: &str = "A slot changes holder at this hour, so the lanes are projected again";
 
 #[expect(clippy::too_many_arguments, reason = "one lanes picture: its look, names, holders, window read, keys, gains, gaps and hours")]
@@ -300,7 +300,7 @@ fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, 
             let end = i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX);
             let tile = match held.iter().find(|(_, a, z)| *a <= start && *z >= end) {
                 Some((key, ..)) => read.closed.bucket_at(i, *key).as_ref().and_then(|b| summarised(look, b)),
-                None if held.iter().any(|(_, a, z)| *a <= end && *z >= start) => Some(Tile::Level(Value::NotRecorded(reason("A slot changed holder within these hours; a finer zoom shows whose each reading is.")))),
+                None if held.iter().any(|(_, a, z)| *a <= end && *z >= start) => Some(Tile::Level(Value::NotRecorded(reason("Another country took this place within these hours; a finer zoom shows whose each reading is.")))),
                 None => None,
             };
             lane.at(start, tile);

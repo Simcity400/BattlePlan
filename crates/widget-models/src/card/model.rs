@@ -708,7 +708,7 @@ impl Model for CardModel {
     }
 }
 
-pub const NO_NAME: &str = "The recording holds no name for this row.";
+pub const NO_NAME: &str = "This recording does not hold this name";
 
 pub fn named(text: &str) -> TextValue {
     TextValue::from_option(Some(text), Reason::new(NO_NAME).expect("a fixed reason"))

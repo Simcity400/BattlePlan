@@ -73,10 +73,10 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(DesignStats::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
-const UNPLACED: &str = "Some equipment designs' stats could not be placed on a country because no tag holds their creator at this hour";
-const NO_CACHE: &str = "The recording holds no stat cache for this design";
-const WITHHELD: &str = "The capture withheld this design's value of the stat: it could not verify it against the game's own stat rebuild";
-const NO_STATS_ROW: &str = "The recording holds no VariantStats row for this design at this hour";
+const UNPLACED: &str = "Some equipment designs' stats could not be placed on a country at this hour";
+const NO_CACHE: &str = "This design's stats were not recorded";
+const WITHHELD: &str = "This stat was not recorded because it could not be checked against the game's own figure";
+const NO_STATS_ROW: &str = "This design's stats were not recorded at this hour";
 
 struct StatName {
     label: TextValue,
@@ -95,7 +95,7 @@ fn stat_names(names: &Names, definitions: &Definitions) -> Vec<StatName> {
                 StatName { label, keyword: known_text(&stat.keyword) }
             }
             Ok(None) => {
-                let why = reason(&format!("The recording's executable stat table has no stat {index}"));
+                let why = reason("This stat is not one the recording names");
                 StatName { label: TextValue::NotRecorded(why.clone()), keyword: TextValue::NotRecorded(why) }
             }
             Err(why) => {
@@ -156,7 +156,7 @@ impl DesignStats {
     fn values(&self, extra: &In<'_>, stats: &In<'_>, variant: u64) -> BTreeMap<u32, Value> {
         let key = u128::from(variant);
         let mut values = BTreeMap::new();
-        let lanes = if stats.complete() { Ok(stats.find(key)) } else { Err(stats.refusal(TableId::VariantStats)) };
+        let lanes = if stats.complete() { Ok(stats.find(key)) } else { Err(stats.refusal()) };
         match lanes {
             Ok(Some(slot)) => {
                 for (lane, &stat) in VariantStatsRow::LANE_STATS.iter().enumerate() {
@@ -179,7 +179,7 @@ impl DesignStats {
         let cache: Result<HashMap<u32, i64>, String> = match design {
             Some(Ok(Recorded::Value(state))) if !state.stat_cache.is_empty() => Ok(state.stat_cache.iter().map(|entry| (entry.index, entry.value)).collect()),
             Some(Ok(Recorded::Value(_))) => Err(NO_CACHE.to_owned()),
-            Some(Err(why)) => Err(format!("The design's recorded state could not be read: {why}")),
+            Some(Err(_)) => Err("This design could not be read from the recording".to_owned()),
             Some(Ok(Recorded::NotRecorded)) | None => Err(format!("{NO_CACHE}: its design state was not recorded at this hour")),
         };
         for stat in VariantStatsRow::cache_stats() {
@@ -222,7 +222,7 @@ impl DesignStats {
             for (stat, value) in self.values(&extra, &stats, variant) {
                 let value = if stat == BUILD_COST { value } else { as_listed(value) };
                 let (label, keyword) = stat_names.get(stat as usize).cloned().unwrap_or_else(|| {
-                    let why = reason(&format!("The recording's executable stat table has no stat {stat}"));
+                    let why = reason("This stat is not one the recording names");
                     (TextValue::NotRecorded(why.clone()), TextValue::NotRecorded(why))
                 });
                 let spelled = match &keyword {
@@ -253,10 +253,10 @@ impl Fold for DesignStats {
             let why = why.to_owned();
             return self.refuse(&why);
         }
-        for (input, table) in [(DEFINITIONS, TableId::VariantDefinitions), (FIRST + 3, TableId::CountryLinks)] {
+        for input in [DEFINITIONS, FIRST + 3] {
             let read = at.input(input);
             if !read.complete() {
-                let why = read.refusal(table);
+                let why = read.refusal();
                 return self.refuse(&why);
             }
         }

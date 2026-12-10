@@ -88,7 +88,7 @@ const INDUSTRY_LOOK: Look = Look { measure: "Industry Score", format: Format::De
 const LAND_LOOK: Look = Look { measure: "Land Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
 
 const TABLE_ABSENT: &str = "The recording holds no score for this country at this hour.";
-const TABLE_MISSING: &str = "The dataset holds no game scores";
+const TABLE_MISSING: &str = "Game scores were not recorded";
 const NO_NAME: &str = "The recording holds no name for this country.";
 
 const COLUMNS: [(&str, &str, &str); 6] = [
@@ -172,7 +172,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
             if is_zero && !followed {
                 continue;
             }
-            kept.push(row.key.clone(), row.cells.clone()).map_err(|e| format!("The game score race could not filter zero rows: {e:?}"))?;
+            kept.push(row.key.clone(), row.cells.clone()).map_err(|_| "The game score race could not be drawn at this hour".to_owned())?;
         }
         kept
     } else {
@@ -401,7 +401,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         r.tips([faction_tip(&faction)].into_iter().chain(tips.iter().cloned()).collect()).country(key.split_once('#').map_or(key, |(tag, _)| tag));
     }
     for tag in &found.missing {
-        let none = format!("The recording holds no single row for {tag} at this hour.");
+        let none = format!("More than one country is listed for {tag} at this hour.");
         let faction = Faction::Unknown(none.clone());
         let group = grouped.then(|| faction_group(&mut b, &faction));
         let none = reason(&none);

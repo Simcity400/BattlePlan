@@ -130,7 +130,7 @@ impl Places {
         let (provinces, renames, states) = (at.input(self.first), at.input(self.first + 1), at.input(self.first + 2));
         let rename = match found(&renames, u128::from(province)) {
             Some(row) => renames.text(self.rename, row).filter(|raw| !raw.is_empty()),
-            None if !renames.complete() => return (None, not_recorded(&renames.refusal(TableId::ProvinceNames))),
+            None if !renames.complete() => return (None, not_recorded(&renames.refusal())),
             None => None,
         };
         let state = found(&provinces, u128::from(province))
@@ -149,7 +149,7 @@ impl Places {
             });
         let state_custom = state_row.and_then(|row| states.text(self.custom, row));
         let state_owner = state_row.and_then(|row| states.text(self.owner_name, row));
-        let provinces_refusal = (!provinces.complete()).then(|| provinces.refusal(TableId::Provinces));
+        let provinces_refusal = (!provinces.complete()).then(|| provinces.refusal());
         (
             state,
             dataset::definitions::province_name(

@@ -39,7 +39,7 @@ const REHELD: &str = "The chosen country changes slot at this hour, so the lanes
 const NOT_SERIES: &str = "These lanes read a series window, and their source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
 const UNKNOWN_CONTROL: &str = "The stored naval control state is not one of contested, friendly or enemy.";
-const REGION_NAME_ABSENT: &str = "This sea region is not in naval.supremacy at the playhead hour, so its localised name is not shown here";
+const REGION_NAME_ABSENT: &str = "This sea region's name is not known at the shown date";
 const RECOVERED: &str = "The recording's coverage changes at this hour, so the lanes are projected again";
 const FALLBACK_CHANGED: &str = "A shared fallback or cleared region changed at this hour, so the lanes are projected again";
 const BACKWARD: &str = "The lanes are stepped only forward";
@@ -174,7 +174,7 @@ impl Lane {
 }
 
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
-const MOVED: &str = "The chosen country changed slot within these hours; a finer zoom shows each hour.";
+const MOVED: &str = "The chosen country changed within these hours; a finer zoom shows each hour.";
 
 fn viewer(options: &Options, beside: &Beside<'_>) -> Result<(Labels, usize), String> {
     let Some(tag) = options.country(COUNTRY.name) else {

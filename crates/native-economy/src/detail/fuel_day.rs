@@ -58,13 +58,13 @@ pub const UNREAD_FIGURE: &str = "—";
 pub const COUNTRY_ROW: i64 = 0;
 pub const RECIPIENT_ROW: i64 = 1;
 
-pub const ABSENT: &str = "FuelDays holds no day for this country at this hour";
+pub const ABSENT: &str = "Fuel for the day was not recorded for this country at this hour";
 pub const DAY_UNREAD: &str = "The day's own gain, burn, receipts or other cost were not recorded";
 pub const AWARDS_UNREAD: &str = "The applied updates of this day are not known";
-pub const DEMAND_UNREAD: &str = "FuelDemandTotals holds no demand for this country at this hour";
+pub const DEMAND_UNREAD: &str = "Fuel demand was not recorded for this country at this hour";
 pub const NAME_UNREAD: &str = "The recipient's name was not recorded";
 const OUT_OF_RANGE: &str = "The recorded fuel figure is out of range";
-const UNHELD: &str = "Some fuel rows belong to a country that holds no tag at this hour; they are left out";
+const UNHELD: &str = "Some fuel figures are left out because their country is not known at this hour";
 
 const fn value(key: &'static str, label: &'static str, about: &'static str) -> ColumnSpec {
     ColumnSpec::new(key, CellKind::Value, about).label(label).unit("Fuel")
@@ -348,7 +348,7 @@ impl FuelDay {
                         let why = text(demand.text(self.fields.demand[9 + family], totals));
                         of(demand.number(self.fields.demand[measure * 3 + family], totals), GAIN, if why.is_empty() { DEMAND_UNREAD } else { &why })
                     }
-                    None => Value::NotRecorded(reason(&if demand.complete() { DEMAND_UNREAD.to_owned() } else { demand.refusal(TableId::FuelDemandTotals) })),
+                    None => Value::NotRecorded(reason(&if demand.complete() { DEMAND_UNREAD.to_owned() } else { demand.refusal() })),
                 });
             }
         }
@@ -378,7 +378,7 @@ impl Fold for FuelDay {
         let held = at.holders();
         let holding = held.holding();
         let (fuel, days, demand, recipients) = (at.input(FUEL_IN), at.input(DAYS_IN), at.input(DEMAND_IN), at.input(RECIPIENTS_IN));
-        let why = holding.refused().map(str::to_owned).or_else(|| (!fuel.complete()).then(|| fuel.refusal(TableId::CountryFuel)));
+        let why = holding.refused().map(str::to_owned).or_else(|| (!fuel.complete()).then(|| fuel.refusal()));
         if let Some(why) = why {
             self.refuse(why);
             return;
@@ -423,8 +423,8 @@ impl Fold for FuelDay {
         }
         let refused = (unheld > 0)
             .then(|| reason(UNHELD))
-            .or_else(|| (!days.complete()).then(|| reason(&days.refusal(TableId::FuelDays))))
-            .or_else(|| (!recipients.complete()).then(|| reason(&recipients.refusal(TableId::FuelAwardRecipients))))
+            .or_else(|| (!days.complete()).then(|| reason(&days.refusal())))
+            .or_else(|| (!recipients.complete()).then(|| reason(&recipients.refusal())))
             .or_else(|| holding.unresolved().map(|why| reason(&why)));
         self.shown.populate(Population { refused, unplaced: unheld, breakdown: None });
     }

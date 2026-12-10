@@ -87,7 +87,7 @@ pub const COLUMNS: [ColumnSpec; 25] = [
 
 pub static LEADER_CAREER: Descriptor = Descriptor {
     name: "land.leader-career",
-    version: 1,
+    version: 2,
     title: "Commander career snapshot",
     shape: Shape::Table,
     key: "One leader row per army or navy commander serving at the hour keyed by its 64-bit reference, plus held trait rows (<ref>/t/<ordinal>) and trait-training rows (<ref>/x/<ordinal>)",
@@ -138,8 +138,8 @@ pub static DATASET: Dataset = Dataset {
 };
 
 const SKILL_MISSING: &str = "The commander's skill was not recorded at this hour";
-const NO_OWNER: &str = "No slot holds the commander's country at this hour";
-const BAD_TOKEN: &str = "The recorded trait token is not text";
+const NO_OWNER: &str = "This commander's country is not known at this hour";
+const BAD_TOKEN: &str = "This trait's name could not be read from the recording";
 const TRAIT_DATE_MISSING: &str = "When this trait was acquired was not recorded";
 const MAX_SKILL_MISSING: &str = "Maximum skill level is not available from recorded definitions";
 const AT_MAX_SKILL: &str = "At the highest skill level";
@@ -257,8 +257,8 @@ fn get_start(r: &mut Reader<'_>) -> Result<ServiceStart, CodecError> {
     }
 }
 
-fn unreadable(why: CodecError) -> String {
-    format!("The commander career state does not read: {why}")
+fn unreadable(_: CodecError) -> String {
+    "Commander careers could not be read from the recording".to_owned()
 }
 
 fn relink(index: &mut HashMap<u32, BTreeSet<u64>>, handle: u64, old: &[u32], new: &[u32]) {
@@ -314,7 +314,7 @@ const TRAINING_ROW: u8 = 2;
 const NO_FLAG: u8 = 0;
 const NO_TAG: u8 = 0;
 const NO_TOKEN: u8 = 1;
-const UNSPELLED_TRAINING: &str = "The trait's lexer token is not recorded";
+const UNSPELLED_TRAINING: &str = "This trait's name was not recorded";
 
 fn tag_key(tag: Option<&str>) -> NameKey {
     tag.map_or(NameKey::Code(NO_TAG), |tag| NameKey::Recorded(Arc::from(tag)))
@@ -614,7 +614,7 @@ impl LeaderCareerFold {
             let character = crate::leaders::person_of(&characters, self.character, leader.character);
             (person(&self.names, character), token_key(character))
         } else {
-            unread_name(&format!("The commander's name is not known at this hour: {}", characters.refusal(TableId::Characters)))
+            unread_name(&characters.refused("The commander's name is"))
         };
         let art_key = portrait_key(&at.input(4), self.portraits, leader.character, leader.kind).unwrap_or(NameKey::Code(NO_PORTRAIT));
         let portrait = commander_art(&art_key).unwrap_or(Cell::Empty);
@@ -651,16 +651,13 @@ impl LeaderCareerFold {
         let traits_status = if traits.complete() {
             Cell::Empty
         } else {
-            Cell::Text(TextValue::NotRecorded(reason(&format!("The commander's traits are not known at this hour: {}", traits.refusal(TableId::UnitLeaderTraits)))))
+            Cell::Text(TextValue::NotRecorded(reason(&traits.refused("The commander's traits are"))))
         };
         let training_in = at.input(7);
         let training_status = if training_in.complete() {
             Cell::Empty
         } else {
-            Cell::Text(TextValue::NotRecorded(reason(&format!(
-                "Trait training is not known at this hour: {}",
-                training_in.refusal(TableId::UnitLeaderTraitExperience)
-            ))))
+            Cell::Text(TextValue::NotRecorded(reason(&training_in.refused("Trait training is"))))
         };
         let key = handle.to_string();
         let leader_key = NameKey::List(vec![
@@ -916,7 +913,7 @@ impl Fold for LeaderCareerFold {
             self.step_starts(at.hour, &mut dirty, &deleted, &touched, whole);
             self.set_prior(PriorLeaders::Complete);
         } else {
-            self.set_prior(prior_from_refusal(&leaders.refusal(TableId::UnitLeaders)));
+            self.set_prior(prior_from_refusal(&leaders.refusal()));
             self.forget_starts();
             self.forget_leaders();
         }
@@ -995,7 +992,7 @@ impl Fold for LeaderCareerFold {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!leaders.complete()).then(|| format!("Commanders are not known at this hour: {}", leaders.refusal(TableId::UnitLeaders))));
+            .or_else(|| (!leaders.complete()).then(|| leaders.refused("Commanders are")));
         if let Some(why) = why {
             if !self.refused || leaders.moved || holders.moved {
                 self.refuse(&why);

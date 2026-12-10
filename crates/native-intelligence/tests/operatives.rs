@@ -359,10 +359,10 @@ fn operatives_list_each_active_roster_with_name_portrait_skill_mission_target_an
     assert_eq!(cell(h0, "MNN#1/4", "days-left"), &known("3 days"), "a cooldown's remaining days, from its recorded end");
     assert_eq!(cell(&states[&24], "MNN#1/4", "days-left"), &known("2 days"));
     assert_eq!(cell(h0, "KRR#0/1", "days-left"), &Cell::Empty, "an operative on a mission has no countdown");
-    assert!(says(cell(h0, "MNN#1/11", "mission"), "operation id was not recorded"));
+    assert!(says(cell(h0, "MNN#1/11", "mission"), "operation was not recorded"));
 
     assert_eq!(cell(h0, "MNN#1/4", "mission"), &known("Lying Low"));
-    assert!(says(cell(h0, "MNN#1/4", "target"), "No slot holds"));
+    assert!(says(cell(h0, "MNN#1/4", "target"), "is not known"));
     assert_eq!(cell(h0, "MNN#1/4", "state"), &known("Cooling down"));
     assert!(matches!(cell(h0, "MNN#1/9", "mission"), Cell::Text(TextValue::Known(t)) if t.as_str().ends_with("_TITLE")), "a mission the recording does not name shows its localisation key: {:?}", cell(h0, "MNN#1/9", "mission"));
 
@@ -374,7 +374,7 @@ fn operatives_list_each_active_roster_with_name_portrait_skill_mission_target_an
     assert_eq!(cell(&states[&6], "KRR#0/1", "art"), &Cell::Art(dataset::art::portrait(1, "gfx/zz_spy.png", "OP")));
     assert_eq!(cell(&states[&6], "KRR#0/1", "traits"), &known("Sharp Eye, Silent Step"));
 
-    assert!(states[&10].missing.as_deref().is_some_and(|why| why.contains("Operatives are not known")), "{:?}", states[&10].missing);
+    assert!(states[&10].missing.as_deref().is_some_and(|why| why.contains("Operatives are")), "{:?}", states[&10].missing);
     assert_eq!(states[&10].table.len(), 0);
     assert!(states[&12].missing.is_some());
     let h15 = &states[&15];
@@ -441,7 +441,7 @@ fn operative_pairs_count_working_operatives_abroad_by_spy_and_target() {
         "the target recorded as none is counted, the unrecorded one is not: {:?}",
         cell(h0, "KRR#0>?", "operatives")
     );
-    assert!(matches!(cell(h0, "PQQ#2>?", "name"), Cell::Text(TextValue::Partial { reason, .. }) if reason.as_str().contains("held by no slot") && !reason.as_str().contains("not recorded")));
+    assert!(matches!(cell(h0, "PQQ#2>?", "name"), Cell::Text(TextValue::Partial { reason, .. }) if reason.as_str().contains("is not known") && !reason.as_str().contains("not recorded")));
     assert_eq!(cell(h0, "PQQ#2>?", "operatives"), &number(1));
 
     assert!(states[&10].missing.is_some());

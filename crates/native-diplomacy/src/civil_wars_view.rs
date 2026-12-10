@@ -67,7 +67,7 @@ fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option
 }
 
 pub const TAG: &str = "Tag";
-const NO_TAG: &str = "No one country held this side's slot when it joined, so it has no tag here.";
+const NO_TAG: &str = "This side's country was not known when it joined.";
 
 fn side_tag(countries: &Labels, slot: u64, hour: i32) -> TextValue {
     match countries.tenancy().map(|t| (t, t.at(slot, hour))) {
@@ -391,7 +391,7 @@ mod tests {
         assert!(model.lanes.position(&RowKey::from("cw:1:1:s:3")).is_some());
         assert!(model.runs.row(&run_key("cw:1:1", "war")).is_some());
         let missing_side = model.lanes.position(&RowKey::from("cw:4:4:s:9")).expect("side 9 lane");
-        assert!(matches!(model.lanes.cell(missing_side, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held slot 9")));
+        assert!(matches!(model.lanes.cell(missing_side, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held this")));
         let tag = |m: &TimelineModel, lane: &str, id: &str| m.runs.row(&run_key(lane, id)).map(|r| r.cells[widget_models::timeline::RUNS.len()].clone());
         assert_eq!(model.runs.columns().get(widget_models::timeline::RUNS.len()).map(|c| &*c.label), Some(TAG), "a side's tag is a hover fact of its run");
         assert_eq!(tag(&model, "cw:1:1:s:1", "s:1"), Some(known("KQA")));

@@ -234,7 +234,7 @@ fn land_division_log_records_events_with_names_places_killers_filtering_blind_an
     assert_eq!(third.born, 8);
     assert_eq!(third.cells[division_log::PLACE].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Zed Uplands"));
     assert_eq!(third.cells[division_log::EVENT].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Volunteer transferred"));
-    assert!(matches!(&third.cells[division_log::KILLER], Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("Multiple deaths")));
+    assert!(matches!(&third.cells[division_log::KILLER], Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("More than one division's removal")));
 
     let second = &all.rows[2].occurrence;
     assert_eq!(second.born, 5);
@@ -739,7 +739,7 @@ fn division_and_land_battle_logs_resolve_vp_renamed_content_state_and_region_pla
     let mut div_log = dataset_fixtures::log(&campaign, Registration::Stream(&division_log::DATASET), &DIVISION_LOG.instance(DIVISION_LOG.defaults()));
     let page = div_log.page(3, Ask { offset: 0, limit: 20, filter: None });
     let place_of = |idx: usize| &page.rows[idx].occurrence.cells[division_log::PLACE];
-    assert!(matches!(place_of(0), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Province 99" && reason.as_str().contains("absent")));
+    assert!(matches!(place_of(0), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Province 99" && reason.as_str().contains("game content")));
     assert_eq!(place_of(1), &Cell::Text(TextValue::Known(Text::new("Solvik Sound").unwrap())));
     assert_eq!(place_of(2), &Cell::Text(TextValue::Known(Text::new("Zed Uplands").unwrap())));
     assert_eq!(place_of(3), &Cell::Text(TextValue::Known(Text::new("Open Harbour").unwrap())));

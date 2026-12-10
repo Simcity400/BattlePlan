@@ -26,7 +26,7 @@ pub const CLAMP: i64 = 3;
 pub const TOTAL: i64 = 4;
 
 pub const UNRECORDED: &str = "The measure's terms were not recorded at this read, so its parts are not known";
-pub const NO_KEY: &str = "StabilityPartKeys holds no entry for this part";
+pub const NO_KEY: &str = "This stability factor's name was not recorded";
 const OUT_OF_RANGE: &str = "The recorded part is out of range";
 const UNHELD: &str = "Some stability parts belong to a country that holds no tag at this hour; they are left out";
 
@@ -130,7 +130,7 @@ fn utf8(bytes: Option<&[u8]>) -> String {
 
 fn appearance(rows: &In<'_>, fields: [usize; 3], id: u32, tag: &str) -> Result<(String, String, String), String> {
     if !rows.complete() {
-        return Err(rows.refusal(TableId::CountryAppearance));
+        return Err(rows.refusal());
     }
     let Some(row) = rows.find(u128::from(id)) else { return Ok((String::new(), String::new(), tag.to_owned())) };
     let original = rows.opaque::<Option<Vec<u8>>>(fields[2], row).and_then(Result::ok).flatten().and_then(|bytes| String::from_utf8(bytes).ok()).filter(|text| !text.is_empty()).unwrap_or_else(|| tag.to_owned());
@@ -195,8 +195,8 @@ impl Fold for StabilityParts {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!parts.complete()).then(|| parts.refusal(TableId::StabilityParts)))
-            .or_else(|| (!keys.complete()).then(|| keys.refusal(TableId::StabilityPartKeys)));
+            .or_else(|| (!parts.complete()).then(|| parts.refusal()))
+            .or_else(|| (!keys.complete()).then(|| keys.refusal()));
         if let Some(why) = why {
             self.refuse(why);
             return;
@@ -242,7 +242,7 @@ impl Fold for StabilityParts {
         for (id, (key, cells)) in rows {
             self.shown.set(id, key, cells);
         }
-        let refused = (unheld > 0).then(|| reason(UNHELD)).or_else(|| (!looks.complete()).then(|| reason(&looks.refusal(TableId::CountryAppearance)))).or_else(|| holding.unresolved().map(|why| reason(&why)));
+        let refused = (unheld > 0).then(|| reason(UNHELD)).or_else(|| (!looks.complete()).then(|| reason(&looks.refusal()))).or_else(|| holding.unresolved().map(|why| reason(&why)));
         self.shown.populate(Population { refused, unplaced: unheld, breakdown: None });
     }
 

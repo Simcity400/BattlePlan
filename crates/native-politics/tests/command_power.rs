@@ -123,9 +123,9 @@ fn politics_command_power_tracks_balance_and_ceiling_per_holder_slot_with_missin
     assert_eq!(read.at(11, key(1, CEILING_PART)), Held::Absent);
 
     assert_eq!(read.at(15, key(0, VALUE_PART)), Held::Value(14_000_000));
-    assert!(matches!(read.at(15, key(0, CEILING_PART)), Held::Missing(why) if why.contains("Country stability")));
+    assert!(matches!(read.at(15, key(0, CEILING_PART)), Held::Missing(why) if why.ends_with("at this hour")));
 
-    assert!(matches!(read.at(16, key(0, VALUE_PART)), Held::Missing(why) if why.contains("Countries")));
+    assert!(matches!(read.at(16, key(0, VALUE_PART)), Held::Missing(why) if why.ends_with("at this hour")));
     assert_eq!(read.at(16, key(0, CEILING_PART)), Held::Value(20_000_000));
 
     assert!(matches!(read.dark(17), Some(Dark::Blind(_))));

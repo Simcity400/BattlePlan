@@ -57,7 +57,7 @@ fn grouped(state: &State, value: impl Fn(usize, &widget_data::model::RowKey) -> 
         return Err(why.to_string());
     }
     let t = &state.table;
-    let (from_c, to_c) = (t.column(views::pairs::FROM).ok_or("The licences table holds no from column")?, t.column(views::pairs::TO).ok_or("The licences table holds no to column")?);
+    let (from_c, to_c) = (t.column(views::pairs::FROM).ok_or("This was not recorded")?, t.column(views::pairs::TO).ok_or("This was not recorded")?);
     let why_c = t.column(COL_UNLINKED);
     let mut parts: Vec<Part> = Vec::new();
     let mut at: BTreeMap<String, usize> = BTreeMap::new();
@@ -99,7 +99,7 @@ fn grouped(state: &State, value: impl Fn(usize, &widget_data::model::RowKey) -> 
 
 fn rates(state: &State, measure: &str) -> Result<(Flows, &'static str), String> {
     let t = &state.table;
-    let column = |key: &str| t.column(key).ok_or_else(|| format!("The licences table holds no column {key}"));
+    let column = |key: &str| t.column(key).ok_or_else(|| "This was not recorded".to_owned());
     let (c, format, label, unit, unlinked) = match measure {
         PAYMENTS => (column(COL_PAID)?, Format::Integer, "Licence Payments", FACTORIES, false),
         COUNT => (column(COL_LICENCES)?, Format::Integer, "Licences", LICENCES_UNIT, false),

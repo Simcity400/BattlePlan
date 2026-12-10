@@ -351,7 +351,7 @@ fn war_contributions_list_each_wars_members_with_their_side_and_scores_hour_by_h
 fn war_contributions_without_the_lend_lease_defines_name_why() {
     let hours = states(Variant { factors: false, ..ORDINARY });
     let why = not_recorded(cell(&hours[&20], &key("10.0", 1), "equipment-damage")).expect("a measure is not recorded without the defines");
-    assert!(why.contains("WAR_SCORE_LEND_LEASE"), "the missing define is named: {why}");
+    assert!(why.contains("lend-lease rule"), "the missing define is named: {why}");
     assert_eq!(cell(&hours[&20], &key("10.0", 1), "side"), Some(&number(0)));
     assert!(NO_ORIENTATION.contains("not recorded"));
 }

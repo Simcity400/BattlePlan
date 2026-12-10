@@ -19,14 +19,14 @@ pub const SLOTTED: &str = "Idea";
 pub const SPIRIT: &str = "National spirit";
 pub const OTHER: &str = "Other idea";
 
-pub const SPIRIT_TYPE_UNREAD: &str = "The recording's content definitions do not give an idea category's type yet; this idea is no law, no advisor and fills no slot, so it is listed as a national spirit";
+pub const SPIRIT_TYPE_UNREAD: &str = "The recording's game content does not give this idea's category a type, so it is listed as a national spirit";
 pub const NOT_IN_CONTENT: &str = "The idea is not defined in the recording's content, so its category is not known";
-pub const NAMED_BY_COUNTRY: &str = "An idea without a name of its own is named through the holding country's tag and look; shown by its key";
-pub const ADVISOR_NAME: &str = "An advisor is named by the character holding the seat, which was not found in the recording; shown by the idea's key";
-pub const NO_SLOT: &str = "The idea fills no slot";
-pub const UNCATEGORISED: &str = "No idea category of the recording's content holds this slot";
-pub const SHARED_KEY: &str = "Two idea tokens share one key in this dataset, so neither is named";
-pub const NOT_UTF8: &str = "A held idea's token is not valid UTF-8";
+pub const NAMED_BY_COUNTRY: &str = "This idea is named through its country, which is not known here, so its game name is shown";
+pub const ADVISOR_NAME: &str = "The character in this advisor seat was not found in the recording, so the idea's game name is shown";
+pub const NO_SLOT: &str = "This idea fills no seat";
+pub const UNCATEGORISED: &str = "No idea category in the recording's game content has this seat";
+pub const SHARED_KEY: &str = "Two ideas share one name in the recording, so neither is named";
+pub const NOT_UTF8: &str = "This idea's name could not be read from the recording";
 pub const BLANK: &str = "The recorded text is blank";
 
 const IDEA_FIELDS: [&str; 1] = ["token"];
@@ -60,7 +60,7 @@ const LEXICAL_IN: usize = 6;
 
 pub static IDEAS: Descriptor = Descriptor {
     name: "politics.ideas",
-    version: 1,
+    version: 2,
     title: "Ideas held over time",
     shape: Shape::History,
     key: "A run for every idea a holder slot held: key (slot << 32) | idea, the idea being the deterministic hash of its token that keys politics.idea-names; lane the holder slot; id character_id + 1 on hired advisors so character swaps split runs, else 0",
@@ -83,7 +83,7 @@ pub const DESCRIPTION: ColumnSpec = ColumnSpec::new("description", CellKind::Tex
 
 pub static NAMES: Descriptor = Descriptor {
     name: "politics.idea-names",
-    version: 1,
+    version: 2,
     title: "Idea names",
     shape: Shape::Table,
     key: "#<idea> for the canonical entry, plus <TAG>/<idea> or <TAG>/<idea>@<character> where the holding country's look, art or advisor character differs from the canonical row",
@@ -117,7 +117,7 @@ pub const HELD_BEFORE: ColumnSpec = ColumnSpec::new("held-before", CellKind::Val
 
 pub static ACTIVE: Descriptor = Descriptor {
     name: "politics.active-ideas",
-    version: 1,
+    version: 2,
     title: "Ideas held",
     shape: Shape::Table,
     key: "The holder's TAG#slot, then /<idea>, the deterministic hash of the idea's token that keys politics.idea-names: one row for every idea the country holds at the hour",
@@ -348,7 +348,7 @@ fn aux_read(seat: Option<Seat<'_>>, aux: Option<&Aux<'_>>) -> AuxRead {
     if let (Some(cid), Some(aux)) = (seat.and_then(|seat| seat.character), aux) {
         let (chars, cfields) = aux.characters;
         if !chars.complete() {
-            read.chars_refusal = Some(format!("Advisor name needs Characters ({})", chars.refusal(TableId::Characters)));
+            read.chars_refusal = Some(format!("Advisor name needs Characters ({})", chars.refusal()));
         } else if let Some(row) = chars.find(u128::from(cid)) {
             if let Ok(Some(saved)) = utf8_nonempty(chars.text(cfields[0], row)) {
                 read.saved = Some(saved.to_owned());
@@ -356,7 +356,7 @@ fn aux_read(seat: Option<Seat<'_>>, aux: Option<&Aux<'_>>) -> AuxRead {
             if let Some(tid) = chars.number(cfields[1], row).and_then(|v| u32::try_from(v).ok()).filter(|&v| v != 0) {
                 let (lex, lfield) = aux.tokens;
                 if !lex.complete() {
-                    read.tokens_refusal = Some(format!("Advisor name needs LexicalTokens ({})", lex.refusal(TableId::LexicalTokens)));
+                    read.tokens_refusal = Some(lex.refused("Advisor names are"));
                 } else if let Some(lrow) = lex.find(u128::from(tid))
                     && let Ok(Some(literal)) = utf8_nonempty(lex.text(lfield, lrow))
                 {
@@ -627,10 +627,10 @@ impl Book {
 
     fn refusal(ideas: &In<'_>, advisors: &In<'_>) -> Option<String> {
         if !ideas.complete() {
-            return Some(format!("Ideas are not known at this hour: {}", ideas.refusal(TableId::ActiveIdeas)));
+            return Some(ideas.refused("Ideas are"));
         }
         if !advisors.complete() {
-            return Some(format!("Hired advisors are not known at this hour: {}", advisors.refusal(TableId::HiredAdvisors)));
+            return Some(advisors.refused("Hired advisors are"));
         }
         None
     }
@@ -982,8 +982,8 @@ fn read_character_token(aux: &Aux<'_>, character: u32) -> Option<u32> {
     chars.number(fields[1], row).and_then(|v| u32::try_from(v).ok()).filter(|&v| v != 0)
 }
 
-fn unreadable(why: CodecError) -> String {
-    format!("The held ideas state does not read: {why}")
+fn unreadable(_: CodecError) -> String {
+    "Ideas could not be read from the recording".to_owned()
 }
 
 pub struct IdeaTable {
@@ -1036,7 +1036,7 @@ fn columns(descriptor: &Descriptor) -> Vec<Column> {
 
 fn country_ctx(appearance: &In<'_>, fields: [usize; 3], id: u32, slot: u32, tag: &str) -> CountryCtx {
     let app = if !appearance.complete() {
-        Err(appearance.refusal(TableId::CountryAppearance))
+        Err(appearance.refusal())
     } else if let Some(row) = appearance.find(u128::from(id)) {
         let cosmetic = utf8_nonempty(appearance.text(fields[0], row)).ok().flatten().unwrap_or_default().to_owned();
         let name_tag = utf8_nonempty(appearance.text(fields[1], row)).ok().flatten().unwrap_or_default().to_owned();
@@ -1676,7 +1676,7 @@ impl IdeaTable {
         }
         self.held_rows(holders, slots, at.hour, &appearance, &aux);
         let unplaced = u32::try_from(self.unplaced.len()).unwrap_or(u32::MAX);
-        let refused = holding.unresolved().map(|why| reason(&why)).or_else(|| (unplaced > 0).then(|| reason("Some countries' ideas could not be placed on a holder slot at this hour")));
+        let refused = holding.unresolved().map(|why| reason(&why)).or_else(|| (unplaced > 0).then(|| reason("Some countries' ideas could not be placed on a country at this hour")));
         self.shown_held.populate(Population { refused, unplaced, breakdown: None });
         if self.opening {
             self.opening = false;
@@ -1789,7 +1789,7 @@ impl Fold for IdeaTable {
         let appearance = at.input(APPEARANCE_IN);
         let characters = at.input(CHARACTERS_IN);
         let tokens = at.input(LEXICAL_IN);
-        let aux_now = [(&appearance, TableId::CountryAppearance), (&characters, TableId::Characters), (&tokens, TableId::LexicalTokens)].map(|(table, id)| (!table.complete()).then(|| table.refusal(id)));
+        let aux_now = [&appearance, &characters, &tokens].map(|table| (!table.complete()).then(|| table.refusal()));
         if appearance.whole || aux_now[0] != self.aux_ready[0] {
             changed.all = true;
         } else {

@@ -36,13 +36,13 @@ pub const TIMELINE_READS: &[ViewRead] = &[
 pub const CHOOSE_PROMPT: &str = "Choose a country to see its air superiority over time";
 
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
-const MOVED: &str = "The chosen country changed slot within these hours; a finer zoom shows each hour.";
+const MOVED: &str = "The chosen country changed within these hours; a finer zoom shows each hour.";
 const REHELD: &str = "The chosen country changes slot at this hour, so the lanes are projected again";
 const NOT_SERIES: &str = "These lanes read a series window, and their source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
-const SHARE_OUT_OF_RANGE: &str = "The stored air superiority share lies outside 0..=100%.";
+const SHARE_OUT_OF_RANGE: &str = "The recorded air superiority share is outside 0 to 100%.";
 const PARTIAL_BUCKET: &str = "Some readings in these hours are partial; a finer zoom shows each hour.";
-const REGION_NAME_ABSENT: &str = "This air region is not in air.superiority at the playhead hour, so its localised name is not shown here";
+const REGION_NAME_ABSENT: &str = "This air region's name is not known at the shown date";
 const RECOVERED: &str = "The recording's coverage changes at this hour, so the lanes are projected again";
 const BACKWARD: &str = "The lanes are stepped only forward";
 

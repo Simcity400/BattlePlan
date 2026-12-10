@@ -49,7 +49,7 @@ pub const RULE_PARAM: ParamSpec = ParamSpec {
 
 pub static FACTION_STRENGTH: Descriptor = Descriptor {
     name: "wars.faction-strength",
-    version: 1,
+    version: 2,
     title: "Faction strength",
     shape: Shape::Series,
     key: "The faction's recorded id (the id of wars.factions' faction#id keys, which give its name)",
@@ -177,7 +177,7 @@ impl FactionStrength {
     fn territory(&mut self, at: &Hour<'_>, column: usize) {
         let totals = at.input(TOTALS_AT);
         if !totals.complete() {
-            self.out.dark(Dark::Blind(Arc::from(totals.refusal(TableId::FactionTotals))));
+            self.out.dark(Dark::Blind(Arc::from(totals.refusal())));
             return;
         }
         let lit = self.out.lit();
@@ -234,9 +234,9 @@ impl Stream for FactionStrength {
         let holders = (at.input(0), at.input(1));
         self.holding.update(&holders.0, &holders.1);
         let (members, links, factories) = (at.input(MEMBERS_AT), at.input(LINKS_AT), at.input(FACTORIES_AT));
-        let inputs = [(&members, TableId::FactionMembers), (&links, TableId::CountryLinks), (&factories, TableId::CountryFactories)];
-        if let Some((table, id)) = inputs.iter().find(|(table, _)| !table.complete()) {
-            self.out.dark(Dark::Blind(Arc::from(table.refusal(*id))));
+        let inputs = [&members, &links, &factories];
+        if let Some(table) = inputs.iter().find(|table| !table.complete()) {
+            self.out.dark(Dark::Blind(Arc::from(table.refusal())));
             return;
         }
         if let Some(why) = self.holding.refused() {
@@ -244,7 +244,7 @@ impl Stream for FactionStrength {
             return;
         }
         let lit = self.out.lit();
-        let quiet = inputs.iter().all(|(table, _)| table.quiet() && !table.moved) && holders.0.quiet() && !holders.0.whole;
+        let quiet = inputs.iter().all(|table| table.quiet() && !table.moved) && holders.0.quiet() && !holders.0.whole;
         if quiet && !lit {
             return;
         }

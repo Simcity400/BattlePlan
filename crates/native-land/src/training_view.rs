@@ -11,7 +11,7 @@ use crate::equipment_view::fraction;
 use crate::training::TRAINING_QUEUE;
 
 const CHOOSE: &str = "Choose a country to see its training queue.";
-const MISSING: &str = "The dataset holds no training queue";
+const MISSING: &str = "The training queue was not recorded";
 const PARALLEL: &str = "Parallel divisions in training";
 const WAVES: &str = "Serial waves remaining";
 const CONTINUOUS: &str = "Continuous";

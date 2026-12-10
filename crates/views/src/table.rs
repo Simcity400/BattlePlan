@@ -168,8 +168,8 @@ fn who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art: Op
 }
 
 const UNSUMMED: &str = "The rows' figures are too large to add together.";
-const NO_COLUMN: &str = "The table holds no column to add up";
-const NO_FIGURE: &str = "A row holds no figure to add up";
+const NO_COLUMN: &str = "Nothing here can be added up";
+const NO_FIGURE: &str = "A figure to add up was not recorded";
 
 pub fn column_total(state: &State, key: &str, format: Format, unit: &str) -> widget_data::frame::Total {
     let t = &state.table;
@@ -363,7 +363,7 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
         }
     }
     for tag in &missing {
-        let none = reason(&format!("The recording holds no single row for {tag} at this hour."));
+        let none = reason(&format!("More than one country is listed for {tag} at this hour."));
         let mut r = b.row(tag).who(first, crate::common::unheld_who(beside, tag, &none));
         for c in &columns {
             r = match c {

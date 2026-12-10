@@ -14,7 +14,7 @@ pub const VALUE: &str = "value";
 pub const SERIES_FROM: u32 = 1 << 31;
 pub const UNSPLIT: u32 = SERIES_FROM;
 pub const UNSPLIT_NAME: &str = "Parts";
-pub const SHARED_ID: &str = "Two parts share one series key at this hour, so neither can be told apart";
+pub const SHARED_ID: &str = "Two parts could not be told apart at this hour";
 
 pub const fn is_series_part(part: u32) -> bool {
     part >= SERIES_FROM

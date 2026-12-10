@@ -609,7 +609,7 @@ pub struct Lines {
 }
 
 const UNCHOSEN: &str = "This chart shows the parts of one country, and no country is chosen.";
-const NOBODY: &str = "No single country held this line's slot at these hours, so these values are not given to a country.";
+const NOBODY: &str = "No single country held this line at these hours, so these values are not given to a country.";
 pub const UNATTRIBUTED_KEY: &str = "unattributed";
 pub const OTHER_KEY: &str = "other";
 pub const OTHER: &str = "Other";

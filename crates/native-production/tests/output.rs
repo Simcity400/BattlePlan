@@ -953,7 +953,7 @@ fn equipment_losses_accumulates_ships_splits_three_levels_and_supports_combat_lo
     assert!(matches!(value(&dest_states[&(BASE_HOUR + 3)], ""), Value::Partial { bound: Bound::Partial, .. }), "incomplete_from at hour +3 marks air losses and whole partial");
     let h11 = &dest_states[&(BASE_HOUR + 11)];
     assert_eq!(value(h11, "sunk-ships"), Value::known(Fixed::new(300_000, 5).unwrap()), "ship losses go on across the gap into stretch 2");
-    assert!(dest_states[&(BASE_HOUR + 5)].missing.as_deref().is_some_and(|m| m.contains("Equipment loss totals")));
+    assert!(dest_states[&(BASE_HOUR + 5)].missing.as_deref().is_some_and(|m| m.ends_with("at this hour")));
 
     let cl_inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "combat-log")]).unwrap());
     let cl_states = dataset_fixtures::states(&campaign, Registration::Chain(&losses::DATASET), &cl_inst);

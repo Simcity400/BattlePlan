@@ -483,7 +483,7 @@ fn raid_log_resolves_vp_region_and_unmapped_province_targets() {
     assert_eq!(page.total, 3);
     assert!(matches!(
         &page.rows[0].occurrence.cells[raid_log::PLACE],
-        Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Province 599" && reason.as_str().contains("absent")
+        Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Province 599" && reason.as_str().contains("game content")
     ));
     assert_eq!(page.rows[1].occurrence.cells[raid_log::PLACE], Cell::Text(TextValue::Known(Text::new("Vorn Reach").unwrap())));
     assert_eq!(page.rows[2].occurrence.cells[raid_log::PLACE], Cell::Text(TextValue::Known(Text::new("Korr Harbour").unwrap())));

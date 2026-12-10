@@ -182,7 +182,7 @@ fn raid_tally_lines_keep_a_count_after_a_break_at_least_with_its_reason_and_say_
         .map(|hour| {
             out.begin(hour);
             match hour {
-                8 | 9 => out.dark(dataset::stream::Dark::Gap(Arc::from("No session of this branch was recorded at this hour"))),
+                8 | 9 => out.dark(dataset::stream::Dark::Gap(Arc::from("This hour was not recorded"))),
                 _ => {
                     out.lit();
                     let count = if hour < 4 { 1 } else { 2 };

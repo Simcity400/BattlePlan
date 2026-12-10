@@ -101,7 +101,7 @@ mod tests {
         let refused = table(&instance, answer(Cell::Text(unread)));
         let want = format!("{instance} is not given by this recording format yet: {}", recording_facts::definitions::NO_DEFINITIONS);
         assert!(matches!(&refused, Err(Refusal::Refused { name: NOT_GIVEN, detail }) if **detail == *want), "{refused:?}");
-        let honest = TextValue::NotRecorded(Reason::new("No item token was recorded for this spending item").unwrap());
+        let honest = TextValue::NotRecorded(Reason::new("What this was spent on was not recorded").unwrap());
         assert!(table(&instance, answer(Cell::Text(honest))).is_ok(), "a reading whose missing facts are named as not recorded is drawn");
         let unresolved = dataset::art::equipment(dataset::art::EquipmentIcon::Unresolved(recording_facts::definitions::NO_DEFINITIONS), "Equipment");
         let drawn = table(&instance, answer(Cell::Art(unresolved)));

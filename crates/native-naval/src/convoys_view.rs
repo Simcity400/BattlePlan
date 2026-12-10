@@ -28,10 +28,10 @@ const UNNAMED_REGION: u32 = 0;
 pub const CHOOSE_PROMPT: &str = "Choose a country to see its convoy health";
 
 const NO_HOLDERS: &str = "This view reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
-const MOVED: &str = "The chosen country changed slot within these hours; a finer zoom shows each hour.";
+const MOVED: &str = "The chosen country changed within these hours; a finer zoom shows each hour.";
 const NOT_SERIES: &str = "These lanes read a series window, and their source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
-const REGION_NAME_ABSENT: &str = "This sea region is not in naval.convoys at the playhead hour, so its localised name is not shown here";
+const REGION_NAME_ABSENT: &str = "This sea region's name is not known at the shown date";
 const REHELD: &str = "The chosen country changes slot at this hour, so the lanes are projected again";
 const RECOVERED: &str = "The recording's coverage changes at this hour, so the lanes are projected again";
 const TRAFFIC_CHANGED: &str = "Traffic proof status changed at this hour, so the lanes are projected again";

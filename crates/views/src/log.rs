@@ -14,8 +14,8 @@ use crate::{Beside, Options, Side};
 pub const ROWS: u32 = 256;
 
 const NOT_LOG: &str = "This table reads a log window, and its source answered another kind";
-const WAITING: &str = "This log waits for the recording's holder history to find the chosen country's slots";
-const NO_HOLDERS: &str = "The holder history read beside this log holds no tag or slot column, so the chosen country's slots are not known";
+const WAITING: &str = "Waiting to find the chosen country's history";
+const NO_HOLDERS: &str = "The chosen country's history is not known";
 const PROMOTED_STEP: &str = "This log window gained a newly matching row on step and must be read again from the store";
 
 pub type Project = fn(&Options, &Page, &Beside<'_>, i32) -> Result<Valid<TableModel>, String>;

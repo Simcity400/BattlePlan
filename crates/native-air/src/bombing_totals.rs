@@ -32,7 +32,7 @@ pub const DEALT_COL: ColumnSpec = ColumnSpec::new(
 
 pub static BOMBING_TOTALS: Descriptor = Descriptor {
     name: "air.bombing-totals",
-    version: 2,
+    version: 3,
     title: "Bombing damage totals by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded aircraft bombing totals",
@@ -59,7 +59,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(BombingTotals::new(), facts, DATASET.inputs),
 };
 
-pub const ABSENT: &str = "BombingTotals holds no aircraft bombing damage for this country at this hour";
+pub const ABSENT: &str = "Bombing damage was not recorded for this country at this hour";
 
 const SCALARS: u8 = handover::OWN;
 const RAW: u8 = handover::OWN + 1;
@@ -446,7 +446,7 @@ impl Fold for BombingTotals {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!table.complete()).then(|| format!("Bombing totals are not known at this hour: {}", table.refusal(TableId::BombingTotals))));
+            .or_else(|| (!table.complete()).then(|| table.refused("Bombing totals are")));
         if let Some(why) = why {
             if !self.refused || at.fresh || table.moved || holders_in.moved {
                 self.shown.clear();

@@ -51,7 +51,7 @@ pub const SUB_UNIT_FALLBACK: &str = "Recorded definitions do not carry sub-unit 
 
 pub static SINKINGS_LOG: Descriptor = Descriptor {
     name: "naval.sinkings-log",
-    version: 1,
+    version: 2,
     title: "Ships sunk",
     shape: Shape::Log,
     key: "One occurrence for every ship sinking first witnessed in SunkShips during the stretch, ordered by observation hour and entry order",
@@ -173,7 +173,7 @@ fn class_of(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<(
             (label, art)
         }
         Spelled::Spelling(_) | Spelled::Unspelled(_) => {
-            let why = format!("Ship class token {token} is absent from LexicalTokens");
+            let why = "This ship class's name was not recorded".to_owned();
             let label = match recorded {
                 Some(text) => partial_text(&text, &why),
                 None => TextValue::NotRecorded(reason(&why)),
@@ -316,14 +316,14 @@ impl SinkingsFold {
             return (Cell::Text(TextValue::NotRecorded(reason(missing))), None);
         }
         if !links.complete() {
-            return (Cell::Text(TextValue::NotRecorded(reason(&links.refusal(TableId::CountryLinks)))), None);
+            return (Cell::Text(TextValue::NotRecorded(reason(&links.refusal()))), None);
         }
         let Some(row_slot) = links.find(u128::from(raw)) else {
-            return (Cell::Text(TextValue::NotRecorded(reason(&format!("Country {raw} has no CountryLinks row")))), None);
+            return (Cell::Text(TextValue::NotRecorded(reason("This country is not known"))), None);
         };
         match links.number(self.col_link_slot, row_slot).and_then(|v| u32::try_from(v).ok()) {
             Some(canonical) => (Cell::Int(i64::from(canonical)), Some(u64::from(canonical))),
-            None => (Cell::Text(TextValue::NotRecorded(reason(&format!("Country {raw} has no canonical slot")))), None),
+            None => (Cell::Text(TextValue::NotRecorded(reason("This country is not known"))), None),
         }
     }
 
@@ -420,7 +420,7 @@ impl Stream for SinkingsFold {
 
         if !sunk.complete() {
             self.lit = false;
-            let why = format!("Ships sunk are not known at this hour: {}", sunk.refusal(TableId::SunkShips));
+            let why = sunk.refused("Ships sunk are");
             self.out.dark(Dark::Blind(Arc::from(why)));
             return;
         }
@@ -434,9 +434,9 @@ impl Stream for SinkingsFold {
             None => Vec::new(),
             Some(&(slot, _)) => match sunk.opaque::<Vec<SunkShipEntry>>(self.col_entries, slot) {
                 Some(Ok(list)) => list,
-                Some(Err(e)) => {
+                Some(Err(_)) => {
                     self.lit = false;
-                    self.out.dark(Dark::Blind(Arc::from(format!("Sunk ships list could not be decoded: {e}"))));
+                    self.out.dark(Dark::Blind(Arc::from("Sunk ships could not be read from the recording".to_owned())));
                     return;
                 }
                 None => Vec::new(),
@@ -671,7 +671,7 @@ mod tests {
         assert_eq!(at9.total, 3);
         assert!(matches!(
             &at9.rows[0].occurrence.cells[COL_SEA_ZONE],
-            Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Sea zone 45" && reason.as_str().contains("absent")
+            Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Sea zone 45" && reason.as_str().contains("game content")
         ));
         assert_eq!(at9.rows[0].occurrence.cells[COL_CAUSE], Cell::Text(TextValue::Known(Text::new("Aircraft from BNS Dreadwing").unwrap())));
         assert_eq!(combat_ref(&at9.rows[0].occurrence), Ok(NavalCombatRef(77)));

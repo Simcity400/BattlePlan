@@ -34,7 +34,7 @@ pub const VALUE_DECIMALS: u8 = 5;
 
 pub static AIR_FORCE_PARTS: Descriptor = Descriptor {
     name: "air.force-parts",
-    version: 1,
+    version: 2,
     title: "Air force mix by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds air force totals for at the hour; the companion series keys the measure by slot << 32, and each part the slot holds of it by (slot << 32) | the series id of the part column's key (2^31 and above)",
@@ -132,7 +132,7 @@ pub(crate) const NOT_SPLIT: &str = "Part breakdown was not recorded at this hour
 pub(crate) const NOT_RECONCILED: &str = "Part breakdown does not reconcile with the recorded total at this hour";
 const NOT_COUNTED: &str = "The aircraft of a type were not recorded at this hour";
 const NO_TOTAL: &str = "The aircraft count was not recorded at this hour";
-const UNPLACED_WHY: &str = "Some air force totals could not be placed on a country because who holds a tag is not known at this hour";
+const UNPLACED_WHY: &str = "Some air force totals could not be placed on a country at this hour";
 pub(crate) const UNAVAILABLE: &str = "Aircraft type name unavailable";
 pub(crate) const UNIDENTIFIED_KEY: &str = ":not-identified";
 pub(crate) const UNIDENTIFIED_LABEL: &str = "Other / not identified";
@@ -150,12 +150,12 @@ fn part_words(key: &str) -> Option<String> {
     };
     Some(words.to_owned())
 }
-pub const MANPOWER_FIGHTS_FOR: &str = "Air force manpower is recorded for the country whose roster holds the wings, not for the country they fight for";
+pub const MANPOWER_FIGHTS_FOR: &str = "Air force manpower is counted for the country that owns the wings, not for the country they fight for";
 pub const MANPOWER_PARTS: &str = "Air force manpower is recorded per country, not per aircraft type, so it has no parts";
-const NO_MANPOWER_ROW: &str = "CountryDeployedManpower holds no row for this country at this hour";
+const NO_MANPOWER_ROW: &str = "Deployed manpower was not recorded for this country at this hour";
 const NO_MANPOWER: &str = "Air force manpower was not recorded at this hour";
 pub const UNIDENTIFIED_DESIGN: &str = "An aircraft in a wing has no identified design, so its IC cost is not known";
-const TOO_LARGE: &str = "The IC value does not fit a number the table can show";
+const TOO_LARGE: &str = "This IC value is too large to show";
 const FIGURES: usize = 4;
 
 struct Lookups<'a> {
@@ -380,7 +380,7 @@ impl AirForceParts {
 
     fn series_hour(&mut self, totals: &In<'_>, lookups: &Lookups<'_>, touched: &BTreeSet<u32>, all: bool) {
         if !totals.complete() {
-            self.series.dark(dataset::stream::Dark::Blind(Arc::from(totals.refusal(TableId::AirForceTotals))));
+            self.series.dark(dataset::stream::Dark::Blind(Arc::from(totals.refusal())));
             return;
         }
         let relist = self.series.lit() || all;
@@ -629,10 +629,10 @@ impl Fold for AirForceParts {
     fn hour(&mut self, at: &Hour<'_>) {
         let held = at.holders();
         let (totals, definitions, tokens, signatures) = (at.input(2), at.input(4), at.input(5), at.input(7));
-        let (parts_in, parts_table, decode, value_at) = if self.wings {
-            (at.input(6), TableId::AirForceWingKinds, decode_wing_key as fn(u128) -> (u32, u8, Option<u64>), self.wing_count)
+        let (parts_in, decode, value_at) = if self.wings {
+            (at.input(6), decode_wing_key as fn(u128) -> (u32, u8, Option<u64>), self.wing_count)
         } else {
-            (at.input(3), TableId::AirForceParts, decode_part_key as fn(u128) -> (u32, u8, Option<u64>), self.planes)
+            (at.input(3), decode_part_key as fn(u128) -> (u32, u8, Option<u64>), self.planes)
         };
         let owner = self.owner;
         let rekeyed = held.changed();
@@ -746,18 +746,18 @@ impl Fold for AirForceParts {
         if self.measured == Measured::Value && (stats.whole || stats.moved || !stats.quiet()) {
             all = true;
         }
-        let deployed_refused = (self.measured == Measured::Manpower && !deployed.complete()).then(|| Arc::from(format!("Air force manpower is not recorded at this hour: {}", deployed.refusal(TableId::CountryDeployedManpower))));
-        let stats_refused = (self.measured == Measured::Value && !stats.complete()).then(|| Arc::from(format!("Design costs were not recorded at this hour: {}", stats.refusal(TableId::VariantStats))));
+        let deployed_refused = (self.measured == Measured::Manpower && !deployed.complete()).then(|| Arc::from(deployed.refused("Air force manpower is")));
+        let stats_refused = (self.measured == Measured::Value && !stats.complete()).then(|| Arc::from(stats.refused("Design costs were")));
         if (&deployed_refused, &stats_refused) != (&self.deployed_refused, &self.stats_refused) {
             self.deployed_refused = deployed_refused;
             self.stats_refused = stats_refused;
             all = true;
         }
         let mix_refused = (!parts_in.complete())
-            .then(|| parts_in.refusal(parts_table))
-            .or_else(|| (self.wings && !signatures.complete()).then(|| signatures.refusal(TableId::AirForceWingSignatures)))
-            .or_else(|| (!definitions.complete()).then(|| definitions.refusal(TableId::VariantDefinitions)))
-            .or_else(|| (!tokens.complete()).then(|| tokens.refusal(TableId::LexicalTokens)));
+            .then(|| parts_in.refusal())
+            .or_else(|| (self.wings && !signatures.complete()).then(|| signatures.refusal()))
+            .or_else(|| (!definitions.complete()).then(|| definitions.refusal()))
+            .or_else(|| (!tokens.complete()).then(|| tokens.refusal()));
         let lookups = Lookups { definitions, tokens, signatures, deployed, stats };
         if mix_refused != self.mix_refused {
             self.mix_refused = mix_refused;
@@ -766,7 +766,7 @@ impl Fold for AirForceParts {
         }
         self.series.begin(at.hour);
         self.series_hour(&totals, &lookups, &touched, all);
-        let why = held.holding().refused().map(str::to_owned).or_else(|| (!totals.complete()).then(|| format!("Air force totals are not known at this hour: {}", totals.refusal(TableId::AirForceTotals))));
+        let why = held.holding().refused().map(str::to_owned).or_else(|| (!totals.complete()).then(|| totals.refused("Air force totals are")));
         if let Some(why) = why {
             if !self.refused || self.shown.shown().missing.as_deref() != Some(why.as_str()) {
                 self.shown.clear();

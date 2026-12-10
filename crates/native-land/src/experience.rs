@@ -16,7 +16,7 @@ pub const AIR_PART: u32 = 2;
 const Q15_DENOMINATOR: i128 = 32_768;
 const FIXED5_SCALE: i128 = 100_000;
 
-pub const ABSENT: &str = "CountryExperience holds no row for this country at this hour";
+pub const ABSENT: &str = "Experience was not recorded for this country at this hour";
 const EXPERIENCE_OVERFLOW: &str = "Recorded experience exceeds the representable range";
 
 pub const ARMY_COL: ColumnSpec = ColumnSpec::new(
@@ -164,7 +164,7 @@ impl Stream for Experience {
         if !rows.complete() {
             self.readings.clear();
             self.stale = true;
-            self.out.dark(Dark::Blind(Arc::from(rows.refusal(TableId::CountryExperience))));
+            self.out.dark(Dark::Blind(Arc::from(rows.refusal())));
             return;
         }
         if rows.whole || self.stale {

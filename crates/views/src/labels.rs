@@ -10,7 +10,7 @@ use crate::{Beside, Side};
 pub(crate) const UNNAMED: &str = "This chart reads no country names (world.countries), so its lines are not named.";
 const NOT_HELD: &str = "world.countries holds no country in this line's slot at this hour.";
 pub(crate) const NO_HISTORY: &str = "This chart reads world.countries, which names a slot's holder only at the playhead, so values recorded earlier are not given to a country; a picture over time reads world.holders.";
-pub(crate) const NO_NAME: &str = "The recording holds no name for this series.";
+pub(crate) const NO_NAME: &str = "This recording does not hold this name.";
 const UNREASONED: &str = "The recording gives no reason.";
 
 fn reason(text: &str) -> widget_data::Reason {
@@ -309,9 +309,8 @@ impl Labels {
     }
 
     pub fn who(&self, key: u64) -> (TextValue, Option<Paint>, Option<Art>) {
-        if let Some(rows) = self.many.get(&key) {
-            let tags: Vec<String> = rows.iter().map(|&row| self.tag_of(row)).collect();
-            let why = reason(&format!("Slot {key} holds {} at this hour, so its name and colour cannot be given to one of them", tags.join(" and ")));
+        if self.many.contains_key(&key) {
+            let why = reason("Two countries share this place at this hour, so its name and colour cannot be given to one of them");
             return (TextValue::NotRecorded(why), None, None);
         }
         match self.slots.get(&key) {
@@ -330,8 +329,8 @@ impl Labels {
         };
         match tenancy.at(key, hour) {
             Holding::One(country) => self.cells(tenancy.countries[country].latest),
-            Holding::Nobody => (TextValue::NotRecorded(reason(&format!("No country held slot {key} at hour {hour}, so this is not given to a country."))), None, None),
-            Holding::Many => (TextValue::NotRecorded(reason(&format!("Slot {key} was held by more than one country at hour {hour}, so this is not given to one of them."))), None, None),
+            Holding::Nobody => (TextValue::NotRecorded(reason("No country held this on that date, so it is not given to a country.")), None, None),
+            Holding::Many => (TextValue::NotRecorded(reason("More than one country held this on that date, so it is not given to one of them.")), None, None),
         }
     }
 

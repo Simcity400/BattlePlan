@@ -468,7 +468,7 @@ mod tests {
         assert_eq!(fact(t1, UNLOCKED), None);
 
         let t2 = m.rows.position(&RowKey::from("KQA#0/f/0/t/2")).unwrap();
-        assert!(matches!(m.rows.cell(t2, max_col), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("absent")));
+        assert!(matches!(m.rows.cell(t2, max_col), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("game content")));
         assert_eq!(m.rows.cell(t2, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("1 step unlocked"));
 
         let f1_none = m.rows.position(&RowKey::from("folder:1:zz_air_manual:none")).expect("empty folder row");

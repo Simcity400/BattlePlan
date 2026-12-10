@@ -19,7 +19,7 @@ use crate::raid_log::{
 const READS: &[Read] = &[Read { dataset: &RAID_LOG, params: &[] }, LABELS];
 
 pub const EMPTY: &str = "No Matching Raids";
-const NOT_TEXT: &str = "The raid log holds no text here";
+const NOT_TEXT: &str = "Not recorded";
 
 fn filter(options: &Options) -> Option<Filter> {
     views::log::country(&RAID_LOG, "country", options, CHOSEN.name)

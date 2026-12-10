@@ -10,11 +10,11 @@ use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const OVERLAP_REASON: &str = "Overlapping recordings prevent a unique campaign clock total.";
-pub const INCOMPLETE_WARNING: &str = "Coverage is incomplete. Totals include measured clock intervals only.";
-pub const PAUSE_UNKNOWN_REASON: &str = "Some recorded intervals have unknown pause state; playing and paused totals are unavailable.";
+pub const INCOMPLETE_WARNING: &str = "Some time was not recorded, so totals count only the time recorded.";
+pub const PAUSE_UNKNOWN_REASON: &str = "Whether the game was paused is not known for some of this time, so playing and paused totals are not known.";
 pub const NO_COMMANDS_REASON: &str = "Player commands were not recorded in this recording.";
 pub const SPEED_UNRECORDED_REASON: &str = "Game speed was not recorded in part of this stretch, so its speed changes are not counted.";
-pub const NO_CLOCK_YET_REASON: &str = "No campaign clock intervals were recorded in this stretch yet.";
+pub const NO_CLOCK_YET_REASON: &str = "No campaign time was recorded in this stretch yet.";
 const OVERFLOW_REASON: &str = "The exact campaign clock total exceeds the supported range.";
 
 pub const RECORDED: ColumnSpec = ColumnSpec::new("recorded", CellKind::Value, "Wall-clock time elapsed across recorded intervals since the stretch's first hour").label("Recorded").unit("Seconds");
@@ -26,7 +26,7 @@ pub const COVERAGE: ColumnSpec = ColumnSpec::new("coverage", CellKind::Text, "Wh
 
 pub static CLOCK: Descriptor = Descriptor {
     name: "players.clock",
-    version: 2,
+    version: 3,
     title: "Campaign clock",
     shape: Shape::Table,
     key: "The stretch's first recorded hour; one row holding the running totals since that hour",

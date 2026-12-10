@@ -30,7 +30,7 @@ pub const INPUTS: [Input; 9] = [
     Input { table: TableId::LocalPlayer, columns: &["country", "observer_country"], keyed: false },
 ];
 
-pub const CELL_NOT_RECORDED: &str = "Not recorded: a war overview row holds a cell not recorded";
+pub const CELL_NOT_RECORDED: &str = "Not recorded because part of this war was not recorded";
 
 #[derive(Clone, Copy)]
 struct Fields {
@@ -106,8 +106,8 @@ pub fn resolve(links: &In<'_>, canonical: usize, held: &Holders, raw: u32) -> Re
         .find(u128::from(raw))
         .and_then(|row| links.number(canonical, row))
         .and_then(|slot| u32::try_from(slot).ok())
-        .ok_or_else(|| format!("Not recorded: canonical country link {raw}"))?;
-    held.country(slot).ok_or_else(|| format!("Not recorded: the country in slot {slot} holds no tag at this hour"))?;
+        .ok_or_else(|| "This country is not known".to_owned())?;
+    held.country(slot).ok_or_else(|| "This country was not held at this hour".to_owned())?;
     Ok(slot)
 }
 
@@ -138,10 +138,10 @@ impl Reader {
         if let Some(why) = at.holders().holding().refused() {
             return Err(why.to_owned());
         }
-        for (index, table) in [(LINKS, TableId::CountryLinks), (RELATIONS, TableId::WarRelations), (OWNED, TableId::WarOwnedRelations), (FACTIONS, TableId::FactionMembers)] {
+        for index in [LINKS, RELATIONS, OWNED, FACTIONS] {
             let read = at.input(index);
             if !read.complete() {
-                return Err(format!("Not recorded: {}", read.refusal(table)));
+                return Err(read.refusal());
             }
         }
         Ok(())
@@ -170,7 +170,7 @@ impl Reader {
             let p = pair(a, b);
             let relation = Relation { first_country: a, second_country: b, start_hour: start, first_was_instigator: instigator };
             if p.0 == p.1 || world.relations.insert(p, relation).is_some() {
-                return Err("Not recorded: duplicate canonical active war pair".into());
+                return Err("Not recorded because this war is listed twice".into());
             }
             world.adjacent.entry(p.0).or_default().push(p.1);
             world.adjacent.entry(p.1).or_default().push(p.0);
@@ -232,10 +232,10 @@ impl Reader {
         let mut world = self.relations(at, &mut add)?;
         let mut listed = sorted(&rules).into_iter();
         let (Some((row, 0)), None) = (listed.next(), listed.next()) else {
-            return Err("Not recorded: war overview viewpoint row absent or repeated".into());
+            return Err("Not recorded because whose view of the war to show is not known".into());
         };
         let viewpoint = number(&rules, f.viewpoint, row)? as u32;
-        if viewpoint == 0 || Some(add(viewpoint).map_err(|_| "Not recorded: war overview viewpoint cannot be resolved")?) != recorded_view {
+        if viewpoint == 0 || Some(add(viewpoint).map_err(|_| "Not recorded because whose view of the war to show is not known")?) != recorded_view {
             return Err("Not recorded: war overview viewpoint differs from local player".into());
         }
         let scores = input(SCORES);

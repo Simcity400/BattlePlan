@@ -59,7 +59,7 @@ const BUILD_COST_FIELD: &str = stringify!(values[9]);
 
 pub static BATTLE_DETAILS: Descriptor = Descriptor {
     name: "land.battle-details",
-    version: 1,
+    version: 2,
     title: "Land battle details",
     shape: Shape::Log,
     key: "One occurrence per land battle incarnation (land:<combat>:<start> or land:<combat>:<start>:<written>) indexed by combat handle, with dated child rows for division/manpower runs, live or terminal casualty and equipment-design reads, and the attacker's progress derived from every participant's organisation",
@@ -224,7 +224,7 @@ fn distinct_handles(list: Option<&[u64]>) -> Option<Vec<u64>> {
 
 fn battle_progress(members: [Option<&[u64]>; 2], divisions: &In<'_>, col_organisation: usize) -> Result<i64, String> {
     if !divisions.complete() {
-        return Err(format!("{PROGRESS_NOT_RECORDED}: {}", divisions.refusal(TableId::Divisions)));
+        return Err(format!("{PROGRESS_NOT_RECORDED}: {}", divisions.refusal()));
     }
     let [Some(attackers), Some(defenders)] = members else {
         return Err(PARTICIPANTS_UNREAD.to_owned());
@@ -235,7 +235,7 @@ fn battle_progress(members: [Option<&[u64]>; 2], divisions: &In<'_>, col_organis
 
 fn side_men(handles: Option<&[u64]>, land_inputs: &In<'_>, col_manpower: usize) -> Result<i64, String> {
     if !land_inputs.complete() {
-        return Err(format!("{MEN_UNREAD}: {}", land_inputs.refusal(TableId::DivisionLandInputs)));
+        return Err(format!("{MEN_UNREAD}: {}", land_inputs.refusal()));
     }
     let Some(handles) = handles else {
         return Err(MEN_PARTIAL_REASON.to_owned());
@@ -290,7 +290,7 @@ fn resolve_pool(
         });
     }
     let ic = if !stats_complete && pool.iter().any(|item| item.amount_raw != 0) {
-        Err(format!("IC lost not recorded: {}", stats.refusal(TableId::VariantStats)))
+        Err(String::from("IC lost not recorded"))
     } else {
         total_ic_fixed5(&pairs).ok_or_else(|| IC_UNRECORDED.to_owned())
     };
@@ -924,9 +924,9 @@ impl Stream for LandBattleDetailsFold {
                 }
             }
             let why = if !battles.complete() {
-                battles.refusal(TableId::LandBattles)
+                battles.refusal()
             } else {
-                ends.refusal(TableId::LandBattleEnds)
+                ends.refusal()
             };
             self.out.dark(Dark::Blind(Arc::from(why)));
             return;
@@ -1083,10 +1083,10 @@ impl Stream for LandBattleDetailsFold {
             state.attackers = slots_cell(&att_slots, att_unk);
             state.defenders = slots_cell(&def_slots, def_unk);
             if !land_inputs.complete() {
-                state.men_missing = Some(format!("{MEN_UNREAD}: {}", land_inputs.refusal(TableId::DivisionLandInputs)));
+                state.men_missing = Some(format!("{MEN_UNREAD}: {}", land_inputs.refusal()));
             }
             if !stats.complete() {
-                state.ic_missing = Some(format!("IC lost not recorded: {}", stats.refusal(TableId::VariantStats)));
+                state.ic_missing = Some(String::from("IC lost not recorded"));
             }
 
             if let Some(cr) = combat_row {
@@ -1856,7 +1856,7 @@ mod tests {
         );
         assert_eq!(course.progress_at(10, 16), Figure::Known { value: 66_666, so_far: false });
         let Figure::Missing(unrecorded) = course.progress_at(11, 16) else { panic!("hour 11 has no Divisions") };
-        assert!(unrecorded.starts_with("Progress not recorded: ") && unrecorded.contains("Divisions"), "{unrecorded}");
+        assert!(unrecorded.starts_with("Progress not recorded: ") && unrecorded.ends_with("at this hour"), "{unrecorded}");
         let progress: Vec<_> = course.progress_series(16).into_iter().map(|run| (run.first_hour, run.last_hour, run.value, run.break_before)).collect();
         assert_eq!(progress, [(2, 2, 33_333, false), (4, 4, 40_000, true), (10, 10, 66_666, true)]);
 

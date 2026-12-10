@@ -14,7 +14,7 @@ const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const TABLE_READS: &[Read] = &[Read { dataset: &STOCKPILE, params: &[] }];
 const TIME_READS: &[Read] = &[Read { dataset: &STOCKPILE, params: &[] }, HOLDERS, Read { dataset: &STOCKPILE, params: &[] }];
 const CHOOSE: &str = "Choose a country to see its equipment stockpile.";
-const MISSING: &str = "The dataset holds no equipment stockpile readings";
+const MISSING: &str = "Equipment stockpiles were not recorded";
 const EMPTY: &str = "No Equipment In Stockpile";
 const NO_NAME: &str = "The recording holds no name for this equipment type.";
 

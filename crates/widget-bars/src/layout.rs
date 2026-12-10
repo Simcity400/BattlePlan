@@ -229,7 +229,7 @@ pub fn magnitude(v: Option<&Value>) -> Option<f32> {
     v.and_then(Value::measured).map(|f| f.approx_f64() as f32)
 }
 
-pub const NO_CELL: &str = "This reading holds no value for this row.";
+pub const NO_CELL: &str = "This figure was not recorded.";
 
 pub fn unrecorded() -> Value {
     Value::NotRecorded(Reason::new(NO_CELL).expect("fixed reason"))

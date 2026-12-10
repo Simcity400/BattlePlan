@@ -19,7 +19,7 @@ pub const COL_TOKEN: &str = "token";
 
 pub static HISTORY: Descriptor = Descriptor {
     name: "research.history",
-    version: 1,
+    version: 2,
     title: "Research history",
     shape: Shape::History,
     key: "Active research assignment keyed by (holder_slot << 32 | slot_index) with identical lane and run id (first_observed_hour << 32 | tech_id); an ended assignment's row while ResearchAssignments holds it, keyed by (1 << 63 | holder_slot << 32 | row lane << 16 | slot_index) with the run's id and its outcome and start and end exactness packed in the lane; a ResearchCoverage row keyed by (1 << 62 | holder_slot << 32 | member) with the lane (holder_slot << 32 | member), run id since, and a known start when a slot opened while its holder was covered; a ResearchInputs slot read keyed by (3 << 62 | holder_slot << 32 | slot_index) with its reading packed in the lane (1 << 60 | progress in thousandths of a percent while researching, 2 << 60 | saved days in fixed5 while idle, 3 << 60 when the progress is not recorded), a new run where the reading changes, known to start when it changed while recorded",
@@ -32,7 +32,7 @@ pub static HISTORY: Descriptor = Descriptor {
 
 pub static TECHNOLOGIES: Descriptor = Descriptor {
     name: "research.technologies",
-    version: 1,
+    version: 2,
     title: "Research technologies",
     shape: Shape::Table,
     key: "#{tech_id} for every technology observed in ResearchAssignments from the stretch's first hour through the hour",
@@ -546,11 +546,11 @@ impl Stream for ResearchHistory {
         let assignments = at.input(0);
         let coverage = at.input(1);
         if !assignments.complete() {
-            self.dark(Dark::Blind(Arc::from(assignments.refusal(TableId::ResearchAssignments))));
+            self.dark(Dark::Blind(Arc::from(assignments.refusal())));
             return;
         }
         if !coverage.complete() {
-            self.dark(Dark::Blind(Arc::from(coverage.refusal(TableId::ResearchCoverage))));
+            self.dark(Dark::Blind(Arc::from(coverage.refusal())));
             return;
         }
         let links = at.input(2);
@@ -834,7 +834,7 @@ impl Fold for Technologies {
         }
         let assignments = at.input(0);
         if !assignments.complete() {
-            let why = format!("Research assignments are not known at this hour: {}", assignments.refusal(TableId::ResearchAssignments));
+            let why = assignments.refused("Research assignments are");
             self.shown.refuse(Some(Arc::from(why)));
             self.refused = true;
             return;

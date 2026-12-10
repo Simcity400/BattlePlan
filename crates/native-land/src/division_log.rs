@@ -36,7 +36,7 @@ pub const fn country_kind(slot: u64, kind: u64) -> u64 {
 
 pub static DIVISION_LOG: Descriptor = Descriptor {
     name: "land.division-log",
-    version: 1,
+    version: 2,
     title: "Division log",
     shape: Shape::Log,
     key: "One occurrence for every recorded division creation, loss, transfer or disappearance in DivisionEvents, ordered by hour and event key",
@@ -107,7 +107,7 @@ const NO_OWNER: &str = "Division owner was not recorded for this event";
 const NO_PLACE: &str = "Location not recorded";
 const NO_CAUSE: &str = "Removal cause not recorded";
 const NO_ATTACKER: &str = "No attacker attributed";
-const MULTIPLE_DEATHS: &str = "Multiple deaths matched this observation";
+const MULTIPLE_DEATHS: &str = "More than one division's removal matched this event, so which one is not known";
 
 pub fn event_status(kind: u8, disposition: Option<i64>, cause: Option<i64>) -> TextValue {
     if kind == DivisionEventRow::CREATED {
@@ -228,7 +228,7 @@ pub fn place_query(province: Option<u32>, tables: &PlaceTables<'_>) -> Option<Pl
     } else {
         (None, None, None)
     };
-    let provinces_refusal = (!tables.provinces.complete()).then(|| tables.provinces.refusal(TableId::Provinces));
+    let provinces_refusal = (!tables.provinces.complete()).then(|| tables.provinces.refusal());
     Some(PlaceQuery {
         province,
         rename: rename.map(<[u8]>::to_vec),
@@ -366,7 +366,7 @@ impl Stream for DivisionLog {
             return;
         }
         if !events.complete() {
-            self.out.dark(Dark::Blind(Arc::from(events.refusal(TableId::DivisionEvents))));
+            self.out.dark(Dark::Blind(Arc::from(events.refusal())));
             return;
         }
         self.out.lit();

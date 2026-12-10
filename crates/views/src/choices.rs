@@ -183,7 +183,7 @@ pub fn listed(choices: &Choices, state: &State) -> Vec<Listed> {
 fn unnamed(choices: &Choices, t: &widget_data::model::Table, row: usize) -> String {
     match t.column(choices.label).map(|c| t.cell(row, c)) {
         Some(Cell::Text(TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why))) => why.as_str().to_owned(),
-        _ => format!("The recording gives this row no {}", choices.label),
+        _ => widget_data::missing::NAME_NOT_HELD.to_owned(),
     }
 }
 

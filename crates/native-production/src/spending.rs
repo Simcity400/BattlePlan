@@ -42,7 +42,7 @@ const COLUMNS: [ColumnSpec; 13] = {
 
 pub static SPENDING: Descriptor = Descriptor {
     name: "production.spending",
-    version: 1,
+    version: 2,
     title: "Production spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), its first level (TAG#slot/source or purpose), the equipment type under it (TAG#slot/first/type) and the design under that (TAG#slot/first/type/design)",
@@ -432,12 +432,12 @@ impl Kinds {
         self.used_tokens.borrow_mut().insert(token);
         let (code, key) = (MID_TYPE | u64::from(token), format!("t{token}"));
         let part = if !lexical.complete() {
-            Part::missing(code, key, &lexical.refusal(TableId::LexicalTokens))
+            Part::missing(code, key, &lexical.refusal())
         } else {
             match lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|t| !t.is_empty()).map(std::str::from_utf8) {
                 Some(Ok(spelling)) => Part::looked(code, key, names, definitions, spelling),
-                Some(Err(_)) => Part::missing(code, key, "The equipment type token is not UTF-8"),
-                None => Part::missing(code, key, &format!("Lexical tokens lack equipment type token {token}")),
+                Some(Err(_)) => Part::missing(code, key, "This equipment type's name could not be read from the recording"),
+                None => Part::missing(code, key, "This equipment type's name was not recorded"),
             }
         };
         self.parts.borrow_mut().insert(token, part.clone());
@@ -796,10 +796,10 @@ impl Fold for Spending {
             let why = why.to_owned();
             return self.refuse(&why);
         }
-        for (input, table) in [(TOTALS, TableId::ProductionTotals), (COUNTRIES, TableId::ProductionCountryTotals), (COVERAGE, TableId::ProductionCoverage)] {
+        for input in [TOTALS, COUNTRIES, COVERAGE] {
             let read = at.input(input);
             if !read.complete() {
-                let why = read.refusal(table);
+                let why = read.refusal();
                 return self.refuse(&why);
             }
         }

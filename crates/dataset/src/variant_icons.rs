@@ -311,10 +311,10 @@ fn by_key(input: &In<'_>) -> Vec<(u32, u128)> {
 impl HourFacts {
     pub fn read(tables: &Tables<'_>, columns: &Columns) -> Result<Self, String> {
         if !tables.links.complete() {
-            return Err(tables.links.refusal(TableId::CountryLinks));
+            return Err(tables.links.refusal());
         }
         if !tables.countries.complete() {
-            return Err(tables.countries.refusal(TableId::Countries));
+            return Err(tables.countries.refusal());
         }
         let links: HashMap<u32, u32> = tables
             .links
@@ -360,7 +360,7 @@ impl HourFacts {
             }
             Ok(rows)
         } else {
-            Err(tables.appearance.refusal(TableId::CountryAppearance))
+            Err(tables.appearance.refusal())
         };
         let boundary = if tables.reserved.complete() {
             let rows = by_key(&tables.reserved);
@@ -379,7 +379,7 @@ impl HourFacts {
                 None => Err("reserved country naming has no row, so the dynamic-tag boundary is unknown".to_owned()),
             }
         } else {
-            Err(format!("reserved country naming is unavailable, so the dynamic-tag boundary is unknown: {}", tables.reserved.refusal(TableId::ReservedCountryNaming)))
+            Err(format!("reserved country naming is unavailable, so the dynamic-tag boundary is unknown: {}", tables.reserved.refusal()))
         };
         let parties_known = tables.parties.complete();
         let mut ruling: HashMap<u32, Option<String>> = HashMap::new();
@@ -602,16 +602,16 @@ impl HourFacts {
     }
 }
 
-fn complete(input: &In<'_>, table: TableId) -> Result<(), String> {
-    if input.complete() { Ok(()) } else { Err(input.refusal(table)) }
+fn complete(input: &In<'_>) -> Result<(), String> {
+    if input.complete() { Ok(()) } else { Err(input.refusal()) }
 }
 
 fn prepare(tables: &Tables<'_>, columns: &Columns, links: &HashMap<u32, u32>, countries: &[(u32, u32, &[u8])]) -> Result<Prepared, String> {
-    complete(&tables.politics, TableId::Politics)?;
-    complete(&tables.factions, TableId::Factions)?;
-    complete(&tables.members, TableId::FactionMembers)?;
-    complete(&tables.states, TableId::States)?;
-    let slot = |raw: u32, what: &str| links.get(&raw).copied().ok_or_else(|| format!("{what} country {raw} has no CountryLinks row"));
+    complete(&tables.politics)?;
+    complete(&tables.factions)?;
+    complete(&tables.members)?;
+    complete(&tables.states)?;
+    let slot = |raw: u32| links.get(&raw).copied().ok_or_else(|| "A country this icon depends on is not known".to_owned());
     let mut tags = BTreeMap::new();
     for &(id, canonical, tag) in countries {
         let tag = std::str::from_utf8(tag).map_err(|_| format!("country {id} tag is not UTF-8"))?;
@@ -623,7 +623,7 @@ fn prepare(tables: &Tables<'_>, columns: &Columns, links: &HashMap<u32, u32>, co
     for (row, key) in by_key(&tables.politics) {
         let original = tables.politics.number(columns.original_capital, row).unwrap_or(0);
         let capital = if original != 0 { original } else { tables.politics.number(columns.capital, row).unwrap_or(0) };
-        if capital_by_slot.insert(slot(key as u32, "Politics")?, capital).is_some() {
+        if capital_by_slot.insert(slot(key as u32)?, capital).is_some() {
             return Err(format!("duplicate Politics for country {key}"));
         }
     }
@@ -633,9 +633,9 @@ fn prepare(tables: &Tables<'_>, columns: &Columns, links: &HashMap<u32, u32>, co
     for (row, key) in by_key(&tables.members) {
         let faction = tables.members.number(columns.member_faction, row).unwrap_or(0) as u64;
         if !faction_ids.contains(&faction) {
-            return Err(format!("FactionMembers faction {faction} is absent"));
+            return Err("A faction member names a faction that was not recorded".to_owned());
         }
-        let member = slot(key as u32, "FactionMembers")?;
+        let member = slot(key as u32)?;
         if membership.insert(member, faction).is_some() {
             return Err(format!("country slot {member} has two factions"));
         }
@@ -696,7 +696,7 @@ fn prepare(tables: &Tables<'_>, columns: &Columns, links: &HashMap<u32, u32>, co
 
 fn spelling<'a>(lexical: &In<'a>, literal: usize, token: u32) -> Result<Option<&'a [u8]>, String> {
     if !lexical.complete() {
-        return Err(lexical.refusal(TableId::LexicalTokens));
+        return Err(lexical.refusal());
     }
     Ok(lexical.find(u128::from(token)).and_then(|row| lexical.text(literal, row)))
 }

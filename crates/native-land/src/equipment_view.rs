@@ -12,7 +12,7 @@ use crate::equipment::DIVISION_EQUIPMENT;
 use crate::template_equipment::TEMPLATE_EQUIPMENT;
 
 const CHOOSE: &str = "Choose a country to see its division equipment.";
-const MISSING: &str = "The dataset holds no division equipment";
+const MISSING: &str = "Division equipment was not recorded";
 const NONE: &str = "No Divisions";
 const UNREAD: &str = "Divisions not recorded";
 const STOCKPILE: &str = "In stockpile";

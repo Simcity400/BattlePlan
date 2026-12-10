@@ -10,7 +10,7 @@ use replay_data::rows::TableId;
 
 pub static CIVIL_WARS: Descriptor = Descriptor {
     name: "diplomacy.civil-wars",
-    version: 1,
+    version: 2,
     title: "Civil wars",
     shape: Shape::History,
     key: "Unordered held country slot pair (low_slot << 32 | high_slot) with lane low_slot for each active civil-war pair listed in CountryCivilWars while at least one side owns a state in CountryCounterInputs",
@@ -30,8 +30,8 @@ const INPUTS: [Input; 4] = [
 
 pub static DATASET: StreamDataset = StreamDataset { descriptor: &CIVIL_WARS, inputs: &INPUTS, kind: Kind::History, seed: Seed::HourBefore, open };
 
-pub const UNREADABLE_WAR: &str = "CountryCivilWars holds a listing whose target is not recorded at this hour";
-pub const UNREADABLE_STATES: &str = "CountryCounterInputs holds a country whose owned state count is not recorded at this hour";
+pub const UNREADABLE_WAR: &str = "The country a civil war targets was not recorded at this hour";
+pub const UNREADABLE_STATES: &str = "A country's owned states were not recorded at this hour";
 
 fn open(_: &Instance, _: &Facts) -> Box<dyn Stream> {
     Box::new(CivilWars::default())
@@ -192,7 +192,7 @@ impl Stream for CivilWars {
         let wars_in = at.input(2);
         let owned_in = at.input(3);
         if !wars_in.complete() {
-            self.dark(Dark::Blind(Arc::from(wars_in.refusal(TableId::CountryCivilWars))));
+            self.dark(Dark::Blind(Arc::from(wars_in.refusal())));
             return;
         }
         if let Some(why) = self.holding.refused() {
@@ -222,7 +222,7 @@ impl Stream for CivilWars {
             return;
         }
         if !owned_in.complete() {
-            self.dark(Dark::Blind(Arc::from(owned_in.refusal(TableId::CountryCounterInputs))));
+            self.dark(Dark::Blind(Arc::from(owned_in.refusal())));
             return;
         }
         let owned_changed = match self.update_owned(&owned_in, was_dark) {

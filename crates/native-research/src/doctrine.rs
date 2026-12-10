@@ -29,8 +29,8 @@ pub const COL_REWARD_ORDINAL: &str = "reward-ordinal";
 pub const COL_ORDINAL: &str = "ordinal";
 pub const COL_COMPLETED: &str = "completed";
 
-pub const UNPLACED_WHY: &str = "Some doctrine folders belong to a slot no country holds at this hour";
-pub const TOKEN_NOT_RECORDED: &str = "The doctrine token is not recorded in LexicalTokens";
+pub const UNPLACED_WHY: &str = "Some doctrine folders could not be placed on a country at this hour";
+pub const TOKEN_NOT_RECORDED: &str = "This doctrine's name was not recorded";
 
 pub static DOCTRINE: Descriptor = Descriptor {
     name: "research.doctrine",
@@ -255,7 +255,7 @@ impl Doctrine {
         let grand_token = table.number(self.folder_cols[1], slot).and_then(|v| u32::try_from(v).ok());
         let completed = match table.u32s(self.folder_cols[2], slot) {
             None => Ok(Vec::new()),
-            Some(read) => read.map_err(|why| format!("The folder's completed subdoctrines could not be read: {why}")),
+            Some(read) => read.map_err(|_| "This doctrine's completed subdoctrines could not be read from the recording".to_owned()),
         };
         Some(FolderRow { slot: c_slot, ordinal, folder_token, grand_token, completed })
     }
@@ -316,7 +316,7 @@ impl Doctrine {
         };
         match self.definitions.doctrine_track_name_key(grand, track_ordinal as usize) {
             Ok(Some(key)) => self.names.text(&key),
-            Ok(None) => partial_text(&fallback, "Doctrine track name is absent from the recording's content"),
+            Ok(None) => partial_text(&fallback, "This doctrine track's name is not in the recording's game content"),
             Err(why) => partial_text(&fallback, &why),
         }
     }
@@ -499,7 +499,7 @@ impl Doctrine {
                                 (Cell::Text(sub_name), sub_art, max_c, count_c, next_c)
                             }
                             Ok(None) => {
-                                let r = reason(&format!("Subdoctrine {spelling} is absent from the recording's content"));
+                                let r = reason("This subdoctrine is not in the recording's game content");
                                 (
                                     Cell::Text(self.names.text(spelling)),
                                     Cell::Empty,
@@ -602,8 +602,8 @@ impl Fold for Doctrine {
             .holding()
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!folders_in.complete()).then(|| format!("Doctrine folders are not known at this hour: {}", folders_in.refusal(TableId::DoctrineFolders))))
-            .or_else(|| (!tracks_in.complete()).then(|| format!("Doctrine tracks are not known at this hour: {}", tracks_in.refusal(TableId::DoctrineTracks))));
+            .or_else(|| (!folders_in.complete()).then(|| folders_in.refused("Doctrine folders are")))
+            .or_else(|| (!tracks_in.complete()).then(|| tracks_in.refused("Doctrine tracks are")));
         if let Some(why) = refusal {
             self.clear_cache();
             self.shown.clear();
@@ -1097,7 +1097,7 @@ pub(crate) mod tests {
 
         let t2 = s0.table.position(&RowKey::from("KQA#0/f/0/t/2")).expect("unlocalised mod subdoctrine");
         assert!(matches!(s0.table.cell(t2, col(COL_SUB_NAME)), Cell::Text(TextValue::Known(t)) if t.as_str() == "zz_mod_sub"), "a subdoctrine the localisation has no entry for is its key, as the game shows it");
-        assert!(matches!(s0.table.cell(t2, col(COL_MAX)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("absent")));
+        assert!(matches!(s0.table.cell(t2, col(COL_MAX)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("game content")));
 
         assert!(s0.table.position(&RowKey::from("KQA#0/f/1")).is_some(), "folder with no tracks gets a folder-only row");
         assert!(states[&35].missing.as_deref().is_some_and(|m| m.contains("Doctrine folders")));

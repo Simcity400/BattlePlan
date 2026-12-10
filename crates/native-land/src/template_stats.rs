@@ -223,7 +223,7 @@ impl<'a> Inputs<'a> {
         ]
         .into_iter()
         .find(|(input, _)| !input.complete())
-        .map(|(input, table)| format!("Designer stats need {table:?}, which is not complete at this hour: {}", input.refusal(table)))
+        .map(|(input, _)| input.refused("Designer stats are"))
     }
 }
 
@@ -337,13 +337,13 @@ impl Designer {
     fn calculate(&self, ready: &mut Ready, inputs: &Inputs<'_>, icons: &In<'_>, row: u32, owner: u32) -> Result<([i64; STATS], Option<u32>), String> {
         let subunits = match icons.opaque::<Vec<TemplateSubunit>>(self.icon[0], row) {
             Some(Ok(subunits)) => subunits,
-            Some(Err(why)) => return Err(format!("The template's grouped sub-units do not decode: {why}")),
+            Some(Err(_)) => return Err("The template's sub-units could not be read from the recording".to_owned()),
             None => return Err(NO_COMPOSITION.to_owned()),
         };
         let scope = icons.number(self.icon[1], row).ok_or(NO_COMPOSITION)? as u32;
         let excluded = match icons.u64s(self.icon[2], row) {
             Some(Ok(excluded)) => excluded,
-            Some(Err(why)) => return Err(format!("The template's excluded designs do not decode: {why}")),
+            Some(Err(_)) => return Err("The template's excluded designs could not be read from the recording".to_owned()),
             None => Vec::new(),
         };
         let mut designs = Vec::with_capacity(subunits.len());
@@ -397,7 +397,7 @@ impl Designer {
                 let local = if key.0 == SubunitDesignRow::GLOBAL { "global" } else { "country's own" };
                 match found.and_then(|slot| inputs.designs.opaque::<SubunitDesign>(self.design, slot)) {
                     Some(Ok(design)) => Ok(Arc::new(design)),
-                    Some(Err(why)) => Err(format!("A sub-unit's recorded stat block does not decode: {why}")),
+                    Some(Err(_)) => Err("A sub-unit's stats could not be read from the recording".to_owned()),
                     None => Err(format!("The recording holds no {local} stat block for sub-unit {}", self.spell(inputs, key.1))),
                 }
             })
@@ -430,10 +430,10 @@ impl Designer {
                         }
                     }
                 }
-                Some(Err(why)) => return Err(format!("A design's recorded state does not decode: {why}")),
+                Some(Err(_)) => return Err("This design could not be read from the recording".to_owned()),
                 _ => return Err("The recording holds no stat cache for a design the template uses".to_owned()),
             }
-            let lane = lanes.find(u128::from(handle)).ok_or("The recording holds no VariantStats row for a design the template uses")?;
+            let lane = lanes.find(u128::from(handle)).ok_or("A design this template uses has no recorded stats")?;
             for (column, &index) in VariantStatsRow::LANE_STATS.iter().enumerate() {
                 stats[index as usize] = lanes.number(self.lanes[column], lane).ok_or("The capture withheld a stat of a design the template uses")?;
             }
@@ -479,7 +479,7 @@ impl Designer {
         let mut candidates = Vec::new();
         for (_, handle) in roster {
             let Some(variant) = self.variant(ready, inputs, handle) else {
-                return Err(format!("The owner's equipment roster names design {handle}, which VariantDefinitions does not hold"));
+                return Err("The owner's equipment names a design that was not recorded".to_owned());
             };
             if variant.archetype == archetype {
                 candidates.push(self.candidate(ready, inputs, handle, &variant)?);
