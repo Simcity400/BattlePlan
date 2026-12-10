@@ -1,5 +1,6 @@
 use crate::document::{Content, Document};
 use eframe::{egui, egui_wgpu, wgpu};
+use job_priority::SpawnCarried as _;
 use replay_data::{BranchId, Hour, rows::TableId};
 use shader_pipeline::gpu::stats::CountedPasses as _;
 use std::{
@@ -204,14 +205,19 @@ struct Reader {
 }
 
 impl View {
-    pub(crate) fn open(content: Arc<Content>, replay: Arc<OnReader>, battle: Battle, (device, queue): (wgpu::Device, wgpu::Queue), target_format: wgpu::TextureFormat, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+    pub(crate) fn open(content: Arc<Content>, replay: Arc<OnReader>, battle: Battle, gpu: (wgpu::Device, wgpu::Queue), target_format: wgpu::TextureFormat, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let tables = content.tables;
+        engine_executable::executable_tables::scope(tables, || Self::opened(content, replay, battle, gpu, target_format, wake))
+    }
+
+    fn opened(content: Arc<Content>, replay: Arc<OnReader>, battle: Battle, (device, queue): (wgpu::Device, wgpu::Queue), target_format: wgpu::TextureFormat, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let renderer = egui_wgpu::Renderer::new(&device, target_format, egui_wgpu::RendererOptions { dithering: false, ..Default::default() });
         let art = match content.scene_textures.uploaded_icons(&device) {
             Some(icons) => Self::reader(&content, &replay, battle, &device, &queue, icons),
             None => {
                 let (sender, receiver) = mpsc::sync_channel(1);
                 let (held, device, queue, wake) = (Arc::clone(&content), device.clone(), queue.clone(), Arc::clone(&wake));
-                let started = std::thread::Builder::new().name("battle art".into()).spawn(move || {
+                let started = std::thread::Builder::new().name("battle art".into()).spawn_carried(move || {
                     let made = held.scene_textures.icons(&device, &queue).map_err(|error| format!("Could not upload the battle window's art: {error}"));
                     let _ = sender.send(made);
                     wake();
@@ -248,6 +254,11 @@ impl View {
     }
 
     pub fn frame(&mut self, request: &Request, body: [u32; 2], scale: f32, pointer: Option<Pointer>) -> Output {
+        let tables = self.content.tables;
+        engine_executable::executable_tables::scope(tables, || self.framed(request, body, scale, pointer))
+    }
+
+    fn framed(&mut self, request: &Request, body: [u32; 2], scale: f32, pointer: Option<Pointer>) -> Output {
         self.body = body;
         if let Art::Warming(receiver) = &self.art {
             self.art = match receiver.try_recv() {
