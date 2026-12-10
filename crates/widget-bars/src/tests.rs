@@ -2851,7 +2851,9 @@ fn a_bars_view_gives_one_information_line_laid_out_under_its_bars_spoken_and_exp
     assert!(p.layout.info.is_none() && !Bars::drawn(&plain, &p.layout).iter().any(|x| x.fact == "information"), "a view without a line has none");
     let (rect, text) = d.layout.info.clone().expect("the family lays the line out");
     assert_eq!(glyph_string(&text), LINE);
-    let bottom = d.layout.rows_top + d.layout.viewport + d.layout.ticks.as_ref().map_or(0.0, |t| t.height);
+    let axis = d.layout.ticks.as_ref().expect("a race this size draws its axis");
+    assert!(axis.top >= d.layout.row_rect(d.layout.shown - 1).y1 - 0.5, "the axis sits under the last bar");
+    let bottom = axis.top + axis.height;
     assert!(rect.y0 >= bottom - 0.5 && rect.y1 <= body.y1 && rect.x0 >= body.x0 && rect.x1 <= body.x1, "the line sits under the bars and their axis, inside the body: {rect:?} under {bottom}");
     assert!(d.layout.viewport < p.layout.viewport, "the bars give the line its room");
     assert!(d.scene.semantics().iter().any(|n| n.role == Role::Label && n.name == LINE), "the line is spoken with the widget");
