@@ -6,6 +6,7 @@ use widget_data::model::Valid;
 use widget_models::table::TableModel;
 
 use crate::lend_lease::LEND_LEASE;
+use crate::lend_lease_balance_view::AMOUNT_DECIMALS;
 
 const READS: &[Read] = &[Read { dataset: &LEND_LEASE, params: &[] }];
 
@@ -16,8 +17,8 @@ const LOOK: TableLook = TableLook {
         Shown::Who { name: "receiver", art: "receiver-art" },
         Shown::Who { name: "equipment", art: "equipment-art" },
         Shown::Figure("monthly"),
-        Shown::Figure("delivered"),
-        Shown::Figure("lost"),
+        Shown::Fixed { key: "delivered", decimals: AMOUNT_DECIMALS },
+        Shown::Fixed { key: "lost", decimals: AMOUNT_DECIMALS },
         Shown::Date("last"),
         Shown::Date("since"),
     ],

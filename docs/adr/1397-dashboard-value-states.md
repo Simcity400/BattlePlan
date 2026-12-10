@@ -35,7 +35,7 @@ Air superiority shares, naval dominance shares, convoy efficiency, autonomy prog
 
 A dataset's own column keeps the one-decimal recorded percentage, because a recording stores its derived forms with their column formats. The view that draws the quantity names the game's decimals, so the body is the same for every recording without rebuilding stored forms.
 
-A ledger of resource amounts follows the rule the other tables use: decimals the figure does not hold are dropped, and a figure too wide for its slot takes its compact form.
+One quantity shows one precision at every magnitude, so its figures line up in a column and never read as different measures: lend-lease balances and agreements show industry, equipment and fuel to two decimals (8,000.00 beside 1,570.09 and 99.55), through a fixed number format (`NumberFormat::fixed`, or `Shown::Fixed` in a table view). Where that precision cuts recorded digits, the hover card, speech and export keep every one of them. A figure too wide for its slot takes its compact form.
 
 ## A figure is shown whole or left to the hover
 

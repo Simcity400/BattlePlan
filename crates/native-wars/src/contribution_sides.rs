@@ -162,6 +162,9 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
             if let Some(title) = member.name.text() {
                 row = row.tip_title(title.as_str());
             }
+            if let Some(tag) = &member.tag {
+                row = row.country(tag);
+            }
             for (m_idx, spec) in specs.iter().enumerate() {
                 let figure = match by_measure[m_idx].get(&idx) {
                     Some(mm) => {

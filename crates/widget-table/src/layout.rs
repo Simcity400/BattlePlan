@@ -85,6 +85,7 @@ pub struct More {
     pub rect: Rect,
     pub count: usize,
     pub text: ShapedText,
+    pub terse: bool,
 }
 
 impl More {
@@ -97,27 +98,38 @@ fn terse_label(count: usize) -> String {
     format!("+{count}")
 }
 
-pub fn more_room(model: &TableModel, choices: &Choices, cx: &Ctx<'_>) -> (f32, f32) {
-    let st = &cx.styles.table;
-    let most = choices.visible(model).len();
-    let room = |label: String| (cx.text.width(&label, &cx.ty(st.head_font)) + st.action_pad_x + st.action_pad_x + st.cell_pad_x).ceil();
-    (room(widget_core::paint::more_label(most)), room(terse_label(most)))
+fn chip_label(count: usize, terse: bool) -> String {
+    if terse { terse_label(count) } else { widget_core::paint::more_label(count) }
 }
 
-fn more(model: &TableModel, fit: &Fit, head: Option<Rect>, panes: &[PaneGeo], cx: &Ctx<'_>) -> Option<More> {
-    let (h, pane) = (head?, panes.last()?);
-    let count = fit.hidden.len();
-    if count == 0 || !model.spec().head {
-        return None;
-    }
+fn chip_room(count: usize, terse: bool, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
-    let label = if fit.terse { terse_label(count) } else { widget_core::paint::more_label(count) };
-    let text = cx.shape(&label, st.head_font, None);
+    (cx.text.width(&chip_label(count, terse), &cx.ty(st.head_font)) + st.action_pad_x + st.action_pad_x + st.cell_pad_x).ceil()
+}
+
+pub fn more_room(model: &TableModel, choices: &Choices, cx: &Ctx<'_>) -> (f32, f32) {
+    let most = choices.visible(model).len();
+    (chip_room(most, false, cx), chip_room(most, true, cx))
+}
+
+fn more(fit: &Fit, row: Rect, terse: bool, pane: &PaneGeo, cx: &Ctx<'_>) -> More {
+    let st = &cx.styles.table;
+    let count = fit.hidden.len();
+    let text = cx.shape(&chip_label(count, terse), st.head_font, None);
     let width = text.width + st.action_pad_x + st.action_pad_x;
-    let height = st.action_height.min(h.height());
+    let height = st.action_height.min(row.height());
     let x1 = pane.x + pane.width - st.row_margin_x;
-    let y0 = (h.y0 + f32::midpoint(h.height(), -height)).round();
-    Some(More { rect: Rect::new((x1 - width).round(), y0, x1.round(), y0 + height), count, text })
+    let y0 = (row.y0 + f32::midpoint(row.height(), -height)).round();
+    More { rect: Rect::new((x1 - width).round(), y0, x1.round(), y0 + height), count, text, terse }
+}
+
+fn pane_title(model: &TableModel, index: usize, room: f32, cx: &Ctx<'_>) -> Option<(ShapedText, Option<Art>, Color)> {
+    let st = &cx.styles.table;
+    model.spec().panes.get(index).map(|pane| {
+        let f = cells::name_of(&pane.title);
+        let ink = if f.look.is_missing() { cx.ink(st.secondary_ink) } else { cx.ink(st.primary_ink) };
+        (cx.fit_whole(&f.drawn, TypeRole::BodyStrong, room - st.flag_w - st.flag_gap), pane.art.clone(), ink)
+    })
 }
 
 pub fn in_view(model: &TableModel, state: &TableState, l: &TableLayout) -> Option<(usize, usize)> {
@@ -298,6 +310,7 @@ pub struct Head {
     pub text: ShapedText,
     pub x: f32,
     pub unit: Option<(f32, ShapedText)>,
+    pub arrow_x: f32,
     pub ink: Color,
     pub sorted: Option<Direction>,
     pub sortable: bool,
@@ -870,9 +883,11 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         let room = (body.width() - st.row_margin_x - st.row_margin_x - st.cell_pad_x - st.cell_pad_x).max(0.0);
         (r, cx.fit_whole(&words, st.missing_font, room), words)
     });
-    if !spec.panes.is_empty() {
+    let title_row = (!spec.panes.is_empty()).then(|| {
+        let r = Rect::new(body.x0, y, body.x1, y + st.pane_title_height);
         y += st.pane_title_height;
-    }
+        r
+    });
     let two_lines = model.columns().iter().enumerate().any(|(at, col)| head_unit(&col.label, model.look(at).unit.as_deref()).is_some() || model.look(at).head.is_some());
     let head_height = if spec.looks.iter().any(|look| look.subject.is_some()) {
         st.subject_head_height
@@ -939,40 +954,49 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let fit_reused = same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.measured == measured);
     let fit = match old.as_mut() {
         Some(o) if fit_reused => std::mem::take(&mut o.fit),
-        _ => fit::fit(model, (pane_w, more_room(model, &state.choices, cx)), sorted, &measured, &state.choices, cx),
+        _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &measured, &state.choices, cx),
     };
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
     let natural = match feed {
         Some(_) => Natural::tall(tall),
         None => Natural::size(fit.natural * pane_count as f32 + gutter * (pane_count - 1) as f32, tall),
     };
-    let max_scroll_x = (fit.content - pane_w).max(0.0);
+    let max_scroll_x = (fit.content - fit.room).max(0.0);
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
     let same_place = |o: &TableLayout| o.scroll_x == scroll_x && o.sort.map(|(c, _)| c) == sorted.and_then(|c| u16::try_from(c).ok());
     let chrome_kept = fit_kept && matches!((&before, &old), (Some(b), Some(o)) if b.body == body && o.sort == sort && same_place(o) && o.notice.as_ref().map(|n| &n.2) == notice.as_ref().map(|n| &n.2));
     let carry = fit_kept && old.as_ref().is_some_and(|o| same_place(o));
 
+    let hidden = fit.hidden.len();
+    let chip_row = if hidden > 0 && spec.head { title_row.or(head) } else { None };
     let kept_chrome = match old.as_mut() {
         Some(o) if chrome_kept => {
             let titles: Vec<_> = o.panes.iter_mut().map(|p| p.title.take()).collect();
-            Some((std::mem::take(&mut o.heads), titles, o.chrome))
+            Some((std::mem::take(&mut o.heads), titles, o.chrome, o.more.as_ref().map(|m| m.terse)))
         }
         _ => None,
     };
-    let (heads, chrome) = match kept_chrome {
-        Some((heads, titles, chrome)) => {
+    let (heads, chrome, terse) = match kept_chrome {
+        Some((heads, titles, chrome, terse)) => {
             for (p, t) in panes.iter_mut().zip(titles) {
                 p.title = t;
             }
-            (heads, chrome)
+            (heads, chrome, terse.unwrap_or(fit.terse))
         }
         None => {
+            let last = panes.len().saturating_sub(1);
+            let mut terse = fit.terse;
             for p in &mut panes {
-                p.title = spec.panes.get(p.index).map(|pane| {
-                    let f = cells::name_of(&pane.title);
-                    let ink = if f.look.is_missing() { cx.ink(st.secondary_ink) } else { cx.ink(st.primary_ink) };
-                    (cx.fit_whole(&f.drawn, TypeRole::BodyStrong, pane_w - st.flag_w - st.flag_gap), pane.art.clone(), ink)
-                });
+                let beside = |terse: bool| pane_title(model, p.index, pane_w - if chip_row.is_some() && p.index == last { chip_room(hidden, terse, cx) } else { 0.0 }, cx);
+                p.title = beside(false);
+                if chip_row.is_some() && title_row.is_some() && p.index == last {
+                    let shorter = beside(true);
+                    let glyphs = |t: &Option<(ShapedText, Option<Art>, Color)>| t.as_ref().map_or(0, |t| t.0.glyphs.len());
+                    terse = glyphs(&shorter) > glyphs(&p.title);
+                    if terse {
+                        p.title = shorter;
+                    }
+                }
             }
             let mut heads = Vec::new();
             if let Some(h) = head {
@@ -982,7 +1006,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
                     }
                 }
             }
-            (heads, Stamp::fresh())
+            (heads, Stamp::fresh(), terse)
         }
     };
     let fresh = (spec.log.is_some() && scroll > 0.0)
@@ -1088,7 +1112,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         }
     }
 
-    let more = more(model, &fit, head, &panes, cx);
+    let more = chip_row.zip(panes.last()).map(|(row, pane)| more(&fit, row, terse, pane, cx));
     TableLayout {
         body,
         hour: model.hour,
@@ -1168,15 +1192,17 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
             widget_core::missing::met_as(&part.label, reason.as_str(), reason.cause(), Some(model.hour));
         }
     }
-    let room = (x1 - x0 - if sorted.is_some() { arrow } else { 0.0 }).max(0.0);
+    let lead = if sorted.is_some() { arrow } else { 0.0 };
+    let room = (x1 - x0 - lead).max(0.0);
     let text = cx.fit_whole(crate::fit::head_label(model, c.column, room, cx), st.head_font, room);
     let ink = if sorted.is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.tertiary_ink) };
-    let lead = if sorted.is_some() { arrow } else { 0.0 };
     let x = if c.end { x1 - text.width } else { x0 + lead };
-    let unit = head_unit(&col.label, look.unit.as_deref()).and_then(|u| cx.fit_entire(u, TypeRole::Label, (x1 - x0).max(0.0))).map(|t| {
+    let unit = head_unit(&col.label, look.unit.as_deref()).and_then(|u| cx.fit_entire(u, TypeRole::Label, room)).map(|t| {
         let ux = if c.end { x1 - t.width } else { x0 + lead };
         (ux.round(), t)
     });
+    let block = unit.as_ref().map_or(text.width, |(_, t)| t.width.max(text.width));
+    let arrow_x = (if c.end { x1 - block } else { x0 + lead } - f32::midpoint(arrow, 0.0)).round();
     let mut parts = Vec::new();
     if let Some(group) = &look.head {
         let labels: Vec<String> = match group {
@@ -1196,7 +1222,7 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
         }
     }
     let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
-    Head { column: c.column, rect, text, x: x.round(), unit, ink, sorted, sortable, parts, scrolled: !c.pinned }
+    Head { column: c.column, rect, text, x: x.round(), unit, arrow_x, ink, sorted, sortable, parts, scrolled: !c.pinned }
 }
 
 pub const FRESH: &str = "New Events";

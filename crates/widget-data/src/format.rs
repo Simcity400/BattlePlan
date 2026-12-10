@@ -848,6 +848,7 @@ pub fn format_value(
         let shown = format_shown(value, format)?;
         let whole = match format {
             Format::RecordedPercent(_) => format_exact(value, format)?,
+            Format::Number(number) if number.fixed => Some(format_exact(value, format)?).filter(|exact| exact.chars().count() > shown.chars().count()).unwrap_or_else(|| shown.clone()),
             _ => shown.clone(),
         };
         Ok(if options.compact { (format_compact(value, format)?.text, whole) } else { (shown, whole) })

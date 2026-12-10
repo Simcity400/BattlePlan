@@ -246,6 +246,7 @@ fn eapm_is_one_widget_with_a_graph_and_a_table_named_through_world_countries() {
     assert_eq!(keys, ["KRR#5:0", "KRR#5:1", "QRL#6:2"], "each player of a co-op country has a row");
     let at = model.column(PLAYER.key).expect("the players table names each player");
     assert!(model.spec().looks[at].hint.is_some());
+    assert!(!model.spec().looks[at].hideable, "co-op players share a country, so the player's name is part of what tells rows apart and never hides for room");
     assert!(project(&TABLE.options(Vec::new()).unwrap(), &states(&command_campaign(&[(0, 0)], |_| Some(vec![]), &[command_session(7, 1)], &[], 4), Registration::Chain(&DATASET), &instance())[&0], &Population::default(), &beside, 0).is_err());
 }
 
