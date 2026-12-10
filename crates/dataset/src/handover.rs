@@ -190,7 +190,7 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         self.map.keys()
     }
 
-    pub fn range<R: std::ops::RangeBounds<K>>(&self, range: R) -> impl Iterator<Item = (&K, &V)> + '_ {
+    pub fn range<R: std::ops::RangeBounds<K>>(&self, range: R) -> impl DoubleEndedIterator<Item = (&K, &V)> + '_ {
         self.map.range(range).map(|(key, (_, value))| (key, value))
     }
 

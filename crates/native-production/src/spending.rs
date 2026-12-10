@@ -937,7 +937,7 @@ impl Fold for Spending {
         settled
     }
 
-    fn joined(&mut self, missed: bool) {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
         for (key, line) in self.held.iter().map(|(key, line)| (*key, line.clone())).collect::<Vec<_>>() {
             let banked = match self.banked.get(&key) {
                 Some(before) => Line { spent: sum_spent(before.spent, line.spent), code: if line.spent.is_none() { line.code } else { before.code }, unproven: before.unproven || line.unproven, archetype: line.archetype.max(before.archetype), ..line },
@@ -949,7 +949,7 @@ impl Fold for Spending {
             let banked = self.banked_countries.get(&id).map_or(spent, |&before| sum_spent(before, spent));
             self.banked_countries.insert(id, banked);
         }
-        if missed || self.missed.remove(&STALE).is_some() {
+        if seam.missed() || self.missed.remove(&STALE).is_some() {
             self.missed.insert(JOINED, ());
         }
         self.lines.clear();

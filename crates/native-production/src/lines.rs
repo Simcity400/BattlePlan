@@ -509,7 +509,7 @@ impl Fold for ProductionLines {
         self.shown.state()
     }
 
-    fn joined(&mut self, missed: bool) {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
         let held: BTreeMap<u64, OutputSummary> = self.held.iter().map(|(&handle, &now)| (handle, now)).collect();
         let ended: Vec<u64> = self.banked.iter().map(|(&handle, _)| handle).filter(|handle| !held.contains_key(handle)).collect();
         for handle in ended {
@@ -520,7 +520,7 @@ impl Fold for ProductionLines {
             self.banked.insert(handle, total);
         }
         self.held.clear();
-        self.missed |= missed || std::mem::take(&mut self.stale);
+        self.missed |= seam.missed() || std::mem::take(&mut self.stale);
         self.refused = true;
     }
 

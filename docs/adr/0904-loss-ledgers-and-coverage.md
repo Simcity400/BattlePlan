@@ -46,4 +46,26 @@ Equipment loss causes and division deletion dispositions are separate stable val
 
 Consumers begin counting at the first complete equipment interval. The initial partial interval intentionally contributes no count, while a later unobserved interval withholds totals. Historical recordings distinguish that startup case using the exact stored reason until the format and consumers support a typed witness. [Issue #76](https://github.com/Simcity400/BattlePlan/issues/76)
 
+## A load's partial first interval keeps its lower bound, said with its cause and date
+
+At a load each ledger discards what it holds between the parent's last read and the new world's first hourly update, and marks that interval partial: the drain at the first read of a newly loaded world (ADR 0101) refuses it. A run that starts at the very hour its parent last read (`Seam::same_hour`, the parent's last hour and the run's first hour) shows that no hourly update ran in between. So a ledger only the hourly update can feed would miss nothing at such a load and could take no lower bound from it. A ledger that a player's command can feed while the game sits paused, before or after the load, can. In the 1.19.5 executable every ledger below can be fed that way, so each keeps its mark:
+
+| Ledger and folds | Reached outside the hourly update by | Mark |
+| --- | --- | --- |
+| Air losses (`air.losses`) | The writer `0xcb96a0` (only caller `0xcb9940`) is reached from `CStrategicAir`'s building observer (secondary vtable slot 4, `0xcb8500` → `0xcb8160`), which destroys aircraft at a damaged air base as cause 4. `CBuilding::ApplyDamage` notifies it (`0x1163d70` → `0x1163760` → `0x1205540`, observer slot 4). `CDamageBuildingEffect::Execute` (`0x327130`) calls it with notification on, and `CSelectDecisionCommand` (`0x11e4b80` → `CDecisionStatus::ordinary_taken` → `CDecision::Execute`) runs a decision's effects inside the command. The coordinated-strike effect (`0x36e810`) and the raid damage effect (`0x4c23e0`) also reach the writer. | Kept |
+| Air-mission and naval-air bombing (`air.bombing`, `air.bombing-totals`) | Naval air (`0x1a0e340`) runs only in naval combat. Air-mission damage (`0xfffad0`) is also reached from `CExecuteOperationCoordinatedStrike::Execute` (`0x36e810`), an effect that needs only an operation in scope. `CLaunchOperationCommand` (`0x1aba6c0` → `0x14a07f0` → `0x149bea0`) runs an operation-scoped effect block of the operation's definition inside the command, and a mod's operation may hold that effect there. | Kept |
+| Building damage of other causes | `CAbortDismantleFacilityCommand`, `CRemoveBuildingLevelCommand` and building effects run inside commands. | Kept |
+| Equipment destruction (`production.losses`, the Division Log) | Disbanding and deleting divisions, and the scripted equipment and stockpile reductions above, run in commands and effects. | Kept |
+| Political power payments (`politics.power-spending`) | Decisions, advisers and the other spending commands pay inside the command. | Kept |
+| Market events (`economy.market-ledger`) | Trade, lend-lease and request commands. Its lower bounds already name their hours. | Kept |
+
+Naval result sources withhold only that hour's fields and leave no lasting bound.
+
+Where the mark stays, the bound says what it may miss and when. Each fold keeps the hours it could not count in its branch (`dataset::uncounted`) as runs of like hours, handed over with its state, with one of three causes:
+- the pause at a load whose run starts at its parent's last hour: anything done while the game sat paused there, before or after the load;
+- an hour no session read;
+- an hour read only in part.
+
+A run that starts the hour after its parent's last read missed that hour's update, so its first hour reads as read only in part, never as a pause. A table-wide hole that began at an hour is said from the hours counted since it, so its words grow with later loads. A hole a single country or source carries keeps its own words.
+
 [Air and building ledgers](../../crates/replay-rows-air/src/air_ledger.rs) · [Division deletion and loss causes](../../crates/replay-rows-economy/src/equipment_destruction.rs)

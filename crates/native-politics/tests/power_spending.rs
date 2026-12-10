@@ -595,10 +595,70 @@ fn power_spending_carries_across_a_load() {
     assert_eq!(cell(&carried[&5], "KRR#0", VALUE), &Cell::Value(Value::known(pp(4))), "the new run's uncounted first hour is not a hole");
     assert_eq!(cell(&carried[&9], "KRR#0", VALUE), &Cell::Value(Value::known(pp(8))), "the branch's spending so far is carried on");
     let missed = capture(&loaded_spending(true), "political");
+    let unread = format!("May miss anything in an hour not recorded on {}", widget_data::date::format_day(4));
     assert!(
-        matches!(cell(&missed[&9], "KRR#0", VALUE), Cell::Value(Value::Partial { value, reason, bound: Bound::AtLeast }) if *value == pp(7) && reason.as_str() == native_politics::power_spending::MISSED),
-        "hours missed at the load make the carried spending a lower bound: {:?}",
+        matches!(cell(&missed[&9], "KRR#0", VALUE), Cell::Value(Value::Partial { value, reason, bound: Bound::AtLeast }) if *value == pp(7) && reason.as_str() == unread),
+        "hours missed at the load make the carried spending a lower bound that names them: {:?}",
         cell(&missed[&9], "KRR#0", VALUE)
+    );
+}
+
+#[test]
+fn power_spending_after_a_load_at_the_parents_last_hour_says_it_may_miss_what_was_done_while_the_game_was_paused() {
+    let recording = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |s, run, ordinal| {
+        snapshot(s, TableId::TagNames, &[tag_name(0, "KRR")]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, 100)]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }]);
+        snapshot(s, TableId::PowerItems, &[PowerItemRow { item_key: b"synth_dec_bridge".to_vec(), ..item(0, 1, PowerCurrency::Political, PowerCause::Decision) }]);
+        let first = ordinal == 0;
+        snapshot(s, TableId::PowerSpendCoverage, &[if first { cov(0, false, false, PowerSpendCoverageRow::BACKLOG) } else { cov(0, true, true, PowerSpendCoverageRow::KNOWN) }]);
+        let hour = i32::try_from(run * 4 + ordinal).unwrap();
+        if run == 1 && first {
+            s.unavailable_unwritten(&[TableId::PowerSpendPayments, TableId::PowerSpendDays, TableId::PowerSpendGains], b"politics observation restarted").unwrap();
+            return;
+        }
+        let paid = (!first).then(|| PowerSpendPaymentRow {
+            holder: 0,
+            hour,
+            currency: PowerCurrency::Political as u8,
+            entry: 0,
+            ordinal: 1,
+            known: Recorded::Value(100_000),
+            payments: 1,
+            unknown: 0,
+            uncovered: 0,
+            latest_hour: Some(hour),
+            latest_sequence: Some(u64::from(run * 10 + ordinal)),
+            latest_ordinal: Some(0),
+        });
+        snapshot(s, TableId::PowerSpendPayments, &paid.into_iter().collect::<Vec<_>>());
+        snapshot(s, TableId::PowerSpendDays, &Vec::<PowerSpendDayRow>::new());
+        snapshot(s, TableId::PowerSpendGains, &Vec::<PowerSpendGainRow>::new());
+    });
+    let campaign = Campaign { facts: facts(), recording, stretches: vec![(0, 0, 4), (1, 4, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() };
+    let instance = POWER_SPENDING.instance(POWER_SPENDING.params([("currency", "political")]).unwrap());
+    let reg = &native_politics::power_spending::DATASET;
+    let mut fold = (reg.open)(&instance, &campaign.facts);
+    let mut cursor = campaign.recording.cursor(0, reg.inputs);
+    for hour in 0..=4 {
+        fold.hour(&cursor.at(hour, hour == 0));
+        fold.take(&mut Vec::new());
+    }
+    let mut records = Vec::new();
+    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))));
+    let mut next = (reg.open)(&instance, &campaign.facts);
+    next.import(&records).expect("the new run's fold takes the hand-over");
+    next.joined(dataset::fold::Seam { last: 4, first: 4 });
+    let mut cursor = campaign.recording.cursor(1, reg.inputs);
+    for hour in 4..=9 {
+        next.hour(&cursor.at(hour, hour == 4));
+        next.take(&mut Vec::new());
+    }
+    let paused = format!("May miss anything done while the game was paused at the load on {}", widget_data::date::format_day(4));
+    assert!(
+        matches!(cell(next.shown(), "KRR#0", VALUE), Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str() == paused),
+        "spending done while the game sat paused at the load is not in the recording, so the total is at least what was counted and says so with the load's date: {:?}",
+        cell(next.shown(), "KRR#0", VALUE)
     );
 }
 
@@ -684,7 +744,8 @@ fn politics_power_spending_political_accumulates_payments_days_gains_names_holes
     let h7 = &by_hour[&7];
     assert_eq!(h7.missing, None);
     let before_gap = cell(h7, "QRR#0", VALUE).value().and_then(Value::measured).expect("the spending counted before the gap");
-    assert!(matches!(cell(h7, "QRR#0", VALUE), Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().to_lowercase().contains("political power spending")));
+    let in_part = format!("May miss anything in an hour read only in part on {}", widget_data::date::format_day(6));
+    assert!(matches!(cell(h7, "QRR#0", VALUE), Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().ends_with(&in_part)), "a hole names the hour it could not count: {:?}", cell(h7, "QRR#0", VALUE));
 
     let h8 = &by_hour[&8];
     assert!(h8.missing.is_some());
@@ -696,6 +757,8 @@ fn politics_power_spending_political_accumulates_payments_days_gains_names_holes
         "the sums go on across a gap, and are at least that: {:?}",
         cell(h11, "QRR#0", VALUE)
     );
+    let both = format!("May miss anything in 2 hours not recorded between {} and {}; {in_part}", widget_data::date::format_day(8), widget_data::date::format_day(9));
+    assert!(matches!(cell(h11, "QRR#0", VALUE), Cell::Value(Value::Partial { reason, .. }) if reason.as_str().ends_with(&both)), "and the bound names every hour it could not count: {:?}", cell(h11, "QRR#0", VALUE));
     let targeted_child = rows_of_owner(h11, "QRR#0").into_iter().find(|k| k.starts_with("QRR#0/decision:synth_cat_works/")).expect("targeted decision child");
     assert!(matches!(cell(h11, targeted_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Border Pact: Zeyy Federation"));
 }

@@ -74,6 +74,27 @@ impl Facts {
     }
 }
 
+/// Where a carried run takes up its parent's branch: the last hour the parent read and the first
+/// hour the new run reads. A load the recorder watched starts its run at the hour it loaded, which
+/// is the parent's last hour; hours between the two are hours no session read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seam {
+    pub last: i32,
+    pub first: i32,
+}
+
+impl Seam {
+    pub fn missed(self) -> bool {
+        self.first > self.last.saturating_add(1)
+    }
+
+    /// The run starts at the very hour its parent last read, so no hourly update ran between the
+    /// two reads.
+    pub fn same_hour(self) -> bool {
+        self.first == self.last
+    }
+}
+
 pub struct Dataset {
     pub descriptor: &'static Descriptor,
     pub inputs: &'static [Input],
@@ -145,8 +166,8 @@ pub trait Fold: Send {
         Err("this fold keeps no state it can hand over".to_owned())
     }
 
-    fn joined(&mut self, missed: bool) {
-        let _ = missed;
+    fn joined(&mut self, seam: Seam) {
+        let _ = seam;
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -858,8 +879,8 @@ impl<F: Fold> Fold for Lent<F> {
         self.fold.import(records)
     }
 
-    fn joined(&mut self, missed: bool) {
-        self.fold.joined(missed);
+    fn joined(&mut self, seam: Seam) {
+        self.fold.joined(seam);
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

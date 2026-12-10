@@ -113,8 +113,8 @@ pub(crate) fn feed_many(campaign: &Campaign, fed: &[Fed<'_>], stretches: &[(u32,
                     && item.joins.map_or(held != run, |joins| fresh && joins.contains(&hour))
                 {
                     match &mut *fold {
-                        Folding::Chain(fold) => fold.joined(last + 1 < hour),
-                        Folding::Stream(stream) => stream.joined(last + 1 < hour),
+                        Folding::Chain(fold) => fold.joined(dataset::fold::Seam { last, first: hour }),
+                        Folding::Stream(stream) => stream.joined(dataset::fold::Seam { last, first: hour }),
                     }
                 }
                 feeding.ran = Some((run, hour));
