@@ -631,6 +631,11 @@ fn riding_slots_move_with_their_parent_which_alone_is_written_when_it_moves() {
     let parent = first.slots.iter().filter(|s| s.parent != 0).map(|s| s.parent).next().expect("the lines ride the window");
     assert!(first.slots.iter().filter(|s| s.parent != 0).all(|s| s.parent == parent && s.opacity == 0.5), "every line rides the one window and keeps its own opacity");
     assert_eq!(scene.hit(Point::new(105.0, 25.0)), Some(Key::of(("line", 1))), "a hit composes the window and the line");
+    let mut shown = Presented::default();
+    shown.apply(&first);
+    let drawn = |list: Vec<(Record, SlotRecord)>| list.iter().map(|(_, s)| (s.translate, s.opacity, s.parent)).nth(1);
+    assert_eq!(drawn(shown.draw_list()), Some(([100.0, 20.0], 0.5, 0)), "the draw list composes the window and the line, as the shader does");
+    assert_eq!(drawn(scene.draw_list()), drawn(shown.draw_list()));
     scene.reconcile(ride(Transform::translate(300.0, 0.0)), Fades::NONE);
     let moved = scene.patch();
     assert_eq!(moved.slots.len(), 1, "moving the window writes the window alone: {} slots", moved.slots.len());

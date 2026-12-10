@@ -1907,7 +1907,7 @@ fn wave_rects(m: &Presented) -> (Vec<Rect>, Vec<u16>) {
             continue;
         }
         let Some(r) = m.pool.get(o as usize) else { continue };
-        let s = m.slots.get(usize::from(r.slot)).copied().unwrap_or(SlotRecord::IDENTITY);
+        let s = m.slot(r.slot);
         let turning = r.kind == kind::SECTOR && r.b[3] > 0.0;
         let waving = s.wave().is_some();
         if !turning && !waving {
@@ -2067,7 +2067,7 @@ fn live_glass(w: &Widget, target: Rect) -> impl Iterator<Item = (Rect, f32)> + '
         if r.kind != kind::GLASS || r.f[2] <= 0.5 {
             return None;
         }
-        let s = m.slots.get(usize::from(r.slot)).copied().unwrap_or(SlotRecord::IDENTITY);
+        let s = m.slot(r.slot);
         if s.opacity <= 0.0 {
             return None;
         }
