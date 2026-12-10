@@ -153,11 +153,17 @@ fn a_whole_number_axis_keeps_whole_ticks_and_a_decimal_one_keeps_fractions() {
         b.line("USA", who("United States", 0)).readings([(H1936, known(0)), (H1936 + 200 * 24, known(top))]);
         b.build().unwrap().into_model()
     };
-    for (top, want) in [(2, vec![0.0, 1.0, 2.0]), (1, vec![0.0, 1.0]), (0, vec![0.0, 1.0]), (10, vec![0.0, 5.0, 10.0])] {
+    for (top, want) in [(2, vec![0.0, 1.0, 2.0]), (1, vec![0.0, 1.0]), (0, vec![0.0]), (10, vec![0.0, 5.0, 10.0])] {
         assert_eq!(y_ticks(&draw(&kit, &model(top, Format::Integer), None, &ChartState::default(), 722.0, 378.0).layout), want, "top {top}");
     }
     let fractional = draw(&kit, &model(2, Format::Number(NumberFormat::new(2))), None, &ChartState::default(), 722.0, 378.0);
     assert!(y_ticks(&fractional.layout).iter().any(|t| t.fract() != 0.0));
+    for (level, format) in [(1, Format::Integer), (0, Format::Integer), (7, Format::Decimal1)] {
+        let mut b = TimeChartBuilder::lines(H1936, H1936 + 1, "Divisions engaged", format.clone());
+        b.line("GER", who("German Reich", 0)).readings([(H1936, known(level)), (H1936 + 1, known(level))]);
+        let flat = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 722.0, 378.0);
+        assert_eq!(y_ticks(&flat.layout), vec![level as f64], "a domain of one value gets one labelled tick at that value, {format:?}");
+    }
 }
 
 fn percent(v: i64, min: Option<i64>, max: Option<i64>) -> TimeChartModel {
