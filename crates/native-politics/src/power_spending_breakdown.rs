@@ -49,7 +49,7 @@ pub fn political(form: Form, options: &Options, state: &State, hour: i32) -> Res
         let key = if p.key.contains('/') { p.key.clone() } else { format!("{owner}/{}", path.join("/")) };
         if let Some(paid) = last_paid(state, &key) {
             p.note = Some(match p.note.take() {
-                Some(n) => format!("{n} {paid}."),
+                Some(n) => format!("{n}\n{paid}"),
                 None => paid,
             });
         }
