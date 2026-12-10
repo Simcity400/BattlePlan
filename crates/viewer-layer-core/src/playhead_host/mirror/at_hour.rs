@@ -122,9 +122,9 @@ impl Mirror {
                 continue;
             }
             position[index] = held.len() as u16;
-            held.push(Column { index, cells: Cells::new(kinds[index]), missing: None, unrecorded: None, lists: 0 });
+            held.push(Column::new(index, kinds[index]));
         }
-        let text = held.iter().any(|column| kinds[column.index] == Kind::Bytes);
+        let text = held.iter().any(|column| column.named);
         let watched = watched.iter().copied().filter(|&column| position.get(column) == Some(&ABSENT)).collect();
         Self {
             table: table.index(),

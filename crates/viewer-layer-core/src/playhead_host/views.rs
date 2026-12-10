@@ -1671,19 +1671,23 @@ impl PlayheadStepped {
         let capture = self.entry.capture.get().copied();
         let mut tables = Vec::new();
         let steps: Vec<Arc<playhead::Step>> = self.steps.drain(..ready).collect();
+        let mut unmoved = Vec::new();
         for step in &steps {
             self.hour = Some((step.last(), epoch));
+            unmoved.clear();
             for changes in step.tables() {
                 if changes.reset()
                     && let Some(state) = self.consumer.state(step, changes.table())
                     && let Ok(mut rebuilt) = state.downcast::<Mirror>()
                 {
                     rebuilt.set_capture(capture);
-                    self.mirrors.insert(rebuilt);
+                    if !self.mirrors.reseat(rebuilt).0 {
+                        unmoved.push(changes.table());
+                    }
                 }
             }
             let mut notes = SteppedNotes { kept: &mut self.kept };
-            self.mirrors.apply_timed(step, &mut tables, &mut Default::default(), &mut notes);
+            self.mirrors.apply_timed(step, &unmoved, &mut tables, &mut Default::default(), &mut notes);
         }
         self.hour.filter(|&(_, of)| of == epoch).map(|(hour, _)| hour)
     }

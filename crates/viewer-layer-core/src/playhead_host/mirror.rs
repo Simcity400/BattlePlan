@@ -95,6 +95,11 @@ impl Bits {
         self.0.iter().map(|word| word.count_ones() as usize).sum()
     }
 
+    fn same(&self, other: &Self) -> bool {
+        let (shorter, longer) = if self.0.len() <= other.0.len() { (&self.0, &other.0) } else { (&other.0, &self.0) };
+        shorter[..] == longer[..shorter.len()] && longer[shorter.len()..].iter().all(|&word| word == 0)
+    }
+
     fn first_free(&self) -> usize {
         self.0.iter().position(|&word| word != u64::MAX).map_or(self.0.len() * 64, |at| at * 64 + self.0[at].trailing_ones() as usize)
     }
@@ -265,6 +270,7 @@ impl<'m> Resolved<'m> {
 #[derive(Clone, Debug)]
 struct Column {
     index: usize,
+    named: bool,
     cells: Cells,
     missing: Option<Bits>,
     unrecorded: Option<Bits>,
@@ -272,6 +278,10 @@ struct Column {
 }
 
 impl Column {
+    fn new(index: usize, kind: Kind) -> Self {
+        Self { index, named: kind == Kind::Bytes, cells: Cells::new(kind), missing: None, unrecorded: None, lists: 0 }
+    }
+
     fn holds(&self, slot: usize, value: &Value<'_>) -> bool {
         if slot >= self.cells.len() {
             return false;
@@ -485,7 +495,7 @@ impl Mirror {
         let mut held = Vec::with_capacity(columns.len());
         for &index in columns.iter().filter(|&&index| index < kinds.len()) {
             position[index] = held.len() as u16;
-            held.push(Column { index, cells: Cells::new(kinds[index]), missing: None, unrecorded: None, lists: 0 });
+            held.push(Column::new(index, kinds[index]));
         }
         let slots = cells.slots() as usize;
         let live: Vec<u32> = cells.rows().collect();
@@ -508,7 +518,7 @@ impl Mirror {
             let source = cells.column(column.index).expect("a selected column");
             column.fill_from(source, &live);
         }
-        let text = held.iter().any(|column| kinds[column.index] == Kind::Bytes);
+        let text = held.iter().any(|column| column.named);
         let texts: HashMap<u32, Box<[u8]>, Keys> = if text { lane.texts().iter().map(|(id, text)| (id, text.into())).collect() } else { HashMap::default() };
         let texts_bytes = texts.values().map(|text| text.len() + 40).sum();
         let reason = match lane.status().0 {
@@ -901,6 +911,44 @@ impl Mirror {
         None
     }
 
+    fn same_rows(&self, other: &Self) -> bool {
+        if (self.head, self.table, self.gap, self.status, self.format, self.capture, self.rows_from) != (other.head, other.table, other.gap, other.status, other.format, other.capture, other.rows_from)
+            || self.reason != other.reason
+            || self.position != other.position
+            || self.watched != other.watched
+            || self.listed != other.listed
+            || self.keys.is_some() != other.keys.is_some()
+            || !self.live.same(&other.live)
+        {
+            return false;
+        }
+        if let (Some(mine), Some(theirs)) = (&self.keys, &other.keys)
+            && self.live.ones().any(|slot| mine.get(slot as usize) != theirs.get(slot as usize))
+        {
+            return false;
+        }
+        self.columns.iter().zip(&other.columns).all(|(mine, theirs)| {
+            self.live.ones().all(|slot| {
+                let slot = slot as usize;
+                if mine.standing(slot) != theirs.standing(slot) {
+                    return false;
+                }
+                if mine.standing(slot).is_some() {
+                    return true;
+                }
+                match (&mine.cells, &theirs.cells) {
+                    (Cells::Lists(held), Cells::Lists(rebuilt)) => held.get(slot).map_or(&[][..], Vec::as_slice) == rebuilt.get(slot).map_or(&[][..], Vec::as_slice),
+                    (Cells::Lists(_), _) | (_, Cells::Lists(_)) => false,
+                    _ if slot >= mine.cells.len() || slot >= theirs.cells.len() => slot >= mine.cells.len() && slot >= theirs.cells.len(),
+                    _ => {
+                        let id = mine.cells.raw(slot);
+                        id == theirs.cells.raw(slot) && (!mine.named || self.string(id as u32) == other.string(id as u32))
+                    }
+                }
+            })
+        })
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn differs_by_key(&self, other: &Self, kinds: &[Kind]) -> Option<String> {
         let standing = |mirror: &Self| mirror.status().map(|status| if let Status::Unavailable { .. } = status { Status::Unavailable { reason: 0 } } else { status });
@@ -1103,23 +1151,30 @@ impl Mirrors {
         self.tables[at].replace(mirror)
     }
 
+    pub(crate) fn reseat(&mut self, rebuilt: Box<Mirror>) -> (bool, Option<Box<Mirror>>) {
+        match self.tables.get(rebuilt.table).and_then(Option::as_deref) {
+            Some(held) if held.same_rows(&rebuilt) => (false, Some(rebuilt)),
+            _ => (true, self.insert(rebuilt)),
+        }
+    }
+
     pub fn remove(&mut self, table: usize) -> Option<Box<Mirror>> {
         self.tables.get_mut(table).and_then(Option::take)
     }
 
     pub fn apply(&mut self, step: &Step) {
-        self.applying(step, None, &mut ());
+        self.applying(step, &[], None, &mut ());
     }
 
-    pub fn apply_timed(&mut self, step: &Step, spent: &mut Vec<(u64, u64)>, split: &mut Split, notes: &mut dyn Notes) {
-        self.applying(step, Some((spent, split)), notes);
+    pub fn apply_timed(&mut self, step: &Step, kept: &[usize], spent: &mut Vec<(u64, u64)>, split: &mut Split, notes: &mut dyn Notes) {
+        self.applying(step, kept, Some((spent, split)), notes);
     }
 
     pub(crate) fn apply_noted(&mut self, step: &Step, notes: &mut dyn Notes) {
-        self.applying(step, None, notes);
+        self.applying(step, &[], None, notes);
     }
 
-    fn applying(&mut self, step: &Step, mut spent: Option<(&mut Vec<(u64, u64)>, &mut Split)>, notes: &mut dyn Notes) {
+    fn applying(&mut self, step: &Step, kept: &[usize], mut spent: Option<(&mut Vec<(u64, u64)>, &mut Split)>, notes: &mut dyn Notes) {
         self.epoch = step.epoch();
         if step.gap() {
             self.tables.iter_mut().flatten().for_each(|mirror| mirror.gap = true);
@@ -1127,7 +1182,7 @@ impl Mirrors {
             return;
         }
         let mut mark = replay_frame::cpu::thread_cycles();
-        for changes in step.tables() {
+        for changes in step.tables().iter().filter(|changes| !kept.contains(&changes.table())) {
             if let Some(Some(mirror)) = self.tables.get_mut(changes.table()) {
                 let started = std::time::Instant::now();
                 let before = (mirror.status(), mirror.gap, changes.status().and_then(|_| mirror.reason.clone()));
