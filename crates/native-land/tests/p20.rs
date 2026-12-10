@@ -11,7 +11,7 @@ use native_land::battles_log_view;
 use native_land::division_log::{self, CREATED_LABEL, DIVISION_LOG, event_status};
 use native_land::division_log_view;
 use replay_data::rows::{
-    CountryLinkRow, DivisionEventRow, EquipmentDestructionCause as Cause, LandBattleEndRow, LandBattleRow, LandCombatProgressRow, LandCombatRow, LandCombatSideRow, LandEquipmentLoss, NameOperands,
+    CountryLinkRow, DivisionEventRow, DivisionRow, EquipmentDestructionCause as Cause, LandBattleEndRow, LandBattleRow, LandCombatEdgesRow, LandCombatProgressRow, LandCombatRow, LandCombatSideRow, LandEquipmentLoss, NameOperands,
     ProvinceNameRow, ProvinceRow, Recorded, StateRow, TableId, TagNameRow, VariantStatsRow,
 };
 use timeline::Span;
@@ -587,6 +587,116 @@ fn land_battles_log_refreshes_live_battles_after_a_dark_hour() {
     assert_eq!(at0.rows[0].occurrence.cells[battles_log::ATTACKER_DIVISIONS], Cell::Value(Value::known(Fixed::integer(2))));
     let at2 = baked.page(2, Ask { offset: 0, limit: 10, filter: None });
     assert_eq!(at2.rows[0].occurrence.cells[battles_log::ATTACKER_DIVISIONS], Cell::Value(Value::known(Fixed::integer(40))));
+}
+
+fn result_only_end(combat: u64, hour: i32) -> LandBattleEndRow {
+    LandBattleEndRow {
+        combat,
+        start_hour: hour,
+        result_only: true,
+        kind: LandBattleEndRow::RESULT_ONLY,
+        end_hour: hour,
+        province: 10,
+        peak_attackers: Recorded::NotRecorded,
+        peak_defenders: Recorded::NotRecorded,
+        countries_unknown: 3,
+        result_read: true,
+        winners: Recorded::Value(1),
+        attacker_terminal: Recorded::Value(30),
+        defender_terminal: Recorded::Value(20),
+        result_attackers: Recorded::Value(Vec::new()),
+        result_defenders: Recorded::Value(Vec::new()),
+        result_unknown: 3,
+        ..LandBattleEndRow::default()
+    }
+}
+
+fn edge(combat: u64, id: u64, kind: u8, division: u64, side: u8) -> LandCombatEdgesRow {
+    LandCombatEdgesRow { id, kind, hour: 0, combat, division: Some(division), side, ..LandCombatEdgesRow::default() }
+}
+
+#[test]
+fn land_battles_log_names_who_fought_a_battle_seen_only_by_its_result_from_its_opening_and_exits() {
+    let (opened, exited) = (LandCombatEdgesRow::OPENED, LandCombatEdgesRow::EXITED);
+    let rec = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }, TagNameRow { number: 2, tag: b"QRR".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101), holder("QRR", 2, 2, 102)]);
+        snapshot(
+            synthetic,
+            TableId::CountryLinks,
+            &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }, CountryLinkRow { id: 102, canonical_slot: 2 }],
+        );
+        snapshot(synthetic, TableId::Provinces, &[ProvinceRow { id: 10, state: 1, ..ProvinceRow::default() }]);
+        snapshot(synthetic, TableId::ProvinceNames, &[ProvinceNameRow { province: 10, name: b"Vorn Crossing".to_vec() }]);
+        snapshot(synthetic, TableId::States, &[StateRow { id: 1, custom_name: b"Vorn Lowlands".to_vec(), ..StateRow::default() }]);
+        snapshot(synthetic, TableId::VariantStats, &[] as &[VariantStatsRow]);
+        snapshot(synthetic, TableId::LandBattles, &[] as &[LandBattleRow]);
+        snapshot(synthetic, TableId::LandCombats, &[] as &[LandCombatRow]);
+        snapshot(synthetic, TableId::LandCombatSides, &[] as &[LandCombatSideRow]);
+        snapshot(synthetic, TableId::LandCombatProgress, &[] as &[LandCombatProgressRow]);
+        let division = |id: u64, owner: u32| DivisionRow { id, roster_owner: owner, ..DivisionRow::default() };
+        let lent = DivisionRow { id: 52, roster_owner: 101, expeditionary_owner: 102, ..DivisionRow::default() };
+        snapshot(synthetic, TableId::Divisions, &[division(40, 100), division(41, 100), division(42, 102), division(50, 100), division(51, 101), lent, division(60, 100), division(61, 101)]);
+        let (edges, ends) = match hour {
+            1 => (
+                vec![edge(7, 1, opened, 40, 0), edge(7, 2, opened, 41, 0), edge(7, 3, opened, 42, 1), edge(7, 4, exited, 41, 0), edge(7, 5, exited, 42, 1), edge(7, 6, exited, 40, 0)],
+                vec![result_only_end(7, 1)],
+            ),
+            2 => (
+                vec![edge(8, 1, opened, 50, 0), edge(8, 2, opened, 51, 1), edge(8, 3, exited, 52, 1), edge(8, 4, exited, 51, 1), edge(8, 5, exited, 50, 0), edge(10, 1, exited, 60, 0), edge(10, 2, exited, 61, 1)],
+                vec![result_only_end(8, 2), result_only_end(9, 2), result_only_end(10, 2)],
+            ),
+            _ => (Vec::new(), Vec::new()),
+        };
+        snapshot(synthetic, TableId::LandCombatEdges, &edges);
+        snapshot(synthetic, TableId::LandBattleEnds, &ends);
+    });
+    let campaign = Campaign { facts: Facts::default(), recording: rec, stretches: vec![(0, 0, 3)], span: Span::new(0, 3).unwrap(), witnessed: BTreeMap::new() };
+    let reg = Registration::Stream(&battles_log::DATASET);
+    let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
+    let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
+    let page = baked.page(3, Ask { offset: 0, limit: 10, filter: None });
+    let battle = |combat: u64| {
+        let key = format!("land:{combat}:");
+        &page.rows.iter().find(|row| row.occurrence.cells[battles_log::BATTLE_KEY].key().is_some_and(|k| k.as_str().starts_with(&key))).unwrap_or_else(|| panic!("battle {combat} is logged")).occurrence
+    };
+    let side = |o: &dataset::log::Occurrence, at: usize| o.cells[at].text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    let count = |n: i128| Cell::Value(Value::known(Fixed::integer(n)));
+
+    let whole = battle(7);
+    assert_eq!((side(whole, battles_log::ATTACKERS).as_deref(), side(whole, battles_log::DEFENDERS).as_deref()), (Some("0"), Some("2")), "each side is named by its divisions' owners");
+    assert_eq!((&whole.cells[battles_log::ATTACKER_DIVISIONS], &whole.cells[battles_log::DEFENDER_DIVISIONS]), (&count(2), &count(1)), "no division joined after the start, so the start is the most present at once");
+    assert_eq!(whole.cells[battles_log::DIVISIONS_AT], Cell::Empty, "an exact count says nothing about when it was taken");
+    assert_eq!(baked.page(3, Ask { offset: 0, limit: 10, filter: Some(Filter::one(battles_log::COUNTRY as u8, 2)) }).total, 2, "a country named from the edges finds its battles");
+
+    let joined = battle(8);
+    assert_eq!(side(joined, battles_log::DEFENDERS).as_deref(), Some("1,2"), "a division that joined after the start names its country, a lent one the country that sent it");
+    assert_eq!((&joined.cells[battles_log::ATTACKER_DIVISIONS], &joined.cells[battles_log::DEFENDER_DIVISIONS]), (&count(1), &count(1)), "a division joined after the start, so each side shows its count at the start");
+    assert!(matches!(&joined.cells[battles_log::DIVISIONS_AT], Cell::Text(TextValue::Known(text)) if text.as_str() == battles_log::AT_START));
+
+    let unseen = battle(9);
+    assert!(matches!(&unseen.cells[battles_log::ATTACKERS], Cell::Text(TextValue::NotRecorded(_))), "a battle with no edges names no side");
+    assert!(matches!(&unseen.cells[battles_log::ATTACKER_DIVISIONS], Cell::Value(Value::NotRecorded(_))));
+
+    let late = battle(10);
+    assert_eq!((side(late, battles_log::ATTACKERS).as_deref(), side(late, battles_log::DEFENDERS).as_deref()), (Some("0"), Some("1")), "exits alone still name who fought");
+    assert!(matches!(&late.cells[battles_log::ATTACKER_DIVISIONS], Cell::Value(Value::NotRecorded(_))), "without its start no count at once is known");
+
+    let view: &View = &battles_log_view::DEFAULT;
+    let Program::Stamped(views::Stamped::Log(program)) = view.program else { panic!("land battles is a log view") };
+    let sides = [Side::Read(historical_holders())];
+    let beside = Beside::new(view.beside(), &sides);
+    let model = (program.project)(&view.options(Vec::new()).unwrap(), &page, &beside, 3).unwrap();
+    let counted: Vec<Option<String>> = (0..model.len())
+        .map(|row| {
+            model.rows().info(row).tips.iter().find(|tip| &*tip.label == battles_log_view::DIVISIONS).map(|tip| match &tip.figure {
+                TipFigure::Text(text) => text.text().map_or_else(String::new, |t| t.as_str().to_owned()),
+                TipFigure::Value(..) => String::new(),
+            })
+        })
+        .collect();
+    let at_start = Some(battles_log_view::AT_START.to_owned());
+    assert_eq!(counted.iter().filter(|tip| **tip == at_start).count(), 1, "only the battle a division joined after its start says its counts are from the start: {counted:?}");
 }
 
 #[test]

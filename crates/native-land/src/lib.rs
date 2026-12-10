@@ -25,6 +25,7 @@ pub mod losses_months_view;
 pub mod division_log;
 pub mod division_log_view;
 pub mod battles_log;
+pub mod combat_edges;
 pub mod battles_log_view;
 pub mod leader_choices;
 pub mod leader_career;
