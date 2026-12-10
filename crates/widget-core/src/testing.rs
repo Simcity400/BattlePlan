@@ -885,4 +885,91 @@ mod tests {
         }
         assert_eq!((panel.fit(), panel.solves(), laid() - before), (settled, solves, 5), "a factor that wraps the content and overflows is never grown back to, so the next unchanged frame re-lays nothing");
     }
+
+    #[test]
+    fn live_zoom_factors_are_never_evicted_and_die_with_their_last_panel() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_001);
+        let rules = crate::natural::Rules::of(&styles.frame);
+        let make = |zoom: f32| {
+            let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (520.0, 300.0));
+            panel.set_body(Body::Picture);
+            panel.set_state(0);
+            panel.set_zoom(zoom);
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            panel
+        };
+
+        let mut panels: Vec<Panel<Sized>> = (0..52).map(|i| make(0.55 + 0.025 * i as f32)).collect();
+        let first_zoom = panels[0].zoom();
+        let first_ptr = panels[0].zoomed_ptr().expect("zoomed panel holds a shared entry");
+
+        let sibling = make(first_zoom);
+        assert_eq!(sibling.solves(), 0, "the oldest live panel's factor stays in the cache even after more than 48 other factors");
+        assert_eq!(sibling.zoomed_ptr(), Some(first_ptr), "sibling shares the live panel's Arc<Zoomed>");
+
+        panels.remove(0);
+        drop(sibling);
+        for extra in 0..=rules.kept {
+            let _ = make(2.1 + 0.03 * extra as f32);
+        }
+
+        let rebuilt = make(first_zoom);
+        assert_eq!(rebuilt.solves(), 1, "once its last panel drops and recent trial slots turn over, the factor dies with it");
+    }
+
+    #[test]
+    fn measuring_reuses_the_panels_zoomed_arc_without_touching_the_cache() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_002);
+        let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (520.0, 300.0));
+        panel.set_body(Body::Picture);
+        panel.set_state(5);
+        panel.set_zoom(1.35);
+        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        let settled = panel.fit();
+        assert!(settled > 1.0);
+
+        let measure = panel.measuring();
+        let before = LAID.with(std::cell::Cell::get);
+        crate::panel::with_zoom_cache_locked(|| measure.measure(&(), &cx));
+        assert_eq!(LAID.with(std::cell::Cell::get) - before, 1, "settled Measure::measure lays out once using its held Arc<Zoomed> without locking ZOOM_CACHE");
+    }
+
+    #[test]
+    fn concurrent_resolves_of_the_same_factor_converge_on_one_shared_entry() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let barrier = std::sync::Barrier::new(4);
+        let panels: Vec<Panel<Sized>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let cx = Ctx::new(&tokens, &styles, &text, 90_003);
+                        let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (520.0, 300.0));
+                        panel.set_body(Body::Picture);
+                        panel.set_state(0);
+                        panel.set_zoom(1.42);
+                        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+                        barrier.wait();
+                        panel.rebuild(&cx, scene_marks::Fades::NONE);
+                        panel
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let ptrs: Vec<usize> = panels.iter().map(|panel| panel.zoomed_ptr().expect("shared zoomed entry")).collect();
+        assert!(ptrs.iter().all(|&p| p == ptrs[0]), "threads racing on the same factor take the entry already inserted: {ptrs:?}");
+    }
 }
