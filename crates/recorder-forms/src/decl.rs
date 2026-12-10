@@ -78,6 +78,7 @@ pub const DECLS: &[Decl] = &[
     decl("economy.trade-totals", Shape::Points, Carry::None, &[]),
     decl("economy.licence-totals", Shape::Points, Carry::None, &[]),
     decl("research.technologies", Shape::Log, Carry::Union, &["folder-name"]),
+    decl("production.type-names", Shape::Log, Carry::Union, &[]),
     decl("research.projects", Shape::Points, Carry::Local, &["scientist", "specialization"]),
     decl("research.project-names", Shape::Log, Carry::Local, &["specialization"]),
     decl("wars.faction-rules", Shape::Spans, Carry::None, &["subtitle"]),

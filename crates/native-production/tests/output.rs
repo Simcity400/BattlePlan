@@ -6,7 +6,7 @@ use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal,
 use dataset::stream::Reading;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Dataset, Facts, Fold, Hour, Identities, Identity, Instance, NAME, Names, Registration, State};
-use native_production::{losses, produced, produced_types, produced_view, stockpile, stockpile_view};
+use native_production::{losses, produced, produced_types, produced_view, stockpile, stockpile_view, type_names};
 use replay_data::rows::{
     CountryAppearanceRow, CountryLinkRow, EquipmentDestructionCause, EquipmentDomain, EquipmentLossCoverageRow, EquipmentLossTotalRow, LexicalTokenRow, LogisticsEquipmentRow, ProducedValueRow,
     ProductionCoverageRow, ProductionLineRow, ProductionTotalRow, Recorded, ShipLossRow, StockByVariantRow, TableId, TagHolderRow, TagNameRow, VariantDefinitionRow, VariantStatsRow,
@@ -883,13 +883,19 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     assert_eq!(stored.iter().map(|tip| (&*tip.label, &tip.figure)).collect::<Vec<_>>(), [("Stored", &widget_models::table::TipFigure::Value(Value::known(Fixed::new(75_000_000, 5).unwrap()), widget_data::Format::Integer))]);
     assert!(bars.options.iter().all(|option| option.name != "layout"), "one honest layout, so no layout choice");
 
+    let types = dataset_fixtures::states(&campaign, Registration::Chain(&type_names::DATASET), &type_names::TYPE_NAMES.instance(type_names::TYPE_NAMES.defaults()));
+    let typed: Vec<&str> = types[&BASE_HOUR].table.rows().iter().map(|row| row.key.as_str()).collect();
+    assert_eq!(typed, ["t#41", "t#42", "t#43", "t#44"], "every type a recorded design belongs to is named, held in stock or not, and a design with no type names none");
+    assert!(h0.table.position(&RowKey::new("KQA#0/t#44")).is_none() && h0.table.position(&RowKey::new("KQB#1/t#44")).is_none(), "no country stocks gliders at the hour");
+
     let mut src = series_source(0, 3, |h, out| {
         out.set(part_key(0, 41), Reading::Value(75_000_000 + i64::from(h) * 1_000_000));
         out.set(part_key(0, 42), Reading::Value(10_000_000));
+        out.set(part_key(0, 44), Reading::Value(3_000_000));
     });
     let sl = slice(&mut src, 0, 3);
     let holders = Arc::new(holders_table(&[("KQA", 0, 0, None)]));
-    let sides = [Side::Read(holders), Side::Read(Arc::new(h0.clone()))];
+    let sides = [Side::Read(holders), Side::Read(Arc::new(types[&BASE_HOUR].clone()))];
     let beside = Beside::new(time.beside(), &sides);
     let time_opts = time.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
     let Program::TimeChart(stepping) = time.program else { panic!("expected time chart") };
@@ -901,8 +907,9 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
             _ => None,
         })
         .collect();
-    assert!(line_names.contains(&"Zeqq Carbines"), "part 41 is named from production.stockpile beside: {line_names:?}");
+    assert!(line_names.contains(&"Zeqq Carbines"), "part 41 is named from the type names beside: {line_names:?}");
     assert!(line_names.contains(&"Zeqq Cannons"), "part 42 is named from production.stockpile beside: {line_names:?}");
+    assert!(line_names.contains(&"Zeqq Gliders"), "a type no country holds a stockpile row for at the hour is still named: {line_names:?}");
 }
 
 #[test]

@@ -1629,7 +1629,7 @@ fn reader_at(reader: &recording::Reader, line: &recording::Line, hour: Hour) -> 
 fn a_union_form_read_across_a_load_equals_todays_fold_of_the_whole_line_at_every_hour() {
     let forms = RecordedForms::new(Facts::default());
     let union: Vec<&crate::Recorded> = forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none() && dataset.decl.carry == Carry::Union).collect();
-    assert_eq!(union.iter().map(|dataset| dataset.decl.name).collect::<BTreeSet<_>>(), BTreeSet::from(["land.leader-command-names", "politics.idea-names", "research.technologies"]));
+    assert_eq!(union.iter().map(|dataset| dataset.decl.name).collect::<BTreeSet<_>>(), BTreeSet::from(["land.leader-command-names", "politics.idea-names", "production.type-names", "research.technologies"]));
     let mut from_earlier = 0usize;
     for (case, plan) in cases(plans().prop_filter("a join needs a second run", |plan| plan.runs.len() > 1)) {
         for carried_join in [true, false] {
@@ -1764,15 +1764,15 @@ fn charted_over_time(registration: &Registration) -> bool {
 #[test]
 fn every_form_is_declared_once_and_every_live_one_is_registered() {
     let names: Vec<&str> = crate::decl::DECLS.iter().map(|decl| decl.name).collect();
-    assert_eq!(names.len(), 67);
+    assert_eq!(names.len(), 68);
     let mut unique = names.clone();
     unique.sort_unstable();
     unique.dedup();
-    assert_eq!(unique.len(), 67);
+    assert_eq!(unique.len(), 68);
     for decl in crate::decl::DECLS {
         assert!(registration(decl.name).is_some(), "{} is not registered by any native crate", decl.name);
     }
-    assert_eq!(fold_shapes_names().len(), 63);
+    assert_eq!(fold_shapes_names().len(), 64);
     for (name, _, _) in dataset_fixtures::shapes::SHAPES {
         assert!(names.contains(name), "{name} has a proven form but no declaration");
     }

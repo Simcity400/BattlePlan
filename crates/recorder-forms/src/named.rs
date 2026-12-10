@@ -92,6 +92,7 @@ const DIVISION: &str = "A division is named and pictured by its name parts, temp
 const COMMAND: &str = "A formation or trait is named by its token, which the recorder does not keep per row in this format";
 const FOCUS: &str = "A focus is named and pictured by its token, which the recorder does not keep per row in this format";
 const IDEA: &str = "An idea is named and pictured by its token, character, category and slot, which the recorder does not keep per row in this format";
+const EQUIPMENT_TYPE: &str = "An equipment type is named and pictured by its archetype token, and the recorder keeps only the token in this format";
 const TECHNOLOGY: &str = "A technology is named and pictured by its token and database index, and the recorder keeps only the token in this format";
 const PROJECT: &str = "A special project is named and pictured by its definition token, which the recorder does not keep per row in this format";
 const ACE: &str = "An ace's name, portrait, aircraft and killer come from its recorded names, presentation, wing and death, which the recorder does not keep in this format";
@@ -234,6 +235,7 @@ pub const NAMINGS: &[Naming] = &[
         ),
         native_politics::ideas::hidden,
     ),
+    resolved(naming("production.type-names", None, EQUIPMENT_TYPE), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_production::type_names::named),
     varying(
         naming("research.technologies", None, TECHNOLOGY),
         Some(dataset::NAME.key),
