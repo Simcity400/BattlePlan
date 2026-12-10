@@ -427,30 +427,46 @@ fn icon_context_menu(ctx: &egui::Context, kit: &Kit, app: &App, menu: &IconMenu,
 }
 
 fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], chooser: &CountryChooser<'_>, pointer: Option<egui::Pos2>) {
-    let Some(pointer) = pointer.or_else(|| ctx.pointer_hover_pos()) else { return };
+    if let Some(pointer) = pointer.or_else(|| ctx.pointer_hover_pos())
+        && pointed_tooltip(ctx, kit, app, spots, chooser, pointer)
+    {
+        return;
+    }
+    let app_state::input::Surface::Widget(focused) = app.input().focus() else { return };
+    if !kit_ui::keyboard_led(ctx) {
+        return;
+    }
+    let Some(spot) = spots.iter().find(|spot| spot.placement == focused) else { return };
+    let timed = app.pages().placement(focused).and_then(|placement| crate::catalogue::find(&placement.view)).is_some_and(|view| !crate::catalogue::time_kinds(view).is_empty());
+    if let Some(rect) = spot.controls.time.or(spot.controls.menu.filter(|_| timed)) {
+        kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "time")), &time_reading(kit, app, spot, chooser), rect, false);
+    }
+}
+
+fn pointed_tooltip(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], chooser: &CountryChooser<'_>, pointer: egui::Pos2) -> bool {
     for spot in spots {
         if let Some(rect) = spot.controls.time.filter(|rect| rect.contains(pointer)) {
-            let text = time_tooltip_text(app, spot);
-            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "time")), &text, rect, false);
-            return;
+            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "time")), &time_reading(kit, app, spot, chooser), rect, false);
+            return true;
         }
         if let Some(rect) = spot.controls.menu.filter(|rect| rect.contains(pointer)) {
             kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "menu")), "Widget Settings", rect, false);
-            return;
+            return true;
         }
         if let Some(rect) = spot.controls.country.filter(|rect| rect.contains(pointer)) {
             let label = country_tooltip_text(kit, app, spot, chooser);
             if let Some(label) = label {
                 kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "country")), &label, rect, false);
-                return;
+                return true;
             }
         }
         if let Some(rect) = spot.controls.view_menu.filter(|rect| rect.contains(pointer)) {
             let label = spot.controls.view_label.as_deref().unwrap_or("Switch View");
             kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "view")), label, rect, false);
-            return;
+            return true;
         }
     }
+    false
 }
 
 fn country_tooltip_text(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChooser<'_>) -> Option<String> {
@@ -479,6 +495,24 @@ fn country_tooltip_text(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChoo
     spot.controls.country_label.clone()
 }
 
+fn time_reading(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChooser<'_>) -> String {
+    let time = time_tooltip_text(app, spot);
+    match country_tooltip_text(kit, app, spot, chooser).or_else(|| folded_country(app, spot, chooser)) {
+        Some(country) => format!("{country} · {time}"),
+        None => time,
+    }
+}
+
+fn folded_country(app: &App, spot: &Spot, chooser: &CountryChooser<'_>) -> Option<String> {
+    let placement = app.pages().placement(spot.placement)?;
+    let tag = placement.options.values().find_map(|value| match value {
+        OptionValue::Country(Some(tag)) => Some(tag),
+        OptionValue::Countries(tags) if tags.len() == 1 => tags.first(),
+        _ => None,
+    })?;
+    Some(chooser.list.iter().find(|country| country.tag == *tag).and_then(|country| country.display_name().map(str::to_owned)).unwrap_or_else(|| tag.clone()))
+}
+
 fn time_tooltip_text(app: &App, spot: &Spot) -> String {
     let placed = app.pages().placement(spot.placement);
     let mode = placed.map(|p| p.time);
@@ -486,7 +520,7 @@ fn time_tooltip_text(app: &App, spot: &Spot) -> String {
     let extent = read.map(|(branch, _)| branch.extent);
     match mode {
         Some(TimeMode::Follow) => match read.and_then(|(_, now)| now) {
-            Some(hour) => format!("Live · {}", widget_core::date::format_date_time(hour)),
+            Some(hour) => format!("Live · data through {}", widget_core::date::format_date_time(hour)),
             None => "Live · follows playback".to_owned(),
         },
         Some(TimeMode::Campaign) => match extent {
