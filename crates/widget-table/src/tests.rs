@@ -432,7 +432,7 @@ fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_sca
             for n in d.scene.semantics().iter().filter(|n| matches!(n.role, Role::ColumnHeader | Role::Label)) {
                 assert!(!meets(n.bounds), "at {scale}x and {w} px the box {:?} of {:?} for assistive technology meets the chip at {:?}", n.bounds, n.name, more.rect);
             }
-            if m.rows.len() == 3 && m.rows.info(0).country.is_some() && w >= 400.0 * scale {
+            if m.rows.len() == 3 && m.rows.info(0).country.is_some() {
                 let sorted = l.heads.iter().find(|h| h.sorted.is_some()).unwrap();
                 assert_eq!(glyphs(&sorted.text), "Participation", "at {scale}x and {w} px the sorted heading is cut while the names can still fold to their flags");
                 assert_eq!(l.max_scroll_x, 0.0, "at {scale}x and {w} px the shown columns scroll while the names can still fold");

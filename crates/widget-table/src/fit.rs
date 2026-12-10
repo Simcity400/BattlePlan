@@ -594,6 +594,12 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
                 }
             }
         }
+        if total(&sized) > width {
+            for (c, w) in sized.iter_mut().filter(|(c, _)| flags_only.contains(c)) {
+                let art = (who_art(model, st) + st.cell_pad_x + st.cell_pad_x + lane(*c)).ceil();
+                *w = w.min(art);
+            }
+        }
     }
     let grows = |c: usize| model.look(c).grow && set(c).is_none() && !flags_only.contains(&c);
     let raw = total(&sized);
