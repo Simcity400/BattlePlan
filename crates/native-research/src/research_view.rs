@@ -150,6 +150,7 @@ pub(crate) fn live_slots_for(beside: &Beside<'_>, tag: &str) -> (BTreeSet<u32>, 
 pub(crate) fn across_loads(mut runs: Vec<Run>) -> Vec<Run> {
     runs.sort_by_key(|run| (run.key, run.start));
     let mut out: Vec<Run> = Vec::with_capacity(runs.len());
+    let mut kept_id: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
     for run in runs {
         if let Some(prev) = out.last_mut()
             && prev.key == run.key
@@ -162,11 +163,19 @@ pub(crate) fn across_loads(mut runs: Vec<Run>) -> Vec<Run> {
                 Spot::Ended { .. } => false,
             }
         {
+            if matches!(spot(run.key), Spot::Run { .. }) {
+                kept_id.insert(run.id, prev.id);
+            }
             prev.end = run.end;
             prev.unseen = run.unseen;
             continue;
         }
         out.push(run);
+    }
+    for run in out.iter_mut().filter(|run| matches!(spot(run.key), Spot::Ended { .. })) {
+        if let Some(&id) = kept_id.get(&run.id) {
+            run.id = id;
+        }
     }
     out
 }
@@ -697,6 +706,10 @@ mod across_load_tests {
         assert_eq!(super::across_loads(vec![run(2, Some(9), 22, false), run(10, None, 23, true)]).len(), 2, "another technology in the slot is another run");
         assert_eq!(super::across_loads(vec![run(2, Some(9), 22, false), run(12, None, 22, true)]).len(), 2, "across hours not recorded nothing is joined");
         assert_eq!(super::across_loads(vec![run(2, Some(9), 22, false), run(10, None, 22, false)]).len(), 2, "a run the recorder saw begin is its own run");
+        let ended = crate::history::ended_key(7, 0, 0).unwrap();
+        let outcome = Run { key: ended, lane: 0, start: 14, id: pack_run_id(10, 22), held_before: false, end: None, unseen: false };
+        let joined = super::across_loads(vec![run(2, Some(9), 22, false), run(10, Some(13), 22, true), outcome]);
+        assert_eq!(joined.iter().find(|r| r.key == ended).map(|r| r.id), Some(pack_run_id(2, 22)), "the outcome the recorder wrote for the run it saw after the load ends the joined run");
     }
 }
 
