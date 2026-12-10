@@ -373,7 +373,7 @@ fn the_foot_holds_the_total_and_a_lower_bound_is_marked() {
     b.part("naval", plain("Naval"), known(147_649));
     let mut p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
     let said: Vec<String> = p.semantics().into_iter().filter(|n| n.name == "Total").map(|n| n.value.map(|v| v.printed).unwrap_or_default()).collect();
-    assert_eq!(said, ["Total \u{2265} 1,882,135 IC"]);
+    assert_eq!(said, ["Total \u{2265} 1,882,135 IC \u{b7} Part Not Recorded"], "the bound is spoken exactly, with the plain words beside it");
     let cx = kit.cx();
     let at = p.semantics().into_iter().find(|n| n.name == "Total").map(|n| n.bounds.centre()).expect("the foot names its total");
     let _ = p.pointer_move(&cx, at);
