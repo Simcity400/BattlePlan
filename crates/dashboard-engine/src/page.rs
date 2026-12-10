@@ -165,7 +165,7 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
         Shape::History | Shape::Log => 0,
         Shape::Series | Shape::Table => 1u32 << rect.width().max(1.0).log2().round().clamp(0.0, 30.0) as u32,
     };
-    let log = view.program.log().map(|program| views::LogAsk { offset: 0, limit: views::log::ROWS, filter: views::log::asked(&program, options, &views::Beside::NONE) });
+    let log = view.program.log().map(|program| views::LogAsk { offset: 0, limit: views::log::ROWS, filter: views::log::asked(&program, options, &views::Beside::NONE), shallow: false });
     Some(Scope { trailing, px, zoom: None, log })
 }
 
@@ -224,7 +224,7 @@ fn side_scope(instance: &Instance) -> Option<Scope> {
     match instance.descriptor.shape {
         Shape::Table | Shape::Series => None,
         Shape::History => Some(Scope { trailing: None, px: 0, zoom: None, log: None }),
-        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None }) }),
+        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: true }) }),
     }
 }
 

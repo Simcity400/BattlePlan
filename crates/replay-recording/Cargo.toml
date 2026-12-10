@@ -13,12 +13,11 @@ doctest = false
 test-support = []
 
 [dependencies]
-engine-allocation.workspace = true
+engine-allocation = { workspace = true, features = ["zstd"] }
 replay-columnar.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
 serde = { workspace = true, features = ["derive"] }
-zstd = "0.13"
 
 [dev-dependencies]
 replay-data = { workspace = true, features = ["test-support"] }

@@ -854,5 +854,17 @@ mod tests {
             panel.rebuild(&cx, scene_marks::Fades::NONE);
         }
         assert_eq!((panel.fit(), panel.solves(), laid() - before), (settled, solves, 5), "content whose natural size rounds a pixel apart at a scale settles in the frame that changed, so the next unchanged frame re-lays nothing");
+
+        DRIFT.with(|drift| drift.set(0.0));
+        let mut sibling: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (520.0, 300.0));
+        sibling.set_body(Body::Picture);
+        sibling.set_state(5);
+        sibling.set_model(crate::model::Valid::new(()).unwrap(), None);
+        sibling.rebuild(&cx, scene_marks::Fades::NONE);
+        assert_eq!(sibling.fit(), fit, "a sibling panel at the same shape shares the same fit factor");
+        let light = Tokens::resolve(Theme::built_in(Mode::Light), Scale::ONE);
+        let light_cx = Ctx::new(&light, &styles, &text, 1);
+        sibling.rebuild(&light_cx, scene_marks::Fades::NONE);
+        assert_eq!(*sibling.layout().unwrap(), fit, "a theme revision keeps the fit factor while re-resolving tokens");
     }
 }

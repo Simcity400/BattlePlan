@@ -159,7 +159,7 @@ impl Source for Live {
     }
 
     fn page(&self, descriptor: &'static Descriptor, hour: i32, offset: u64) -> Result<Page, String> {
-        let log = views::LogAsk { offset: u32::try_from(offset).unwrap_or(u32::MAX), limit: 1, filter: None };
+        let log = views::LogAsk { offset: u32::try_from(offset).unwrap_or(u32::MAX), limit: 1, filter: None, shallow: false };
         let scope = views::Scope { trailing: None, px: 0, zoom: None, log: Some(log) };
         let ask = WindowAsk { instance: descriptor.instance(descriptor.defaults()), at: self.at(hour), scope };
         let answer = self.windows(&[ask], &Generation::new(0)).into_iter().next().ok_or_else(|| NOT_IN_LOG.to_owned())?;

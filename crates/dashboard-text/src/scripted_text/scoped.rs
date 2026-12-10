@@ -75,6 +75,30 @@ pub fn merge(frame: &mut DecodedFrame, needed: &[TableId], partial: &DecodedFram
     }
 }
 
+pub fn evict(frame: &mut DecodedFrame, table: TableId) {
+    frame.tables[table.index()] = not_selected();
+}
+
+pub fn probe_unread(hour: i32, evaluation: Evaluation<'_>) -> (Vec<TableId>, Result<String, String>) {
+    let Evaluation { localisation, content, scope, key, text } = evaluation;
+    if let Some(plain) = unscripted(key, text) {
+        return (Vec::new(), plain);
+    }
+    let frame = unread(hour);
+    let mut result = None;
+    let needed = probe_unselected_tables(&frame, || {
+        result = Some(run_in(&frame, localisation, content, scope, text));
+    });
+    if !needed.is_empty() {
+        return (needed, Err(String::new()));
+    }
+    let final_result = match result.expect("probe ran expansion") {
+        Ok(expanded) => plain_text(&expanded).map_err(|reason| format!("localisation {key}: its name holds {reason}")),
+        Err(why) => Err(format!("localisation {key} holds {why}")),
+    };
+    (Vec::new(), final_result)
+}
+
 pub fn unscripted(key: &str, text: &str) -> Option<Result<String, String>> {
     let Some(open) = text.find('[') else {
         return Some(plain_text(text).map_err(|reason| format!("localisation {key} holds {reason}")));
@@ -154,7 +178,7 @@ pub fn expand_captured(
         });
         last = result.expect("probe ran expansion");
         if needed.is_empty() {
-            captured = inputs.footprint().is_some().then_some(inputs);
+            captured = Some(inputs);
             break;
         }
         read(&needed, frame)?;

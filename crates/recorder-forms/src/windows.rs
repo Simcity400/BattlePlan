@@ -166,7 +166,7 @@ impl LogForm {
         Ok(Some(key))
     }
 
-    fn cells(&self, cells: &[Cell<'static>], first: u16, key: &str, asked: i32, name_key: Option<&NameKey>) -> Result<Vec<widget_data::model::Cell>, Refusal> {
+    fn cells(&self, cells: &[Cell<'static>], first: u16, key: &str, asked: i32, name_key: Option<&NameKey>, include_children: bool) -> Result<Vec<widget_data::model::Cell>, Refusal> {
         let covered = |at: usize| self.named.as_ref().is_some_and(|(_, _, covered)| covered[at]);
         let mut out = self
             .fields
@@ -182,7 +182,11 @@ impl LogForm {
             })
             .collect::<Result<Vec<_>, _>>()?;
         if let Some((naming, columns, _)) = &self.named {
-            columns.fill(naming, key, name_key, &mut out, asked, &self.facts, None);
+            if include_children {
+                columns.fill(naming, key, name_key, &mut out, asked, &self.facts, None);
+            } else {
+                columns.fill_shallow(naming, key, name_key, &mut out, asked, &self.facts, None);
+            }
         }
         Ok(out)
     }
@@ -209,7 +213,7 @@ impl LogForm {
         Ok(naming.hidden(&self.facts, self.name_key(cells, FIRST_CELL)?.as_ref()))
     }
 
-    fn occurrence(&self, row: &recording::LogRow, cells: &[Cell<'static>], asked: i32) -> Result<Occurrence, Refusal> {
+    fn occurrence(&self, row: &recording::LogRow, cells: &[Cell<'static>], asked: i32, include_children: bool) -> Result<Occurrence, Refusal> {
         let cell = |at: u16| cells.get(usize::from(at)).ok_or_else(|| damaged(self.name, "a row shorter than its form"));
         let id = number(cell(ID)?).ok_or_else(|| damaged(self.name, "an occurrence with no id"))? as u64;
         let index = index_of(bytes(cell(INDEX)?).ok_or_else(|| damaged(self.name, "an occurrence with no index"))?).map_err(|why| damaged(self.name, format!("{why:?}")))?;
@@ -218,7 +222,7 @@ impl LogForm {
             held => Some(i32::try_from(number(held).ok_or_else(|| damaged(self.name, "an amendment hour that is no number"))?).map_err(|_| damaged(self.name, "an amendment hour out of range"))?),
         };
         let name_key = self.name_key(cells, FIRST_CELL)?;
-        let cells = self.cells(cells, FIRST_CELL, &id.to_string(), asked, name_key.as_ref())?;
+        let cells = self.cells(cells, FIRST_CELL, &id.to_string(), asked, name_key.as_ref(), include_children)?;
         Ok(Occurrence { born: row.born, id, index, cells, children: Vec::new(), amended })
     }
 }
@@ -272,7 +276,8 @@ fn counted(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm
     Ok(total)
 }
 
-fn filtered(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, births: &[(Stretch, Range<u64>)], hour: i32, ask: &Ask, filter: &dataset::log::Filter, known: Option<u64>) -> Result<(u64, Vec<(u64, RunId, u64, Occurrence)>), Refusal> {
+#[expect(clippy::too_many_arguments, reason = "filtered log scanning needs the reader, line, generation, form, births, hour, ask, filter, known count and whether child rows are wanted")]
+fn filtered(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, births: &[(Stretch, Range<u64>)], hour: i32, ask: &Ask, filter: &dataset::log::Filter, known: Option<u64>, include_children: bool) -> Result<(u64, Vec<(u64, RunId, u64, Occurrence)>), Refusal> {
     let index = TableId::Form(form.index);
     let wanted = ask.offset..ask.offset + u64::from(ask.limit);
     let mut ranked: Vec<(u64, RunId, u64, Occurrence)> = Vec::new();
@@ -300,7 +305,7 @@ fn filtered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
                     continue;
                 }
                 if wanted.contains(&rank) && !form.hidden(cells)? {
-                    ranked.push((rank, stretch.run, row.row, form.occurrence(row, cells, hour)?));
+                    ranked.push((rank, stretch.run, row.row, form.occurrence(row, cells, hour, include_children)?));
                 }
                 rank += 1;
             }
@@ -400,6 +405,11 @@ fn births_extend(prev: &[(Stretch, Range<u64>)], next: &[(Stretch, Range<u64>)])
 }
 
 pub fn page_with_cursor(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask, prev: Option<&LogCursor>) -> Result<LogCursor, Refusal> {
+    page_with_cursor_shallow(reader, line, generation, form, hour, ask, prev, true)
+}
+
+#[expect(clippy::too_many_arguments, reason = "incremental log paging takes the reader, line, generation, form, hour, ask, prior cursor and whether child rows are wanted")]
+pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask, prev: Option<&LogCursor>, include_children: bool) -> Result<LogCursor, Refusal> {
     if let Some(prev) = prev
         && ask.offset == 0
         && prev.page.ask == *ask
@@ -454,14 +464,18 @@ pub fn page_with_cursor(reader: &Reader, line: &Line, generation: &Generation, f
                 batch.follow(recording::Follow::Own);
                 let s_births = batch.carried(&at_of(reader, line, hour), form.index);
                 let s_stand = batch.standings(line, index, (prev.hour + 1)..=hour);
-                let s_child = batch.born(line, children_table, (prev.hour + 1)..=hour);
+                let s_child = include_children.then(|| batch.born(line, children_table, (prev.hour + 1)..=hour));
                 let s_amended = query_amended.map(|table| batch.born(line, table, (prev.hour + 1)..=hour));
                 let mut answers = batch.run(None);
+                let child_births = match s_child {
+                    Some(slot) => Some(answers.take(slot)?),
+                    None => None,
+                };
                 let amended_births = match s_amended {
                     Some(slot) => Some(answers.take(slot)?),
                     None => None,
                 };
-                (answers.take(s_births)?, answers.take(s_stand)?, answers.take(s_child)?, amended_births)
+                (answers.take(s_births)?, answers.take(s_stand)?, child_births, amended_births)
             };
             let inherited_amended = amended_births.is_some_and(|births| births.stretches.iter().any(|(_, rows)| rows.start < rows.end));
             if !inherited_amended {
@@ -474,7 +488,7 @@ pub fn page_with_cursor(reader: &Reader, line: &Line, generation: &Generation, f
                         _ => new_gaps.push(Run { first: run.first, last: run.last, dark }),
                     }
                 }
-                let new_child_stretches: Vec<(Stretch, Range<u64>)> = child_births.stretches.into_iter().filter(|(_, rows)| rows.start < rows.end).collect();
+                let new_child_stretches: Vec<(Stretch, Range<u64>)> = child_births.map_or_else(Vec::new, |births| births.stretches.into_iter().filter(|(_, rows)| rows.start < rows.end).collect());
                 if let Some(added) = births_extend(&prev.births, &births) {
                     let mut gaps = prev.gaps.clone();
                     for run in new_gaps {
@@ -512,7 +526,7 @@ pub fn page_with_cursor(reader: &Reader, line: &Line, generation: &Generation, f
                                     }
                                 }
                                 if !form.hidden(cells)? {
-                                    found.push((total, piece.stretch.run, row.row, form.occurrence(row, cells, hour)?));
+                                    found.push((total, piece.stretch.run, row.row, form.occurrence(row, cells, hour, include_children)?));
                                 }
                                 total += 1;
                             }
@@ -540,14 +554,14 @@ pub fn page_with_cursor(reader: &Reader, line: &Line, generation: &Generation, f
             }
         }
     }
-    page_fresh(reader, line, generation, form, hour, ask)
+    page_fresh(reader, line, generation, form, hour, ask, include_children)
 }
 
 pub fn page(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask) -> Result<Page, Refusal> {
-    Ok(page_fresh(reader, line, generation, form, hour, ask)?.page)
+    Ok(page_fresh(reader, line, generation, form, hour, ask, true)?.page)
 }
 
-fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask) -> Result<LogCursor, Refusal> {
+fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask, include_children: bool) -> Result<LogCursor, Refusal> {
     let index = TableId::Form(form.index);
     let births = {
         let mut batch = reader.batch(generation);
@@ -577,14 +591,14 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
                 [_] => Some(counted(reader, line, generation, form, &births, &standings, hour, filter)?),
                 _ => None,
             };
-            filtered(reader, line, generation, form, &births, hour, ask, filter, known)?
+            filtered(reader, line, generation, form, &births, hour, ask, filter, known, include_children)?
         }
         None => (births.iter().map(|(_, rows)| rows.end - rows.start).sum(), Vec::new()),
     };
     let hi = total.saturating_sub(ask.offset);
     let lo = hi.saturating_sub(u64::from(ask.limit));
     let wanted = if ask.filter.is_some() { Vec::new() } else { pieces(&births, lo, hi) };
-    if !found.is_empty() {
+    if include_children && !found.is_empty() {
         children(reader, line, generation, form, hour, &mut found)?;
     }
     if !wanted.is_empty() {
@@ -607,11 +621,13 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
             for (at, row) in held.rows.iter().enumerate() {
                 let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
                 if !form.hidden(cells)? {
-                    found.push((piece.position + at as u64, piece.stretch.run, row.row, form.occurrence(row, cells, hour)?));
+                    found.push((piece.position + at as u64, piece.stretch.run, row.row, form.occurrence(row, cells, hour, include_children)?));
                 }
             }
         }
-        children(reader, line, generation, form, hour, &mut found)?;
+        if include_children {
+            children(reader, line, generation, form, hour, &mut found)?;
+        }
     }
     let tally = numbered(reader, line, generation, form, hour, &births, None, &mut found)?;
     let from = if lo == 0 { head } else { found.first().map_or(hour, |(.., occurrence)| occurrence.born) };
@@ -658,7 +674,7 @@ fn apply_children(reader: &Reader, line: &Line, generation: &Generation, form: &
             let Some(&owner) = at.get(&(origin, parent as u64)) else { continue };
             let child_hour = cells.get(usize::from(CHILD_HOUR)).and_then(number).and_then(|hour| i32::try_from(hour).ok()).ok_or_else(|| damaged(form.name, "a child row with no hour"))?;
             let key = found[owner].3.id.to_string();
-            let mut child_cells = if form.key_at.is_some() { form.whole_cells(cells, CHILD_FIRST_CELL)? } else { form.cells(cells, CHILD_FIRST_CELL, &key, hour, None)? };
+            let mut child_cells = if form.key_at.is_some() { form.whole_cells(cells, CHILD_FIRST_CELL)? } else { form.cells(cells, CHILD_FIRST_CELL, &key, hour, None, true)? };
             let named = form.name_child(&mut child_cells, cells)?;
             let child = Child { hour: child_hour, cells: child_cells, named };
             found[owner].3.children.push(child);

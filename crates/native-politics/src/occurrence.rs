@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use dataset::fold::{Holding, In};
 use dataset::keyed::NameKey;
-use dataset::{Holds, Names, Occurrence, OccurrenceScope, Scope, Scripted};
+use dataset::{Holds, Names, Occurrence, OccurrenceScope, Scripted};
 use replay_data::event_feed_rows::EventFeedScope;
 use widget_data::TextValue;
 
@@ -108,11 +108,11 @@ fn key(hour: i32, occurrence: &Occurrence) -> NameKey {
     NameKey::List(vec![NameKey::Hour(hour), NameKey::Bytes(Arc::from(occurrence.bytes()))])
 }
 
-pub(crate) fn fired(key: &NameKey) -> Option<Option<(i32, Occurrence)>> {
+pub(crate) fn fired_ref(key: &NameKey) -> Option<Option<(i32, &[u8])>> {
     match key {
         NameKey::Code(UNSCOPED) => Some(None),
         NameKey::List(parts) => match parts.as_slice() {
-            [NameKey::Hour(hour), NameKey::Bytes(bytes)] => Some(Some((*hour, Occurrence::of(bytes).ok()?))),
+            [NameKey::Hour(hour), NameKey::Bytes(bytes)] => Some(Some((*hour, bytes))),
             _ => None,
         },
         _ => None,
@@ -123,17 +123,17 @@ pub(crate) fn fired(key: &NameKey) -> Option<Option<(i32, Occurrence)>> {
 pub(crate) struct Naming<'a> {
     pub(crate) names: &'a Names,
     scripted: &'a Scripted,
-    fired: Option<(i32, &'a Occurrence)>,
+    fired: Option<(i32, &'a [u8])>,
 }
 
 impl<'a> Naming<'a> {
-    pub(crate) fn fired(names: &'a Names, scripted: &'a Scripted, fired: Option<&'a (i32, Occurrence)>) -> Self {
-        Self { names, scripted, fired: fired.map(|(hour, occurrence)| (*hour, occurrence)) }
+    pub(crate) fn fired(names: &'a Names, scripted: &'a Scripted, fired: Option<(i32, &'a [u8])>) -> Self {
+        Self { names, scripted, fired }
     }
 
     pub(crate) fn text(&self, key: &str) -> TextValue {
         match self.fired {
-            Some((hour, occurrence)) => self.names.text_in(key, self.scripted, Scope::Occurrence(occurrence), hour),
+            Some((hour, bytes)) => self.names.text_in_occurrence(key, self.scripted, hour, || Occurrence::of(bytes).ok()),
             None => self.names.text(key),
         }
     }

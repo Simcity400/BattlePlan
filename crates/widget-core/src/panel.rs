@@ -3,6 +3,7 @@ use scene_marks::{Fades, Key, Node, Patch, Point, Rect, Scene, Stamp};
 use crate::body::{Body, Failure, Retry, Subject};
 use crate::ctx::Ctx;
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::family::{Button, Family, Hit, Input, Intent, Mods, Nav, Previous, Rest, Step};
 use crate::model::Valid;
@@ -22,12 +23,77 @@ struct Env {
 struct Zoomed {
     revision: u64,
     factor: f32,
+    base_scale: f32,
     tokens: scene_style::Tokens,
     styles: scene_style::FamilyStyles,
 }
 
-fn bodied<'a>(zoomed: &'a [Zoomed], factor: f32, cx: &Ctx<'a>) -> Ctx<'a> {
-    match zoomed.first().filter(|z| z.factor == factor && z.revision == cx.revision) {
+impl Zoomed {
+    fn matches(&self, cx: &Ctx<'_>, factor: f32) -> bool {
+        let scene_style::Tokens { mode, typography, appearance, colour, marks, series, sequential, diverging, .. } = &self.tokens;
+        let scene_style::Tokens {
+            mode: other_mode,
+            typography: other_typography,
+            appearance: other_appearance,
+            colour: other_colour,
+            marks: other_marks,
+            series: other_series,
+            sequential: other_sequential,
+            diverging: other_diverging,
+            ..
+        } = cx.tokens;
+        self.revision == cx.revision
+            && self.factor == factor
+            && self.base_scale == cx.tokens.scale.factor()
+            && mode == other_mode
+            && typography == other_typography
+            && appearance == other_appearance
+            && colour == other_colour
+            && marks == other_marks
+            && series == other_series
+            && sequential == other_sequential
+            && diverging == other_diverging
+    }
+}
+
+const ZOOM_CACHE_CAP: usize = u32::BITS as usize;
+
+struct ZoomCache {
+    revision: u64,
+    entries: Vec<Arc<Zoomed>>,
+}
+
+static ZOOM_CACHE: Mutex<ZoomCache> = Mutex::new(ZoomCache { revision: 0, entries: Vec::new() });
+
+fn shared_zoomed(cx: &Ctx<'_>, factor: f32) -> Option<(Arc<Zoomed>, bool)> {
+    if factor == 1.0 || !factor.is_finite() || factor <= 0.0 {
+        return None;
+    }
+    let mut cache = ZOOM_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    if cache.revision != cx.revision {
+        cache.entries.clear();
+        cache.revision = cx.revision;
+    }
+    if let Some(entry) = cache.entries.iter().find(|entry| entry.matches(cx, factor)) {
+        return Some((Arc::clone(entry), false));
+    }
+    let (tokens, styles) = zoomed_pair(cx, factor)?;
+    let entry = Arc::new(Zoomed {
+        revision: cx.revision,
+        factor,
+        base_scale: cx.tokens.scale.factor(),
+        tokens,
+        styles,
+    });
+    if cache.entries.len() >= ZOOM_CACHE_CAP {
+        cache.entries.remove(0);
+    }
+    cache.entries.push(Arc::clone(&entry));
+    Some((entry, true))
+}
+
+fn bodied<'a>(zoomed: Option<&'a Arc<Zoomed>>, factor: f32, cx: &Ctx<'a>) -> Ctx<'a> {
+    match zoomed.filter(|z| z.factor == factor && z.revision == cx.revision) {
         Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, ..*cx },
         None => *cx,
     }
@@ -58,9 +124,9 @@ pub struct Measure<F: Family> {
 
 impl<F: Family> Measure<F> {
     pub fn measure(&self, model: &F::Model, cx: &Ctx<'_>) {
-        let zoomed = zoomed_pair(cx, self.zoom);
+        let zoomed = shared_zoomed(cx, self.zoom).map(|(entry, _)| entry);
         let body_cx = match &zoomed {
-            Some((tokens, styles)) => Ctx { tokens, styles, ..*cx },
+            Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, ..*cx },
             None => *cx,
         };
         let full = frame::layout(&self.frame, self.size.0, self.size.1, true, cx).body;
@@ -130,8 +196,7 @@ pub struct Panel<F: Family> {
     zoom: f32,
     fit: f32,
     natural: Option<crate::natural::Natural>,
-    zoomed: Vec<Zoomed>,
-    kept: usize,
+    zoomed: Option<Arc<Zoomed>>,
     solves: u64,
     model: Option<Valid<F::Model>>,
     next: Option<Valid<F::Model>>,
@@ -189,8 +254,7 @@ impl<F: Family> Panel<F> {
             zoom: 1.0,
             fit: 1.0,
             natural: None,
-            zoomed: Vec::new(),
-            kept: 1,
+            zoomed: None,
             solves: 0,
             model: None,
             next: None,
@@ -329,23 +393,21 @@ impl<F: Family> Panel<F> {
 
     fn ensure_zoom(&mut self, cx: &Ctx<'_>) {
         let factor = self.factor();
-        self.zoomed.retain(|z| z.revision == cx.revision);
         if factor == 1.0 {
+            self.zoomed = None;
             return;
         }
-        match self.zoomed.iter().position(|z| z.factor == factor) {
-            Some(0) => {}
-            Some(at) => {
-                let held = self.zoomed.remove(at);
-                self.zoomed.insert(0, held);
-            }
-            None => {
-                if let Some((tokens, styles)) = zoomed_pair(cx, factor) {
+        if self.zoomed.as_ref().is_some_and(|z| z.matches(cx, factor)) {
+            return;
+        }
+        match shared_zoomed(cx, factor) {
+            Some((entry, created)) => {
+                if created {
                     self.solves += 1;
-                    self.zoomed.insert(0, Zoomed { revision: cx.revision, factor, tokens, styles });
-                    self.zoomed.truncate(self.kept.max(1));
                 }
+                self.zoomed = Some(entry);
             }
+            None => self.zoomed = None,
         }
     }
 
@@ -543,7 +605,7 @@ impl<F: Family> Panel<F> {
                 }
             });
             let full = fl.body;
-            let body_cx = bodied(&self.zoomed, self.factor(), cx);
+            let body_cx = bodied(self.zoomed.as_ref(), self.factor(), cx);
             self.foot = match (&self.model, shows) {
                 (Some(model), true) => F::foot(model, &self.state, &body_cx),
                 _ => frame::Foot::default(),
@@ -555,7 +617,7 @@ impl<F: Family> Panel<F> {
         let foot_h = measured.min(full.height());
         let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
         let laid = self.fitted(shows, body, cx);
-        let body_cx = bodied(&self.zoomed, self.factor(), cx);
+        let body_cx = bodied(self.zoomed.as_ref(), self.factor(), cx);
         let empty = match (&laid, self.model.as_deref()) {
             (Some(layout), Some(model)) => F::empty(model, layout),
             _ => false,
@@ -645,7 +707,6 @@ impl<F: Family> Panel<F> {
 
     fn fitted(&mut self, shows: bool, body: Rect, cx: &Ctx<'_>) -> Option<F::Layout> {
         let rules = crate::natural::Rules::of(&cx.styles.frame);
-        self.kept = rules.kept;
         let room = (body.width(), body.height());
         let fitting = shows && self.model.is_some();
         let eased = match self.natural.filter(|_| fitting) {
@@ -672,7 +733,7 @@ impl<F: Family> Panel<F> {
 
     fn lay(&mut self, shows: bool, body: Rect, cx: &Ctx<'_>) -> Option<F::Layout> {
         let model: &F::Model = self.model.as_deref().filter(|_| shows)?;
-        let body_cx = bodied(&self.zoomed, self.zoom * self.fit, cx);
+        let body_cx = bodied(self.zoomed.as_ref(), self.zoom * self.fit, cx);
         let layout = match self.laid.take() {
             Some(Laid { layout, state, body: laid_body, inputs }) => {
                 let (m, n) = match &inputs {
@@ -925,7 +986,7 @@ impl<F: Family> Panel<F> {
 
     fn body_input(&mut self, cx: &Ctx<'_>, input: Input<F::Target>) -> Vec<Intent> {
         self.ensure_zoom(cx);
-        let body_cx = bodied(&self.zoomed, self.factor(), cx);
+        let body_cx = bodied(self.zoomed.as_ref(), self.factor(), cx);
         let Some((model, layout)) = self.shown() else { return Vec::new() };
         let (mut state, intents) = F::reduce(model, layout, &self.state, &input, &body_cx);
         let scroll_due = F::scroll(&mut state).map(|scroll| {

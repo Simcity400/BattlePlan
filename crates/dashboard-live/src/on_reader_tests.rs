@@ -466,11 +466,11 @@ fn chart_scopes() -> [Scope; 2] {
 }
 
 fn page_scope() -> Scope {
-    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: None }) }
+    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: None, shallow: false }) }
 }
 
 fn filtered_scope(filter: &dataset::log::Filter) -> Scope {
-    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: Some(filter.clone()) }) }
+    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: Some(filter.clone()), shallow: false }) }
 }
 
 fn filters_of(state: &LogState) -> Vec<dataset::log::Filter> {
@@ -1503,7 +1503,7 @@ fn every_chart_views_marker_log_and_history_beside_its_chart_reads_through_the_r
         .flat_map(|view| {
             view.beside().iter().filter_map(move |read| {
                 let scope = match read.dataset.shape {
-                    dataset::Shape::Log => Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset: 0, limit: u32::MAX, filter: None }) },
+                    dataset::Shape::Log => Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: false }) },
                     dataset::Shape::History => Scope { trailing: None, px: 0, zoom: None, log: None },
                     dataset::Shape::Table | dataset::Shape::Series => return None,
                 };

@@ -336,10 +336,10 @@ pub fn child_columns(_: &NameKey) -> Option<&'static [&'static str]> {
 
 pub fn child_named(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
     let (option, fired) = match key.list() {
-        [token, ordinal, fired] => (NameKey::List(vec![token.clone(), ordinal.clone()]), occurrence::fired(fired)?),
-        _ => (key.clone(), None),
+        [token, ordinal, fired] => (std::borrow::Cow::Owned(NameKey::List(vec![token.clone(), ordinal.clone()])), occurrence::fired_ref(fired)?),
+        _ => (std::borrow::Cow::Borrowed(key), None),
     };
-    Some(vec![option_cell(&facts.definitions, Naming::fired(&facts.names, &facts.scripted, fired.as_ref()), &option)?])
+    Some(vec![option_cell(&facts.definitions, Naming::fired(&facts.names, &facts.scripted, fired), &option)?])
 }
 const UNOPENED: &str = "Decision naming tables were not opened";
 
@@ -441,6 +441,20 @@ fn decision_key_token(key: &NameKey) -> Option<Option<&str>> {
     }
 }
 
+pub(crate) fn decision_name_and_art(definitions: &Definitions, naming: Naming<'_>, key: &NameKey) -> Option<(TextValue, Cell)> {
+    let (token, name) = match key.list() {
+        [NameKey::Code(KEY_NO_TOKEN)] => return Some((TextValue::NotRecorded(reason(NO_TOKEN)), Cell::Empty)),
+        [NameKey::Code(KEY_UNOPENED), token] => (token.text()?, TextValue::NotRecorded(reason(UNOPENED))),
+        [NameKey::Code(KEY_LOOKED), token, look @ ..] => {
+            let token = token.text()?;
+            (token, DecisionLook::of_key(look)?.text(definitions, naming, token))
+        }
+        _ => return None,
+    };
+    let art = decision_art(definitions, token, &name);
+    Some((name, art))
+}
+
 pub(crate) fn decision_cells(definitions: &Definitions, naming: Naming<'_>, owner: Naming<'_>, key: &NameKey) -> Option<(TextValue, Cell, Cell)> {
     let (token, name) = match key.list() {
         [NameKey::Code(KEY_NO_TOKEN)] => return Some((TextValue::NotRecorded(reason(NO_TOKEN)), Cell::Text(TextValue::NotRecorded(reason(NO_TOKEN))), Cell::Empty)),
@@ -463,10 +477,10 @@ pub(crate) fn decision_scope(definitions: &Definitions, token: Option<&str>, act
 fn decision_named_cells(definitions: &Definitions, names: &Names, scripted: &Scripted, key: &NameKey) -> Option<[Cell; 5]> {
     let (decision, place, fired, owner) = match key.list() {
         [decision, place] => (decision, place, None, None),
-        [decision, place, fired, owner] => (decision, place, occurrence::fired(fired)?, occurrence::fired(owner)?),
+        [decision, place, fired, owner] => (decision, place, occurrence::fired_ref(fired)?, occurrence::fired_ref(owner)?),
         _ => return None,
     };
-    let (name, category, art) = decision_cells(definitions, Naming::fired(names, scripted, fired.as_ref()), Naming::fired(names, scripted, owner.as_ref()), decision)?;
+    let (name, category, art) = decision_cells(definitions, Naming::fired(names, scripted, fired), Naming::fired(names, scripted, owner), decision)?;
     Some([Cell::Text(name), category, art, place_cell(definitions, names, place)?, token_cell(decision_key_token(decision)?)])
 }
 
@@ -477,9 +491,9 @@ pub fn decisions_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) ->
 fn event_cells(definitions: &Definitions, naming: Naming<'_>, token: Option<&str>) -> (Cell, Cell, Cell) {
     match token {
         Some(token) => {
-            let resolved = resolve_event(definitions, naming, token);
-            let description = resolved.description.map_or_else(|| Cell::Text(TextValue::NotApplicable(reason(NO_DESCRIPTION))), Cell::Text);
-            (Cell::Text(resolved.title), description, resolved.art)
+            let (title, description, art) = resolve_event_title_description_art(definitions, naming, token);
+            let description = description.map_or_else(|| Cell::Text(TextValue::NotApplicable(reason(NO_DESCRIPTION))), Cell::Text);
+            (Cell::Text(title), description, art)
         }
         None => (Cell::Text(TextValue::NotRecorded(reason(NO_TOKEN))), Cell::Text(TextValue::NotRecorded(reason(NO_TOKEN))), Cell::Empty),
     }
@@ -533,7 +547,7 @@ pub(crate) fn option_cell(definitions: &Definitions, naming: Naming<'_>, key: &N
 }
 
 pub(crate) fn event_hidden(definitions: &Definitions, token: &str) -> bool {
-    matches!(definitions.event(token), Ok(Some(event)) if event.hidden)
+    definitions.event_hidden(token)
 }
 
 pub fn choice_hidden(facts: &Facts, key: &NameKey) -> bool {
@@ -546,10 +560,10 @@ pub fn choice_hidden(facts: &Facts, key: &NameKey) -> bool {
 pub fn choices_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let (event, opened, option, fired) = match key?.list() {
         [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option] => (event, opened, option, None),
-        [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option, fired] => (event, opened, option, occurrence::fired(fired)?),
+        [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option, fired] => (event, opened, option, occurrence::fired_ref(fired)?),
         _ => return None,
     };
-    let naming = Naming::fired(&facts.names, &facts.scripted, fired.as_ref());
+    let naming = Naming::fired(&facts.names, &facts.scripted, fired);
     let (title, description, art) = event_cells(&facts.definitions, naming, text_of_key(event)?);
     let title = if *opened == 0 { title } else { opened_before_title(&title) };
     Some(Named::Cells(vec![title, option_cell(&facts.definitions, naming, option)?, description, art, letter_cell(option)?, token_cell(text_of_key(event)?)]))
@@ -672,63 +686,84 @@ impl HistoryReader {
     }
 }
 
-pub(crate) struct ResolvedEvent {
-    pub(crate) title: TextValue,
-    pub(crate) description: Option<TextValue>,
-    pub(crate) art: Cell,
-    pub(crate) options: Result<Vec<TextValue>, String>,
+fn event_art(picture: Result<Option<String>, String>, short: &str) -> Cell {
+    match picture {
+        Ok(Some(pic)) => Cell::Art(dataset::art::sprite(&pic, short)),
+        Ok(None) => Cell::Empty,
+        Err(why) => Cell::Art(dataset::art::unknown(dataset::art::EVENT_UNKNOWN, short, &why)),
+    }
 }
 
-pub(crate) fn resolve_event(definitions: &Definitions, naming: Naming<'_>, token: &str) -> ResolvedEvent {
+fn event_title(title_key: Result<Option<String>, String>, naming: Naming<'_>, token: &str) -> TextValue {
+    match title_key {
+        Ok(Some(key)) => naming.text(&key),
+        Ok(None) => keyed(token),
+        Err(why) => partial(token, &why),
+    }
+}
+
+fn event_description(description_key: Result<Option<String>, String>, naming: Naming<'_>) -> Option<TextValue> {
+    match description_key {
+        Ok(Some(key)) => Some(naming.text(&key)),
+        Ok(None) => None,
+        Err(why) => Some(TextValue::NotRecorded(reason(&why))),
+    }
+}
+
+pub(crate) fn resolve_event_title_art(definitions: &Definitions, naming: Naming<'_>, token: &str) -> (TextValue, Cell) {
     match definitions.event(token) {
         Ok(Some(ev)) => {
-            let title = match ev.title_key {
-                Ok(Some(key)) => naming.text(&key),
-                Ok(None) => keyed(token),
-                Err(why) => partial(token, &why),
-            };
-            let description = match ev.description_key {
-                Ok(Some(key)) => Some(naming.text(&key)),
-                Ok(None) => None,
-                Err(why) => Some(TextValue::NotRecorded(reason(&why))),
-            };
+            let title = event_title(ev.title_key, naming, token);
             let short = title.text().map_or(token, |t| t.as_str());
-            let art = match ev.picture {
-                Ok(Some(pic)) => Cell::Art(dataset::art::sprite(&pic, short)),
-                Ok(None) => Cell::Empty,
-                Err(why) => Cell::Art(dataset::art::unknown(dataset::art::EVENT_UNKNOWN, short, &why)),
-            };
-            let options = Ok(ev
-                .option_keys
-                .into_iter()
-                .enumerate()
-                .map(|(ordinal, key)| {
-                    let fallback = format!("Option {}", ordinal + 1);
-                    match key {
-                        Ok(Some(key)) => naming.text(&key),
-                        Ok(None) => partial(&fallback, "The event option has no localisation key in the recording's content"),
-                        Err(why) => partial(&fallback, &why),
-                    }
-                })
-                .collect());
-            ResolvedEvent { title, description, art, options }
+            let art = event_art(ev.picture, short);
+            (title, art)
+        }
+        Ok(None) => (partial(token, "This event is absent from the recording's content"), Cell::Empty),
+        Err(why) => (partial(token, &why), Cell::Empty),
+    }
+}
+
+pub(crate) fn resolve_event_description(definitions: &Definitions, naming: Naming<'_>, token: &str) -> Option<TextValue> {
+    match definitions.event(token) {
+        Ok(Some(ev)) => event_description(ev.description_key, naming),
+        Ok(None) => Some(TextValue::NotRecorded(reason("This event is absent from the recording's content"))),
+        Err(why) => Some(TextValue::NotRecorded(reason(&why))),
+    }
+}
+
+pub(crate) fn resolve_event_title_description_art(definitions: &Definitions, naming: Naming<'_>, token: &str) -> (TextValue, Option<TextValue>, Cell) {
+    match definitions.event(token) {
+        Ok(Some(ev)) => {
+            let title = event_title(ev.title_key, naming, token);
+            let description = event_description(ev.description_key, naming);
+            let short = title.text().map_or(token, |t| t.as_str());
+            let art = event_art(ev.picture, short);
+            (title, description, art)
         }
         Ok(None) => {
-            let why = "This event is absent from the recording's content".to_owned();
-            ResolvedEvent {
-                title: partial(token, &why),
-                description: Some(TextValue::NotRecorded(reason(&why))),
-                art: Cell::Empty,
-                options: Err(why),
+            let why = "This event is absent from the recording's content";
+            (partial(token, why), Some(TextValue::NotRecorded(reason(why))), Cell::Empty)
+        }
+        Err(why) => (partial(token, &why), Some(TextValue::NotRecorded(reason(&why))), Cell::Empty),
+    }
+}
+
+pub(crate) fn resolve_event_option_at(definitions: &Definitions, naming: Naming<'_>, token: &str, ordinal: u64, count: u64) -> Option<TextValue> {
+    Some(match definitions.event(token) {
+        Ok(Some(ev)) if ev.option_keys.len() as u64 == count => {
+            let index = usize::try_from(ordinal).ok()?;
+            let key = ev.option_keys.get(index)?;
+            let fallback = format!("Option {}", index + 1);
+            match key {
+                Ok(Some(key)) => naming.text(key),
+                Ok(None) => partial(&fallback, "The event option has no localisation key in the recording's content"),
+                Err(why) => partial(&fallback, why),
             }
         }
-        Err(why) => ResolvedEvent {
-            title: partial(token, &why),
-            description: Some(TextValue::NotRecorded(reason(&why))),
-            art: Cell::Empty,
-            options: Err(why),
-        },
-    }
+        Ok(Some(ev)) => TextValue::NotRecorded(reason(&format!("The recording's content gives this event {} options where its window was built with {count}", ev.option_keys.len()))),
+        Ok(None) => TextValue::NotRecorded(reason("This event is absent from the recording's content")),
+        Err(why) => TextValue::NotRecorded(reason(&why)),
+    })
 }
 
 pub(crate) fn resolve_event_option(definitions: &Definitions, naming: Naming<'_>, token: Option<&str>, ordinal: Option<i64>) -> TextValue {
@@ -1346,8 +1381,8 @@ impl FeedLog {
                     absent(NO_SENDER)
                 };
                 let fired = occurrence::event_key(edge.hour, edge.scopes.as_deref(), &self.holding);
-                let held = occurrence::fired(&fired).flatten();
-                let naming = Naming::fired(&self.names, &self.scripted, held.as_ref());
+                let held = occurrence::fired_ref(&fired).flatten();
+                let naming = Naming::fired(&self.names, &self.scripted, held);
                 let (name, description, art) = event_cells(&self.definitions, naming, edge.token.as_deref());
                 let awaiting = NameKey::Code(KEY_AWAITING);
                 let option = option_cell(&self.definitions, naming, &awaiting).expect("the awaiting key reads");
@@ -1509,8 +1544,8 @@ impl FeedLog {
                         [_, _, fired] => fired.clone(),
                         _ => occurrence::event_key(edge.hour, edge.scopes.as_deref(), &self.holding),
                     };
-                    let held = occurrence::fired(&fired).flatten();
-                    let chosen = option_cell(&self.definitions, Naming::fired(&self.names, &self.scripted, held.as_ref()), &key).expect("an option key the fold just made reads");
+                    let held = occurrence::fired_ref(&fired).flatten();
+                    let chosen = option_cell(&self.definitions, Naming::fired(&self.names, &self.scripted, held), &key).expect("an option key the fold just made reads");
                     occurrence.cells[choice::LETTER] = letter_cell(&key).expect("an option key the fold just made reads");
                     let child_key = NameKey::List(key.list().iter().cloned().chain([fired]).collect());
                     if let NameKey::List(named) = &mut occurrence.named
@@ -1819,8 +1854,8 @@ mod tests {
         let mut names = Names::default();
         names.insert("zz_other.t", "Other");
         let known = |text: &str| TextValue::Known(Text::new(text).unwrap());
-        assert_eq!(super::resolve_event(&definitions, crate::occurrence::Naming::fired(&names, &dataset::Scripted::default(), None), "zz_unnamed.2").title, known("zz_unnamed.2.t"), "a title key the localisation lacks is shown as the key");
-        assert_eq!(super::resolve_event(&definitions, crate::occurrence::Naming::fired(&names, &dataset::Scripted::default(), None), "zz_untitled.1").title, known("zz_untitled.1"), "an event with no title key is shown by its event id");
-        assert_eq!(super::resolve_event(&definitions, crate::occurrence::Naming::fired(&names, &dataset::Scripted::default(), None), "zz_gone.3").title.text().map(Text::as_str), Some("zz_gone.3"), "an event the content lacks is shown by its event id");
+        assert_eq!(super::resolve_event_title_art(&definitions, crate::occurrence::Naming::fired(&names, &dataset::Scripted::default(), None), "zz_unnamed.2").0, known("zz_unnamed.2.t"), "a title key the localisation lacks is shown as the key");
+        assert_eq!(super::resolve_event_title_art(&definitions, crate::occurrence::Naming::fired(&names, &dataset::Scripted::default(), None), "zz_untitled.1").0, known("zz_untitled.1"), "an event with no title key is shown by its event id");
+        assert_eq!(super::resolve_event_title_art(&definitions, crate::occurrence::Naming::fired(&names, &dataset::Scripted::default(), None), "zz_gone.3").0.text().map(Text::as_str), Some("zz_gone.3"), "an event the content lacks is shown by its event id");
     }
 }

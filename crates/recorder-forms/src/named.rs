@@ -44,6 +44,7 @@ pub struct Country {
 }
 
 pub type Resolve = fn(&Facts, &str, Option<&NameKey>, i32) -> Option<Named>;
+pub type ShallowResolve = fn(&Facts, &[Cell], Option<&NameKey>) -> Option<Vec<Cell>>;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Resolver {
@@ -77,6 +78,7 @@ pub struct Naming {
     pub country: Option<Country>,
     pub rest: &'static str,
     pub resolver: Option<Resolver>,
+    pub shallow: Option<ShallowResolve>,
     pub child: Option<ChildNaming>,
     pub hides: Option<Hides>,
     pub numbered: Option<Numbered>,
@@ -158,7 +160,11 @@ const fn country(row: fn(&str) -> Row, refused: &'static str, part: Part, hour: 
 }
 
 const fn naming(dataset: &'static str, country: Option<Country>, rest: &'static str) -> Naming {
-    Naming { dataset, country, rest, resolver: None, child: None, hides: None, numbered: None }
+    Naming { dataset, country, rest, resolver: None, shallow: None, child: None, hides: None, numbered: None }
+}
+
+const fn shallow_resolved(naming: Naming, shallow: ShallowResolve) -> Naming {
+    Naming { shallow: Some(shallow), ..naming }
 }
 
 const fn numbered(naming: Naming, numbered: Numbered) -> Naming {
@@ -300,7 +306,10 @@ pub const NAMINGS: &[Naming] = &[
         native_diplomacy::peace_log::child_named,
     ),
     with_children(
-        hiding(resolved(naming("politics.feed", None, FEED), Some("event"), &["date", "event", "art"], native_politics::feed::named), native_politics::feed::hidden),
+        shallow_resolved(
+            hiding(resolved(naming("politics.feed", None, FEED), Some("event"), &["date", "event", "art"], native_politics::feed::named), native_politics::feed::hidden),
+            native_politics::feed::named_shallow,
+        ),
         native_politics::feed::child_columns,
         native_politics::feed::child_named,
     ),
@@ -514,6 +523,24 @@ impl Columns {
                 cells[at] = cell;
             }
         }
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "a shallow row fill checks the shallow resolver before falling back to full naming")]
+    pub fn fill_shallow(&self, naming: &Naming, key: &str, name_key: Option<&NameKey>, cells: &mut [Cell], asked: i32, facts: &Facts, shared: Option<&dyn Shared>) {
+        if let Some(shallow) = naming.shallow
+            && let Some(found) = shallow(facts, cells, name_key)
+        {
+            for (at, cell) in &self.refused {
+                cells[*at] = cell.clone();
+            }
+            for (at, cell) in self.resolved.iter().zip(found) {
+                if let Some(at) = at {
+                    cells[*at] = cell;
+                }
+            }
+            return;
+        }
+        self.fill(naming, key, name_key, cells, asked, facts, shared);
     }
 
     #[expect(clippy::too_many_arguments, reason = "a row is filled from its key, its kept name key, its cells, the hour asked, the recording's facts and the countries held at that hour together")]

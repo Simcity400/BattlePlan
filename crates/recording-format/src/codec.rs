@@ -1,28 +1,44 @@
 use std::cell::RefCell;
 
-use engine_allocation::zstd::{Decompressor, Holder};
+use engine_allocation::zstd::{Compressor, Decompressor, Holder, bound};
 
 use crate::refused::Refused;
 
 static ZSTD_READ: Holder = Holder::new("zstd: recording read");
+static ZSTD_WRITE: Holder = Holder::new("zstd: recording write");
 
 thread_local! {
     static ZSTD: RefCell<Option<Decompressor>> = const { RefCell::new(None) };
-    static ZSTD_ENC: RefCell<Option<zstd::bulk::Compressor<'static>>> = const { RefCell::new(None) };
+    static ZSTD_ENC: RefCell<Option<Compressor>> = const { RefCell::new(None) };
+}
+
+fn zstd_compress_with(context: &mut Compressor, raw: &[u8]) -> Option<Vec<u8>> {
+    let mut out = engine_allocation::vec(bound(raw.len())).ok()?;
+    context.compress_append(raw, &mut out).ok()?;
+    out.shrink_to_fit();
+    Some(out)
 }
 
 fn zstd_compress(raw: &[u8]) -> Option<Vec<u8>> {
     let kept = ZSTD_ENC.try_with(|held| {
         let mut held = held.try_borrow_mut().ok()?;
         if held.is_none() {
-            *held = zstd::bulk::Compressor::new(ZSTD_LEVEL).ok();
+            *held = Compressor::new(&ZSTD_WRITE, ZSTD_LEVEL).ok();
         }
-        held.as_mut()?.compress(raw).ok()
+        zstd_compress_with(held.as_mut()?, raw)
     });
     match kept.ok().flatten() {
         Some(done) => Some(done),
-        None => zstd::bulk::compress(raw, ZSTD_LEVEL).ok(),
+        None => zstd_compress_with(&mut Compressor::new(&ZSTD_WRITE, ZSTD_LEVEL).ok()?, raw),
     }
+}
+
+pub fn release_encoder() {
+    let _ = ZSTD_ENC.try_with(|held| {
+        if let Ok(mut held) = held.try_borrow_mut() {
+            held.take();
+        }
+    });
 }
 
 fn undecompressed(error: impl std::fmt::Display) -> Refused {
