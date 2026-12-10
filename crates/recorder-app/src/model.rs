@@ -685,6 +685,14 @@ impl Model {
         vec![Effect::Run(Work::Plain(plain))]
     }
 
+    pub fn offers(&self, act: &Act) -> bool {
+        let repeated = match act {
+            Act::Stop(discard) => self.prompt_failure.as_ref().is_some_and(|failed| matches!(failed.retry, Retry::Stop { discard: tried, .. } if tried == *discard)),
+            _ => self.failure.as_ref().is_some_and(|failed| failed.again.as_ref() == Some(act)),
+        };
+        !repeated
+    }
+
     fn fail(&mut self, notice: Notice, again: impl Into<Option<Act>>) {
         let again = again.into().filter(|_| notice.fix == Some(Fix::Again));
         self.failure = Some(Failed { notice, again });
@@ -854,6 +862,10 @@ mod tests {
         let failure = model.prompt_failure.clone().expect("the failure is shown in the prompt");
         assert_eq!((failure.notice.title.as_str(), failure.notice.fix), ("Recording Not Saved", Some(Fix::Again)), "the failed operation and its recovery lead");
         assert_eq!(failure.notice.reason.as_deref(), Some("BattlePlan Recorder had already begun saving this session, so nothing was changed."), "the recorder’s own sentence is the reason, on hover");
+        assert!(!model.offers(&Act::Stop(false)) && model.offers(&Act::Stop(true)), "Try Again is the one way to repeat the save; Discard stays");
+        let waiting = Act::Waiting { session: "s".into(), campaign: "c".into(), discard: false };
+        model.reply(Reply::Waiting { result: Err("the drive is busy".to_owned().into()), session: "s".into(), campaign: "c".into(), discard: false });
+        assert!(!model.offers(&waiting) && model.offers(&Act::Waiting { session: "t".into(), campaign: "c".into(), discard: false }), "a waiting row whose save failed offers Try Again alone; other rows keep Save");
         model.status(Snapshot { revision: 2, ..live(4) });
         assert_eq!(model.prompt_failure, None, "a new session clears the old session’s failure");
         assert!(model.act(Act::Retry(failure.retry), 2).is_empty(), "and its Try again acts on nothing");
