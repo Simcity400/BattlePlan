@@ -122,7 +122,7 @@ pub fn view_ref(view: &views::View) -> ViewRef {
 }
 
 const CATEGORIES: &[(&str, &[&str])] = &[
-    ("Overview", &["map", "event-feed", "scoreboard", "game-score", "eapm", "campaign-clock"]),
+    ("Overview", &["map", "event-feed", "scoreboard", "eapm", "campaign-clock", "game-score"]),
     (
         "Politics",
         &[
