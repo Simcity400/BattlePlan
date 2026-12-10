@@ -218,7 +218,7 @@ struct Columns {
 }
 
 impl Columns {
-    fn of_plan(body: Rect, centred: bool, named: bool, model: &FlowModel, cols: &Cols, plan: &Plan, now: &Reading, cx: &Ctx<'_>) -> Self {
+    fn of_plan(body: Rect, centred: bool, named: bool, model: &FlowModel, cols: &Cols, plan: &Plan, now: &Reading, sparse: f32, cx: &Ctx<'_>) -> Self {
         let st = &cx.styles.flow;
         let name_style = cx.ty(st.name_font);
         let fig_style = cx.ty(st.figure_font);
@@ -269,6 +269,7 @@ impl Columns {
                 Slot { min: 0.0, desired: 0.0, max: 0.0, priority: Priority::Primary, grow: false }
             }
         };
+        let ribbon_max = (sparse * st.ribbon_span_ratio).round().min(total).max(ribbon_min);
         let budget = (total - ribbon_min).max(0.0);
         let rooms = |want_left: f32, want_right: f32| {
             let (want_left, want_right) = match (left_indices.is_empty() || right_indices.is_empty(), want_left + want_right <= budget) {
@@ -278,18 +279,20 @@ impl Columns {
             };
             let slots = [
                 side_slot(!left_indices.is_empty(), want_left),
-                Slot { min: ribbon_min, desired: ribbon_min, max: total, priority: Priority::Secondary, grow: true },
+                Slot { min: ribbon_min, desired: ribbon_min, max: ribbon_max, priority: Priority::Secondary, grow: true },
                 side_slot(!right_indices.is_empty(), want_right),
             ];
             match allocate(total, &slots).as_slice() {
-                [left, _, right] => (left.round(), right.round()),
-                _ => (0.0, 0.0),
+                [left, ribbon, right] => (left.round(), ribbon.round(), right.round()),
+                _ => (0.0, 0.0, 0.0),
             }
         };
 
-        let (left_label, right_label) = rooms(want_left, want_right);
-        let left = body.x0 + left_label;
-        let right = (body.x1 - right_label - st.node_bar_width).max(left + st.node_bar_width);
+        let (left_label, ribbon, right_label) = rooms(want_left, want_right);
+        let spare = (total - left_label - ribbon - right_label).max(0.0);
+        let x0 = body.x0 + f32::midpoint(spare, 0.0).floor();
+        let left = x0 + left_label;
+        let right = (x0 + total + st.node_bar_width - spare - right_label).max(left + st.node_bar_width);
         let centre = (f32::midpoint(left + st.node_bar_width, right) - f32::midpoint(st.centre_bar_width, 0.0)).round();
         Columns { named, left, right, centre, left_label, right_label }
     }
@@ -785,17 +788,18 @@ fn headers(model: &FlowModel, body: Rect, top: f32, columns: &Columns, size: Siz
     let row = (top, st.header_height);
     let ink = cx.ink(st.header_ink);
     let half = f32::midpoint(body.width(), 0.0);
+    let (x0, x1) = ((columns.left - columns.left_label).max(body.x0), (columns.right + st.node_bar_width + columns.right_label).min(body.x1));
     if !left.is_empty() {
-        pen.text(body.x0, row, cx.fit_whole(&left, st.header_font, half), ink);
+        pen.text(x0, row, cx.fit_whole(&left, st.header_font, half), ink);
     }
     if let Some(u) = &unit {
         let t = cx.fit_whole(u, st.header_font, half);
-        let mid = if model.spec.0.form == Form::Centred { columns.centre + f32::midpoint(st.centre_bar_width, 0.0) } else { f32::midpoint(body.x0, body.x1) };
+        let mid = if model.spec.0.form == Form::Centred { columns.centre + f32::midpoint(st.centre_bar_width, 0.0) } else { f32::midpoint(x0, x1) };
         pen.text(mid - f32::midpoint(t.width, 0.0), row, t, ink);
     }
     if !right.is_empty() {
         let t = cx.fit_whole(&right, st.header_font, half);
-        pen.text(body.x1 - t.width, row, t, ink);
+        pen.text(x1 - t.width, row, t, ink);
     }
     Some(pen.marks)
 }
@@ -965,7 +969,8 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         let plan = fold(model, &cols, &reads, slots(viewport, cx), top);
         let now = read(&plan, model, &cols, &reads);
         let geo = geometry(&plan, &now, viewport, &sizes);
-        let columns = Columns::of_plan(plot, centred, size.named(), model, &cols, &plan, &now, cx);
+        let sparse = if geo.extent + 1.0 < viewport { geo.extent } else { f32::INFINITY };
+        let columns = Columns::of_plan(plot, centred, size.named(), model, &cols, &plan, &now, sparse, cx);
         let next_geo = next.filter(|n| compatible(model, n)).map(|n| {
             let nc = Cols::of(n);
             let nix = Index::of(n, &nc);
