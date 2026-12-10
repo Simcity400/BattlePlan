@@ -893,7 +893,8 @@ pub fn reason_tip(response: Response, kit: &Kit, text: &str) -> Response {
 pub fn status(ui: &mut Ui, kit: &Kit, id: egui::Id, shown: &Status<'_>, layout: StatusLayout, disclosure: Disclosure) -> Option<Press> {
     let tip = |response: Response, text: &str| reason_tip(response, kit, text);
     let alert = |painter: &egui::Painter, rect: egui::Rect, ink: Color32| icons::paint(painter, rect, Icon::Alert, ink);
-    let hooks = chrome_controls::status::Hooks { tip: &tip, disclosure, reduced: kit.reduced, alert: Some(&alert) };
+    let busy = |ui: &Ui, rect: egui::Rect| turning_arc(ui, kit, rect);
+    let hooks = chrome_controls::status::Hooks { tip: &tip, disclosure, reduced: kit.reduced, alert: Some(&alert), busy: Some(&busy) };
     chrome_controls::status::status(ui, chrome_controls::status::Theme { chrome: &kit.c, frame: &kit.frame, tokens: &kit.tokens }, id, shown, layout, &hooks)
 }
 
@@ -1080,42 +1081,40 @@ pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) 
     pressed
 }
 
-pub fn loading_state(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::Rect, title: &str, loading: Option<&str>) -> Option<Response> {
-    loading_state_with(ctx, kit, id, area, title, loading.is_some(), None, loading)
+#[derive(Clone)]
+struct HeldStatus {
+    tone: StatusTone,
+    title: String,
+    quantity: Option<String>,
+    action: Option<String>,
+    reason: Option<String>,
+    details: Option<String>,
 }
 
-#[expect(clippy::too_many_arguments, reason = "centred loading plate takes context, kit, identity, bounds, heading, visibility, optional quantity line, and optional hover detail")]
-pub fn loading_state_with(
-    ctx: &egui::Context,
-    kit: &Kit,
-    id: egui::Id,
-    area: egui::Rect,
-    title: &str,
-    active: bool,
-    detail: Option<&str>,
-    hover: Option<&str>,
-) -> Option<Response> {
-    let c = &kit.c;
-    let parts_key = id.with("loading parts");
-    let detail_key = id.with("loading detail");
-    if active {
-        match hover {
-            Some(parts) => {
-                ctx.data_mut(|data| {
-                    data.insert_temp(parts_key, parts.to_owned());
-                });
-            }
-            None => ctx.data_mut(|data| data.remove::<String>(parts_key)),
-        }
-        match detail {
-            Some(text) => {
-                ctx.data_mut(|data| {
-                    data.insert_temp(detail_key, text.to_owned());
-                });
-            }
-            None => ctx.data_mut(|data| data.remove::<String>(detail_key)),
+impl HeldStatus {
+    fn of(shown: &Status<'_>) -> Self {
+        Self {
+            tone: shown.tone,
+            title: shown.title.to_owned(),
+            quantity: shown.quantity.map(str::to_owned),
+            action: shown.action.map(str::to_owned),
+            reason: shown.reason.map(str::to_owned),
+            details: shown.details.map(str::to_owned),
         }
     }
+
+    fn status(&self) -> Status<'_> {
+        Status { tone: self.tone, title: &self.title, quantity: self.quantity.as_deref(), action: self.action.as_deref(), reason: self.reason.as_deref(), details: self.details.as_deref() }
+    }
+}
+
+pub fn status_over(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::Rect, shown: Option<&Status<'_>>) -> Option<Press> {
+    let c = &kit.c;
+    let held_key = id.with("status over");
+    if let Some(shown) = shown {
+        ctx.data_mut(|data| data.insert_temp(held_key, HeldStatus::of(shown)));
+    }
+    let active = shown.is_some();
     let enter = scene_style::Motion { duration_ms: c.empty_rise_ms, easing: kit.tokens.motion.overlay_in.easing };
     let leave = kit.tokens.motion.overlay_out;
     let time = match (kit.reduced, active) {
@@ -1123,21 +1122,17 @@ pub fn loading_state_with(
         (false, true) => enter.seconds(),
         (false, false) => leave.seconds(),
     };
-    let shown = ctx.animate_bool_with_time(id.with("loading shown"), active, time);
-    if shown <= 0.0 {
-        ctx.data_mut(|data| {
-            data.remove::<String>(parts_key);
-            data.remove::<String>(detail_key);
-        });
+    let faded = ctx.animate_bool_with_time(id.with("status over shown"), active, time);
+    let held = ctx.data(|data| data.get_temp::<HeldStatus>(held_key));
+    let Some(held) = held.filter(|_| faded > 0.0) else {
+        ctx.data_mut(|data| data.remove::<HeldStatus>(held_key));
         return None;
-    }
-    let parts = ctx.data(|data| data.get_temp::<String>(parts_key)).unwrap_or_default();
-    let detail_text = ctx.data(|data| data.get_temp::<String>(detail_key)).unwrap_or_default();
-    let (opacity, offset_y) = if active && time > 0.0 && shown < 1.0 {
-        let eased = enter.progress(shown * time);
+    };
+    let (opacity, offset_y) = if active && time > 0.0 && faded < 1.0 {
+        let eased = enter.progress(faded * time);
         (eased, c.empty_rise_offset * (1.0 - eased))
     } else {
-        (shown, 0.0)
+        (faded, 0.0)
     };
     let card_w = (area.width() - c.page_pad_x).max(c.min_content_width).min(c.modal_width);
     let inner_w = (card_w - c.modal_pad_x - c.modal_pad_x).max(c.popover_min_size);
@@ -1149,28 +1144,17 @@ pub fn loading_state_with(
         .interactable(true)
         .show(ctx, |ui| {
             ui.multiply_opacity(opacity);
-            let card = panel_plate(kit).inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y)).show(ui, |ui| {
-                ui.set_width(inner_w);
-                ui.vertical_centered(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    let (tile, _) = ui.allocate_exact_size(Vec2::splat(c.empty_icon_tile_size), Sense::hover());
-                    ui.painter().rect(tile, kit.radius(c.control_radius), kit.ink(c.button_hover_band), Stroke::new(c.control_stroke, kit.ink(c.divider_line)), StrokeKind::Inside);
-                    turning_arc(ui, kit, egui::Rect::from_center_size(tile.center(), Vec2::splat(c.empty_icon_size)));
-                    ui.add_space(c.settings_row_pad_y);
-                    ui.add(egui::Label::new(kit.text(title, c.empty_title_font, c.overlay_ink)).wrap().selectable(false));
-                    if !detail_text.is_empty() {
-                        ui.add_space(c.popover_gap);
-                        ui.add(egui::Label::new(kit.text(&detail_text, TypeRole::Label, c.quiet_ink)).wrap().selectable(false));
-                    }
-                });
-            });
-            let response = ui.interact(card.response.rect, id.with("plate"), Sense::HOVER | Sense::FOCUSABLE);
-            response.widget_info(|| WidgetInfo::labeled(WidgetType::ProgressIndicator, true, title));
-            response
+            panel_plate(kit)
+                .inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y))
+                .show(ui, |ui| {
+                    ui.set_width(inner_w);
+                    status(ui, kit, id.with("status"), &held.status(), StatusLayout::Card, Disclosure::Host)
+                })
+                .inner
         });
     let plate = shown_area.response.rect;
     let fit = (area.width() / plate.width()).min(area.height() / plate.height()).min(1.0);
-    if !kit.reduced && (!active || shown < 1.0 || fit < 1.0) {
+    if !kit.reduced && (!active || faded < 1.0 || fit < 1.0) {
         ctx.request_repaint();
     }
     let transform = if fit < 1.0 && fit > 0.0 {
@@ -1180,16 +1164,7 @@ pub fn loading_state_with(
         egui::emath::TSTransform::IDENTITY
     };
     ctx.set_transform_layer(shown_area.response.layer_id, transform);
-    let response = shown_area.inner;
-    if !parts.is_empty() {
-        if response.hovered() {
-            return Some(on_hover_tooltip(response, kit, &parts, false));
-        }
-        if response.has_focus() {
-            text_tooltip_in(ctx, kit, response.id.with("hover tip"), &parts, response.rect, None, false);
-        }
-    }
-    Some(response)
+    shown_area.inner
 }
 
 fn turning_arc(ui: &Ui, kit: &Kit, rect: egui::Rect) {
