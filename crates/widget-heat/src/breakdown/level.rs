@@ -497,7 +497,8 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let whole = if resolved.other.is_some() { sum(&values) } else { whole };
     let base = base_of(&whole, &values);
     let rules = room.rules;
-    let cut = split(t, &rows, rules.top(), crowded(t, &rows, rules), by_size(t, &rows, rules));
+    let unlisted = rows.len() > room.sub_rows;
+    let cut = split(t, &rows, rules.top(), crowded(t, &rows, rules), unlisted || by_size(t, &rows, rules));
     let parent_key = parent.map(|p| t.rows()[p].key.clone());
     let missing = if resolved.other.is_none() { unaccounted(&whole, &values, base, parent_key.clone()) } else { None };
     let level_parts = cut.shown.len() + usize::from(!cut.other.is_empty()) + cut.rest.len() + usize::from(missing.is_some());

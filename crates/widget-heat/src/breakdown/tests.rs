@@ -220,9 +220,12 @@ fn categories_keep_the_recordings_order_and_rest_of_the_world_is_always_last() {
     b.part("rest", plain("Rest Of The World"), known(30)).rest();
     b.part("a", plain("Alpha"), known(10));
     b.part("b", plain("Beta"), known(20));
-    let l = level_of(&b.build().unwrap(), &[], &[]);
+    let m = b.build().unwrap();
+    let l = level_of(&m, &[], &[]);
     assert_eq!(l.parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Alpha", "Beta", "Rest Of The World"]);
     assert_eq!(l.parts[2].colour, Colour::Other);
+    let short = level_in(&m, &[], &[], 2);
+    assert_eq!(short.parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Beta", "Alpha", "Rest Of The World"], "when the list cannot hold every part the largest come first");
 }
 
 #[test]
