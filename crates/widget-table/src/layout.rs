@@ -5,7 +5,8 @@ use scene_marks::{Color, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::{ColourRole, Density, TableStyle, TypeRole};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::date::format_date_range;
-use widget_core::model::{Darkness, RowKey};
+use widget_core::model::{Darkness, Paint, RowKey};
+use widget_core::series::{Dealt, SeriesColours};
 use widget_core::natural::Natural;
 use widget_core::stamp;
 use widget_core::value::Direction;
@@ -969,8 +970,10 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         (Some(b), Some(o)) if carry => Some(Was { model: b.model, next: b.next, scales: o.scales, next_scales: o.next_scales, next_shown: o.next_shown, pool: Pool::new(o.placed) }),
         _ => None,
     };
+    let series = series_of(model, cx);
     let g = Step {
         model,
+        series: &series,
         next,
         next_order: next_order.as_ref(),
         order: &order,
@@ -1220,6 +1223,7 @@ pub fn next_column(model: &TableModel, next: &TableModel, column: usize) -> Opti
 
 struct Step<'a, 'b> {
     model: &'a TableModel,
+    series: &'a Dealt<RowKey>,
     next: Option<&'a TableModel>,
     next_order: Option<&'a Ordered>,
     order: &'a Ordered,
@@ -1233,6 +1237,21 @@ struct Step<'a, 'b> {
     digits: usize,
     tree: Option<usize>,
     cx: &'a Ctx<'b>,
+}
+
+fn series_of(model: &TableModel, cx: &Ctx<'_>) -> Dealt<RowKey> {
+    let Store::Keyed(_) = &model.rows else { return Dealt::default() };
+    let who: Vec<usize> = (0..model.columns().len()).filter(|&c| model.look(c).kind == Kind::Who).collect();
+    let wanted = (0..model.len()).filter_map(|r| {
+        who.iter().find_map(|&c| match model.rows.cell(r, c) {
+            TableCell::Who(w) => match w.paint {
+                Some(Paint::Series(n)) => Some((model.rows.key(r).clone(), n)),
+                _ => None,
+            },
+            _ => None,
+        })
+    });
+    SeriesColours::new(cx.tokens).deal(wanted)
 }
 
 fn same_drawing(a: &Placed, b: &Placed) -> bool {
@@ -1590,6 +1609,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     let next = g.next.zip(next_row).filter(|&(_, nr)| revealed(g.next_shown, Some(nr)) == Some(true)).and_then(|(n, nr)| next_column(model, n, c.column).map(|nc| (n, nr, nc, g.next_scales[c.column])));
     let mut cc = CellCx {
         model,
+        series: g.series,
         row,
         next,
         scale: g.scales[c.column],

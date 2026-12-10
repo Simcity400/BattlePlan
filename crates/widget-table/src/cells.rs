@@ -28,6 +28,7 @@ pub fn day_of(v: &Value) -> Option<String> {
 
 pub struct CellCx<'a, 'b> {
     pub model: &'a TableModel,
+    pub series: &'a widget_core::series::Dealt<widget_core::model::RowKey>,
     pub row: usize,
     pub next: Option<(&'a TableModel, usize, usize, Option<order::Scale>)>,
     pub scale: Option<order::Scale>,
@@ -224,6 +225,13 @@ impl CellCx<'_, '_> {
         }
     }
 
+    fn paint(&self, paint: Option<widget_core::model::Paint>) -> Option<widget_core::model::Paint> {
+        match paint {
+            Some(widget_core::model::Paint::Series(n)) => self.series.get(self.model.rows.key(self.row)).unwrap_or(Some(n)).map(widget_core::model::Paint::Series),
+            other => other,
+        }
+    }
+
     fn art(&mut self, x: f32, w: f32, h: f32, art: &Art, field: Field, unshown: &[(Field, Arc<str>)]) -> f32 {
         let r = Rect::from_size(x.round(), (self.mid() - f32::midpoint(h, 0.0)).round(), w, h);
         let radius = self.cx.radius(RadiusRole::Mark).min(f32::midpoint(h, 0.0));
@@ -349,7 +357,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
             let show_track = kind == Kind::Track || (cc.sorted && room >= st.share_figure_slot + st.share_track_width + st.bar_gap);
             if show_track && let Some(n) = now {
                 let colour = match kind {
-                    Kind::Share => f.paint.map_or(cc.ink(st.measure_mark), |p| p.resolve(cc.cx.tokens)),
+                    Kind::Share => cc.paint(f.paint).map_or(cc.ink(st.measure_mark), |p| p.resolve(cc.cx.tokens)),
                     _ if f.alert => cc.ink(st.negative_mark),
                     _ => cc.fill_tone(cc.model.look(cc.column).tone),
                 };
@@ -473,7 +481,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
             x += cc.art(x, aw, ah, a, Field::Art(0), &facts.art) + st.flag_gap;
         } else if facts.kind == Kind::Who && w.paint.is_some() {
             let s = st.status_dot;
-            let colour = w.paint.map_or(cc.ink(st.measure_mark), |p| p.resolve(cc.cx.tokens));
+            let colour = cc.paint(w.paint).map_or(cc.ink(st.measure_mark), |p| p.resolve(cc.cx.tokens));
             cc.marks.push(Mark::Fill { rect: Tween::from(Rect::from_size(x, (cc.mid() - f32::midpoint(s, 0.0)).round(), s, s)), colour, radius: f32::midpoint(s, 0.0), eased: false });
             x += s + st.flag_gap;
         }

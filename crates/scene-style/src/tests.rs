@@ -58,6 +58,7 @@ impl Design {
                 marks: 3.0,
                 cvd_target: 0.0,
                 normal_floor: 0.0,
+                series_apart: 0.0,
                 chroma_floor: 0.0,
                 lightness_band: [(0.0, 1.0); 2],
                 pairings: &[],

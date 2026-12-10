@@ -44,6 +44,7 @@ pub(crate) struct GateDesign {
     pub marks: f64,
     pub cvd_target: f64,
     pub normal_floor: f64,
+    pub series_apart: f64,
     pub chroma_floor: f64,
     pub lightness_band: [(f64, f64); 2],
     pub pairings: &'static [Pairing],

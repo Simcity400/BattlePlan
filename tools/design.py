@@ -799,6 +799,7 @@ class Gen:
         self.w(f"    marks: {positive(g['marks'], 'gate.marks', 'f64')},")
         self.w(f"    cvd_target: {real(g['cvdTarget'], 'gate.cvdTarget', 'f64')},")
         self.w(f"    normal_floor: {real(g['normalFloor'], 'gate.normalFloor', 'f64')},")
+        self.w(f"    series_apart: {positive(g['seriesApart'], 'gate.seriesApart', 'f64')},")
         self.w(f"    chroma_floor: {real(g['chromaFloor'], 'gate.chromaFloor', 'f64')},")
         self.w(f"    lightness_band: [{bands}],")
         self.w("    pairings: &[")

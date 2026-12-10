@@ -3803,3 +3803,28 @@ fn a_feed_scrolled_down_holds_still_when_newer_rows_arrive_and_offers_them_on_a_
     let at_top = draw(&kit, &after, None, &back, body(600.0, 300.0)).layout;
     assert!(at_top.fresh.is_none(), "at the top there is nothing to offer");
 }
+
+#[test]
+fn a_categorys_dot_is_its_slots_colour_and_no_two_rows_show_colours_alike() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let item = t.who("item", "Spent On").id();
+    let spent = t.figure("spent", "Spent", Format::Integer).id();
+    let rows = [("daily", 7, 1_600), ("decisions", 2, 800), ("advisors", 1, 550), ("laws", 0, 450), ("upkeep", 8, 260), ("ideas", 0, 100)];
+    for (key, slot, amount) in rows {
+        t.row(key).who(item, Who::named(key).paint(Paint::Series(slot))).value(spent, known(amount));
+    }
+    let m = t.build().unwrap();
+    let d = draw(&kit, &m, None, &TableState::default(), body(640.0, 400.0));
+    let dot = |key: &str| {
+        let p = d.layout.placed(&RowKey::from(key)).unwrap();
+        marks_of(p, item.index()).into_iter().find_map(|k| if let Mark::Fill { colour, .. } = k { Some(*colour) } else { None }).expect("a dot")
+    };
+    let slot = |s: usize| scene_marks::Color::from(kit.tokens.series.slot(s).unwrap());
+    assert_eq!(dot("daily"), slot(7), "slot 7 is slot 7's colour, as the breakdown of the same data draws it");
+    assert_eq!((dot("decisions"), dot("ideas")), (slot(2), slot(0)));
+    let drawn: Vec<usize> = rows.iter().map(|(k, ..)| (0..kit.tokens.series.len()).find(|&s| slot(s) == dot(k)).expect("a ramp colour")).collect();
+    for (n, &a) in drawn.iter().enumerate() {
+        assert!(drawn[n + 1..].iter().all(|&b| kit.tokens.series.apart(a, b)), "two rows of one table show colours alike: {drawn:?}");
+    }
+}

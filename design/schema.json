@@ -926,7 +926,6 @@
    "pairHeight",
    "pairBarHeight",
    "backSize",
-   "paletteCount",
    "openPartsCount",
    "smallLevelCount",
    "minSubRowCount",
@@ -2628,6 +2627,7 @@
    "marks": "number",
    "cvdTarget": "number",
    "normalFloor": "number",
+   "seriesApart": "number",
    "chromaFloor": "number",
    "lightnessBand": {
     "dark": [

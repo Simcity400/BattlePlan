@@ -25,7 +25,7 @@ pub use widget_data::{
     Percent, Ratio, Reason, Refusal, RowKey, Scalars, Scale, Share, Shown, Spec, Subject, Table,
     Text, TextValue, TipRow, TipValue, Tone, Tooltip, Valid, Value, ValueKind, body, date, decide,
     decision_table, drill, fact, fixed, format, format_value, hold, legend_at, missing, model,
-    tooltip, value,
+    series, tooltip, value,
 };
 
 pub use ctx::Ctx;
