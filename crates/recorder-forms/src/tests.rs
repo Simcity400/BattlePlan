@@ -846,6 +846,72 @@ fn a_recorded_forms_stored_bytes_do_not_depend_on_the_recordings_localisation() 
     assert!(apart.is_empty(), "{} of {} recordings written with another localisation stored other bytes, in these forms (and the localisations that moved them, against no localisation): {apart:#?}", named, CASES * 2);
 }
 
+fn named_again(decl: &crate::decl::Decl, spec: &dataset::ColumnSpec) -> bool {
+    !kept(decl, spec) || crate::named::naming_of(decl.name).is_some_and(|naming| naming.resolves(spec.key) || naming.country_cell(spec.key))
+}
+
+fn localised_text(name: &str, decl: &crate::decl::Decl, registration: Registration, columns: &[&str], plain: &[Cell], localised: &[Cell], apart: &mut BTreeMap<String, BTreeSet<String>>) {
+    for ((key, plain), localised) in columns.iter().zip(plain).zip(localised) {
+        let Some(spec) = registration.descriptor().column(key) else { continue };
+        if spec.kind == dataset::CellKind::Text && plain != localised && !named_again(decl, spec) {
+            apart.entry(name.to_owned()).or_default().insert(format!("{key}: {plain:?} stored where the recording's localisation shows {localised:?}"));
+        }
+    }
+}
+
+#[test]
+fn a_stored_text_column_holds_no_name_the_reader_does_not_name_again() {
+    let mut apart: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let forms = RecordedForms::new(Facts::default());
+    let live = live_forms(&forms);
+    for (_, (plan, seed)) in cases((plans(), any::<u64>())) {
+        let covering = covering(seed);
+        let plain = record(&plan, &covering, None, None);
+        let mut campaign = plan.write_seen_covering(&covering, &mut |_, _, _, _| {});
+        campaign.facts.names = Arc::new(dataset::Names::with_source(Arc::new(EveryKeyLocalised)));
+        let stretches = plain.stretches.iter().map(|held| Stretch { run: held.run, campaign: held.campaign, first: held.first, last: held.last }).collect();
+        let localised = Recorded { campaign: Arc::new(campaign), bytes: Vec::new(), stretches, carried: plain.carried };
+        let (plain, localised) = (todays_folds(&plain, &live, |_| true), todays_folds(&localised, &live, |_| true));
+        for (plain, localised) in plain.into_iter().zip(localised) {
+            for ((dataset, plain), localised) in live.iter().zip(plain).zip(localised) {
+                let (decl, registration) = (dataset.decl, dataset.registration);
+                if decl.shape == crate::decl::Shape::Counts {
+                    continue;
+                }
+                match (plain, localised) {
+                    (Some(Hours::Chain(plain)), Some(Hours::Chain(localised))) => {
+                        for (plain, localised) in plain.iter().zip(&localised) {
+                            let columns: Vec<&str> = plain.table.columns().iter().map(|column| &*column.key).collect();
+                            let localised: HashMap<&str, &[Cell]> = localised.table.rows().iter().map(|row| (row.key.as_str(), row.cells.as_slice())).collect();
+                            for plain in plain.table.rows() {
+                                if let Some(localised) = localised.get(plain.key.as_str()) {
+                                    localised_text(decl.name, decl, registration, &columns, &plain.cells, localised, &mut apart);
+                                }
+                            }
+                        }
+                    }
+                    (Some(Hours::Log(plain, _)), Some(Hours::Log(localised, _))) => {
+                        let columns: Vec<&str> = registration.descriptor().columns.iter().map(|spec| spec.key).collect();
+                        let born = |entries: &[dataset::log::Entry]| -> HashMap<u64, Vec<Cell>> {
+                            entries.iter().filter_map(|entry| if let dataset::log::Entry::Born(birth) = entry { Some((birth.id, birth.cells.clone())) } else { None }).collect()
+                        };
+                        for ((_, plain, _), (_, localised, _)) in plain.iter().zip(&localised) {
+                            let localised = born(localised);
+                            for (id, plain) in born(plain) {
+                                if let Some(localised) = localised.get(&id) {
+                                    localised_text(decl.name, decl, registration, &columns, &plain, localised, &mut apart);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(apart.is_empty(), "these forms store a text column the recorder names with no localisation and the reader does not name again, so a reader shows the key where the recording's localisation holds the name: {apart:#?}");
+}
+
 fn stopped_and_loaded(plan: &Plan, seed: u64, stop: usize) -> Result<(), TestCaseError> {
     let unbroken = record(plan, &covering(seed), Some((stop, false)), None);
     let resumed = record(plan, &covering(seed), Some((stop, true)), None);

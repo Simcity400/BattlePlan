@@ -681,6 +681,14 @@ pub fn design_of_key(names: &Names, definitions: &Definitions, key: &NameKey) ->
     DesignQuery::of_key(key).map(|query| design_of(names, definitions, &query))
 }
 
+pub fn equipment_of_key(names: &Names, key: &NameKey) -> Option<TextValue> {
+    Some(match DesignQuery::of_key(key)? {
+        DesignQuery::Missing(why) | DesignQuery::Read { picture: Picked::Unasked { why, .. }, .. } => not_recorded(&why),
+        DesignQuery::Read { picture: Picked::Asked(query), .. } => names.text(&query.equipment),
+        DesignQuery::Read { picture: Picked::Unpictured { equipment, .. }, .. } => names.text(&equipment),
+    })
+}
+
 const MISSING: u8 = 0;
 const READ: u8 = 1;
 const OK: u8 = 0;

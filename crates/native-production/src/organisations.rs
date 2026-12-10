@@ -7,7 +7,7 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holder, Holders, Hour, I
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Scope, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_data::model::{Cell, Column, RowKey, Table};
+use widget_data::model::{Cell, Codec, Column, Reader, RowKey, Table, Writer};
 use widget_data::{Art, Fixed, Format, Text, TextValue, Value};
 
 const UNSELECTED_POLICY: u32 = 0x4c17;
@@ -138,34 +138,63 @@ impl OrgColumns {
 pub(crate) struct OrgIdentity {
     pub name: TextValue,
     pub art: Option<Art>,
-    pub art_key: NameKey,
+    pub key: NameKey,
 }
 
-const ORG_ART: u8 = 0;
-const NO_ORG_ART: u8 = 1;
+const ORG_NAMED: u8 = 0;
+const ORG_UNNAMED: u8 = 1;
+const NAME_KEYED: u8 = 0;
+const NAME_MISSING: u8 = 1;
 
-fn org_art_key(short: &str, explicit: Option<&str>, candidates: &[String]) -> NameKey {
-    let recorded = |text: &str| NameKey::Recorded(Arc::from(text));
-    NameKey::List(vec![NameKey::Code(ORG_ART), recorded(short), NameKey::List(explicit.map(recorded).into_iter().collect()), NameKey::List(candidates.iter().map(|c| recorded(c)).collect())])
+fn recorded(text: &str) -> NameKey {
+    NameKey::Recorded(Arc::from(text))
 }
 
-pub(crate) fn no_org_art_key() -> NameKey {
-    NameKey::Code(NO_ORG_ART)
-}
-
-pub(crate) fn org_art_of_key(definitions: &Definitions, key: &NameKey) -> Option<Option<Art>> {
-    if *key == NameKey::Code(NO_ORG_ART) {
-        return Some(None);
-    }
-    let [NameKey::Code(ORG_ART), short, NameKey::List(explicit), NameKey::List(candidates)] = key.list() else { return None };
-    let short = short.text()?;
-    let explicit = match explicit.as_slice() {
-        [] => None,
-        [one] => Some(one.text()?),
-        _ => return None,
+fn org_key(name: &Result<(String, Option<&str>), String>, explicit: Option<&str>, candidates: &[String]) -> NameKey {
+    let name = match name {
+        Ok((key, owner)) => NameKey::List(vec![NameKey::Code(NAME_KEYED), recorded(key), NameKey::List(owner.map(recorded).into_iter().collect())]),
+        Err(why) => NameKey::List(vec![NameKey::Code(NAME_MISSING), recorded(why)]),
     };
-    let candidates: Vec<String> = candidates.iter().map(|c| c.text().map(str::to_owned)).collect::<Option<_>>()?;
-    Some(org_art(definitions, short, explicit, &candidates))
+    NameKey::List(vec![NameKey::Code(ORG_NAMED), name, NameKey::List(explicit.map(recorded).into_iter().collect()), NameKey::List(candidates.iter().map(|c| recorded(c)).collect())])
+}
+
+pub(crate) fn unnamed_org_key(name: &TextValue) -> NameKey {
+    let mut w = Writer::default();
+    name.encode(&mut w);
+    NameKey::List(vec![NameKey::Code(ORG_UNNAMED), NameKey::Bytes(Arc::from(w.bytes))])
+}
+
+fn org_name(names: &Names, held: (&Scripted, i32), name: &Result<(String, Option<&str>), String>) -> TextValue {
+    match name {
+        Ok((key, owner)) => localise_for(names, held, *owner, key),
+        Err(why) => TextValue::NotRecorded(reason(why)),
+    }
+}
+
+fn single<'k>(list: &'k [NameKey]) -> Option<Option<&'k str>> {
+    match list {
+        [] => Some(None),
+        [one] => one.text().map(Some),
+        _ => None,
+    }
+}
+
+pub(crate) fn org_of_key(names: &Names, definitions: &Definitions, held: (&Scripted, i32), key: &NameKey) -> Option<(TextValue, Option<Art>)> {
+    match key.list() {
+        [NameKey::Code(ORG_UNNAMED), NameKey::Bytes(bytes)] => Some((TextValue::decode(&mut Reader::new(bytes)).ok()?, None)),
+        [NameKey::Code(ORG_NAMED), name, NameKey::List(explicit), NameKey::List(candidates)] => {
+            let name = match name.list() {
+                [NameKey::Code(NAME_KEYED), key, NameKey::List(owner)] => Ok((key.text()?.to_owned(), single(owner)?)),
+                [NameKey::Code(NAME_MISSING), why] => Err(why.text()?.to_owned()),
+                _ => return None,
+            };
+            let name = org_name(names, held, &name);
+            let candidates: Vec<String> = candidates.iter().map(|c| c.text().map(str::to_owned)).collect::<Option<_>>()?;
+            let art = org_art(definitions, name.text().map_or("MIO", |t| t.as_str()), single(explicit)?, &candidates);
+            Some((name, art))
+        }
+        _ => None,
+    }
 }
 
 fn org_art(definitions: &Definitions, short: &str, explicit: Option<&str>, candidates: &[String]) -> Option<Art> {
@@ -219,20 +248,18 @@ pub(crate) fn organisation_identity(
     let token_id = orgs.number(cols.token, slot).unwrap_or(0) as u32;
     let token = spell_token(lexical, literal_col, token_id);
     let raw_name = orgs.text(cols.name, slot).unwrap_or_default();
-    let name = if owner_unknown {
-        TextValue::NotRecorded(reason(OWNER_MISSING))
+    let keyed = if owner_unknown {
+        Err(OWNER_MISSING.to_owned())
     } else if !raw_name.is_empty() {
-        match std::str::from_utf8(raw_name) {
-            Ok(key) => localise_for(names, held, owner_tag, key),
-            Err(_) => TextValue::NotRecorded(reason("The organisation's name key is not UTF-8")),
-        }
+        std::str::from_utf8(raw_name).map(|key| (key.to_owned(), owner_tag)).map_err(|_| "The organisation's name key is not UTF-8".to_owned())
     } else {
         match &token {
-            Ok(Some(key)) => localise_for(names, held, owner_tag, key),
-            Ok(None) => TextValue::NotRecorded(reason(ORG_KEY_MISSING)),
-            Err(why) => TextValue::NotRecorded(reason(why)),
+            Ok(Some(key)) => Ok((key.clone(), owner_tag)),
+            Ok(None) => Err(ORG_KEY_MISSING.to_owned()),
+            Err(why) => Err(why.clone()),
         }
     };
+    let name = org_name(names, held, &keyed);
     let short = name.text().map_or("MIO", |t| t.as_str()).to_owned();
     let icon_name = orgs.text(cols.icon, slot).and_then(|b| std::str::from_utf8(b).ok()).filter(|s| !s.is_empty());
     let mut candidates: Vec<String> = Vec::new();
@@ -248,7 +275,7 @@ pub(crate) fn organisation_identity(
         candidates.push(format!("GFX_{spelled}"));
     }
     let art = org_art(definitions, &short, icon_name, &candidates);
-    OrgIdentity { name, art, art_key: org_art_key(&short, icon_name, &candidates) }
+    OrgIdentity { name, art, key: org_key(&keyed, icon_name, &candidates) }
 }
 
 pub(crate) fn lookup_organisation(
@@ -265,10 +292,12 @@ pub(crate) fn lookup_organisation(
     id: u64,
 ) -> OrgIdentity {
     if !orgs.complete() {
-        return OrgIdentity { name: TextValue::NotRecorded(reason(&orgs.refusal(TableId::IndustrialOrganisations))), art: None, art_key: no_org_art_key() };
+        let name = TextValue::NotRecorded(reason(&orgs.refusal(TableId::IndustrialOrganisations)));
+        return OrgIdentity { key: unnamed_org_key(&name), name, art: None };
     }
     let Some(slot) = orgs.find(u128::from(id)) else {
-        return OrgIdentity { name: TextValue::NotRecorded(reason(ORG_NOT_FOUND)), art: None, art_key: no_org_art_key() };
+        let name = TextValue::NotRecorded(reason(ORG_NOT_FOUND));
+        return OrgIdentity { key: unnamed_org_key(&name), name, art: None };
     };
     organisation_identity(names, definitions, held, holders, links, link_col, lexical, literal_col, orgs, cols, slot)
 }

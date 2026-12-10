@@ -344,6 +344,18 @@ fn states(campaign: &Campaign, dataset: &'static dataset::fold::Dataset) -> BTre
     dataset_fixtures::states(campaign, Registration::Chain(dataset), &instance)
 }
 
+fn name_key_at(campaign: &Campaign, dataset: &'static dataset::fold::Dataset, hour: i32, row: &str) -> dataset::keyed::NameKey {
+    let instance = dataset.descriptor.instance(dataset.descriptor.params([]).unwrap());
+    let &(run, first, _) = campaign.stretches.iter().find(|&&(_, first, last)| (first..=last).contains(&hour)).expect("a stretch holds the hour");
+    let mut fold = (dataset.open)(&instance, &campaign.facts);
+    let mut cursor = campaign.recording.cursor(run, dataset.inputs);
+    for at in first..=hour {
+        fold.hour(&cursor.at(at, at == first));
+        fold.take(&mut Vec::new());
+    }
+    fold.keys().expect("the fold keeps its rows' name keys").get(&RowKey::new(row)).cloned().expect("the row has a name key")
+}
+
 fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
     let row = state.table.position(&RowKey::new(key)).unwrap_or_else(|| panic!("missing row {key}; rows: {:?}", state.table.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
     let at = state.table.column(col).unwrap_or_else(|| panic!("missing column {col}"));
@@ -382,6 +394,11 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     assert_eq!(cell(h0, &row_a, lines::COST.key), &Cell::Value(Value::known(Fixed::new(200_000, 5).unwrap())));
     assert_eq!(cell(h0, &row_a, lines::MIO.key), &Cell::Text(TextValue::Known(Text::new("Zeqq Iron Foundry").unwrap())));
     assert_eq!(cell(h0, &row_a, lines::MIO_ART.key), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_zq_foundry_explicit", "Zeqq Iron Foundry"))));
+    let key = name_key_at(&campaign, &lines::DATASET, BASE_HOUR, &row_a);
+    let Some(dataset::keyed::Named::Cells(named)) = lines::named(&campaign.facts, &row_a, Some(&key), BASE_HOUR) else { panic!("the reader names the line from its key") };
+    for column in [designs::EQUIPMENT.key, lines::MIO.key] {
+        assert!(named.contains(cell(h0, &row_a, column)), "the reader names {column} from the row's key as the fold names it, because the recorder writes the row with no localisation: {named:?}");
+    }
 
     let row_b = format!("KQA#0/{LINE_B}");
     assert_eq!(cell(h0, &row_b, lines::EFFICIENCY.key), &Cell::Value(Value::known(Fixed::from(100))));
