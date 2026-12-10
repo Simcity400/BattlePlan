@@ -1271,3 +1271,13 @@ fn a_window_takes_the_pointer_over_every_child_it_draws_beyond_its_own_size() {
         assert_eq!(footprint.contains(point), inside, "{point:?}");
     }
 }
+
+#[test]
+fn a_pane_rests_inside_the_view_with_its_title_and_close_in_view_when_taller() {
+    let view = [792, 515];
+    assert_eq!(into_view([-116, 1], [567, 617], view), [116, -1], "the centred battle pane: its left side in view, its top at the top");
+    assert_eq!(into_view([-6, -140], [455, 655], view), [6, 140], "the lower-left state pane: its title in view");
+    assert_eq!(into_view([12, 81], [567, 617], [1048, 675]), [0, -23], "a pane that fits is moved only as far as it overflows");
+    assert_eq!(into_view([300, 30], [200, 200], view), [0, 0], "a pane inside the view stays");
+    assert_eq!(into_view([700, 400], [200, 200], view), [-108, -85], "past the far edges it comes back in");
+}
