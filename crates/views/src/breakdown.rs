@@ -56,15 +56,16 @@ pub struct Look {
     pub label: &'static str,
     pub unit: Option<&'static str>,
     pub scope: Scope,
+    pub nothing: &'static str,
 }
 
 impl Look {
     pub const fn country(title: &'static str, label: &'static str, choose: &'static str, none: &'static str) -> Self {
-        Self { title, label, unit: None, scope: Scope::Country { choose, none } }
+        Self { title, label, unit: None, scope: Scope::Country { choose, none }, nothing: NOTHING }
     }
 
     pub const fn world(title: &'static str, label: &'static str, missing: &'static str) -> Self {
-        Self { title, label, unit: None, scope: Scope::Owner { owner: "world", missing } }
+        Self { title, label, unit: None, scope: Scope::Owner { owner: "world", missing }, nothing: NOTHING }
     }
 
     pub const fn unit(mut self, unit: &'static str) -> Self {
@@ -74,6 +75,11 @@ impl Look {
 
     pub const fn label(mut self, label: &'static str) -> Self {
         self.label = label;
+        self
+    }
+
+    pub const fn nothing(mut self, nothing: &'static str) -> Self {
+        self.nothing = nothing;
         self
     }
 }
@@ -333,7 +339,7 @@ pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, ho
     }
     let zero = parts.whole.measured().is_some_and(|f| f.is_zero());
     if zero && parts.parts.is_empty() && parts.empty.is_none() {
-        b.empty(parts.unsplit.as_deref().unwrap_or(NOTHING));
+        b.empty(look.nothing);
     }
     let unsplit = parts.unsplit.filter(|_| parts.parts.is_empty() && parts.whole.measured().is_some() && !zero);
     b.whole(parts.whole);
