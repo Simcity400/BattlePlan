@@ -38,7 +38,7 @@ impl TipValue {
         let shown = || formatted.drawn.clone();
         match (formatted.look, &formatted.reason) {
             (Look::Figure | Look::Zero, None) => TipValue::Figure(shown()),
-            (Look::Figure | Look::Zero, Some(reason)) => TipValue::Partial { figure: shown(), reason: reason.clone() },
+            (Look::Figure | Look::Zero, Some(reason)) => TipValue::Partial { figure: if formatted.at_least { format!("{} {}", crate::format::AT_LEAST, shown()) } else { shown() }, reason: reason.clone() },
             (Look::NotRecorded, _) => TipValue::NotRecorded(reason()),
             (Look::NotApplicable, _) => TipValue::NotApplicable(reason()),
             (Look::Pending, _) => TipValue::Pending(reason()),

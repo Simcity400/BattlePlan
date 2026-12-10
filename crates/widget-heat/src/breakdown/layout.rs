@@ -556,7 +556,7 @@ pub fn list_natural(c: &Cx<'_, '_>, cols: &Columns) -> (f32, f32) {
         .map(|s| {
             let indent = if s.sub { st.sub_indent } else { 0.0 };
             let art = art_of(c, s.shown).map_or(0.0, |(_, country)| if country { st.flag_w } else { st.art_w } + st.art_gap);
-            let partial = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::partial_name).is_some() || facts::lower(&s.shown.value).is_some();
+            let partial = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::partial_name).is_some();
             let dot = if partial { st.dot_size + st.dot_gap } else { 0.0 };
             let font = if s.bold { st.open_name_font } else { st.name_font };
             indent + st.swatch + st.swatch_gap + art + cx.text.width(&s.shown.name, &cx.ty(font)) + dot
@@ -656,7 +656,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
             }
         }
         let name_room = (right_edge - st.value_gap - x).max(0.0);
-        let partial = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::partial_name).is_some() || facts::lower(&s.shown.value).is_some();
+        let partial = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::partial_name).is_some();
         let dot_room = if partial { st.dot_size + st.dot_gap } else { 0.0 };
         let font = if s.bold { st.open_name_font } else { st.name_font };
         let t = cx.fit_label(&s.shown.name, font, (name_room - dot_room).max(0.0));

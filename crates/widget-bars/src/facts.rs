@@ -349,6 +349,7 @@ impl Facts<'_> {
                 if let Some((r, decimals)) = ratio {
                     let value = match r {
                         Ratio::Of(_) => TipValue::Figure(r.text(*decimals)),
+                        Ratio::Bounded(_, why) => TipValue::Partial { figure: r.text(*decimals), reason: why.clone() },
                         Ratio::Undivided => TipValue::NotApplicable(fixed(ratio::UNDIVIDED)),
                         Ratio::Unknown(why) => TipValue::NotRecorded(why.clone()),
                     };

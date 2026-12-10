@@ -66,7 +66,7 @@ fn held_text(model: &TimeChartModel, sum: &Summary, exact: Option<(widget_core::
         if let Some(r) = &reason {
             widget_core::missing::met_reason(r, None);
         }
-        return Some((Formatted { look: Look::Figure, drawn, unabbreviated, exact: range.clone(), spoken: range, reason }, lo.exact != hi.exact));
+        return Some((Formatted { look: Look::Figure, drawn, unabbreviated, exact: range.clone(), spoken: range, reason, at_least: false }, lo.exact != hi.exact));
     }
     let (recorded, text) = match (partly, missing, absent) {
         (true, true, _) => (true, PARTLY_MISSING),
@@ -94,7 +94,7 @@ pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option
             widget_core::missing::met_reason(&reason, Some(first));
             let words = format!("{} \u{b7} {}", kind.label(), widget_core::date::format_hour_span(first, last));
             let spoken = if kind.gives_reason() { format!("{words}. {}", reason.as_str()) } else { words.clone() };
-            let text = Formatted { look: widget_core::format::Look::NotRecorded, drawn: widget_core::missing::DASH.to_owned(), unabbreviated: widget_core::missing::DASH.to_owned(), exact: words, spoken, reason: Some(reason) };
+            let text = Formatted { look: widget_core::format::Look::NotRecorded, drawn: widget_core::missing::DASH.to_owned(), unabbreviated: widget_core::missing::DASH.to_owned(), exact: words, spoken, reason: Some(reason), at_least: false };
             return Some(Said { name: name_of(model.name(key)), at: first, span: None, label: &spec.measure, text, measured: None, gap: true, range: false });
         }
         Answer::Dark { first, kind, reason, .. } => (first, None, value(&Value::NotRecorded(Reason::new(format!("{}. {}", kind.words(), reason.as_str())).unwrap_or(reason))), None, false),

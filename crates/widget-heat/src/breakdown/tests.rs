@@ -380,6 +380,15 @@ fn the_foot_holds_the_total_and_a_lower_bound_is_marked() {
     p.rebuild(&cx, Fades::NONE);
     let tip = p.tooltip().expect("the frame's total explains its lower bound on hover");
     assert!(tip.note.as_deref().is_some_and(|n| n.contains("no recorded production cost")), "{tip:?}");
+    let mut b = BreakdownBuilder::new(1, Form::Parts, "Spent", Format::Integer);
+    let spent = |n: i64| Value::partial(Fixed::integer(i128::from(n)), reason("Power spend payments are not available at this hour"), Bound::AtLeast);
+    b.title("Political Power Spending").unit("PP").whole(spent(1_300));
+    b.part("costs", plain("Daily Costs"), spent(1_000));
+    b.part("laws", plain("Laws"), spent(300));
+    let p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
+    let warn = crate::breakdown::layout::Ink::of(&cx).warn;
+    let dots = p.layout().unwrap().list.as_ref().map_or(0, |list| list.rows.iter().flat_map(|r| &r.marks).filter(|m| matches!(m, crate::breakdown::layout::Mark::Fill { colour, .. } if *colour == warn)).count());
+    assert_eq!(dots, 0, "a lower bound's row draws its figure bare: the foot says Part Not Recorded once (ADR 1422)");
 
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Taken", Format::Integer);
     b.title("Casualties").unit("Casualties").whole(known(1_390_517));

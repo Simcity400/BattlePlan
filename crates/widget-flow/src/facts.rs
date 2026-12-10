@@ -393,7 +393,7 @@ impl EdgeFacts<'_> {
 
 pub fn ends_named(m: &FlowModel, cols: &Cols, e: &EdgeFacts<'_>) -> (Formatted, Formatted) {
     let name = |k: &RowKey| m.nodes.position(k).and_then(|i| m.nodes.cell(i, cols.name).text()).map(name_of);
-    let fallback = |k: &RowKey| Formatted { look: Look::Figure, drawn: k.as_str().to_owned(), unabbreviated: k.as_str().to_owned(), exact: k.as_str().to_owned(), spoken: k.as_str().to_owned(), reason: None };
+    let fallback = |k: &RowKey| Formatted { look: Look::Figure, drawn: k.as_str().to_owned(), unabbreviated: k.as_str().to_owned(), exact: k.as_str().to_owned(), spoken: k.as_str().to_owned(), reason: None, at_least: false };
     (name(e.from).unwrap_or_else(|| fallback(e.from)), name(e.to).unwrap_or_else(|| fallback(e.to)))
 }
 

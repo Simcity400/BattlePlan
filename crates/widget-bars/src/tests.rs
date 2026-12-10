@@ -208,8 +208,13 @@ fn a_butterfly_ratio_divides_right_by_left_and_is_toned_only_where_higher_is_bet
     assert_eq!(Ratio::of(&known(4), &known(10)).text(2), "2.50");
     assert_eq!(Ratio::of(&Value::Zero, &known(3)), Ratio::Undivided, "nothing on the left to divide by");
     assert_eq!(Ratio::of(&Value::Zero, &known(3)).text(2), widget_core::missing::DASH);
-    assert!(matches!(Ratio::of(&Value::partial(Fixed::integer(4), reason("lower bound"), Bound::AtLeast), &known(3)), Ratio::Unknown(_)), "a lower bound gives no ratio");
-    assert!(matches!(Ratio::of(&Value::NotRecorded(reason("gone")), &known(3)), Ratio::Unknown(_)));
+    let at_least = |n: i64| Value::partial(Fixed::integer(i128::from(n)), reason("Air losses in hours the recording missed are not counted"), Bound::AtLeast);
+    let bounded = Ratio::of(&at_least(34), &at_least(439));
+    assert_eq!(bounded.text(2), "12.91", "a ratio of two known amounts is a figure even where they are lower bounds; the foot says the figures are");
+    assert!(matches!(&bounded, Ratio::Bounded(_, why) if why.as_str() == "Air losses in hours the recording missed are not counted"), "and it keeps the reason for its hover: {bounded:?}");
+    assert_eq!(Ratio::of(&known(4), &at_least(3)).text(2), "0.75", "one side a lower bound is a figure too");
+    assert!(matches!(Ratio::of(&at_least(0), &known(3)), Ratio::Unknown(_)), "a lower bound of zero on the left is not known to be nothing to divide by");
+    assert!(matches!(Ratio::of(&Value::NotRecorded(reason("gone")), &known(3)), Ratio::Unknown(_)), "a side not recorded at all gives no ratio");
 
     let kit = Kit::new();
     let cx = kit.cx();

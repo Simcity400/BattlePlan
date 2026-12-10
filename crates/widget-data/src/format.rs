@@ -9,6 +9,8 @@ pub const NOT_APPLICABLE_LABEL: &str = DASH;
 pub const LOADING_LABEL: &str = "Loading…";
 pub const PENDING_SPOKEN: &str = "Loading";
 pub const NOT_APPLICABLE_SPOKEN: &str = "Not applicable";
+/// How a lower bound's figure is said in its hover card (ADR 1397).
+pub const AT_LEAST: &str = "At least";
 pub const MINUS: char = '\u{2212}';
 pub const DEFAULT_PERCENT_DECIMALS: u8 = 1;
 
@@ -149,6 +151,8 @@ pub struct Formatted {
     pub exact: String,
     pub spoken: String,
     pub reason: Option<Reason>,
+    /// A figure known only as a lower bound: the body draws it bare and the foot says Part Not Recorded once; its hover card says At least (ADR 1397).
+    pub at_least: bool,
 }
 
 impl Formatted {
@@ -809,6 +813,7 @@ fn missing(look: Look, drawn: &str, spoken: &str, reason: &Reason) -> Formatted 
         exact: drawn.to_owned(),
         spoken: spoken.to_owned(),
         reason: Some(reason.clone()),
+        at_least: false,
     }
 }
 
@@ -836,6 +841,7 @@ fn figure(look: Look, (drawn, unabbreviated): (String, String), exact: String, p
         spoken: exact.clone(),
         exact,
         reason: partial.map(|(reason, _)| reason.clone()),
+        at_least: false,
     }
 }
 
@@ -866,12 +872,10 @@ pub fn format_value(
             let text = format_shown(Fixed::ZERO, format)?;
             figure(Look::Zero, (text.clone(), text.clone()), text, None)
         }
-        Value::Partial { value, reason, .. } => figure(
-            Look::Figure,
-            drawn(*value)?,
-            format_exact(*value, format)?,
-            Some((reason, options)),
-        ),
+        Value::Partial { value, reason, bound } => Formatted {
+            at_least: *bound == crate::Bound::AtLeast && !matches!(format, Format::Date),
+            ..figure(Look::Figure, drawn(*value)?, format_exact(*value, format)?, Some((reason, options)))
+        },
         Value::NotRecorded(reason) => not_recorded(reason, options),
         Value::NotApplicable(reason) => not_applicable(reason),
         Value::Pending(reason) => pending(reason),
@@ -938,7 +942,7 @@ pub fn format_text(value: &TextValue, options: &FormatOptions<'_>) -> Formatted 
 
 pub fn name_or_tag(name: Formatted, tag: Option<&str>) -> Formatted {
     match tag.map(str::trim).filter(|t| !t.is_empty()) {
-        Some(t) if name.look == Look::NotRecorded => Formatted { look: Look::Figure, drawn: t.to_owned(), unabbreviated: t.to_owned(), exact: t.to_owned(), spoken: t.to_owned(), reason: name.reason },
+        Some(t) if name.look == Look::NotRecorded => Formatted { look: Look::Figure, drawn: t.to_owned(), unabbreviated: t.to_owned(), exact: t.to_owned(), spoken: t.to_owned(), reason: name.reason, at_least: false },
         _ => name,
     }
 }

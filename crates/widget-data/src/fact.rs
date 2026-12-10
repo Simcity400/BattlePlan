@@ -35,7 +35,7 @@ pub const UNSHARED: &str = "This share cannot be worked out from the recorded fi
 
 fn unprintable(error: impl std::fmt::Display) -> Formatted {
     let reason = Reason::new(format!("This figure cannot be printed: {error}.")).expect("a non-empty reason");
-    Formatted { look: Look::NotApplicable, drawn: NOT_APPLICABLE_LABEL.to_owned(), unabbreviated: NOT_APPLICABLE_LABEL.to_owned(), exact: NOT_APPLICABLE_LABEL.to_owned(), spoken: NOT_APPLICABLE_LABEL.to_owned(), reason: Some(reason) }
+    Formatted { look: Look::NotApplicable, drawn: NOT_APPLICABLE_LABEL.to_owned(), unabbreviated: NOT_APPLICABLE_LABEL.to_owned(), exact: NOT_APPLICABLE_LABEL.to_owned(), spoken: NOT_APPLICABLE_LABEL.to_owned(), reason: Some(reason), at_least: false }
 }
 
 pub fn printed(value: &Value, format: &Format) -> Formatted {
