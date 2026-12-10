@@ -142,15 +142,23 @@ pub struct LegendEntry {
     pub id: Option<Arc<str>>,
     pub hidden: bool,
     pub art: Option<crate::Art>,
+    pub size: Option<f64>,
+    pub folded: Vec<String>,
 }
 
 impl LegendEntry {
     pub fn new(label: impl Into<String>, colour: Color) -> Self {
-        Self { label: label.into(), colour, ..Self::default() }
+        let label = label.into();
+        let label = if label.trim().is_empty() || label == crate::missing::DASH { crate::missing::NAME_NOT_RECORDED.to_owned() } else { label };
+        Self { label, colour, ..Self::default() }
     }
 
     pub fn art(self, art: Option<crate::Art>) -> Self {
         Self { art, ..self }
+    }
+
+    pub fn sized(self, size: Option<f64>) -> Self {
+        Self { size, ..self }
     }
 
     pub fn toggles(self, id: Arc<str>, hidden: &[Arc<str>]) -> Self {
@@ -180,8 +188,14 @@ fn entry_width(e: &LegendEntry, font: &scene_style::TypeStyle, cx: &Ctx<'_>) -> 
     swatch_room(e, cx) + cx.text.width(&e.label, font)
 }
 
-pub fn legend_more(count: usize) -> LegendEntry {
-    LegendEntry { pattern: Pattern::Words, id: Some(Arc::from(crate::legend_toggle::MORE_ID)), hidden: true, ..LegendEntry::new(more_label(count), Color::TRANSPARENT) }
+pub fn legend_more(count: usize, folded: Vec<String>) -> LegendEntry {
+    LegendEntry { pattern: Pattern::Words, id: Some(Arc::from(crate::legend_toggle::MORE_ID)), hidden: true, folded, ..LegendEntry::new(more_label(count), Color::TRANSPARENT) }
+}
+
+pub fn more_tip(entries: &[LegendEntry], anchor: Rect) -> Option<crate::Tooltip> {
+    let more = entries.iter().find(|e| e.hidden && e.id.as_deref().is_some_and(crate::legend_toggle::is_more))?;
+    let rows = more.folded.iter().map(|name| crate::TipRow::new(name.clone(), crate::TipValue::Text(String::new()))).collect();
+    Some(crate::Tooltip::new(more.label.clone(), None, rows, anchor))
 }
 
 pub fn legend_fewer() -> LegendEntry {
@@ -199,11 +213,18 @@ pub fn legend_lines(at: LegendAt, height: f32, cx: &Ctx<'_>) -> usize {
     }
 }
 
-pub fn legend_fit(entries: Vec<LegendEntry>, width: f32, fold: (usize, bool), note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fold {
+    pub lines: usize,
+    pub open: bool,
+    pub named: usize,
+}
+
+pub fn legend_fit(entries: Vec<LegendEntry>, width: f32, fold: Fold, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
     legend_fold(entries, width, fold, None, note, at, cx)
 }
 
-pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, (lines, open): (usize, bool), most: Option<usize>, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
+pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, named }: Fold, most: Option<usize>, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let lines = lines.max(1);
     let n = entries.len();
     let fits = |e: &[LegendEntry]| legend_rows_at(e, width, note, at, cx).len() <= lines;
@@ -216,9 +237,18 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, (lines, open): (usize,
         all.push(legend_fewer());
         return all;
     }
+    let mut rank: Vec<usize> = (0..n).collect();
+    rank.sort_by(|&a, &b| entries[b].size.unwrap_or(f64::NEG_INFINITY).total_cmp(&entries[a].size.unwrap_or(f64::NEG_INFINITY)));
     let with_more = |shown: usize| {
-        let mut e = entries[..shown].to_vec();
-        e.push(legend_more(n - shown));
+        let mut kept = vec![false; n];
+        rank[..shown].iter().for_each(|&i| kept[i] = true);
+        let mut e: Vec<LegendEntry> = entries.iter().zip(&kept).filter(|(_, k)| **k).map(|(e, _)| e.clone()).collect();
+        let hidden = &rank[shown..];
+        let mut folded: Vec<String> = hidden.iter().take(named).map(|&i| entries[i].label.clone()).collect();
+        if hidden.len() > named {
+            folded.push(more_label(hidden.len() - named));
+        }
+        e.push(legend_more(n - shown, folded));
         e
     };
     let (mut lo, mut hi) = match most {
@@ -381,17 +411,8 @@ pub fn strike<T: Hash + Clone>(out: &mut Out<T>, key: Key, (x0, x1): (f32, f32),
     out.b.line(key, (Point::new(x0.round(), y), Point::new(x1.round(), y)), cx.hairline(), ink);
 }
 
-pub fn lifted(paint: crate::model::Paint, cx: &Ctx<'_>) -> Color {
-    let colour = paint.resolve(cx.tokens);
-    if cx.tokens.mode == scene_style::Mode::Dark && matches!(paint, crate::model::Paint::Recorded(_)) {
-        crate::ctx::mix(colour, cx.ink(ColourRole::FillTint), cx.styles.time_chart.dark_lift_ratio)
-    } else {
-        colour
-    }
-}
-
 pub fn softened(paint: crate::model::Paint, soft: bool, cx: &Ctx<'_>) -> Color {
-    let colour = lifted(paint, cx);
+    let colour = paint.resolve(cx.tokens);
     if soft && matches!(paint, crate::model::Paint::Recorded(_)) {
         let st = &cx.styles.time_chart;
         crate::ctx::mix(colour, cx.ink(st.soft_tint), st.soft_ratio)
@@ -441,4 +462,35 @@ fn whole_ticks(labels: Vec<String>) -> Vec<String> {
 pub fn text_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, text: &ShapedText, x: f32, row: (f32, f32), ink: Color) -> Rect {
     out.b.text(key, Point::new(x.round(), baseline(row.0, row.1, text)), text, ink);
     Rect::new(x, row.0, x + text.width, row.0 + row.1)
+}
+
+#[cfg(test)]
+mod tests {
+    use scene_marks::Color;
+    use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+
+    use super::{Fold, LegendEntry, legend_fold};
+    use crate::ctx::Ctx;
+    use crate::legend_at::LegendAt;
+    use crate::testing::MonoMeasure;
+
+    #[test]
+    fn a_folded_legend_keeps_its_largest_keys_in_drawn_order_and_more_names_the_rest_largest_first() {
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let entries: Vec<LegendEntry> = [("Armour", 3.0), ("Support", 1.0), ("Infantry", 50.0), ("Cavalry", 8.0), ("Marines", 2.0)]
+            .into_iter()
+            .map(|(name, size)| LegendEntry { size: Some(size), ..LegendEntry::new(name, Color::TRANSPARENT) })
+            .collect();
+        let width = (1..400).map(|w| w as f32).find(|&w| legend_fold(entries.clone(), w, Fold { lines: 1, open: false, named: 12 }, None, None, LegendAt::Top, &cx).len() == 3).expect("some width keeps two keys");
+        let kept = legend_fold(entries.clone(), width, Fold { lines: 1, open: false, named: 12 }, None, None, LegendAt::Top, &cx);
+        let names: Vec<&str> = kept.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(names, ["Infantry", "Cavalry", "+3 More"], "the two largest keys stay, in the order their marks are drawn");
+        assert_eq!(kept[2].folded, ["Armour", "Marines", "Support"], "+3 More names what it hides, largest first");
+        let plain: Vec<LegendEntry> = entries.iter().map(|e| LegendEntry { size: None, ..e.clone() }).collect();
+        let first = legend_fold(plain, width, Fold { lines: 1, open: false, named: 12 }, None, None, LegendAt::Top, &cx);
+        assert_eq!(first.iter().map(|e| e.label.as_str()).collect::<Vec<_>>()[..2], ["Armour", "Support"], "keys without a size keep the order they come in");
+    }
 }

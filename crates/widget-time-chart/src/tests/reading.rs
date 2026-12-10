@@ -249,6 +249,13 @@ fn the_overflow_legend_entry_counts_the_series_it_hides_as_a_fact() {
         let (_, entries, hits) = draw(&kit, &m, None, &ChartState::default(), 420.0, 300.0).layout.legend?;
         (entries.last()?.label == "+1 More").then_some((n, hits))
     });
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Stockpile", Format::Integer);
+    b.legend(true);
+    b.line("U", Who::new(widget_core::TextValue::NotRecorded(reason("No name for this equipment")), Paint::Series(0))).reading(H1936, known(3));
+    b.line("T", who("Trucks", 1)).reading(H1936, known(2));
+    let m = b.build().unwrap().into_model();
+    let (_, entries, _) = draw(&kit, &m, None, &ChartState::default(), 800.0, 300.0).layout.legend.unwrap();
+    assert_eq!(entries.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), ["Name Not Recorded", "Trucks"], "a series the recording does not name keeps a named key, never a dash");
     let (n, hits) = one_folded.expect("some series count folds exactly one series");
     assert!(hits.iter().any(|(t, _)| matches!(t, ChartTarget::LegendMore)), "a legend folding a single series still offers +1 More");
     assert_eq!(hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count(), n - 1, "and lists every other series");

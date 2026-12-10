@@ -1477,6 +1477,33 @@ fn every_built_in_theme_derives_and_clears_the_gate_in_both_modes_with_its_style
 }
 
 #[test]
+fn a_recorded_colour_drawn_as_a_mark_keeps_its_hue_and_moves_in_lightness_only_to_the_mark_floor_in_every_theme() {
+    use crate::library::BuiltInTheme;
+    let floor = GATE.marks as f32;
+    let steps = [0u8, 40, 61, 90, 128, 170, 210, 255];
+    let recorded: Vec<Srgb8> = (0..steps.len().pow(3)).map(|i| Srgb8::new(steps[i / 64], steps[i / 8 % 8], steps[i % 8])).collect();
+    for built_in in BuiltInTheme::all() {
+        for mode in [Mode::Dark, Mode::Light] {
+            let theme = Theme::overridden(built_in.half(mode).inputs, &built_in.overrides(mode)).expect("a built-in theme derives");
+            let tokens = Tokens::resolve(&theme.with_appearance(&Appearance::of(&built_in.style, crate::ChartMotion::Smooth)), Scale::ONE);
+            for &c in &recorded {
+                let drawn = tokens.marks.floored(c);
+                let at = tokens.marks.contrast(drawn);
+                assert!(at >= floor, "{} {mode:?}: {} drawn as {} clears only {at:.2}", built_in.id, c.to_hex(), drawn.to_hex());
+                if tokens.marks.contrast(c) >= floor {
+                    assert_eq!(drawn, c, "{} {mode:?}: {} already clears the floor and is drawn as recorded", built_in.id, c.to_hex());
+                    continue;
+                }
+                let (from, to) = (c.oklch(), drawn.oklch());
+                assert!(at < floor + 0.25, "{} {mode:?}: {} moved past the floor to {at:.2}", built_in.id, c.to_hex());
+                let turn = (from.h - to.h + 540.0).rem_euclid(360.0) - 180.0;
+                assert!(from.c < 0.04 || to.c < 0.04 || turn.abs() < 12.0, "{} {mode:?}: {} keeps its hue, drawn as {} turned {turn:.1}", built_in.id, c.to_hex(), drawn.to_hex());
+            }
+        }
+    }
+}
+
+#[test]
 fn an_overridden_role_is_kept_and_what_derives_from_it_follows_while_back_to_derived_restores_it() {
     use crate::library::Overrides;
     let inputs = ThemeInputs::DARK;

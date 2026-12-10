@@ -163,7 +163,7 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
             rows.extend(reads.iter().map(|(n, f)| TipRow { indent: true, ..tip(n, f) }));
             (others_label(model, e.members.len()), rows)
         }
-        FlowTarget::Legend(_) => return None,
+        FlowTarget::Legend(id) => return l.fixed.legend.as_ref().filter(|_| widget_core::legend_toggle::is_more(id)).and_then(|(rect, entries, _, _)| widget_core::paint::more_tip(entries, *rect)),
         FlowTarget::Ribbon(a, b) => {
             let link = plan.links.iter().find(|x| &x.from == a && &x.to == b)?;
             let others = matches!(a, End::Others(_)) || matches!(b, End::Others(_));

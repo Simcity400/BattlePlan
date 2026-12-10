@@ -230,6 +230,9 @@ fn panned(model: &TimelineModel, state: &TimelineState, by: i32) -> Option<Zoom>
 pub const ONGOING_SINCE: &str = "Ongoing since";
 
 pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarget) -> Option<Tooltip> {
+    if let TimelineTarget::Legend(id) = target {
+        return l.legend.as_ref().filter(|_| widget_core::legend_toggle::is_more(id.as_str())).and_then(|(rect, entries, _)| widget_core::paint::more_tip(entries, *rect));
+    }
     let i = model.lanes.position(target.lane())?;
     let line = l.line_of(target.lane(), model)?;
     let mut lane = facts::lane(&model.lanes, i);

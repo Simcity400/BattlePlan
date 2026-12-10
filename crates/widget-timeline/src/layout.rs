@@ -619,7 +619,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let entries = legend_entries(model, cx);
     let key_at = if entries.is_empty() { LegendAt::Top } else { model.spec.0.placed.shown(widget_core::paint::wide(body, cx)) };
     let fold_w = if key_at == LegendAt::Side { cx.styles.legend.side_width.min(body.width().max(0.0)) } else { body.width().max(0.0) };
-    let entries = widget_core::paint::legend_fit(entries, fold_w, (widget_core::paint::legend_lines(key_at, body.height(), cx), state.legend_open), None, key_at, cx);
+    let entries = widget_core::paint::legend_fit(entries, fold_w, widget_core::paint::Fold { lines: widget_core::paint::legend_lines(key_at, body.height(), cx), open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, None, key_at, cx);
     let index = match previous.as_mut() {
         Some(p) => std::mem::take(&mut p.layout.index).follow(p.model, model),
         None => Index::build(model),

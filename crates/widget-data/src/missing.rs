@@ -7,6 +7,14 @@ pub const DASH: &str = "\u{2014}";
 pub const BUSY: &str = "\u{2026}";
 pub const NOT_RECORDED: &str = "Not recorded";
 pub const RECORDING_GAP: &str = "Recording Gap";
+pub const NAME_NOT_RECORDED: &str = "Name Not Recorded";
+
+pub fn named(name: crate::format::Formatted) -> crate::format::Formatted {
+    if name.drawn != DASH && !name.drawn.trim().is_empty() {
+        return name;
+    }
+    crate::format::Formatted { drawn: NAME_NOT_RECORDED.to_owned(), unabbreviated: NAME_NOT_RECORDED.to_owned(), exact: NAME_NOT_RECORDED.to_owned(), spoken: NAME_NOT_RECORDED.to_owned(), ..name }
+}
 
 thread_local! {
     static SUBJECT: RefCell<String> = const { RefCell::new(String::new()) };

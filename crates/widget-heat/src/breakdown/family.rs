@@ -331,6 +331,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             }
             Some(Tooltip::new(facts::TOTAL, hour, rows, anchor))
         }
+        Piece::Legend(k) if widget_core::legend_toggle::is_more(k.as_str()) => widget_core::paint::more_tip(layout.more.as_slice(), anchor),
         Piece::Legend(_) => None,
         _ => {
             let s = layout.shown(target)?;

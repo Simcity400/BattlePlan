@@ -89,6 +89,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         if let Some(rect) = p.selected {
             out.moving(Moving { key: p.ids.slot.child("selected"), x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
             band(out, p.ids.slot.child("selected band"), rect, st.selected_band, cx);
+            out.b.rect(p.ids.slot.child("selected edge"), Rect::new(rect.x0, rect.y0, rect.x0 + st.selected_edge, rect.y1), &RectStyle::fill(cx.ink(st.selected_edge_mark)));
         }
         let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
         let mut bars = [None::<Key>, None];

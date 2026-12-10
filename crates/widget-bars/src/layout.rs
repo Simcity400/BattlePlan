@@ -184,7 +184,7 @@ impl Cols {
         if self.every.len() <= count + 1 {
             return;
         }
-        let total = |c: usize| (0..shown).filter_map(|i| t.cell(i, c).value().and_then(Value::measured)).map(|f| f.approx_f64().max(0.0)).sum::<f64>();
+        let total = |c: usize| part_total(t, shown, c);
         let mut ranked: Vec<(usize, f64)> = self.every.iter().map(|&c| (c, total(c))).collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
         let kept: Vec<usize> = ranked.iter().take(count).map(|(c, _)| *c).collect();
@@ -210,6 +210,10 @@ impl Cols {
     fn folds(&self) -> (&[usize], &[usize]) {
         (&self.parts, &self.other)
     }
+}
+
+fn part_total(t: &Table, shown: usize, c: usize) -> f64 {
+    (0..shown).filter_map(|i| t.cell(i, c).value().and_then(Value::measured)).map(|f| f.approx_f64().max(0.0)).sum()
 }
 
 pub fn cell<'a>(t: &'a Table, row: usize, column: Option<usize>) -> &'a Cell {
@@ -984,13 +988,14 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let caption_lines = caption_text.as_ref().map_or(1, CaptionText::lines) as f32;
     let caption_h = if headed { st.head_height } else if has_caption { st.caption_height * caption_lines } else { 0.0 };
     let legend_entries: Vec<LegendEntry> = if keyed {
-        let other = cols.other_paint.filter(|_| !cols.other.is_empty()).map(|p| LegendEntry::new(crate::facts::OTHER, p.resolve(cx.tokens)).toggles(Arc::from(widget_core::legend_toggle::OTHER_ID), &spec.hidden));
+        let other_size = cols.other.iter().map(|&c| part_total(t, shown, c)).sum();
+        let other = cols.other_paint.filter(|_| !cols.other.is_empty()).map(|p| LegendEntry::new(crate::facts::OTHER, p.resolve(cx.tokens)).toggles(Arc::from(widget_core::legend_toggle::OTHER_ID), &spec.hidden).sized(Some(other_size)));
         cols.parts
             .iter()
             .map(|&c| {
                 let column = &t.columns()[c];
                 let art = spec.part_art.iter().find(|(key, _)| *key == column.key).map(|(_, art)| art.clone());
-                LegendEntry { pattern: if spec.hatched.contains(&column.key) { Pattern::Hatched } else { Pattern::Solid }, ..LegendEntry::new(column.label.to_string(), column.paint.map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens))) }.toggles(column.key.clone(), &spec.hidden).art(art)
+                LegendEntry { pattern: if spec.hatched.contains(&column.key) { Pattern::Hatched } else { Pattern::Solid }, ..LegendEntry::new(column.label.to_string(), column.paint.map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens))) }.toggles(column.key.clone(), &spec.hidden).art(art).sized(Some(part_total(t, shown, c)))
             })
             .chain(other)
             .collect()
@@ -1000,7 +1005,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let note = spec.readout_header.as_deref().filter(|_| keyed_race && w >= st.readout_narrow_below);
     let fold_lines = widget_core::paint::legend_lines(if side { LegendAt::Side } else { LegendAt::Top }, if side { h - st.pad_top - st.pad_bottom } else { h }, cx);
     let band_w = caption_width;
-    let legend_entries = widget_core::paint::legend_fit(legend_entries, if side { cx.styles.legend.side_width } else { band_w }, (fold_lines, state.legend_open), if side { None } else { note }, legend_at, cx);
+    let legend_entries = widget_core::paint::legend_fit(legend_entries, if side { cx.styles.legend.side_width } else { band_w }, widget_core::paint::Fold { lines: fold_lines, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, if side { None } else { note }, legend_at, cx);
     let band: &[LegendEntry] = if side { &[] } else { &legend_entries };
     let legend_h = if band.is_empty() && note.is_none() || !keyed {
         0.0

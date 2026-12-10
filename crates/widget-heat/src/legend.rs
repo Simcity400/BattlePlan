@@ -234,6 +234,31 @@ pub struct Placed {
     pub marks: Vec<Mark>,
     pub ramp: bool,
     pub hits: Vec<(Rect, std::sync::Arc<str>, bool)>,
+    pub more: Option<widget_core::paint::LegendEntry>,
+}
+
+impl Placed {
+    pub fn more_tip(&self) -> Option<widget_core::Tooltip> {
+        let rect = self.hits.iter().find(|(_, id, hidden)| *hidden && widget_core::legend_toggle::is_more(id)).map(|(r, ..)| *r)?;
+        widget_core::paint::more_tip(self.more.as_slice(), rect)
+    }
+
+    pub fn spoken(&self, label: &str, id: &str) -> String {
+        match &self.more {
+            Some(more) if widget_core::legend_toggle::is_more(id) && label != widget_core::paint::FEWER => widget_core::legend_toggle::spoken(more),
+            _ => label.to_owned(),
+        }
+    }
+}
+
+fn more_key(all: &[Item<'_>], shown: usize, cx: &Ctx<'_>) -> Option<widget_core::paint::LegendEntry> {
+    let names: Vec<&str> = all.get(shown..)?.iter().filter_map(|i| if let Item::Entry(e) = i { Some(e.label.as_str()) } else { None }).collect();
+    let cap = usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX);
+    let mut listed: Vec<String> = names.iter().take(cap).map(|&n| n.to_owned()).collect();
+    if names.len() > cap {
+        listed.push(more(names.len() - cap));
+    }
+    (shown < all.len()).then(|| widget_core::paint::legend_more(all.len() - shown, listed))
 }
 
 struct Pen<'a, 'c> {
@@ -325,7 +350,7 @@ pub fn place(legend: &Legend, rect: Rect, max_lines: usize, step: f32, ramp_radi
             pen.hits.push((Rect::new(x, band.0, end, band.0 + band.1), more_id(), true));
         }
     }
-    Placed { marks: pen.marks, ramp, hits: pen.hits }
+    Placed { marks: pen.marks, ramp, hits: pen.hits, more: more_key(&all, shown, cx) }
 }
 
 pub fn place_column(legend: &Legend, rect: Rect, row_h: f32, step: f32, ramp_radius: f32, cx: &Ctx<'_>) -> Placed {
@@ -350,7 +375,7 @@ pub fn place_column(legend: &Legend, rect: Rect, row_h: f32, step: f32, ramp_rad
         let end = pen.text(rect.x0, band, &said, rect.width(), muted);
         pen.hits.push((Rect::new(rect.x0, band.0, end, band.0 + band.1), more_id(), hidden > 0));
     }
-    Placed { marks: pen.marks, ramp, hits: pen.hits }
+    Placed { marks: pen.marks, ramp, hits: pen.hits, more: more_key(&all, shown, cx) }
 }
 
 pub fn missing_hatch<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: impl Into<Tween<Rect>>, radius: f32, cx: &Ctx<'_>) {

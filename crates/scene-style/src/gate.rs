@@ -200,6 +200,28 @@ impl PanelSurfaces {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarkGround {
+    every: Option<[Span; 3]>,
+    floor: f64,
+    lighter: bool,
+}
+
+impl MarkGround {
+    pub(crate) fn on(design: &GateDesign, mode: Mode, get: impl Fn(ColourRole) -> Colour) -> Self {
+        let every = PanelSurfaces::over(&Panel::of(design, get)).ok().map(|s| s.every);
+        Self { every, floor: design.marks, lighter: mode == Mode::Dark }
+    }
+
+    pub fn floored(&self, srgb: Srgb8) -> Srgb8 {
+        self.every.and_then(|spans| crate::theme::solve_mark(srgb, Against::new(&spans), self.floor, self.lighter)).unwrap_or(srgb)
+    }
+
+    pub fn contrast(&self, srgb: Srgb8) -> f32 {
+        self.every.map_or(f32::MAX, |spans| Against::new(&spans).worst(Colour::opaque(srgb)) as f32)
+    }
+}
+
 pub(crate) struct Layered {
     every: [Span; 3],
     unsaturated: [Span; 2],

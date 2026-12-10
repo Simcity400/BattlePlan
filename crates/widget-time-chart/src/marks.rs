@@ -448,7 +448,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
             out.group(Key::of(("tc", "g", "chunk", c)), stamp, |out| match l.form {
                 Form::Lines => {
                     let o = chunk_origin(l, c);
-                    for line in &l.lines {
+                    for line in painted(l) {
                         if line.sparse {
                             continue;
                         }
@@ -472,7 +472,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         }
     }
     let x0 = l.x_origin as u64;
-    for line in l.lines.iter().filter(|line| l.form == Form::Lines || line.role == crate::model::Role::Ceiling) {
+    for line in painted(l).filter(|line| l.form == Form::Lines || line.role == crate::model::Role::Ceiling) {
         if line.sparse {
             let Some(slot) = slots.line(&line.key, x0) else { continue };
             let tail_slot = line.tail.and_then(|_| slots.tail(&line.key));
@@ -736,7 +736,7 @@ fn legend_entries(out: &mut Out<ChartTarget>, rect: Rect, entries: &[LegendEntry
     for (i, ((target, r), entry)) in placed.iter().zip(entries).enumerate() {
         out.owned(target.clone(), reach, |out| legend(out, key.child(i), Rect::new(r.x0, r.y0, rect.x1, r.y1), std::slice::from_ref(entry), None, cx));
         if let Some(id) = &entry.id {
-            out.node(widget_core::legend_toggle::node(key.child(("toggle", &**id)), *r, &entry.label, entry.hidden));
+            out.node(widget_core::legend_toggle::node(key.child(("toggle", &**id)), *r, &widget_core::legend_toggle::spoken(entry), entry.hidden));
         }
     }
 }
@@ -771,9 +771,13 @@ fn date_chip(key: Key, chip: &crate::layout::DateChip, plate: Color, ink: Color,
     }
 }
 
+fn painted(l: &ChartLayout) -> impl Iterator<Item = &crate::layout::LinePlace> {
+    l.lines.iter().filter(|line| !line.top).chain(l.lines.iter().filter(|line| line.top))
+}
+
 fn heads(l: &ChartLayout, slots: &Slots, out: &mut Out<ChartTarget>) {
     let o = chunk_origin(l, l.visible.1);
-    for line in &l.lines {
+    for line in painted(l) {
         if line.tail.is_some() {
             continue;
         }

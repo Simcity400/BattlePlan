@@ -242,6 +242,7 @@
   "swatchRadiusMax": 2,
   "wrapMinHeight": 240,
   "foldRowCount": 2,
+  "foldTipCount": 12,
   "unitMaxRatio": 0.3,
   "font": "type-label",
   "ink": "text-secondary",
@@ -655,7 +656,6 @@
   "monthLegendNarrowCount": 2,
   "monthYearFoldCount": 2,
   "monthAxisRowCount": 2,
-  "darkLiftRatio": 0.28,
   "leaderLine": "axis",
   "leaderMinGap": 1.5,
   "leaderInset": 5,
@@ -884,6 +884,14 @@
   "nameSampleCount": 16,
   "hoverBand": "row-hover",
   "selectedBand": "row-selected",
+  "selectedEdge": 2,
+  "selectedEdgeMark": {
+   "role": "accent",
+   "on": [
+    "panel",
+    "selectedBand"
+   ]
+  },
   "primaryInk": {
    "role": "text-primary",
    "on": [

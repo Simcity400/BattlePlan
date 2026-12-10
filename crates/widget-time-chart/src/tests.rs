@@ -559,6 +559,25 @@ fn clicking_a_marker_seeks_to_its_hour_and_an_end_label_focuses_its_series() {
     assert_eq!(s.focus, Some(RowKey::from("ENG")));
     let dimmed = draw(&kit, &m, None, &s, 800.0, 260.0);
     assert!(dimmed.layout.line(&RowKey::from("GER")).unwrap().opacity < 1.0);
+    let focus = kit.cx().stroke(kit.styles.time_chart.focus_stroke);
+    let hovered = |t: ChartTarget| {
+        let hit = widget_core::Hit { target: t, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() };
+        let (s, _) = TimeChart::reduce(&m, &d.layout, &ChartState::default(), &Input::Move { at: Point::new(0.0, 0.0), over: Some(hit) }, &kit.cx());
+        draw(&kit, &m, None, &s, 800.0, 260.0).layout
+    };
+    for target in [ChartTarget::Label(RowKey::from("GER")), ChartTarget::Legend(RowKey::from("GER"))] {
+        let l = hovered(target.clone());
+        let (ger, eng) = (l.line(&RowKey::from("GER")).unwrap(), l.line(&RowKey::from("ENG")).unwrap());
+        assert!(ger.opacity == 1.0 && ger.width == focus && ger.top && eng.opacity < 1.0 && !eng.top, "hovering {target:?} isolates its series");
+    }
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Political power", Format::Integer);
+    b.line("ESP", who("Spain", 0)).reading(H1936, known(5));
+    b.line("GER", who("German Reich", 1)).reading(H1936, known(9));
+    b.follow("ESP");
+    let followed = b.build().unwrap().into_model();
+    let l = draw(&kit, &followed, None, &ChartState::default(), 800.0, 260.0).layout;
+    let esp = l.line(&RowKey::from("ESP")).unwrap();
+    assert!(esp.top && esp.width == focus && l.lines.iter().all(|x| x.opacity == 1.0), "the followed country is on top with the focus stroke, and nothing else is muted");
 }
 
 #[test]

@@ -434,7 +434,7 @@
     "styles.legend": 10,
     "styles.missing": 4,
     "styles.table": 1,
-    "styles.time_chart": 2,
+    "styles.time_chart": 1,
     "tokens.colour": 1
   },
   "crates/widget-core/src/panel.rs": {

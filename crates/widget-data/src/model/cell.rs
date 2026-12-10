@@ -46,7 +46,7 @@ pub enum Paint {
 impl Paint {
     pub fn resolve(self, tokens: &scene_style::Tokens) -> Color {
         match self {
-            Paint::Recorded(c) => c,
+            Paint::Recorded(c) => floored(c, tokens),
             Paint::Series(slot) => tokens
                 .series
                 .slot(usize::from(slot) % tokens.series.len().max(1))
@@ -64,6 +64,11 @@ impl Paint {
             PaintTag::Role => role_named(&r.str()?, known),
         })
     }
+}
+
+fn floored(c: Color, tokens: &scene_style::Tokens) -> Color {
+    let srgb = tokens.marks.floored(scene_style::Srgb8::new(c.r(), c.g(), c.b()));
+    Color::rgba(srgb.r, srgb.g, srgb.b, c.a())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

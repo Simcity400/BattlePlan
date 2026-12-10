@@ -20,6 +20,10 @@ pub fn node(key: Key, rect: Rect, label: &str, hidden: bool) -> Node {
     Node::new(key, Role::Button, rect).name(label.to_owned()).value(if hidden { HIDDEN } else { SHOWN }, if hidden { HIDDEN } else { SHOWN }).pressed(!hidden)
 }
 
+pub fn spoken(e: &LegendEntry) -> String {
+    if e.folded.is_empty() { e.label.clone() } else { format!("{}: {}", e.label, e.folded.join(", ")) }
+}
+
 pub fn ids(entries: &[LegendEntry]) -> Vec<Arc<str>> {
     entries.iter().filter_map(|e| e.id.clone()).filter(|id| !is_more(id)).collect()
 }
@@ -28,7 +32,7 @@ pub fn targets<T: Hash + Clone>(out: &mut Out<T>, key: Key, entries: &[LegendEnt
     for (e, rect) in entries.iter().zip(places) {
         let Some(id) = &e.id else { continue };
         out.area(target(id.clone()), *rect);
-        out.node(node(key.child(&**id), *rect, &e.label, e.hidden));
+        out.node(node(key.child(&**id), *rect, &spoken(e), e.hidden));
     }
 }
 
