@@ -638,10 +638,11 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     };
     let desired = desired_label_width(model, &lines, &index, compact, cx);
     let geo = geometry_for(body, compact, any_outcome, (&entries, model.spec.0.placed), desired, cx);
-    let natural = widget_core::natural::Natural::tall(geo.rows_top - body.y0 + extent + cx.styles.timeline.axis_height + (body.y1 - geo.axis.y1));
+    let frame = &cx.styles.frame;
+    let plot_w = geo.plot.1 - geo.plot.0;
+    let natural = widget_core::natural::Natural::size(body.width() - plot_w + frame.fit_tile_width, geo.rows_top - body.y0 + extent + cx.styles.timeline.axis_height + (body.y1 - geo.axis.y1));
     let extent = {
         let mut tops: Vec<(f32, f32)> = lines.iter().map(|l| (l.top, l.height)).collect();
-        let frame = &cx.styles.frame;
         let trim = widget_core::list::spans(&tops, extent, geo.viewport).tighten(0.0, frame.row_tighten);
         let lanes = tops.iter().filter(|(_, h)| *h > 0.0).count();
         let trim = if trim > 0.0 { trim } else { -widget_core::natural::Rules::of(frame).grow(cx.styles.timeline.lane_height_compact, extent, lanes, geo.viewport) };
