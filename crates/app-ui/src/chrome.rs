@@ -1907,6 +1907,7 @@ pub fn detail_groups(notices: &[Notice]) -> Vec<(&'static str, Vec<String>)> {
             Notice::MapOnly { omits } => (MAP_AND_BATTLES_ONLY, omits.clone()),
             Notice::Mods { detail } => (MODS, detail.clone()),
             Notice::ArtMissing { detail } => (ART, detail.clone()),
+            Notice::Analytics { detail } => (ANALYTICS, detail.clone()),
             Notice::EventLoss { .. } => continue,
         };
         match groups.iter_mut().find(|(held, _)| *held == title) {
@@ -2509,6 +2510,7 @@ mod tests {
             Notice::UnrecognisedBuild { version: "build one".into() },
             Notice::UnrecognisedBuild { version: "build two".into() },
             Notice::MapOnly { omits: "every dashboard".into() },
+            Notice::Analytics { detail: "still open for recording".into() },
         ];
         assert_eq!(
             detail_groups(&notices),
@@ -2516,6 +2518,7 @@ mod tests {
                 (GAME_VERSION_UNVERIFIED, vec!["build one".to_owned(), "build two".to_owned()]),
                 (PARTIAL_RECORDING, vec!["the recorder stopped".to_owned()]),
                 (MAP_AND_BATTLES_ONLY, vec!["every dashboard".to_owned()]),
+                (ANALYTICS, vec!["still open for recording".to_owned()]),
             ]
         );
         assert_eq!(details_label(0), RECORDING_DETAILS, "nothing to report adds no count");

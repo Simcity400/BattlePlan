@@ -250,8 +250,18 @@ pub struct Recorded {
     pub warnings: Vec<String>,
     pub damaged_parts: usize,
     pub index: Vec<Span>,
+    pub views: Views,
     revision: Revision,
     saved: Option<Revision>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Views {
+    #[default]
+    Current,
+    ThisSession,
+    StillRecording,
+    NotUpdated(String),
 }
 
 impl Recorded {
@@ -336,17 +346,18 @@ impl Recorded {
     fn open_with_control(path: &Path, which: Which, threads: Threads, control: &OpenControl) -> io::Result<(Self, bool)> {
         check_cancelled(control.cancel.as_deref())?;
         #[cfg(feature = "recording")]
-        let (fallback, replaced_in_place) = if which == Which::Saved {
+        let (fallback, replaced_in_place, views) = if which == Which::Saved {
             match refresh_for_open(path, control)? {
-                RefreshOutcome::Unchanged => (None, false),
-                RefreshOutcome::ReplacedInPlace => (None, true),
-                RefreshOutcome::TempFallback(temp) => (Some(temp), false),
+                RefreshOutcome::Unchanged => (None, false, Views::Current),
+                RefreshOutcome::ReplacedInPlace => (None, true, Views::Current),
+                RefreshOutcome::TempFallback(temp) => (Some(temp), false, Views::ThisSession),
+                RefreshOutcome::Kept(views) => (None, false, views),
             }
         } else {
-            (None, false)
+            (None, false, Views::Current)
         };
         #[cfg(not(feature = "recording"))]
-        let (fallback, replaced_in_place): (Option<PathBuf>, bool) = (None, false);
+        let (fallback, replaced_in_place, views): (Option<PathBuf>, bool, Views) = (None, false, Views::Current);
 
         let read_path = fallback.as_deref().unwrap_or(path);
         let newest = file::newest(read_path)?;
@@ -364,6 +375,7 @@ impl Recorded {
             return Err(invalid_static("the recording changed while it was opened"));
         }
         recorded.path = Some(path.to_path_buf());
+        recorded.views = views;
         Ok((recorded, replaced_in_place))
     }
 
@@ -427,6 +439,7 @@ impl Recorded {
             warnings,
             damaged_parts,
             index,
+            views: Views::Current,
             revision,
             saved,
         })
@@ -645,6 +658,7 @@ enum RefreshOutcome {
     Unchanged,
     ReplacedInPlace,
     TempFallback(PathBuf),
+    Kept(Views),
 }
 
 #[cfg(feature = "recording")]
@@ -673,12 +687,15 @@ fn rebuild_options_from(control: &OpenControl) -> recorder_forms::rebuild::Rebui
 fn refresh_for_open(path: &Path, control: &OpenControl) -> io::Result<RefreshOutcome> {
     check_cancelled(control.cancel.as_deref())?;
     let src = file::open_reading(path)?;
-    if !src.root().open.is_empty() || src.runs().is_empty() || !src.root().forms.iter().any(|decl| decl.derived) {
+    if src.runs().is_empty() || !src.root().forms.iter().any(|decl| decl.derived) {
         return Ok(RefreshOutcome::Unchanged);
     }
     let stale = recorder_forms::cache::stale_forms(&src);
     if stale.is_empty() {
         return Ok(RefreshOutcome::Unchanged);
+    }
+    if !src.root().open.is_empty() {
+        return Ok(RefreshOutcome::Kept(Views::StillRecording));
     }
     let options = rebuild_options_from(control);
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -709,7 +726,11 @@ fn refresh_for_open(path: &Path, control: &OpenControl) -> io::Result<RefreshOut
     };
     recording_format::codec::release_encoder();
     engine_allocation::collect();
-    let (tmp, in_place) = result?;
+    let (tmp, in_place) = match result {
+        Ok(made) => made,
+        Err(error) if is_cancelled(&error) => return Err(error),
+        Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
+    };
     if let Err(error) = check_cancelled(control.cancel.as_deref()) {
         drop(src);
         let _ = std::fs::remove_file(&tmp);
@@ -839,6 +860,15 @@ mod open_refresh_tests {
     }
 
     fn write_recording_changing(path: &Path, change: impl FnOnce(&mut recording_format::FormDecl)) -> String {
+        write_root_changing(path, |root, _| {
+            let decl = root.forms.iter_mut().find(|form| form.derived).expect("fixture has at least one derived form");
+            let stale_name = decl.name.clone();
+            change(decl);
+            stale_name
+        })
+    }
+
+    fn write_root_changing(path: &Path, change: impl FnOnce(&mut recording_format::directory::Root, &[recording_format::directory::RunRef]) -> String) -> String {
         let records = vec![
             session(),
             branch(),
@@ -851,13 +881,7 @@ mod open_refresh_tests {
             .expect("write fixture recording");
         let src = file::open_reading(path).expect("open fixture");
         let mut root = src.root().clone();
-        let decl = root
-            .forms
-            .iter_mut()
-            .find(|form| form.derived)
-            .expect("fixture has at least one derived form");
-        let stale_name = decl.name.clone();
-        change(decl);
+        let stale_name = change(&mut root, src.runs());
         root.revision += 1;
         drop(src);
         let encoded = root.encode();
@@ -889,6 +913,7 @@ mod open_refresh_tests {
         let (recorded, replaced) = Recorded::open_path_reporting(&path, &control).expect("open refreshes stale form");
         drop(control);
         assert!(replaced, "writable stale recording should refresh in place");
+        assert_eq!(recorded.views, Views::Current);
         assert_eq!(recorded.hour_span(), Some((10, 13)));
 
         let updates: Vec<_> = rx.try_iter().collect();
@@ -902,6 +927,28 @@ mod open_refresh_tests {
         assert!(recorder_forms::cache::stale_forms(&after).is_empty(), "refreshed file has no stale forms");
         drop(after);
         drop(recorded);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stale_recording_still_open_for_recording_opens_with_its_views_kept_and_says_so() {
+        let dir = scratch_dir("still-recording");
+        let path = dir.join("campaign.battleplan");
+        write_root_changing(&path, |root, runs| {
+            let decl = root.forms.iter_mut().find(|form| form.derived).expect("fixture has at least one derived form");
+            decl.version = 0;
+            let stale_name = decl.name.clone();
+            root.open = runs.to_vec();
+            root.finished = None;
+            stale_name
+        });
+        let original_bytes = std::fs::read(&path).expect("read original bytes");
+        let (recorded, replaced) = Recorded::open_path_reporting(&path, &OpenControl::default()).expect("a recording still open for recording opens");
+        assert!(!replaced, "a file the recorder may still write is never rewritten on open");
+        assert_eq!(recorded.views, Views::StillRecording, "its views stay as an earlier version made them, and the recording says so");
+        assert_eq!(recorded.hour_span(), Some((10, 13)));
+        drop(recorded);
+        assert_eq!(std::fs::read(&path).expect("read after open"), original_bytes, "the file is untouched");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -982,6 +1029,7 @@ mod open_refresh_tests {
 
         let (recorded, replaced) = opened.expect("readonly recording opens via temp fallback");
         assert!(!replaced, "readonly recording must use temp fallback rather than replacing in place");
+        assert_eq!(recorded.views, Views::ThisSession, "the views are updated for this session only, and the recording says so");
         assert_eq!(recorded.hour_span(), Some((10, 13)));
         assert_eq!(std::fs::read(&path).expect("read after fallback"), original_bytes, "readonly original file must remain untouched");
 
