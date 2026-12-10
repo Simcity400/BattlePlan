@@ -355,6 +355,7 @@ def add_parser(tasks) -> None:
     one.add_argument("--cpu", action="store_true", help="run 4x-extrapolated CPU condition (WGPU_POWER_PREF=high)")
     one.add_argument("--hover", action="store_true", help="also run active pointer-hover sweep on CPU condition")
     one.add_argument("--one-core", action="store_true", help="also run 1-core affinity + below-normal priority confirmation")
+    one.add_argument("--affinity", action="append", default=[], help="also run the CPU condition pinned to this processor mask at normal priority, held to fps and stalls (repeatable; e.g. 0x1, 0x5, 0x55 for 1, 2, 4 physical cores on an SMT host)")
     one.add_argument("--game", help="read-only game install folder passed via --game")
     one.add_argument("--user", help="read-only Paradox user folder passed via --user")
     one.add_argument("--timeout", type=int, default=180, help="per-case timeout in seconds (default 180)")
@@ -395,8 +396,9 @@ def run(args) -> int:
     speeds_raw = args.speeds if args.speeds is not None else ("3,7" if args.dense else "3,4,5,6,7")
     speeds = [int(part.strip()) for part in speeds_raw.split(",") if part.strip()]
 
-    want_igpu = args.igpu or not (args.igpu or args.cpu or args.hover or args.one_core)
-    want_cpu = args.cpu or not (args.igpu or args.cpu or args.hover or args.one_core)
+    extra = args.hover or args.one_core or args.affinity
+    want_igpu = args.igpu or not (args.igpu or args.cpu or extra)
+    want_cpu = args.cpu or not (args.igpu or args.cpu or extra)
 
     if args.dense:
         variants: list[tuple[str, bool | None]] = []
@@ -440,6 +442,14 @@ def run(args) -> int:
             False,
             False,
         ))
+    for mask in args.affinity:
+        value = int(mask, 0)
+        cases.append((
+            f"CPU-Affinity-{value:#x}",
+            dict(size=sizes[0], scheme=schemes[0], power="high", gpu_timestamps=False, hover=False, affinity=value, low_priority=False, dense_map=variants[0][1]),
+            False,
+            False,
+        ))
 
     all_ok = True
     for label, opts, expect_igpu, check_cpu in cases:
@@ -462,6 +472,6 @@ def run(args) -> int:
         ok, lines = evaluate(measure, budget, expect_igpu=expect_igpu, check_extrapolated_cpu=check_cpu)
         for line in lines:
             print(line, flush=True)
-        if check_cpu or expect_igpu:
+        if check_cpu or expect_igpu or not opts["low_priority"]:
             all_ok &= ok
     return 0 if all_ok else 1

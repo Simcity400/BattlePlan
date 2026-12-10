@@ -88,11 +88,45 @@ pub struct InitialHour {
     pub hour_fraction: f32,
 }
 
+pub(crate) struct PreloadedTables {
+    branch: replay_data::BranchId,
+    hour: replay_data::Hour,
+    generation: recording::Generation,
+    handle: Option<std::thread::JoinHandle<Option<viewer_layer_core::playhead_host::at_hour::HourTables>>>,
+}
+
+impl Drop for PreloadedTables {
+    fn drop(&mut self) {
+        if self.handle.is_some() {
+            self.generation.move_to(1);
+        }
+    }
+}
+
 pub struct Document {
     pub content: Arc<Content>,
     pub playback: Playback,
     pub hour_fraction: f32,
     pub demilitarized_override: BTreeSet<u32>,
+    preloaded_tables: std::sync::Mutex<Option<PreloadedTables>>,
+}
+
+impl Document {
+    pub(crate) fn take_preloaded_tables(
+        &self,
+        branch: replay_data::BranchId,
+        hour: replay_data::Hour,
+    ) -> Option<viewer_layer_core::playhead_host::at_hour::HourTables> {
+        let mut pre = self
+            .preloaded_tables
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()?;
+        if pre.branch != branch || pre.hour != hour {
+            return None;
+        }
+        pre.handle.take()?.join().ok().flatten()
+    }
 }
 
 impl std::ops::Deref for Document {
@@ -1786,6 +1820,31 @@ impl Document {
         mut prebuild_gpu: Option<ScenePrebuild>,
     ) -> io::Result<Self> {
         let _startup = crate::perf_log::StartupSpan::new("document").with_loaders(path);
+        let preloaded_tables = {
+            let branch = initial.branch.unwrap_or_else(|| opening.main());
+            let hour = initial.hour.or_else(|| opening.range(branch).map(|(first, _)| first));
+            hour.and_then(|hour| {
+                let reading = crate::map_open::reading_of(opening, branch).ok()?;
+                let generation = recording::Generation::new(0);
+                let worker_gen = generation.clone();
+                let handle = std::thread::Builder::new()
+                    .name("recording hour prebuild".into())
+                    .spawn(move || {
+                        viewer_layer_core::playhead_host::at_hour::prebuild_tables(
+                            &reading,
+                            hour,
+                            &worker_gen,
+                        )
+                    })
+                    .ok()?;
+                Some(PreloadedTables {
+                    branch,
+                    hour,
+                    generation,
+                    handle: Some(handle),
+                })
+            })
+        };
         let resolved = std::cell::RefCell::new({
             let _admission = crate::perf_log::StartupSpan::new("source_admission");
             let _stage = viewer_runtime::load_record::stage("document.admission");
@@ -1852,6 +1911,10 @@ impl Document {
                 visual_revision_now(options, &opening.recorded().identity, visual_mods)
             },
         )?;
+        *document
+            .preloaded_tables
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = preloaded_tables;
         {
             let content = Arc::clone(&document.content);
             let _ = std::thread::Builder::new()
@@ -2298,6 +2361,9 @@ impl Document {
             let (frame_assets_tx, frame_assets_rx) = prebuild_active
                 .then(|| std::sync::mpsc::sync_channel(1))
                 .unzip();
+            let (sprites_tx, sprites_rx) = prebuild_active
+                .then(|| std::sync::mpsc::sync_channel(1))
+                .unzip();
             let h_assets = {
                 let map_ref = &*map;
                 let defines_ref = &defines;
@@ -2428,7 +2494,7 @@ impl Document {
                 dag.add(&[], move || {
                     let _stage = viewer_runtime::load_record::stage("wave1.icons");
                     let _startup = crate::perf_log::StartupSpan::new("document_icons");
-                    layers.artwork("map icons and interface", |stack| {
+                    let loaded = layers.artwork("map icons and interface", |stack| {
                         MapIcons::load_core_with_products(
                             Some(product_loader),
                             stack,
@@ -2440,7 +2506,22 @@ impl Document {
                             decode,
                             Arc::clone(&lazy),
                         )
-                    })
+                    })?;
+                    if let Some(tx) = sprites_tx {
+                        let effects: Vec<_> = loaded
+                            .counters
+                            .gui
+                            .effects()
+                            .into_iter()
+                            .chain(loaded.combat.gui.effects())
+                            .collect();
+                        let icon_sources: Arc<[viewer_gpu::textures::GuiSource]> =
+                            Arc::from(loaded.images.clone());
+                        let warm_pages: Vec<usize> =
+                            loaded.fonts.map.texture_indices().collect();
+                        let _ = tx.send((effects, Arc::clone(&loaded.lazy), icon_sources, warm_pages));
+                    }
+                    Ok(loaded)
                 })
             };
             let h_names = dag.add(&[], || {
@@ -2854,21 +2935,31 @@ impl Document {
                 let faction_templates = mode_layers.faction_templates();
                 Ok((scripted_modes, categories, faction_templates))
             });
+            let h_loc_assets = {
+                let map_cache = &map_cache;
+                let h_names = h_names.clone();
+                dag.add(&[h_names.id()], move || {
+                    let names = h_names.read()?;
+                    map_cache.loc_assets(|| {
+                        Ok(viewer_native_gui::native_gui::Assets::from_localisation(
+                            &names.localisation,
+                        ))
+                    })
+                })
+            };
             let h_snow = {
                 let map = Arc::clone(&map);
                 let map_cache = &map_cache;
                 let h_bitmaps = h_bitmaps.clone();
-                let h_assets = h_assets.clone();
-                dag.add(&[h_bitmaps.id(), h_assets.id()], move || {
+                dag.add(&[h_bitmaps.id()], move || {
                     let _stage = viewer_runtime::load_record::stage("wave2.snow");
                     let bitmaps = h_bitmaps.read()?;
-                    let (assets, _, _) = h_assets.read()?;
                     let cells = map_cache
                         .snow_cells(|| map_snow::SnowCells::new(&map, &bitmaps.perm_snow))?;
-                    Ok(Ok(map_products::display::SnowContent::from_parts(
-                        cells,
-                        assets.post.volumes.winter(),
-                    )))
+                    Ok(map_products::display::PreparedSnowCells::prepare(
+                        Ok(cells),
+                        &bitmaps.perm_snow,
+                    ))
                 })
             };
             let h_combat_occ = dag.add(&[], || {
@@ -2953,6 +3044,7 @@ impl Document {
                     Some(river_mesh),
                     Some(orders),
                     Some(frame),
+                    Some(sprites),
                 ) = (
                     prebuild_gpu.as_ref(),
                     assets_rx,
@@ -2962,6 +3054,7 @@ impl Document {
                     river_mesh_rx,
                     orders_rx,
                     frame_assets_rx,
+                    sprites_rx,
                 ) {
                     let prebuild = prebuild.clone();
                     let pre_map = Arc::clone(&map);
@@ -2976,6 +3069,7 @@ impl Document {
                         river_mesh,
                         orders,
                         frame,
+                        sprites,
                     };
                     if let Ok(handle) = std::thread::Builder::new()
                         .name("map scene prebuild".into())
@@ -3013,10 +3107,10 @@ impl Document {
                 .ok()
                 .and_then(|slot| slot.into_inner().ok().flatten());
             let (assets, notes, mut scene_sources) = h_assets.take()?;
-            let bitmaps = h_bitmaps.take()?;
-            let perm_snow = &bitmaps.perm_snow;
-            let river_mask = Arc::new(bitmaps.rivers.clone());
-            let tree_mask = Arc::new(bitmaps.trees.clone());
+            let (river_mask, tree_mask) = match Arc::try_unwrap(h_bitmaps.take()?) {
+                Ok(bitmaps) => (Arc::new(bitmaps.rivers), Arc::new(bitmaps.trees)),
+                Err(bitmaps) => (Arc::new(bitmaps.rivers.clone()), Arc::new(bitmaps.trees.clone())),
+            };
             let mut joined_warnings = notes;
             let crate::map_icons::LoadedCoreIcons {
                 combat: mut combat_assets,
@@ -3055,27 +3149,12 @@ impl Document {
                     joined_warnings.push(format!("Occupation map icons: 1 content refusal: {why}"))
                 }
             }
-            let icon_windows = viewer_runtime::load_record::stage("wave1.icon_windows");
-            let loc_assets = map_cache.loc_assets(|| {
-                Ok(viewer_native_gui::native_gui::Assets::from_localisation(
-                    &names.localisation,
-                ))
-            })?;
+            let loc_assets = h_loc_assets.take()?;
             let mut extra_counter_assets = raid_assets.gui_assets();
             if let Ok(occ) = &occupation {
                 extra_counter_assets.extend(viewer_map_icons::occupation_icons::gui_assets(occ));
             }
             extra_counter_assets.extend(intel_assets.gui_assets(counter_assets.gui.registry()));
-            joined_warnings.extend(MapIcons::defer_window_art(
-                &mut combat_assets,
-                &mut counter_assets,
-                &lazy,
-                layers,
-                &names.localisation,
-                loc_assets,
-                extra_counter_assets,
-            ));
-            drop(icon_windows);
             let mut counters = h_counters.take()?;
             counters.recorded_labels = Some(Arc::clone(&recorded_labels));
             if let Err(error) = counters.fog.as_ref() {
@@ -3394,22 +3473,38 @@ impl Document {
                 height: assets.heightmap.height,
                 values: assets.heightmap_texels(),
             };
-            counters.seed_default_anchors(
-                map.definitions.keys().copied(),
-                |province| province_geometry.centroid(province),
-                &heights,
-            );
+            let (window_art_warnings, unplaced) = std::thread::scope(|scope| {
+                let h_window_art = content_reader_layers::parallel::spawn(scope, || {
+                    let _s = viewer_runtime::load_record::stage("wave1.icon_windows");
+                    MapIcons::defer_window_art(
+                        &mut combat_assets,
+                        &mut counter_assets,
+                        &lazy,
+                        layers,
+                        &names.localisation,
+                        loc_assets,
+                        extra_counter_assets,
+                    )
+                });
+                counters.seed_default_anchors(
+                    map.definitions.keys().copied(),
+                    |province| province_geometry.centroid(province),
+                    &heights,
+                );
+                let unplaced = counters.place_region_icons(
+                    |province| province_geometry.centroid(province),
+                    map.width,
+                    &heights,
+                );
+                (content_reader_layers::parallel::join(h_window_art), unplaced)
+            });
+            warnings.extend(window_art_warnings);
             if !counters.missing_standstill.is_empty() {
                 warnings.push(format!(
                 "{} provinces have neither a Standstill unit stack in map/unitstacks.txt nor pixels for the engine's centroid default; a unit counter in one of them is not drawn.",
                 counters.missing_standstill.len()
             ));
             }
-            let unplaced = counters.place_region_icons(
-                |province| province_geometry.centroid(province),
-                map.width,
-                &heights,
-            );
             if let Some(first) = unplaced.first() {
                 warnings.push(format!(
                 "{} strategic regions have no provinces or a province without pixels, so they have no icon position and a faction-theatre pin averaging one is not drawn; the first is {first}.",
@@ -3639,25 +3734,29 @@ impl Document {
                     let eager_audio_content = audio
                         .try_get()
                         .and_then(|opt| opt.as_ref().map(|source| Arc::clone(&source.content)));
-                    map_products::ProductContent::from_inputs_with_intel_cells(
-                        product_loader.reads.clone(),
-                        map_products::ProductInputs {
-                            map: Arc::clone(&map),
-                            fog: Arc::clone(&counters.fog),
-                            anchors: Arc::clone(&counters.anchors),
-                            default_anchors: Arc::clone(&counters.default_anchors),
-                            bounds: Arc::clone(&counters.bounds),
-                            localisation: Arc::clone(&names.localisation),
-                            map_text: viewer_map_text::animated_map_text::events::Content::new(
-                                &building_types,
-                            ),
-                            audio: eager_audio_content,
-                            triggers: Arc::new(raid_assets.trigger_content.clone()),
-                        },
-                        product_intel_cells,
-                    )
-                    .with_deferred_audio(Arc::clone(&audio_content_slot))
-                    .with_snow(snow_content, &perm_snow)
+                    let products = {
+                        let _s = viewer_runtime::load_record::stage("rest.from_inputs");
+                        map_products::ProductContent::from_inputs_with_intel_cells(
+                            product_loader.reads.clone(),
+                            map_products::ProductInputs {
+                                map: Arc::clone(&map),
+                                fog: Arc::clone(&counters.fog),
+                                anchors: Arc::clone(&counters.anchors),
+                                default_anchors: Arc::clone(&counters.default_anchors),
+                                bounds: Arc::clone(&counters.bounds),
+                                localisation: Arc::clone(&names.localisation),
+                                map_text: viewer_map_text::animated_map_text::events::Content::new(
+                                    &building_types,
+                                ),
+                                audio: eager_audio_content,
+                                triggers: Arc::new(raid_assets.trigger_content.clone()),
+                            },
+                            product_intel_cells,
+                        )
+                        .with_deferred_audio(Arc::clone(&audio_content_slot))
+                    };
+                    let _s = viewer_runtime::load_record::stage("rest.with_snow");
+                    products.with_prepared_snow(snow_content.finish(assets.post.volumes.winter()))
                 };
                 let map_modes = content_reader_layers::parallel::join(h_modes)?;
                 content_reader_layers::parallel::join(h_labels_anchors);
@@ -3850,8 +3949,12 @@ impl Document {
                 occupation: combat_occ,
                 naval_battle_names,
             });
-            products.seal_bindings()?;
             {
+                let _s = viewer_runtime::load_record::stage("rest.seal");
+                products.seal_bindings()?;
+            }
+            {
+                let _s = viewer_runtime::load_record::stage("rest.admit");
                 let _validation = crate::perf_log::StartupSpan::new("generation_validation");
                 content.layers.admit_generation()?;
             }
@@ -3976,6 +4079,7 @@ impl Document {
                 playback,
                 hour_fraction: initial.hour_fraction,
                 demilitarized_override: BTreeSet::new(),
+                preloaded_tables: std::sync::Mutex::new(None),
             })
         }
     }
@@ -3986,6 +4090,7 @@ impl Document {
             playback: Playback::reading(reader)?,
             hour_fraction: 0.0,
             demilitarized_override: BTreeSet::new(),
+            preloaded_tables: std::sync::Mutex::new(None),
         })
     }
 
@@ -3999,6 +4104,7 @@ impl Document {
             playback: Self::initial_playback(reader, initial)?,
             hour_fraction: initial.hour_fraction,
             demilitarized_override: BTreeSet::new(),
+            preloaded_tables: std::sync::Mutex::new(None),
         })
     }
 

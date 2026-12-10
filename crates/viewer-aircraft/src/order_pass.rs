@@ -202,12 +202,67 @@ impl OrderPass {
         assets: &OrderAssets,
         effect: &Arc<shader_pipeline::library::Effect>,
     ) -> io::Result<()> {
-        let mut programs = BTreeMap::new();
+        let mut unique_keys: Vec<(String, Mode)> = Vec::new();
+        let mut seen_keys = std::collections::BTreeSet::new();
+        let mut page_modes = Vec::new();
         for (key, page) in &assets.pages {
             let name = &key.0;
             let Some(arrow) = assets.types.get(name) else {
                 continue;
             };
+            let mut modes = Vec::new();
+            for mode in [Mode::Shadow, Mode::Main, Mode::Seethrough, Mode::Late] {
+                if !mode.admits(arrow.draw_last) || (mode == Mode::Shadow && !arrow.draw_shadows) {
+                    continue;
+                }
+                let tech = if mode == Mode::Seethrough {
+                    format!("{}Seethrough", arrow.shader_technique)
+                } else {
+                    arrow.shader_technique.clone()
+                };
+                if mode == Mode::Seethrough && effect.select(&tech).map_err(invalid)?.is_none() {
+                    continue;
+                }
+                let pkey = (tech, mode);
+                if seen_keys.insert(pkey.clone()) {
+                    unique_keys.push(pkey.clone());
+                }
+                modes.push((mode, pkey));
+            }
+            page_modes.push((key, (page, arrow), modes));
+        }
+        let programs: BTreeMap<(String, Mode), Arc<crate::arrow_shader::Arrow>> =
+            std::thread::scope(|scope| -> io::Result<_> {
+                let handles: Vec<_> = unique_keys
+                    .into_iter()
+                    .map(|(tech, mode)| {
+                        content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
+                            let program = Arc::new(crate::arrow_shader::Arrow::new(
+                                device,
+                                effect,
+                                &tech,
+                                if mode == Mode::Shadow { 1 } else { samples },
+                                if mode == Mode::Shadow {
+                                    viewer_scene_base::shadow::DEPTH_MAP_FORMAT
+                                } else {
+                                    SCENE_FORMAT
+                                },
+                                DEPTH_FORMAT,
+                                mode,
+                            )?);
+                            Ok(((tech, mode), program))
+                        })
+                    })
+                    .collect();
+                let mut built = BTreeMap::new();
+                for handle in handles {
+                    let (pkey, program) = content_reader_layers::parallel::join(handle)?;
+                    built.insert(pkey, program);
+                }
+                Ok(built)
+            })?;
+        for (key, (page, arrow), modes) in page_modes {
+            let name = &key.0;
             let mask = page.mask.upload(
                 device,
                 queue,
@@ -221,39 +276,8 @@ impl OrderPass {
                 ColorSpace::Srgb,
             )?;
             let mut compiled = BTreeMap::new();
-            for mode in [Mode::Shadow, Mode::Main, Mode::Seethrough, Mode::Late] {
-                if !mode.admits(arrow.draw_last) || (mode == Mode::Shadow && !arrow.draw_shadows) {
-                    continue;
-                }
-                let name = if mode == Mode::Seethrough {
-                    format!("{}Seethrough", arrow.shader_technique)
-                } else {
-                    arrow.shader_technique.clone()
-                };
-                if mode == Mode::Seethrough && effect.select(&name).map_err(invalid)?.is_none() {
-                    continue;
-                }
-                let key = (name.clone(), mode);
-                let program = if let Some(program) = programs.get(&key) {
-                    Arc::clone(program)
-                } else {
-                    let program = Arc::new(crate::arrow_shader::Arrow::new(
-                        device,
-                        effect,
-                        &name,
-                        if mode == Mode::Shadow { 1 } else { samples },
-                        if mode == Mode::Shadow {
-                            viewer_scene_base::shadow::DEPTH_MAP_FORMAT
-                        } else {
-                            SCENE_FORMAT
-                        },
-                        DEPTH_FORMAT,
-                        mode,
-                    )?);
-                    programs.insert(key, program.clone());
-                    program
-                };
-                compiled.insert(mode, program);
+            for (mode, pkey) in modes {
+                compiled.insert(mode, Arc::clone(&programs[&pkey]));
             }
             self.types.insert(
                 key.clone(),

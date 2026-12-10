@@ -23,6 +23,261 @@ pub enum Moved {
 
 const MAX_WALK_HOURS: Hour = 48;
 
+static INITIAL_DECLARED: std::sync::Mutex<Option<BTreeMap<usize, Read>>> = std::sync::Mutex::new(None);
+
+const DEFAULT_PREWARM_TABLES: &[TableId] = &[
+    TableId::Clock,
+    TableId::Countries,
+    TableId::CountryLinks,
+    TableId::Provinces,
+    TableId::States,
+    TableId::Divisions,
+    TableId::WarRelations,
+    TableId::Factions,
+    TableId::FactionMembers,
+    TableId::LandCombats,
+    TableId::Fleets,
+    TableId::TaskForces,
+    TableId::Ships,
+    TableId::NavalCombats,
+    TableId::NavalCombatParticipants,
+    TableId::AirWings,
+    TableId::ArmyOrders,
+    TableId::CompletedFocuses,
+    TableId::ResearchTechnologies,
+    TableId::TechnologyDefinitions,
+    TableId::Politics,
+    TableId::PoliticalParties,
+    TableId::ActiveIdeas,
+    TableId::DivisionEquipment,
+    TableId::VariantDefinitions,
+    TableId::ResourceDefinitions,
+    TableId::StateBuildings,
+    TableId::ProvinceBuildings,
+    TableId::StateBaseResources,
+    TableId::UnitLeaders,
+    TableId::Subjects,
+    TableId::Autonomy,
+    TableId::ScriptFlags,
+    TableId::ScriptVariables,
+    TableId::WingEquipment,
+    TableId::AirBases,
+    TableId::RailEdges,
+    TableId::Projects,
+    TableId::Nukes,
+    TableId::RaidCountries,
+    TableId::Raids,
+    TableId::WeatherRegions,
+    TableId::WeatherProvinces,
+    TableId::LexicalTokens,
+    TableId::NavalSupremacy,
+    TableId::RadarCoverage,
+    TableId::StationedUnits,
+    TableId::OrdersGroups,
+    TableId::OrdersGroupMembers,
+    TableId::ArmyGroupMembers,
+    TableId::DivisionTemplates,
+    TableId::DivisionMovement,
+    TableId::DivisionStatus,
+    TableId::StateFlags,
+    TableId::ArmyOrderPlans,
+    TableId::OrdersGroupPlans,
+    TableId::Fronts,
+    TableId::CountryAppearance,
+    TableId::ArmyIconInputs,
+    TableId::ShipModels,
+    TableId::SupplyNodes,
+    TableId::TrainInventory,
+    TableId::ProvinceUnitOrder,
+    TableId::TaskForceCounterInputs,
+    TableId::FleetCounterInputs,
+    TableId::CountryCounterInputs,
+    TableId::OrdersGroupCounterInputs,
+    TableId::DivisionEtaInputs,
+    TableId::RaidTargets,
+    TableId::NavalBases,
+    TableId::CountryVisibility,
+    TableId::StateVisibility,
+    TableId::RelationLinks,
+    TableId::SliceReads,
+    TableId::DivisionTemplateIcons,
+    TableId::RailwayGunCounterInputs,
+    TableId::ModifierDefinitions,
+    TableId::CountryStabilityInputs,
+    TableId::RaidTargetStatuses,
+    TableId::RaidCooldowns,
+    TableId::RaidPathDistances,
+    TableId::RaidCountryInputs,
+    TableId::RaidAirSites,
+    TableId::StateResourceInputs,
+    TableId::StateResources,
+    TableId::StateDynamicModifiers,
+    TableId::CountryBuildingResources,
+    TableId::CountryWars,
+    TableId::BorderConflicts,
+    TableId::RaidPlayerAllowedTypes,
+    TableId::CountryCommandPower,
+    TableId::CountryCivilWars,
+    TableId::AdvisorTokens,
+    TableId::LandCombatSides,
+    TableId::AirRegionalMissions,
+    TableId::AirCountryRelations,
+    TableId::LocalPlayer,
+    TableId::TaskForceMapMotion,
+    TableId::FloatingHarborDeployments,
+    TableId::FacilityMapFlags,
+    TableId::NavalProvinceCombats,
+    TableId::TaskForceMissions,
+    TableId::GlobalSavedEventTargets,
+    TableId::ScriptVariableNames,
+    TableId::ReservedCountryNaming,
+    TableId::Players,
+    TableId::HumanControllers,
+    TableId::SimulationFeatures,
+    TableId::CharacterPortraits,
+    TableId::LeaderPortraits,
+    TableId::LeaderPortraitPaths,
+    TableId::CountryLocalSubunits,
+    TableId::AirBaseRegistrations,
+    TableId::UnitIntel,
+    TableId::CountryIntel,
+    TableId::ProvinceNames,
+    TableId::LandCombatProgress,
+    TableId::AirRegionHistory,
+    TableId::AirRegionDamage,
+    TableId::NavalMineLevels,
+    TableId::AirMissionInputs,
+    TableId::NavalMissionTaskForces,
+    TableId::NavalMissionLedgers,
+    TableId::NavalMissionCountries,
+    TableId::NavalRegionAccess,
+    TableId::VolunteerHosts,
+    TableId::SentVolunteers,
+    TableId::InvasionPreparations,
+    TableId::StateResistance,
+    TableId::CountryCollaboration,
+    TableId::StateOccupationLaws,
+    TableId::OccupationSettings,
+    TableId::StateGarrisons,
+    TableId::HubMotorization,
+    TableId::ProvinceSupply,
+    TableId::DisruptedSupply,
+    TableId::RailCooldowns,
+    TableId::ResourceExchanges,
+    TableId::CountryResources,
+    TableId::StateCores,
+    TableId::Capitulation,
+    TableId::IntelligenceAgencies,
+    TableId::OperativeMemberships,
+    TableId::Cryptology,
+    TableId::IntelNetworks,
+    TableId::Operations,
+    TableId::OperationAssignments,
+    TableId::CountryCharacters,
+    TableId::ActiveAbilities,
+    TableId::Characters,
+    TableId::LandTheatres,
+    TableId::NavalResults,
+    TableId::NavalResultMembers,
+    TableId::NavalResultCountries,
+    TableId::TheatreAreas,
+    TableId::RelationTuples,
+    TableId::LandCombatDetails,
+    TableId::LandCombatDivisions,
+    TableId::NavalCombatDetails,
+    TableId::NavalCombatShips,
+    TableId::FactionTheatres,
+    TableId::AvailableEquipmentVariants,
+    TableId::AceRangeInputs,
+    TableId::RaidSpeedInputs,
+    TableId::RaidEquipment,
+    TableId::RaidAirScores,
+    TableId::RaidIntelInputs,
+    TableId::RaidFacilities,
+    TableId::AirReferenceWitnesses,
+    TableId::AirSortieBaseCountries,
+    TableId::AirSortieModifiers,
+    TableId::AirSortieSpecialBases,
+    TableId::AirSortieModifierMetadata,
+    TableId::CharacterOperatives,
+    TableId::NavalCombatTransfers,
+    TableId::NavalTransferUnits,
+    TableId::NavalMissionCommanders,
+    TableId::CountryGameScoreInputs,
+    TableId::AirRegionCombat,
+    TableId::NuclearStrikes,
+    TableId::MapEvents,
+    TableId::OperativeMissions,
+    TableId::StrategicOperatives,
+    TableId::AgencyOperationBuffers,
+    TableId::DivisionPanelStats,
+    TableId::NavalRepairBases,
+    TableId::NavalRepairQueue,
+    TableId::IntelNetworkAuxiliaries,
+    TableId::MovementStateTerms,
+    TableId::CoreSupplyAccess,
+    TableId::CountryUnitSpeedEntries,
+    TableId::RiverRelations,
+    TableId::DivisionTransportSpeeds,
+    TableId::AirGroundCrews,
+    TableId::NavalAccidentReports,
+    TableId::NavalDominanceTaskForceRanges,
+    TableId::DivisionModelInputs,
+];
+
+fn record_initial_declared(declared: &[Declared]) {
+    if declared.is_empty() {
+        return;
+    }
+    let mut slot = INITIAL_DECLARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if slot.as_ref().is_none_or(|prev| declared.len() > prev.len()) {
+        *slot = Some(
+            declared
+                .iter()
+                .map(|item| (item.table.index(), item.read.clone()))
+                .collect(),
+        );
+    }
+}
+
+pub fn prebuild_tables(reading: &Reading, hour: Hour, generation: &Generation) -> Option<HourTables> {
+    let _stage = viewer_runtime::load_record::stage("document.prebuild_tables");
+    let mut tables = reading.tables();
+    let reads = INITIAL_DECLARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+        .unwrap_or_else(|| {
+            let mut map = BTreeMap::new();
+            for &table in DEFAULT_PREWARM_TABLES {
+                if !tables.reader().holds(recorded(table)) {
+                    continue;
+                }
+                let index = table.index();
+                let width = tables.kinds().get(index).map_or(0, Vec::len);
+                map.insert(
+                    index,
+                    Read {
+                        columns: (0..width).collect(),
+                        watched: Vec::new(),
+                        keyed: true,
+                        hourly: false,
+                    },
+                );
+            }
+            map
+        });
+    if reads.is_empty() {
+        return None;
+    }
+    tables.declare(&reads);
+    tables.advance(hour, generation, None, &mut ()).ok()?;
+    tables.keep_preloaded = true;
+    Some(tables)
+}
+
 fn same_stretch(line: &Line, a: Hour, b: Hour) -> bool {
     let at = |hour| line.stretches.iter().position(|stretch| stretch.first <= hour && hour <= stretch.last);
     matches!((at(a), at(b)), (Some(x), Some(y)) if x == y)
@@ -134,6 +389,8 @@ pub struct HourTables {
     seek: u64,
     marks: Marks,
     visited: Visited,
+    keep_preloaded: bool,
+    preloaded: HashMap<usize, (Declared, Box<Mirror>)>,
     #[cfg(test)]
     log_reads: u64,
 }
@@ -305,9 +562,32 @@ impl HourTables {
             seek: 0,
             marks: Marks::default(),
             visited: Visited::default(),
+            keep_preloaded: false,
+            preloaded: HashMap::new(),
             #[cfg(test)]
             log_reads: 0,
         }
+    }
+
+    pub(crate) fn finish_preloaded(&mut self) {
+        if self.keep_preloaded {
+            self.keep_preloaded = false;
+            self.preloaded.clear();
+            let mirrors = Arc::make_mut(&mut self.mirrors);
+            for decl in &self.declared {
+                let index = decl.table.index();
+                let kinds = self.kinds.get(index).map_or(&[][..], Vec::as_slice);
+                if let Some(mirror) = mirrors.get_mut(decl.table)
+                    && !(mirror
+                        .held_columns()
+                        .eq(decl.read.columns.iter().copied().filter(|&column| column < kinds.len()))
+                        && mirror.keyed() == decl.read.keyed)
+                {
+                    mirror.shrink_to(kinds, &decl.read.columns, &decl.read.watched, decl.read.keyed);
+                }
+            }
+        }
+        record_initial_declared(&self.declared);
     }
 
     #[cfg(test)]
@@ -396,8 +676,8 @@ impl HourTables {
 
     pub fn declare(&mut self, reads: &BTreeMap<usize, Read>) {
         let kept: BTreeSet<usize> = reads.keys().copied().collect();
-        let stepping: BTreeSet<usize> = self.declared.iter().filter(|declared| declared.steps).map(|declared| declared.table.index()).collect();
-        let stood: BTreeMap<usize, (Option<At>, Option<At>, Option<(recording::RunId, u64, Standing)>)> = self
+        let mut stepping: BTreeSet<usize> = self.declared.iter().filter(|declared| declared.steps).map(|declared| declared.table.index()).collect();
+        let mut stood: BTreeMap<usize, (Option<At>, Option<At>, Option<(recording::RunId, u64, Standing)>)> = self
             .declared
             .iter()
             .filter_map(|declared| {
@@ -406,10 +686,30 @@ impl HourTables {
             })
             .collect();
         let mirrors = Arc::make_mut(&mut self.mirrors);
-        for gone in self.declared.iter().map(|declared| declared.table.index()).filter(|table| !kept.contains(table)) {
-            drop(mirrors.remove(gone));
+        let old_declared = std::mem::take(&mut self.declared);
+        for decl in old_declared {
+            let gone = decl.table.index();
+            if !kept.contains(&gone) {
+                if let Some(mirror) = mirrors.remove(gone) {
+                    if self.keep_preloaded && decl.at.is_some() {
+                        self.preloaded.insert(gone, (decl, mirror));
+                    }
+                }
+            }
         }
-        self.declared.clear();
+        if !self.preloaded.is_empty() {
+            for &index in reads.keys() {
+                if let Some((decl, mirror)) = self.preloaded.remove(&index) {
+                    if decl.steps {
+                        stepping.insert(index);
+                    }
+                    if let Some(any) = decl.at.or(decl.widened_from) {
+                        stood.insert(index, (decl.at, Some(any), decl.log_state));
+                    }
+                    let _ = mirrors.insert(mirror);
+                }
+            }
+        }
         self.interest.clear();
         for (&index, read) in reads {
             let Some(&table) = TableId::ALL.get(index) else { continue };
@@ -422,6 +722,7 @@ impl HourTables {
                 && stood.get(&index).is_some_and(|(at, _, _)| at.is_some())
                 && mirrors.get(table).is_some_and(|mirror| mirror.covers_columns(kinds, &read.columns, read.keyed));
             if covered_fit
+                && !self.keep_preloaded
                 && let Some(mirror) = mirrors.get_mut(table)
             {
                 mirror.shrink_to(kinds, &read.columns, &read.watched, read.keyed);

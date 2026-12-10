@@ -38,7 +38,7 @@ On Windows, `app_runtime::gpu_startup::prepare_single_threaded` runs on the main
   - Immediately dispatches startup I/O effects (`LibraryEffect::List`, `CampaignEffect::Open`, and recorder flags) onto the background pool.
   - Pre-reads raw `scene-pipeline-cache.bin` bytes.
 - In windowed mode, `window::run` no longer creates the `wgpu::Instance` or `wgpu::Surface` on the UI thread inside `resumed`, and `start_recorder` launches on a background thread so the window and frame thread start immediately.
-- Once both GPU init and `Shell::prepare` finish, `Shell::assemble` builds `Chrome` and `scene_render::Renderer` (with the pipeline cache). On Frame 1, `Shell::frame` drains already-completed pool replies before painting—so library listings and reopened campaigns that finished during GPU init are already present on Frame 1 with real data or honest loading state.
+- Once both GPU init and `Shell::prepare` finish, `Shell::assemble` builds `Chrome` and `scene_render::Renderer` (with the pipeline cache). On Frame 1, `Shell::frame` drains already-completed pool replies before painting—so library listings and reopened campaigns that finished during GPU init are already present on Frame 1 with real data or honest loading state—and skips the `answered_in_frame` sleep before `first_frame_drawn` so the first interactive frame is never delayed waiting for background live queries.
 
 ### 5. Stat-validated library index cache
 
@@ -59,13 +59,12 @@ Run `python tools/dev.py startup-bench --bin <path-to-release-battleplan.exe> --
 relaunch_ms = 400
 ```
 
-Measured on the Windows reference machine (RTX 5090 + Radeon iGPU, default environment without `WGPU_BACKEND`, release build, 5 normal-relaunch runs and 3 truly-cold runs per scenario):
+Measured on the quiet Windows reference machine (RTX 5090 + Radeon iGPU, default environment without `WGPU_BACKEND`, release build, 5 normal-relaunch runs and 3 truly-cold runs per scenario):
 
-| Scenario | Before (med / worst) | After truly cold (med / worst) | After normal relaunch (med / worst) | Peak private RAM (before -> after) |
-| --- | ---: | ---: | ---: | ---: |
-| Empty library (first frame) | 2,008.1 / 2,338.8 ms | 372.4 / 379.6 ms | 342.1 / 347.3 ms | 316.8 -> 139.4 MB |
-| Library with Spain (first frame) | 1,964.6 / 2,095.5 ms | 374.7 / 378.2 ms | 334.9 / 345.1 ms | 312.0 -> 139.3 MB |
-| Relaunch to Spain Analytics (first frame) | 1,884.4 / 2,171.8 ms | 399.7 / 406.4 ms | 390.9 / 399.9 ms | 506.8 -> 351.7 MB |
-| Relaunch to Spain Analytics (widgets ready) | 2,196.0 / 2,539.3 ms | 517.4 / 523.7 ms | 508.5 / 513.4 ms | — |
+| Scenario | Before (med / worst) | After truly cold (med / worst) | After normal relaunch (med / worst) |
+| --- | ---: | ---: | ---: |
+| Empty library (first frame) | 2,008.1 / 2,338.8 ms | 381.9 / 425.0 ms | 344.7 / 353.8 ms |
+| Library with Spain (first frame) | 1,964.6 / 2,095.5 ms | 374.8 / 383.1 ms | 346.3 / 351.8 ms |
+| Relaunch to Spain Analytics (first frame) | 1,884.4 / 2,171.8 ms | 398.5 / 404.6 ms | 365.0 / 374.6 ms |
 
 [GPU startup cache](../../crates/app-runtime/src/gpu_startup.rs) · [Vulkan-first open](../../crates/viewer/src/embed.rs) · [Shell startup](../../crates/app-runtime/src/shell.rs) · [Library cache](../../crates/app-details/src/io.rs) · [Scene pipeline cache](../../crates/scene-render/src/lib.rs) · [Bundled fonts](../../crates/scene-text/src/fonts.rs) · [Lazy equipment pictures](../../crates/dashboard-base/src/products/equipment_icon.rs) · [Inline batch guard](../../crates/recording/src/threads.rs) · [Startup bench](../../tools/local/startup_bench.py)

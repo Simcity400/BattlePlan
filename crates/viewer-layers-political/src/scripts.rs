@@ -61,10 +61,11 @@ impl Clock {
     }
 }
 
-static PRIMED: std::sync::OnceLock<Vec<Need>> = std::sync::OnceLock::new();
+static PRIMED: std::sync::Mutex<Vec<Need>> = std::sync::Mutex::new(Vec::new());
 
 pub fn prime(needs: Vec<Need>) {
-    let _ = PRIMED.set(needs);
+    let mut primed = PRIMED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    joined(&mut primed, needs.into_iter().map(|need| (need.table, need.columns)));
 }
 
 fn joined(needs: &mut Vec<Need>, missed: impl IntoIterator<Item = (TableId, u64)>) {
@@ -520,8 +521,14 @@ impl Scripts {
     }
 
     pub fn new(held: Held) -> Self {
-        use replay_data::rows::{BuildingRow, CountryBuildingResourceRow, DivisionEquipmentRow, ProjectRow, StateBaseResourceRow, mask};
-        let mut needs = PRIMED.get().cloned().unwrap_or_default();
+        use replay_data::rows::{
+            BuildingRow, CountryBuildingResourceRow, DivisionEquipmentRow, ProjectRow,
+            ResearchTechnologyRow, StateBaseResourceRow, TechnologyDefinitionRow, mask,
+        };
+        let mut needs = PRIMED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         joined(&mut needs, [
             (TableId::Countries, u64::MAX),
             (TableId::CountryLinks, u64::MAX),
@@ -530,10 +537,12 @@ impl Scripts {
             (TableId::LocalPlayer, u64::MAX),
             (TableId::RaidPathDistances, u64::MAX),
             (TableId::RaidCountries, u64::MAX),
+            (TableId::RaidCountryInputs, u64::MAX),
             (TableId::RaidTargetStatuses, u64::MAX),
             (TableId::Raids, u64::MAX),
             (TableId::RaidPlayerAllowedTypes, u64::MAX),
             (TableId::RaidTargets, u64::MAX),
+            (TableId::RaidAirSites, u64::MAX),
             (TableId::ScriptVariables, u64::MAX),
             (TableId::ScriptVariableNames, u64::MAX),
             (TableId::ScriptFlags, u64::MAX),
@@ -570,6 +579,12 @@ impl Scripts {
             (TableId::Projects, mask::<ProjectRow>(&["definition_id", "completed"])),
             (TableId::Nukes, u64::MAX),
             (TableId::RaidCooldowns, u64::MAX),
+            (TableId::Divisions, u64::MAX),
+            (TableId::AirBases, u64::MAX),
+            (TableId::AirWings, u64::MAX),
+            (TableId::VariantDefinitions, u64::MAX),
+            (TableId::TechnologyDefinitions, mask::<TechnologyDefinitionRow>(&["id"])),
+            (TableId::ResearchTechnologies, mask::<ResearchTechnologyRow>(&["classifier"])),
         ]);
         Self::with(held, needs)
     }
@@ -739,6 +754,10 @@ impl Scripts {
         let done = done.into_inner();
         *self.stats.evaluations.entry(tenths).or_default() += 1;
         self.stats.learning += 1;
+        {
+            let mut primed = PRIMED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            joined(&mut primed, done.missed.iter().copied());
+        }
         joined(&mut self.needs, done.missed);
         let open = self.open.as_mut().expect("held above");
         open.reader.declare_only_needs(&self.needs);
@@ -970,7 +989,7 @@ impl Layer for Scripts {
         self.ensure_open();
         self.resolve_viewer(upstream);
         self.receive();
-        self.offer(false);
+        self.offer(!self.policy.may_lag());
         self.ask_rows();
         Ok(true)
     }

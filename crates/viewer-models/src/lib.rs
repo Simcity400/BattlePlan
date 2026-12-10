@@ -2933,6 +2933,55 @@ impl ModelPass {
     }
 
     pub fn make_all_resident(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> io::Result<()> {
+        let mut slots = Vec::new();
+        for (mesh, data) in self.meshes.iter().enumerate() {
+            if self.resident.get(mesh).copied().unwrap_or(false) {
+                continue;
+            }
+            for descriptor in &data.native {
+                for lod in &descriptor.lods {
+                    for part in lod {
+                        if self.ready[part.material_index]
+                            || self.material_refusals.contains_key(&part.material_index)
+                        {
+                            continue;
+                        }
+                        let m = &self.materials[part.material_index];
+                        for slot in [m.diffuse, m.specular, m.normal] {
+                            if self.textures[slot].is_none() {
+                                slots.push(slot);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        slots.sort_unstable();
+        slots.dedup();
+        if slots.len() > 1 {
+            let shared = Arc::clone(self.shared_textures.get_or_insert_with(|| self.uploads.on(device)));
+            let label = self.label;
+            let decode = self.decode;
+            let sources = &self.sources;
+            let loaded = content_reader_layers::parallel::map(&slots, |&slot| {
+                let (texture, space) = &sources[slot];
+                (
+                    slot,
+                    shared.texture(
+                        (texture, *space, decode),
+                        device,
+                        queue,
+                        &format!("{label} texture {slot}"),
+                        slot,
+                    ),
+                )
+            });
+            for (slot, result) in loaded {
+                if let Ok(tex) = result {
+                    self.textures[slot] = Some(tex);
+                }
+            }
+        }
         for mesh in 0..self.meshes.len() {
             self.make_resident(device, queue, mesh)?;
         }

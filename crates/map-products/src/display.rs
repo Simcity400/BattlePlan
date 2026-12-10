@@ -313,54 +313,177 @@ impl SnowContent {
         }
     }
 }
+pub struct PreparedSnowCells {
+    value: io::Result<PreparedSnowCellsOk>,
+}
+
+struct PreparedSnowCellsOk {
+    cells: map_snow::SnowCells,
+    hasher: map_content::witness::OperandHasher,
+    packed_permanent: Box<[u8]>,
+}
+
+impl PreparedSnowCells {
+    pub fn prepare(value: io::Result<map_snow::SnowCells>, permanent: &[bool]) -> Self {
+        let value = value.and_then(|cells| {
+            let mut hasher = map_content::witness::OperandHasher::new()?;
+            cells.write_identity(&mut hasher)?;
+            let packed_permanent = pack_bools(permanent);
+            Ok(PreparedSnowCellsOk {
+                cells,
+                hasher,
+                packed_permanent,
+            })
+        });
+        Self { value }
+    }
+
+    pub fn finish(self, winter: map_snow::winter::Winter) -> PreparedSnow {
+        let value = self.value.and_then(
+            |PreparedSnowCellsOk {
+                 cells,
+                 mut hasher,
+                 packed_permanent,
+             }| {
+                write_winter_identity(&winter, &mut hasher)?;
+                let (operand_length, operand_digest) = hasher.finish()?;
+                Ok(PreparedSnowOk {
+                    snow: SnowContent::from_parts(cells, winter),
+                    operand_length,
+                    operand_digest,
+                    packed_permanent,
+                })
+            },
+        );
+        PreparedSnow { value }
+    }
+}
+
+fn pack_bools(permanent: &[bool]) -> Box<[u8]> {
+    let chunks = permanent.chunks_exact(8);
+    let remainder = chunks.remainder();
+    let mut out = Vec::with_capacity(chunks.len() + usize::from(!remainder.is_empty()));
+    for c in chunks {
+        out.push(
+            u8::from(c[0])
+                | (u8::from(c[1]) << 1)
+                | (u8::from(c[2]) << 2)
+                | (u8::from(c[3]) << 3)
+                | (u8::from(c[4]) << 4)
+                | (u8::from(c[5]) << 5)
+                | (u8::from(c[6]) << 6)
+                | (u8::from(c[7]) << 7),
+        );
+    }
+    if !remainder.is_empty() {
+        let mut byte = 0u8;
+        for (bit, &set) in remainder.iter().enumerate() {
+            byte |= u8::from(set) << bit;
+        }
+        out.push(byte);
+    }
+    out.into_boxed_slice()
+}
+
+pub struct PreparedSnow {
+    value: io::Result<PreparedSnowOk>,
+}
+
+struct PreparedSnowOk {
+    snow: SnowContent,
+    operand_length: u64,
+    operand_digest: [u8; 32],
+    packed_permanent: Box<[u8]>,
+}
+
+impl PreparedSnow {
+    pub fn prepare(value: io::Result<SnowContent>, permanent: &[bool]) -> Self {
+        let value = value.and_then(|snow| {
+            let (operand_length, operand_digest) =
+                map_content::witness::hash_operand_stream(|bytes| write_snow_identity(&snow, bytes))?;
+            let packed_permanent = pack_bools(permanent);
+            Ok(PreparedSnowOk {
+                snow,
+                operand_length,
+                operand_digest,
+                packed_permanent,
+            })
+        });
+        Self { value }
+    }
+}
+
+fn write_winter_identity(
+    winter: &map_snow::winter::Winter,
+    bytes: &mut impl io::Write,
+) -> io::Result<()> {
+    for value in winter
+        .defines
+        .per_province
+        .into_iter()
+        .chain(winter.defines.total)
+    {
+        bytes.write_all(&value.to_bits().to_le_bytes())?;
+    }
+    bytes.write_all(&(winter.records.len() as u64).to_le_bytes())?;
+    for records in &winter.records {
+        bytes.write_all(&(records.len() as u64).to_le_bytes())?;
+        for record in records {
+            bytes.write_all(&record.province.to_le_bytes())?;
+            bytes.write_all(&record.weight.to_bits().to_le_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+fn write_snow_identity(snow: &SnowContent, mut bytes: &mut dyn io::Write) -> io::Result<()> {
+    snow.cells.write_identity(&mut bytes)?;
+    write_winter_identity(&snow.winter, &mut bytes)
+}
+
 impl crate::ProductContent {
     pub fn with_snow_loader(mut self, loader: crate::loader::Loader) -> Self {
         self.snow_loader = Some(loader);
         self
     }
-    pub fn with_snow(mut self, value: io::Result<SnowContent>, permanent: &[bool]) -> Self {
-        let value = value.and_then(|snow| {
-            self.record_snow_content(&snow)?;
-            Ok(snow)
-        });
-        if let Ok(snow) = &value {
-            let winter = snow.winter.clone();
-            let packed: Box<[_]> = permanent.chunks(8).map(|chunk| {
-                chunk.iter().enumerate().fold(0, |byte, (bit, &set)| byte | (u8::from(set) << bit))
-            }).collect();
-            self.snow_source = Some(Box::new(move |map| {
-                let permanent: Vec<_> = (0..map.province_ids.len()).map(|at| packed[at / 8] & (1 << (at % 8)) != 0).collect();
-                SnowContent::new(map, &permanent, winter.clone())
-            }));
-        } else if let Err(error) = &value {
-            self.reads.session_error(error);
-        }
+    pub fn with_snow(self, value: io::Result<SnowContent>, permanent: &[bool]) -> Self {
+        self.with_prepared_snow(PreparedSnow::prepare(value, permanent))
+    }
+    pub fn with_prepared_snow(mut self, prepared: PreparedSnow) -> Self {
+        let value = match prepared.value {
+            Ok(PreparedSnowOk {
+                snow,
+                operand_length,
+                operand_digest,
+                packed_permanent,
+            }) => {
+                self.reads.record_operand_digest(
+                    b"snow-cells-and-winter/v1",
+                    operand_length,
+                    operand_digest,
+                );
+                let winter = snow.winter.clone();
+                self.snow_source = Some(Box::new(move |map| {
+                    let permanent: Vec<_> = (0..map.province_ids.len())
+                        .map(|at| packed_permanent[at / 8] & (1 << (at % 8)) != 0)
+                        .collect();
+                    SnowContent::new(map, &permanent, winter.clone())
+                }));
+                Ok(snow)
+            }
+            Err(error) => {
+                self.reads.session_error(&error);
+                Err(error)
+            }
+        };
         *self.snow.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(value.map(Arc::new).map_err(|e| (e.kind(), e.to_string())));
         self
     }
     fn record_snow_content(&self, snow: &SnowContent) -> io::Result<()> {
         self.reads
-            .operand_stream(b"snow-cells-and-winter/v1", |mut bytes| {
-                snow.cells.write_identity(&mut bytes)?;
-                for value in snow
-                    .winter
-                    .defines
-                    .per_province
-                    .into_iter()
-                    .chain(snow.winter.defines.total)
-                {
-                    bytes.write_all(&value.to_bits().to_le_bytes())?;
-                }
-                bytes.write_all(&(snow.winter.records.len() as u64).to_le_bytes())?;
-                for records in &snow.winter.records {
-                    bytes.write_all(&(records.len() as u64).to_le_bytes())?;
-                    for record in records {
-                        bytes.write_all(&record.province.to_le_bytes())?;
-                        bytes.write_all(&record.weight.to_bits().to_le_bytes())?;
-                    }
-                }
-                Ok(())
+            .operand_stream(b"snow-cells-and-winter/v1", |bytes| {
+                write_snow_identity(snow, bytes)
             })
     }
     pub fn snow_content(&self) -> io::Result<Arc<SnowContent>> {

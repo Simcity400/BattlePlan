@@ -696,6 +696,12 @@ impl IconTextures {
         self.texture(index).map(GuiTexture::binding)
     }
 
+    pub fn warm_pages(&self, indices: &[usize]) {
+        if let Some(deferred) = &self.deferred {
+            deferred.warm_pages(indices);
+        }
+    }
+
     pub fn warnings(&self) -> Vec<String> {
         self.deferred.as_ref().map_or_else(Vec::new, |pages| pages.warnings())
     }
@@ -1164,6 +1170,25 @@ impl SpritePass {
             drawn_dynamic: Vec::new(),
             drawn_dynamic_valid: false,
         })
+    }
+
+    pub fn rebind_textures(&mut self, device: &wgpu::Device, textures: &IconTextures) {
+        self.bind_groups = vec![None; textures.page_count()];
+        self.sampler = shader_pipeline::gpu::stats::create_bind_group(
+            device,
+            &wgpu::BindGroupDescriptor {
+                label: Some("sprite sampler"),
+                layout: &self._pipelines.samplers,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Sampler(textures.screen_clamp()),
+                }],
+            },
+        );
+        self.textures = textures.clone();
+        self.unpack = Arc::clone(&textures.unpack);
+        self.retained = None;
+        self.retained_valid = false;
     }
 
     pub fn defer_builds(&mut self, defer: bool) {
@@ -1643,6 +1668,42 @@ impl SpritePass {
             sort_order(batch, &mut order);
         }
         let emit = viewer_runtime::profiling::span("sprite_emit");
+        {
+            let mut static_textures = Vec::new();
+            let mut push_static = |id: usize| {
+                if id < DYNAMIC_BASE {
+                    static_textures.push(id);
+                }
+            };
+            for quad in &batch.quads {
+                push_static(quad.texture);
+                if let Some(exact) = quad.exact.as_ref() {
+                    if let Some(id) = exact.second {
+                        push_static(id);
+                    }
+                    if let Some(id) = exact.masking {
+                        push_static(id);
+                    }
+                    if let Some(draw) = exact.native.as_ref() {
+                        for &(_, id) in &draw.textures {
+                            if let Some(id) = id {
+                                push_static(id);
+                            }
+                        }
+                        if let Some(bake) = draw.bake.as_ref() {
+                            for sub in &bake.draws {
+                                for &(_, id) in &sub.textures {
+                                    if let Some(id) = id {
+                                        push_static(id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            self.textures.warm_pages(&static_textures);
+        }
         let owners = self
             .recording
             .then(|| resident::owners(&batch.windows().collect::<Vec<_>>(), batch.quads.len()))

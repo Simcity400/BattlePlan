@@ -1309,6 +1309,8 @@ impl Layer for Political {
         self.marked = marked;
         (self.voided_from, self.undated_from, self.zone_first) = (None, None, None);
         (self.links_from, self.appearance_reslotted) = (None, false);
+        self.clear_inner_diagnostics();
+        self.prepare();
         Ok(())
     }
 

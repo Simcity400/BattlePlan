@@ -220,6 +220,10 @@ impl GpuRecycle {
             .spawn(move || {
                 viewer_runtime::worker_priority::background_priority();
                 teardown();
+                content_reader_layers::release_playback_caches();
+                content_reader_layers::disk_cache::flush_async();
+                shader_pipeline::artwork::release_caches();
+                recording::release_scratch();
                 engine_heap::purge_all();
                 let pipeline_cache_bytes = std::fs::read(&cache_path).ok();
                 let result = Gpu::open_recycled(format).map(|gpu| (gpu, pipeline_cache_bytes));
@@ -238,6 +242,10 @@ impl GpuRecycle {
         if let Ok(handle) = std::thread::Builder::new().name("battleplan map teardown".into()).spawn(move || {
             viewer_runtime::worker_priority::background_priority();
             teardown();
+            content_reader_layers::release_playback_caches();
+            content_reader_layers::disk_cache::flush_async();
+            shader_pipeline::artwork::release_caches();
+            recording::release_scratch();
             engine_heap::purge_all();
         }) {
             self.retiring.push(handle);
@@ -278,8 +286,16 @@ impl GpuRecycle {
                 drop(old_instance);
                 drop(prev_shared);
             }
-            recording::broadcast_workers(engine_heap::return_freed);
-            dashboard_engine::broadcast_workers(engine_heap::return_freed);
+            content_reader_layers::release_playback_caches();
+            recording::release_scratch();
+            recording::broadcast_workers(|| {
+                recording::release_scratch();
+                engine_heap::return_freed();
+            });
+            dashboard_engine::broadcast_workers(|| {
+                recording::release_scratch();
+                engine_heap::return_freed();
+            });
             engine_heap::purge_all();
         }) {
             self.retiring.push(handle);
@@ -629,6 +645,7 @@ pub struct Shell {
     held_pool: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     finish_budget: std::time::Duration,
     answer_wait: Option<std::time::Duration>,
+    first_frame_drawn: bool,
     asked_live: u64,
     live_tables: Arc<LiveLane>,
     live_windows: Arc<LiveLane>,
@@ -1263,6 +1280,7 @@ impl Shell {
             held_pool: None,
             finish_budget: std::time::Duration::from_secs(FINISH_SECONDS),
             answer_wait: None,
+            first_frame_drawn: false,
             asked_live: 0,
             live_tables: Arc::default(),
             live_windows: Arc::default(),
@@ -2128,6 +2146,7 @@ impl Shell {
         self.restyle(input.pixels_per_point);
         self.passes.end(Pass::Draw);
         let frame_cpu_ns = self.passes.frame_ns();
+        self.first_frame_drawn = true;
         dashboard_base::stamps::first("first frame drawn");
         self.follow_dev_session();
         let mode = format!("{}/{}", if location == Location::Map { "map" } else { "dashboard" }, if sample.is_some_and(|sample| sample.playing) { "playing" } else { "paused" });
@@ -3530,7 +3549,7 @@ impl Shell {
             }
         }
         waits.extend(self.compared_asks(&clock));
-        if !waits.is_empty() {
+        if !waits.is_empty() && (self.first_frame_drawn || self.answer_wait.is_some()) {
             let budget = self.answer_wait.unwrap_or_else(|| {
                 if clock.playing {
                     std::time::Duration::from_millis(5)

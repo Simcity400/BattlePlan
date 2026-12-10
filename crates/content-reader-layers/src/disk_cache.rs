@@ -168,6 +168,7 @@ fn handle_write_job(job: WriteJob) {
             let _ = write_atomic(&path, &bytes);
         }
         WriteJob::Flush(done) => {
+            engine_allocation::collect();
             let _ = done.send(());
         }
     }
@@ -204,6 +205,7 @@ fn send_write_job(mut job: WriteJob) {
                             continue;
                         }
                         *slot = None;
+                        engine_allocation::collect();
                         break;
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,

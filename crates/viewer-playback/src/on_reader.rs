@@ -118,13 +118,14 @@ impl OnReader {
                     .facts()
                     .slice(replay::campaign::file::SESSION_FACTS)
                     .ok_or(NO_FACTS)?;
+                let key = slice.identity_key();
                 let length = slice.len();
-                let pack = Pack::open(Arc::new(SliceFacts(slice)), 0, length)
+                let pack = Pack::open_shared(key, Arc::new(SliceFacts(slice)), 0, length)
                     .map_err(|error| format!("the recording's game facts cannot be read: {error}"))?;
                 if let Some(why) = pack.binding_differs(&self.recorded.identity) {
                     return Err(why);
                 }
-                Ok(Arc::new(pack))
+                Ok(pack)
             })
             .clone()
     }

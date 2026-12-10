@@ -353,8 +353,9 @@ fn session_pack(recorded: &Recorded) -> Result<Arc<Pack>, String> {
     if format != recording_facts::SESSION_FACTS_FORMAT {
         return Err(format!("Art cannot be drawn: the recording's content facts are in format {format}, which this build does not read"));
     }
+    let key = slice.identity_key();
     let length = slice.len();
-    Pack::open(Arc::new(SliceSource(slice)), 0, length).map(Arc::new).map_err(|error| format!("Art cannot be drawn: the recording's game facts cannot be read: {error}"))
+    Pack::open_shared(key, Arc::new(SliceSource(slice)), 0, length).map_err(|error| format!("Art cannot be drawn: the recording's game facts cannot be read: {error}"))
 }
 
 pub fn play(recorded: &Recorded, content: &dashboard_base::products::ContentOptions) -> (Option<Arc<Pack>>, Result<Arc<ResolvedContent>, String>) {
@@ -378,6 +379,8 @@ pub fn read_native(recorded: &Recorded, game: &Path, user: &Path, cache: &Path) 
     let content = options(game, user, cache);
     let (pack, played) = dashboard_base::stamps::span("art: content", || play(recorded, &content));
     let flags = played.clone().and_then(|played| {
+        let _gen = played.layers.enter_generation();
+        let _ = played.layers.admit_generation();
         let result = dashboard_base::facts::in_scope(pack.as_deref(), || dashboard_base::stamps::span("art: flags", || Flags::read(&played))).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"));
         played.layers.release_caches();
         result

@@ -846,8 +846,14 @@ fn native_templates(windows: &NativeWindows) -> impl Iterator<Item = &gui::nativ
 
 fn minimap_window_assets(windows: &NativeWindows) -> native_gui::Assets {
     let mut assets = native_gui::Assets::default();
+    let initial_picker: [&[u8]; 3] = [
+        super::picker::PICKER_WINDOW.as_bytes(),
+        b"ConfigurableMapModeSlot",
+        b"WindowWithMapModeSlots",
+    ];
     for root in super::minimap::TEMPLATES
         .iter()
+        .chain(&initial_picker)
         .filter_map(|name| windows.gui_type(name))
     {
         assets.extend(native_gui::assets_in(
@@ -1094,6 +1100,35 @@ impl Assets {
         lazy: &Arc<LazyTextures>,
         preloaded: Option<PreloadedCombat>,
     ) -> io::Result<Self> {
+        let layers: &ResolvedLayers = shared;
+        Self::load_with_products_and_preloaded_fn(
+            products,
+            shared,
+            defines,
+            interface,
+            || Ok(Arc::clone(flags)),
+            client,
+            images,
+            lazy,
+            || match preloaded {
+                Some(pre) => Ok(pre),
+                None => PreloadedCombat::load(products, layers, regions, defines),
+            },
+        )
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the products, layers, defines, interface, deferred flags, client, images, lazy textures and deferred preloaded combat data")]
+    pub fn load_with_products_and_preloaded_fn(
+        products: Option<&map_content::loader::Loader>,
+        shared: &Arc<ResolvedLayers>,
+        defines: &Defines,
+        interface: &Interface,
+        flags: impl FnOnce() -> io::Result<Arc<LazyFlags>>,
+        client: (&str, [u32; 2], &NativeWindows),
+        images: &mut Vec<viewer_gpu::textures::GuiSource>,
+        lazy: &Arc<LazyTextures>,
+        preloaded: impl FnOnce() -> io::Result<PreloadedCombat>,
+    ) -> io::Result<Self> {
         let (language, map_size, native_windows) = client;
         let layers: &ResolvedLayers = shared;
         for name in WINDOW_TEMPLATES {
@@ -1104,15 +1139,81 @@ impl Assets {
                 )));
             }
         }
+        let defer_popups = products.is_some();
+        let native_assets = if defer_popups {
+            minimap_window_assets(native_windows)
+        } else {
+            native_window_assets(native_windows, &Default::default())
+        };
+        let window_sprites = native_assets.sprites.clone();
+        let mut resident = native_gui::Assets {
+            sprites: native_assets.sprites,
+            fonts: native_assets.fonts,
+            textures: native_assets.textures,
+        };
+        let is_tooltip_texticon = |name: &str| {
+            matches!(
+                name,
+                "GFX_organization_texticon"
+                    | "GFX_strenght_texticon"
+                    | "GFX_modifiers_weather_icons"
+                    | "GFX_flag_small2_not_masked"
+            )
+        };
+        let is_lazy_plain = |registry: &Registry, name: &str, window: bool| {
+            registry
+                .sprite_summary(name.as_bytes())
+                .is_some_and(|summary| {
+                    summary.lazy_plain_base
+                        && (!window
+                            || summary.leader_portrait
+                            || name.ends_with("_medium")
+                            || name.starts_with("air_texture:"))
+                        && (summary.has_texture || name.starts_with("air_texture:"))
+                })
+        };
+        let gui = if defer_popups {
+            for name in &window_sprites {
+                if let Ok(name_str) = std::str::from_utf8(name) {
+                    let always_eager =
+                        name_str.starts_with("GFX_mapmode_buttons_") || is_tooltip_texticon(name_str);
+                    if !always_eager && is_lazy_plain(&interface.registry, name_str, true) {
+                        resident.sprites.remove(name.as_slice());
+                    }
+                }
+            }
+            interface.registry.for_each_visible_sprite_summary(|name, _| {
+                if name.starts_with(b"GFX_mapmode_buttons_")
+                    || [
+                        b"GFX_organization_texticon".as_slice(),
+                        b"GFX_strenght_texticon",
+                        b"GFX_modifiers_weather_icons",
+                        b"GFX_flag_small2_not_masked",
+                    ]
+                    .contains(&name)
+                {
+                    if std::str::from_utf8(name).is_ok() {
+                        resident.sprites.insert(name.to_vec());
+                    }
+                }
+            });
+            let mut gui = GuiResources::new(
+                Arc::clone(&interface.registry),
+                format!("l_{language}").as_bytes(),
+                map_size,
+                interface.decode,
+            );
+            gui.load(layers, &resident, images)?;
+            Some(gui)
+        } else {
+            None
+        };
         let PreloadedCombat {
             content,
             direct_portraits,
             named_sprites: (named_sprites, named_warnings),
             extras,
-        } = match preloaded {
-            Some(pre) => pre,
-            None => PreloadedCombat::load(products, layers, regions, defines)?,
-        };
+        } = preloaded()?;
         let mut direct = Vec::new();
         for texture in direct_portraits {
             let key = format!("combat_portrait:{texture}");
@@ -1140,14 +1241,8 @@ impl Assets {
         }
         let registry = Registry::with_sprites(Arc::clone(&interface.registry), "combat runtime textures".into(), direct);
         let mut wanted = BTreeSet::new();
-        let native_assets = if products.is_some() {
-            minimap_window_assets(native_windows)
-        } else {
-            native_window_assets(native_windows, &Default::default())
-        };
         wanted.extend(
-            native_assets
-                .sprites
+            window_sprites
                 .iter()
                 .filter_map(|name| std::str::from_utf8(name).ok().map(str::to_owned)),
         );
@@ -1163,12 +1258,8 @@ impl Assets {
                 warnings.push(format!("Combat UI: {refusal} (1 gui_reader)."));
             }
         }
-        for sprite in registry.visible_sprites().values() {
-            let name = &sprite.name;
-            let portrait = sprite
-                .kind
-                .plain()
-                .is_some_and(|plain| plain.texture.starts_with(b"gfx/leaders/"));
+        registry.for_each_visible_sprite_summary(|name, summary| {
+            let portrait = summary.leader_portrait;
             if name.starts_with(b"GFX_terrain_")
                 || name.starts_with(b"GFX_navalcombat_ship_icon_")
                 || name.starts_with(b"GFX_navalcombat_air_icon_")
@@ -1188,7 +1279,7 @@ impl Assets {
                     b"GFX_modifiers_weather_icons",
                     b"GFX_flag_small2_not_masked",
                 ]
-                .contains(&name.as_slice())
+                .contains(&name)
                 || (name.starts_with(b"GFX_div_templ_") && name.ends_with(b"_large"))
             {
                 match std::str::from_utf8(name) {
@@ -1200,63 +1291,44 @@ impl Assets {
                     )),
                 }
             }
-        }
+        });
         warnings.extend(named_warnings);
         wanted.extend(
             named_sprites
                 .into_iter()
-                .filter(|name| registry.sprite(name.as_bytes()).is_some()),
+                .filter(|name| registry.sprite_summary(name.as_bytes()).is_some()),
         );
         let mut lazy_sprites = Vec::new();
-        let window_sprites = native_assets.sprites.clone();
-        let mut resident = native_gui::Assets {
-            sprites: native_assets.sprites,
-            fonts: native_assets.fonts,
-            textures: native_assets.textures,
-        };
-        let defer_popups = products.is_some();
         for name in &wanted {
-            let tooltip_texticon = matches!(
-                name.as_str(),
-                "GFX_organization_texticon"
-                    | "GFX_strenght_texticon"
-                    | "GFX_modifiers_weather_icons"
-                    | "GFX_flag_small2_not_masked"
-            );
             let always_eager = name.starts_with("GFX_mapmode_buttons_")
-                || tooltip_texticon
+                || is_tooltip_texticon(name.as_str())
                 || (!defer_popups
                     && (name.starts_with("combat_tactic:")
                         || name == super::tactics::NULL_PICTURE));
             let window = window_sprites.contains(name.as_bytes());
-            if !always_eager
-                && let Some(facts) = registry.sprite(name.as_bytes())
-                && let SpriteKind::Plain(plain) = &facts.kind
-                && (!window
-                    || plain.texture.starts_with(b"gfx/leaders/")
-                    || name.ends_with("_medium")
-                    || name.starts_with("air_texture:"))
-                && (!plain.texture.is_empty() || name.starts_with("air_texture:"))
-                && !plain.transparence_check
-                && plain.masking_texture.is_empty()
-                && (plain.legacy_lazy_load || plain.animations.is_empty())
-                && plain.frames >= 0
-                && facts.refusals.is_empty()
-                && std::str::from_utf8(&plain.texture).is_ok()
-            {
+            if !always_eager && is_lazy_plain(&registry, name, window) {
                 lazy_sprites.push(name);
                 resident.sprites.remove(name.as_bytes());
             } else if !defer_popups || always_eager || window {
                 resident.sprites.insert(name.as_bytes().to_vec());
             }
         }
-        let mut gui = GuiResources::new(
-            registry,
-            format!("l_{language}").as_bytes(),
-            map_size,
-            interface.decode,
-        );
-        gui.load(layers, &resident, images)?;
+        let mut gui = match gui {
+            Some(mut loaded) => {
+                loaded.set_registry(registry);
+                loaded
+            }
+            None => {
+                let mut loaded = GuiResources::new(
+                    registry,
+                    format!("l_{language}").as_bytes(),
+                    map_size,
+                    interface.decode,
+                );
+                loaded.load(layers, &resident, images)?;
+                loaded
+            }
+        };
         gui.load_lazy_plains_batch(layers, &lazy_sprites)
             .map_err(super::invalid)?;
         warnings.extend(sprite_warnings(&gui, &resident.sprites, true));
@@ -1395,7 +1467,7 @@ impl Assets {
             flag_selectors: Mutex::default(),
             portraits,
             portrait_failures,
-            flags: Arc::clone(flags),
+            flags: flags()?,
             convoy_weapon_bound,
             naval_defines,
             naval_escape_defines,

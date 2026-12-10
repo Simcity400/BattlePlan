@@ -62,15 +62,16 @@ impl Content {
     fn opened(&self) -> Result<&Opened, String> {
         self.opened
             .get_or_init(|| {
+                let key = self.pack.identity_key();
                 let length = self.pack.len();
                 let source: Arc<dyn PackSource> = Arc::new(SlicePackSource(self.pack.clone()));
-                let pack = Pack::open(source, 0, length).map_err(|error| format!("the recording's game facts cannot be read: {error}"))?;
+                let pack = Pack::open_shared(key, source, 0, length).map_err(|error| format!("the recording's game facts cannot be read: {error}"))?;
                 if let Some(why) = pack.binding_differs(&self.identity) {
                     return Err(why);
                 }
                 let tables = pack.tables().ok();
                 let options = ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: PathBuf::new() };
-                let content = playback_shared(&self.identity, Ok(Arc::new(pack)), &options).map_err(|error| format!("The recording's content stack is unreadable: {error}"))?;
+                let content = playback_shared(&self.identity, Ok(pack), &options).map_err(|error| format!("The recording's content stack is unreadable: {error}"))?;
                 content.layers.release_caches();
                 self.pack.release();
                 Ok(Opened { content, tables })
