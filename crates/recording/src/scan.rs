@@ -488,7 +488,8 @@ pub fn standings(ctx: &Ctx<'_>, line: &Line, table: TableId, hours: RangeInclusi
             runs.push(StandingRun { first, last, stood: Stood::NotHeld { run } });
             continue;
         };
-        let opening = index == 0 && info.log && first == stretch.first;
+        let lasting = first < stretch.last && info.standing_at(first + 1) == info.standing_at(first);
+        let opening = index == 0 && info.log && first == stretch.first && !lasting;
         let mut start = first;
         let mut standing = if opening { Standing::Complete } else { info.standing_at(first) };
         let reopened = opening.then(|| (first + 1, info.standing_at(first + 1)));

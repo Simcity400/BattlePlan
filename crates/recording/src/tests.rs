@@ -403,21 +403,31 @@ fn a_table_s_standings_over_hours_name_every_hour_s_standing_and_every_gap_from_
         let want: Vec<Hour> = (low.max(head)..=high.min(tail)).collect();
         assert_eq!(covered, want, "round {round}: every hour of the line asked is named once, and no hour off it");
     }
-    let mut batch = reader.batch(&generation);
-    let slot = batch.standings(&lines[0], LOG, 0..=15_999);
-    let log = batch.run(None).take(slot).expect("a log's standings");
-    let head = lines[0].stretches[0].first;
     let joined = lines[0].stretches.iter().find(|stretch| stretch.run != lines[0].stretches[0].run).expect("a line that goes on in a later session");
-    assert_ne!(world.run(lines[0].stretches[0].run).log.standing_at(head), Standing::Complete, "the generated log's first read is partial");
-    assert_ne!(world.run(joined.run).log.standing_at(joined.first), Standing::Complete, "the generated log's read after a join is partial");
-    for run in &log.runs {
-        if let crate::Stood::Held { run: held, standing } = &run.stood {
-            for hour in run.first..=run.last {
-                let want = if hour == head { Standing::Complete } else { world.run(*held).log.standing_at(hour) };
-                assert_eq!(*standing, want, "hour {hour}: a log stands as recorded, except at the line's first hour, whose interval began before the recording");
+    assert_ne!(world.run(joined.run).log.standing_at(joined.first), Standing::Complete, "the generated log's read after a join is dark");
+    let mut choices = Choices::default();
+    choices.parents.insert(joined.run, None);
+    let alone = reader.line(u64::from(joined.run.0), &choices).expect("the later session as a line of its own");
+    let mut lasted = Vec::new();
+    for line in [&lines[0], &alone] {
+        let mut batch = reader.batch(&generation);
+        let slot = batch.standings(line, LOG, 0..=15_999);
+        let log = batch.run(None).take(slot).expect("a log's standings");
+        let head = line.stretches[0];
+        let opening = &world.run(head.run).log;
+        assert_ne!(opening.standing_at(head.first), Standing::Complete, "the generated log's first read is dark");
+        let lasting = opening.standing_at(head.first + 1) == opening.standing_at(head.first);
+        lasted.push(lasting);
+        for run in &log.runs {
+            if let crate::Stood::Held { run: held, standing } = &run.stood {
+                for hour in run.first..=run.last {
+                    let want = if hour == head.first && !lasting { Standing::Complete } else { world.run(*held).log.standing_at(hour) };
+                    assert_eq!(*standing, want, "hour {hour}: a log stands as recorded, except at the line's first hour when the darkness recorded there ends with it");
+                }
             }
         }
     }
+    assert_eq!(lasted, [false, true], "one line opens on a partial first read, the other on a list the game did not have from the start");
 }
 
 #[test]
