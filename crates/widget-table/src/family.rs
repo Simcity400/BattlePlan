@@ -194,7 +194,7 @@ fn reveal_column(model: &TableModel, l: &TableLayout, s: &mut TableState) {
     if c.pinned {
         return;
     }
-    let view = l.panes.first().map_or(0.0, |p| p.width);
+    let view = l.fit.room;
     s.scroll_x = s.scroll_x.max(c.x + c.width - view).min(c.x - l.fit.pinned_w).clamp(0.0, l.max_scroll_x);
 }
 

@@ -380,6 +380,64 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
     assert!(shown.contains(&1) && shown.contains(&4), "the identity column and the sorted column are never the ones hidden, even when unpinned and least important: {shown:?}");
 }
 
+fn sides(country: bool) -> TableModel {
+    let mut t = TableBuilder::new(1);
+    let name = t.who("country", "Country").pinned().priority(0).id();
+    let labels = ["Participation", "Equipment", "Territory", "Air", "Naval", "Casualties", "Bombing", "Convoys", "Lend-Lease Out", "Lend-Lease In"];
+    let cols: Vec<_> = labels.iter().enumerate().map(|(i, l)| t.figure_as(&format!("m{i}"), l, Format::Share, Kind::Share).priority(i as u16 + 1).id()).collect();
+    t.sort(cols[0], Direction::Descending);
+    let left = t.pane("left", TextValue::Known(Text::new("Regional Defense Council of Aragon").unwrap()), None);
+    let right = t.pane("right", TextValue::Known(Text::new("Nationalist Spain").unwrap()), None);
+    for (key, tag, named, pane) in [("ARA", "ARA", "Regional Defense Council of Aragon", left), ("SPA", "SPA", "Nationalist Spain", right), ("ITA", "ITA", "Kingdom of Italy", right)] {
+        let mut r = t.row(key).pane(pane).who(name, Who::named(named).art(Art::new(format!("flag:{tag}"), tag)));
+        for c in &cols {
+            r = r.value(*c, Value::known(Fixed::new(5_000, 4).unwrap()));
+        }
+        if country {
+            r.country(tag);
+        }
+    }
+    t.build().unwrap().into_model()
+}
+
+#[test]
+fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_scale() {
+    let tagged = sides(true);
+    let untagged = sides(false);
+    for scale in [1.0f32, 1.5, 1.75] {
+        let kit = Kit::at(Scale::new(scale).unwrap());
+        for (m, w) in [(&tagged, 380.0), (&tagged, 400.0), (&tagged, 540.0), (&tagged, 600.0), (&untagged, 380.0), (&untagged, 600.0), (&five(), 300.0), (&five(), 360.0)] {
+            let w = w * scale;
+            let d = draw(&kit, m, None, &TableState::default(), body(w, 300.0));
+            let l = &d.layout;
+            let Some(more) = l.more.as_ref() else { continue };
+            let meets = |a: Rect| a.x0 < more.rect.x1 && more.rect.x0 < a.x1 && a.y0 < more.rect.y1 && more.rect.y0 < a.y1;
+            let arrow = kit.styles.table.sort_arrow_width;
+            let h = l.head.unwrap();
+            for (i, head) in l.heads.iter().enumerate() {
+                let pane = &l.panes[i / l.fit.cols.len()];
+                let lead = if head.sorted.is_some() { arrow } else { 0.0 };
+                let drawn = Rect::new((head.x - lead).max(pane.x), h.y0, (head.x + head.text.width).min(pane.x + l.fit.room), h.y1);
+                assert!(drawn.x1 <= drawn.x0 || !meets(drawn), "at {scale}x and {w} px head {i} drawn over {drawn:?} meets the chip at {:?}", more.rect);
+            }
+            let titled = l.panes.iter().filter_map(|p| p.title.as_ref().map(|t| (p, t))).collect::<Vec<_>>();
+            for (p, (text, _, _)) in titled {
+                let x = p.x + kit.styles.table.flag_w + kit.styles.table.flag_gap;
+                let drawn = Rect::new(x, more.rect.y0, x + text.width, more.rect.y1);
+                assert!(!meets(drawn), "at {scale}x and {w} px pane {} title drawn over {drawn:?} meets the chip at {:?}", p.index, more.rect);
+            }
+            for n in d.scene.semantics().iter().filter(|n| matches!(n.role, Role::ColumnHeader | Role::Label)) {
+                assert!(!meets(n.bounds), "at {scale}x and {w} px the box {:?} of {:?} for assistive technology meets the chip at {:?}", n.bounds, n.name, more.rect);
+            }
+            if m.rows.len() == 3 && m.rows.info(0).country.is_some() && w >= 400.0 * scale {
+                let sorted = l.heads.iter().find(|h| h.sorted.is_some()).unwrap();
+                assert_eq!(glyphs(&sorted.text), "Participation", "at {scale}x and {w} px the sorted heading is cut while the names can still fold to their flags");
+                assert_eq!(l.max_scroll_x, 0.0, "at {scale}x and {w} px the shown columns scroll while the names can still fold");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_narrow_table_compacts_its_least_important_figures_before_it_hides_a_column() {
     let kit = Kit::new();
@@ -743,7 +801,16 @@ fn a_narrow_table_cuts_names_after_a_whole_word_then_shows_flags_alone_and_keeps
         let named = t.layout.fit.cols.iter().find(|c| c.column == 1).unwrap().names;
         let factories = t.layout.fit.cols.iter().find(|c| c.column == 2).unwrap();
         assert_eq!(named, country.names, "at {w} px rows outside the top 3 change whether names are shown");
+        assert_eq!(t.layout.fit.hidden, d.layout.fit.hidden, "at {w} px a long name in a row outside the top 3 hides a column the shown rows have room for");
         assert!(factories.x + factories.width <= w + 0.5, "at {w} px a long first word in a row outside the top 3 pushes the figures past the edge");
+    }
+    let short = [("FRA", "France", known(30), known(1)), ("ITA", "Italy", known(20), known(2)), ("SPA", "Spain", known(10), known(3))];
+    let mut every = short.to_vec();
+    every.extend(unplaced.iter().map(|tag| (tag.as_str(), "Reichskommissariatsverwaltungsgebiet Ost", known(1), known(1))));
+    for w in [260.0, 300.0, 340.0] {
+        let shown = draw(&kit, &scoreboard(1, &short), None, &TableState::default(), body(w, 220.0)).layout;
+        let topped = draw(&kit, &scoreboard(1, &every), None, &top, body(w, 220.0)).layout;
+        assert_eq!(topped.fit.hidden, shown.fit.hidden, "at {w} px a long name in a row outside the top 3 hides a column the shown rows leave room for");
     }
     assert!(cut > 0, "some width is narrow enough to shorten a name");
     assert!(flags > 0, "some width is too narrow for any whole word, so the names give way to the figures");
