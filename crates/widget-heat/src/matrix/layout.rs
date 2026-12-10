@@ -532,19 +532,6 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
 
 fn figure_need(model: &MatrixModel, sums: &Sums, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.heat_matrix;
-    let values = sums.tally.measured();
-    let edges: Vec<widget_core::Fixed> = (1..=4u8)
-        .rev()
-        .filter_map(|k| widget_core::Fixed::new(1, k).ok())
-        .chain((0..=18u32).map(|k| widget_core::Fixed::integer(10i128.pow(k))))
-        .flat_map(|e| [e.checked_neg().ok(), Some(e)])
-        .flatten()
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let bands = std::iter::once(values.range(..edges[0]))
-        .chain(edges.windows(2).map(|w| values.range(w[0]..w[1])))
-        .chain(std::iter::once(values.range(edges[edges.len() - 1]..)));
     let font = cx.ty(st.cell_compact_font);
     let scale = &model.spec.0.scale;
     let signed = |k: widget_core::Fixed| match scale.ramp {
@@ -552,7 +539,7 @@ fn figure_need(model: &MatrixModel, sums: &Sums, cx: &Ctx<'_>) -> f32 {
         crate::Ramp::Sequential | crate::Ramp::Status => [Some(k), None],
     };
     let width = |x: widget_core::Fixed| cx.text.width(&figure(&Value::known(x), &scale.format, true, cx), &font);
-    let widest = bands.flat_map(|mut band| [band.next().map(|(x, _)| *x), band.next_back().map(|(x, _)| *x)]).flatten().flat_map(signed).flatten().map(width).fold(0.0, f32::max);
+    let widest = widget_core::fixed::decade_ends(sums.tally.measured()).into_iter().flat_map(signed).flatten().map(width).fold(0.0, f32::max);
     if widest > 0.0 { (widest + st.cell_text_pad + st.cell_gap).ceil().max(st.cell_text_min_width + st.cell_gap) } else { 0.0 }
 }
 

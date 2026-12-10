@@ -1,5 +1,28 @@
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::fmt;
+
+const DECADES_BELOW_ONE: u8 = 4;
+const DECADES_ABOVE_ONE: u32 = 18;
+const TEN: i128 = 10;
+
+pub fn decade_ends<V>(values: &BTreeMap<Fixed, V>) -> Vec<Fixed> {
+    let mut edges: Vec<Fixed> = (1..=DECADES_BELOW_ONE)
+        .filter_map(|k| Fixed::new(1, k).ok())
+        .chain((0..=DECADES_ABOVE_ONE).map(|k| Fixed::integer(TEN.pow(k))))
+        .flat_map(|e| [e.checked_neg().ok(), Some(e)])
+        .flatten()
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let (Some(&lowest), Some(&highest)) = (edges.first(), edges.last()) else { return Vec::new() };
+    std::iter::once(values.range(..lowest))
+        .chain(edges.windows(2).map(|w| values.range(w[0]..w[1])))
+        .chain(std::iter::once(values.range(highest..)))
+        .flat_map(|mut band| [band.next().map(|(x, _)| *x), band.next_back().map(|(x, _)| *x)])
+        .flatten()
+        .collect()
+}
 
 pub const MAX_SCALE: u8 = 30;
 
