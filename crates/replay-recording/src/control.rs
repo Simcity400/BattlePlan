@@ -85,16 +85,18 @@ impl ControlRecord {
     }
 
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        if let Self::PlayerCommands { session, packet } = self {
+            engine_allocation::reserve(out, size_of::<u8>() + size_of::<u64>())?;
+            out.push(match packet.layout() {
+                Layout::Earlier => EARLIER_PLAYER_COMMANDS,
+                Layout::Clock => PLAYER_COMMANDS,
+            });
+            out.extend_from_slice(&session.to_le_bytes());
+            return packet.encode(out);
+        }
         engine_allocation::reserve(out, self.encoded_bytes()?)?;
         match self {
-            Self::PlayerCommands { session, packet } => {
-                out.push(match packet.layout() {
-                    Layout::Earlier => EARLIER_PLAYER_COMMANDS,
-                    Layout::Clock => PLAYER_COMMANDS,
-                });
-                out.extend_from_slice(&session.to_le_bytes());
-                packet.encode(out)?;
-            }
+            Self::PlayerCommands { .. } => unreachable!("handled above"),
             Self::EventLoss {
                 session,
                 branch,

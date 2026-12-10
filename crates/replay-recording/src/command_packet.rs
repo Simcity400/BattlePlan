@@ -220,6 +220,20 @@ impl Phase {
     }
 }
 
+static ZSTD: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("command_packet");
+
+pub struct Unpacker(engine_allocation::zstd::Decompressor);
+
+impl Unpacker {
+    pub fn new() -> io::Result<Self> {
+        Ok(Self(engine_allocation::zstd::Decompressor::new(&ZSTD)?))
+    }
+
+    pub fn unpack(&mut self, packet: &Packet) -> io::Result<Batch> {
+        decode_batch(&packet.raw_with(Some(&mut self.0))?, packet.from_qpc, packet.to_qpc, packet.layout)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Packet {
     pub branch: u64,
@@ -278,7 +292,10 @@ impl Packet {
             return Err(invalid("command packet exceeds record bound"));
         }
         let compressed = if raw.len() > 1024 {
-            Some(zstd::bulk::compress(&raw, 3)?)
+            let mut compressor = engine_allocation::zstd::Compressor::new(&ZSTD, 3)?;
+            let mut out = engine_allocation::vec(engine_allocation::zstd::bound(raw.len()))?;
+            compressor.compress_append(raw, &mut out)?;
+            Some(out)
         } else {
             None
         };
@@ -289,31 +306,45 @@ impl Packet {
         Ok((raw_length, compressed, data))
     }
 
-    fn raw(&self) -> io::Result<std::borrow::Cow<'_, [u8]>> {
+    fn raw_with(
+        &self,
+        decompressor: Option<&mut engine_allocation::zstd::Decompressor>,
+    ) -> io::Result<std::borrow::Cow<'_, [u8]>> {
         if !self.compressed {
             if self.data.len() != self.raw_length as usize {
                 return Err(invalid("command packet length mismatch"));
             }
             return Ok(std::borrow::Cow::Borrowed(&self.data));
         }
-        let raw = zstd::bulk::decompress(&self.data, self.raw_length as usize)?;
-        if raw.len() != self.raw_length as usize {
+        let expected = self.raw_length as usize;
+        if expected > replay_frame::envelope::MAX_RECORD_BYTES {
+            return Err(invalid("command packet exceeds record bound"));
+        }
+        let mut raw = engine_allocation::vec(expected)?;
+        let written = match decompressor {
+            Some(decompressor) => decompressor.decompress_append(&self.data, &mut raw)?,
+            None => engine_allocation::zstd::Decompressor::new(&ZSTD)?
+                .decompress_append(&self.data, &mut raw)?,
+        };
+        if written != expected {
             return Err(invalid("command packet length mismatch"));
         }
         Ok(std::borrow::Cow::Owned(raw))
     }
 
-    fn canonical(mut self) -> io::Result<Self> {
+    fn stored_for_write(&self) -> io::Result<(u32, bool, std::borrow::Cow<'_, [u8]>)> {
         if self.layout != Layout::Earlier {
-            return Ok(self);
+            return Ok((self.raw_length, self.compressed, std::borrow::Cow::Borrowed(&self.data)));
         }
-        let raw = self.raw()?;
+        let raw = self.raw_with(None)?;
         let batch = decode_batch(&raw, self.from_qpc, self.to_qpc, self.layout)?;
         let rewritten = encode_batch(&batch, self.from_qpc, self.to_qpc, self.layout)?;
-        if rewritten != *raw {
-            (self.raw_length, self.compressed, self.data) = Self::store(&rewritten)?;
+        if rewritten == *raw {
+            Ok((self.raw_length, self.compressed, std::borrow::Cow::Borrowed(&self.data)))
+        } else {
+            let (raw_length, compressed, data) = Self::store(&rewritten)?;
+            Ok((raw_length, compressed, std::borrow::Cow::Owned(data)))
         }
-        Ok(self)
     }
 
     pub fn layout(&self) -> Layout {
@@ -321,12 +352,12 @@ impl Packet {
     }
 
     pub fn unpack(&self) -> io::Result<Batch> {
-        decode_batch(&self.raw()?, self.from_qpc, self.to_qpc, self.layout)
+        decode_batch(&self.raw_with(None)?, self.from_qpc, self.to_qpc, self.layout)
     }
 
-    pub(crate) fn encoded_bytes(&self) -> io::Result<usize> {
+    fn encoded_bytes_for(&self, raw_length: u32, data_len: usize) -> io::Result<usize> {
         engine_allocation::add(
-            self.header_values()
+            self.header_values_for(raw_length, data_len)
                 .into_iter()
                 .map(varint_bytes)
                 .sum::<usize>()
@@ -335,11 +366,16 @@ impl Packet {
                     .phase
                     .as_ref()
                     .map_or(0, |phase| phase.start.encoded_bytes() + 36 + 8 + 4 + 8),
-            self.data.len(),
+            data_len,
         )
     }
 
-    fn header_values(&self) -> [u128; 9] {
+    pub(crate) fn encoded_bytes(&self) -> io::Result<usize> {
+        let (raw_length, _, data) = self.stored_for_write()?;
+        self.encoded_bytes_for(raw_length, data.len())
+    }
+
+    fn header_values_for(&self, raw_length: u32, data_len: usize) -> [u128; 9] {
         [
             self.branch.into(),
             self.capture.into(),
@@ -348,14 +384,15 @@ impl Packet {
             self.from_qpc.into(),
             (self.to_qpc - self.from_qpc).into(),
             self.lost.into(),
-            self.raw_length.into(),
-            self.data.len() as u128,
+            raw_length.into(),
+            data_len as u128,
         ]
     }
 
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        engine_allocation::reserve(out, self.encoded_bytes()?)?;
-        for value in &self.header_values()[..7] {
+        let (raw_length, compressed, data) = self.stored_for_write()?;
+        engine_allocation::reserve(out, self.encoded_bytes_for(raw_length, data.len())?)?;
+        for value in &self.header_values_for(raw_length, data.len())[..7] {
             put_varint(out, *value);
         }
         match &self.phase {
@@ -373,10 +410,10 @@ impl Packet {
                 out.extend_from_slice(&phase.load_signal.to_le_bytes());
             }
         }
-        out.push(u8::from(self.compressed));
-        put_varint(out, self.raw_length.into());
-        put_varint(out, self.data.len() as u128);
-        out.extend_from_slice(&self.data);
+        out.push(u8::from(compressed));
+        put_varint(out, raw_length.into());
+        put_varint(out, data.len() as u128);
+        out.extend_from_slice(&data);
         Ok(())
     }
 
@@ -441,7 +478,7 @@ impl Packet {
         {
             return Err(invalid("invalid command packet header"));
         }
-        value.canonical()
+        Ok(value)
     }
 }
 

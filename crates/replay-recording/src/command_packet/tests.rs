@@ -171,9 +171,24 @@ fn an_earlier_packet_holding_a_platform_account_name_is_written_back_without_it(
         assert_eq!(packet.unpack().unwrap().actors[0].name, name, "a name the game copied from the account reads as not set");
         let mut written = Vec::new();
         control.encode(&mut written).unwrap();
+        assert_eq!(written.len(), control.encoded_bytes().unwrap());
         assert!(!written.windows(account.len()).any(|window| window == account), "the account name never reaches what this build writes");
         if name == b"Vexil" {
             assert_eq!(written, clean, "the packet is written back as the earlier encoder wrote it with no account name");
         }
     }
+}
+
+#[test]
+fn decoding_an_earlier_packet_does_not_unpack_its_payload_until_read_or_written() {
+    use super::test_support::earlier_bytes;
+    let mut damaged = earlier_bytes();
+    *damaged.last_mut().unwrap() ^= 0xff;
+    let control = crate::control::ControlRecord::decode(&mut Decoder::new(&damaged)).unwrap();
+    let crate::control::ControlRecord::PlayerCommands { packet, .. } = &control else { unreachable!() };
+    assert_eq!(packet.layout(), Layout::Earlier);
+    assert!(packet.unpack().is_err());
+    let mut out = Vec::new();
+    assert!(control.encode(&mut out).is_err());
+    assert!(control.encoded_bytes().is_err());
 }

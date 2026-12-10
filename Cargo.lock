@@ -12373,7 +12373,6 @@ dependencies = [
  "replay-recording",
  "serde",
  "test-unify",
- "zstd",
 ]
 
 [[package]]
