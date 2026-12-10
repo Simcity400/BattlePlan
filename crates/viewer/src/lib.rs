@@ -1274,7 +1274,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(placement.on(map_size, defines))
         };
         let camera = match options.camera {
-            None => Camera::fit(map_size, defines, options.size),
+            None => {
+                let east = document.frame().ok().and_then(|frame| crate::app::opening::followed_east(&document, frame, &options.perspective));
+                Camera::opening(map_size, defines, options.size, east)
+            }
             Some(placement) => place(placement)?,
         };
         let building_cameras = options

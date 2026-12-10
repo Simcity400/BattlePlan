@@ -618,7 +618,10 @@ pub(crate) fn measure(
     let start = options.hour.unwrap();
     let pixels = options.size;
     let camera = options.camera.map_or_else(
-        || Camera::fit(MapSize::of(&document.map), document.map_defines, pixels),
+        || {
+            let east = document.frame().ok().and_then(|frame| super::opening::followed_east(&document, frame, &options.perspective));
+            Camera::opening(MapSize::of(&document.map), document.map_defines, pixels, east)
+        },
         |placement| placement.on(MapSize::of(&document.map), document.map_defines),
     );
     camera.validate()?;

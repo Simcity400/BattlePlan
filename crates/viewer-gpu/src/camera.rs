@@ -609,48 +609,34 @@ impl Camera {
         self.clamp_center(viewport);
     }
 
-    pub fn fit(map: MapSize, defines: MapDefines, viewport: [u32; 2]) -> Self {
-        let center = [map.x() * 0.5, map.y() * 0.5];
-        let covers = |height: f32| {
-            let camera = Camera {
-                center,
-                height,
-                map,
-                defines,
-                pose: Pose::Map,
-            };
-            match camera.visible_ground(viewport, 0.0) {
-                Some(rect) => {
-                    rect[0] <= 0.0 && rect[1] <= 0.0 && rect[2] >= map.x() && rect[3] >= map.y()
-                }
-                None => false,
-            }
-        };
-        let [mut low, mut high] = defines.heights;
-        if !covers(high) {
-            return Self {
-                center,
-                height: high,
-                map,
-                defines,
-                pose: Pose::Map,
-            };
-        }
-        for _ in 0..40 {
-            let middle = 0.5 * (low + high);
-            if covers(middle) {
-                high = middle;
-            } else {
-                low = middle;
-            }
-        }
-        Self {
-            center,
-            height: high,
+    pub fn opening(map: MapSize, defines: MapDefines, viewport: [u32; 2], east: Option<f32>) -> Self {
+        let at = |height: f32| Camera {
+            center: [east.unwrap_or(map.x() * 0.5), map.y() * 0.5],
+            height,
             map,
             defines,
             pose: Pose::Map,
+        };
+        let span = |height: f32| at(height).visible_ground(viewport, 0.0).map(|rect| [rect[1], rect[3]]);
+        let deep = |height: f32| span(height).is_some_and(|[south, north]| north - south >= map.y());
+        let [mut low, mut high] = defines.heights;
+        if deep(low) {
+            high = low;
+        } else if deep(high) {
+            for _ in 0..40 {
+                let middle = 0.5 * (low + high);
+                if deep(middle) {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
+            }
         }
+        let mut camera = at(high);
+        if let Some([south, north]) = span(high) {
+            camera.center[1] += (map.y() - south - north) * 0.5;
+        }
+        camera
     }
 
     pub fn visible_ground(&self, viewport: [u32; 2], margin: f32) -> Option<[f32; 4]> {
