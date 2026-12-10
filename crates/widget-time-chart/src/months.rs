@@ -54,6 +54,7 @@ pub struct MonthCol {
     pub unread: Vec<RowKey>,
     pub outside: bool,
     pub from: Option<i32>,
+    pub partial: bool,
     pub stamp: Stamp,
 }
 
@@ -66,8 +67,16 @@ impl MonthCol {
         self.unread.is_empty()
     }
 
+    pub fn lower_bound(&self) -> bool {
+        self.drawn() && (self.partial || self.from.is_some() || !self.whole() || !self.missing.is_empty())
+    }
+
+    pub fn hatched(&self) -> bool {
+        !self.outside && (!self.drawn() || self.lower_bound())
+    }
+
     fn same(&self, other: &MonthCol) -> bool {
-        self.month == other.month && self.last == other.last && self.open == other.open && self.dark == other.dark && self.read == other.read && self.parts == other.parts && self.missing == other.missing && self.unread == other.unread && self.outside == other.outside && self.from == other.from
+        self.month == other.month && self.last == other.last && self.open == other.open && self.dark == other.dark && self.read == other.read && self.parts == other.parts && self.missing == other.missing && self.unread == other.unread && self.outside == other.outside && self.from == other.from && self.partial == other.partial
     }
 
     pub fn extent(&self) -> (f32, f32) {
@@ -164,6 +173,34 @@ impl MonthsPlace {
     pub fn monthly(&self) -> Vec<MonthCol> {
         self.months.clone().unwrap_or_else(|| self.cols.clone())
     }
+
+    pub fn unread(&self, s: &MonthSlot) -> bool {
+        let cols = &self.cols[s.cols.0..=s.cols.1];
+        !cols.iter().all(|c| c.outside) && (s.folded() || !cols[0].drawn())
+    }
+
+    pub fn short(&self, s: &MonthSlot) -> bool {
+        !s.folded() && self.cols[s.cols.0].lower_bound()
+    }
+
+    pub fn slot_title(&self, s: &MonthSlot) -> String {
+        if s.folded() { span_title(&self.cols[s.cols.0], &self.cols[s.cols.1], self.columns) } else { title(&self.cols[s.cols.0], self.columns) }
+    }
+
+    pub fn hatched_titles(&self) -> Vec<String> {
+        self.slots.iter().filter(|s| self.unread(s) || self.short(s)).map(|s| self.slot_title(s)).collect()
+    }
+}
+
+pub const UNREAD_KEY: &str = widget_core::body::STATE_NOT_RECORDED;
+pub const UNREAD_NOTE: &str = "Hatching marks months the recording did not read. A hatched span has no height; a bar under hatching is at least its figure.";
+
+pub fn unread_entry() -> widget_core::paint::LegendEntry {
+    widget_core::paint::LegendEntry { hatched: true, ..widget_core::paint::LegendEntry::new(UNREAD_KEY, Color::TRANSPARENT) }
+}
+
+pub fn is_unread_entry(e: &widget_core::paint::LegendEntry) -> bool {
+    e.hatched && e.id.is_none() && e.label == UNREAD_KEY
 }
 
 pub fn title(col: &MonthCol, columns: Columns) -> String {
@@ -217,7 +254,7 @@ fn column(model: &TimeChartModel, keys: &[RowKey], colours: &[(Color, f32)], mon
     let hour = last.min(model.hour());
     let open = model.hour() < last;
     if let Some(key) = gap_key(model, hour) {
-        return MonthCol { month, last: month, hour, open, dark: Some(key), read: false, parts: Vec::new(), missing: keys.to_vec(), unread: keys.to_vec(), outside: false, from: None, stamp: Stamp::fresh() };
+        return MonthCol { month, last: month, hour, open, dark: Some(key), read: false, parts: Vec::new(), missing: keys.to_vec(), unread: keys.to_vec(), outside: false, from: None, partial: false, stamp: Stamp::fresh() };
     }
     let mut parts = Vec::new();
     let mut missing = Vec::new();
@@ -246,7 +283,7 @@ fn column(model: &TimeChartModel, keys: &[RowKey], colours: &[(Color, f32)], mon
     stacked(&mut parts);
     let first = model.first();
     let from = (partial && month_index(first) == month && first > month_first_hour(month)).then_some(first);
-    MonthCol { month, last: month, hour, open, dark: None, read: !parts.is_empty(), parts, missing, unread, outside, from, stamp: Stamp::fresh() }
+    MonthCol { month, last: month, hour, open, dark: None, read: !parts.is_empty(), parts, missing, unread, outside, from, partial, stamp: Stamp::fresh() }
 }
 
 pub fn months_shown(model: &TimeChartModel, window: (f32, f32)) -> (i32, i32) {
@@ -285,7 +322,7 @@ pub fn total(model: &TimeChartModel, drill: Option<i32>, window: (f32, f32)) -> 
             continue;
         }
         read |= col.read;
-        short |= col.dark.is_some() || !col.missing.is_empty() || !col.unread.is_empty() || col.from.is_some();
+        short |= col.dark.is_some() || col.partial || !col.missing.is_empty() || !col.unread.is_empty() || col.from.is_some();
         for part in &col.parts {
             match sum.checked_add(part.value) {
                 Ok(next) => sum = next,
@@ -361,7 +398,7 @@ fn year_of(months: &[MonthCol], keys: &[RowKey], colours: &[(Color, f32)], head:
     }
     stacked(&mut parts);
     let read = dark.is_none() && !parts.is_empty();
-    MonthCol { month: first.month, last: last.month, hour: last.hour, open, dark, read, parts, missing, unread, outside, from: first.from, stamp: Stamp::fresh() }
+    MonthCol { month: first.month, last: last.month, hour: last.hour, open, dark, read, parts, missing, unread, outside, from: first.from, partial: months.iter().any(|c| c.partial), stamp: Stamp::fresh() }
 }
 
 pub fn years(model: &TimeChartModel, months: &[MonthCol], colours: &[(Color, f32)], before: &[MonthCol]) -> Vec<MonthCol> {

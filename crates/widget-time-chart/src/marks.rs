@@ -5,7 +5,7 @@ use widget_core::ctx::{Ctx, baseline};
 use widget_core::states::{Nothing, nothing};
 use widget_core::model::RowKey;
 use widget_core::model::series::{Summary, flag};
-use widget_core::paint::{LegendEntry, hatch, legend};
+use widget_core::paint::{LegendEntry, hatch, hatch_in, legend};
 use widget_core::out::Eased;
 use widget_core::{Drawn, Fade, Leader, Out, Projection, Shown, Stack, StackItem, Window};
 
@@ -282,6 +282,24 @@ fn month_marks(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, cx: &Ct
     for s in &m.slots {
         out.group(Key::of(("tc", "g", "month", s.months.0, s.months.1)), s.stamp, |out| month_slot(m, s, l, bars, cx, out));
     }
+    let short: Vec<(i32, Rect)> = m
+        .slots
+        .iter()
+        .filter(|s| m.short(s))
+        .map(|s| {
+            let (lo, hi) = m.cols[s.cols.0].extent();
+            let (top, foot) = (l.y_px(hi).clamp(plot.y0, plot.y1), l.y_px(lo).clamp(plot.y0, plot.y1));
+            (s.months.0, Rect::new(s.bar.0, top, s.bar.1, foot))
+        })
+        .filter(|(_, r)| r.height() > 0.0)
+        .collect();
+    out.group(Key::of(("tc", "g", "month-short")), widget_core::paint::drawn_stamp(short.iter().map(|(at, r)| (*at, widget_core::paint::rect_bits(*r))).collect::<Vec<_>>()), |out| {
+        out.still();
+        let lines = hatch_in(cx, cx.ink(cx.styles.missing.hatch_line), 0.0);
+        for (at, r) in &short {
+            out.b.hatch(Key::of(("tc", "month-short", *at)), *r, &lines);
+        }
+    });
     out.still();
     if let Some(words) = &l.unread {
         out.group(Key::of(("tc", "g", "unread")), l.stamps.unread, |out| unread(l, words, cx, out));
@@ -319,25 +337,25 @@ fn month_slot(m: &MonthsPlace, s: &MonthSlot, l: &ChartLayout, bars: Key, cx: &C
     let st = &cx.styles.time_chart;
     let plot = l.plot;
     let cols = &m.cols[s.cols.0..=s.cols.1];
-    let column = Rect::new(s.bar.0, plot.y0, s.bar.1, plot.y1);
+    let band = Rect::new(s.x0, plot.y0, s.x1, plot.y1);
     let key = Key::of(("tc", "month", s.months.0, s.months.1));
     if let Some(dark) = cols.iter().find_map(|c| c.dark.clone()) {
         out.still();
-        out.owned(ChartTarget::Gap(dark), Reach::EXACT, |out| out.b.hatch(key.child("gap"), column, &hatch(cx, 0.0)));
+        out.owned(ChartTarget::Gap(dark), Reach::EXACT, |out| out.b.hatch(key.child("gap"), band, &hatch(cx, 0.0)));
         return;
     }
-    let col = &cols[0];
     if cols.iter().all(|c| c.outside) {
         out.still();
         return;
     }
-    if s.folded() || !col.read {
+    if m.unread(s) {
         out.still();
-        out.b.rect(key.child("unread"), column, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)));
+        out.b.hatch(key.child("unread"), band, &hatch(cx, 0.0));
         return;
     }
+    let col = &cols[0];
     out.b.select_slot(bars);
-    let faded = if col.open || !col.whole() { st.month_partial_opacity } else { 1.0 };
+    let faded = if col.open || col.lower_bound() { st.month_partial_opacity } else { 1.0 };
     for (i, p) in col.parts.iter().enumerate().filter(|(_, p)| p.hi > p.lo) {
         let edges = BandEdges { a0: p.hi, a1: p.lo, b0: p.hi, b1: p.lo };
         out.eased(Eased::band(key.child((i, "eased")), bars, Tween::from(edges)));
@@ -357,6 +375,10 @@ fn month_semantics(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, out
             node = node.hour(h);
         }
         out.node(node);
+    }
+    for s in m.slots.iter().filter(|s| m.unread(s)) {
+        let said = widget_core::body::STATE_NOT_RECORDED;
+        out.node(Node::new(Key::of(("tc", "unread-node", s.months.0)), Role::Point, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)).parent(chart).name(m.slot_title(s)).value(said.to_owned(), said.to_owned()));
     }
     let Some(h) = &l.hover else { return };
     let Some(s) = m.slot_of(h.hour) else { return };
@@ -1481,6 +1503,9 @@ pub fn drawn(model: &TimeChartModel, l: &ChartLayout) -> Vec<Drawn> {
                     None => {
                         for p in &c.parts {
                             add(p.key.as_str(), "month", Shown::Exact);
+                        }
+                        if c.lower_bound() {
+                            add("month", "lower bound", Shown::Missing);
                         }
                     }
                 }

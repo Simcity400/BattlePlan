@@ -28,6 +28,7 @@ pub enum ChartTarget {
     MarkerGap(RowKey),
     Gap(RowKey),
     LegendMore,
+    Unread,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -752,6 +753,39 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             l.width += l.value.width;
         }
     }
+    let month_colours: Vec<(Color, f32)> = if spec.months.is_some() {
+        keys.iter()
+            .map(|k| {
+                let (colour, _, opacity, _) = line_look(model, k, state, cx);
+                (colour, opacity)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut month_before: Option<months::Before> = None;
+    let month_cols = spec.months.map(|_| {
+        let shown = months::shown_for(columns, months::months_shown(model, window));
+        let taken = prior.as_mut().and_then(|p| p.layout.months.take().map(|m| (m, p.extends, p.model.hour())));
+        let mut prior_years = Vec::new();
+        let kept = taken.and_then(|(m, extends, hour)| {
+            let same = m.columns == columns;
+            let stamps = if same { m.cols.iter().map(|c| (c.month, c.stamp)).collect() } else { Vec::new() };
+            let reuse = extends && m.colours == month_colours;
+            if same && columns == months::Columns::Years {
+                prior_years.clone_from(&m.cols);
+            }
+            let monthly = m.months.unwrap_or(m.cols);
+            month_before = Some(months::Before { slots: if same { m.slots } else { Vec::new() }, labels: m.labels, stamps, so_far: m.so_far });
+            reuse.then_some((monthly, hour))
+        });
+        let monthly = months::columns(model, shown, &month_colours, kept);
+        match columns {
+            months::Columns::Years => (months::years(model, &monthly, &month_colours, &prior_years), Some(monthly)),
+            months::Columns::Months | months::Columns::Year(_) => (monthly, None),
+        }
+    });
+    let unread_key = month_cols.as_ref().is_some_and(|(cols, _)| cols.iter().any(months::MonthCol::hatched));
     let fit = |top: f32| capacity((top - f32::midpoint(st.end_label_height, 0.0), bottom.max(top + 1.0) + st.end_label_overhang), st.end_label_height, st.end_label_gap);
     let placed = spec.placed.shown(widget_core::paint::wide(body, cx));
     let side_w = cx.styles.legend.side_width.min(body.width());
@@ -767,23 +801,32 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let entries: Vec<LegendEntry> = all.iter().map(|k| LegendEntry { dash: crate::model::dash(model.stroke(k), &cx.styles.time_chart), ..LegendEntry::new(name_of(model.name(k)).drawn, line_look(model, k, state, cx).0) }.toggles(k.0.clone(), &spec.hidden).sized(size(k))).collect();
         let row_h = cx.styles.legend.row_height;
         let rows = |e: &[LegendEntry]| legend_rows_at(e, legend_space.0, None, placed, cx).len();
-        let most = widget_core::paint::legend_lines(placed, legend_space.1, cx);
+        let keyed = unread_key.then(months::unread_entry);
+        let (fold_w, fold_h) = match (&keyed, placed) {
+            (Some(_), LegendAt::Side) => (legend_space.0, legend_space.1 - row_h),
+            (Some(k), _) => (legend_space.0 - widget_core::paint::legend_entry_room(k, cx), legend_space.1),
+            (None, _) => legend_space,
+        };
+        let most = widget_core::paint::legend_lines(placed, fold_h, cx);
         let short = (spec.months.is_some() && narrow).then(|| usize::try_from(st.month_legend_narrow_count).unwrap_or(usize::MAX).max(1));
-        let entries = widget_core::paint::legend_fold(entries, legend_space.0, widget_core::paint::Fold { lines: most, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, short, None, placed, cx);
+        let entries = widget_core::paint::legend_fold(entries, fold_w, widget_core::paint::Fold { lines: most, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, short, None, placed, cx);
         let folds = entries.last().is_some_and(|e| e.id.as_deref().is_some_and(widget_core::legend_toggle::is_more));
         let shown = if folds { entries.len() - 1 } else { n };
         let hidden = (shown < n).then(|| Shown::of(crate::facts::hidden(n - shown).look));
-        let targets: Vec<ChartTarget> = entries.iter().take(shown).filter_map(|e| e.id.clone()).map(|id| ChartTarget::Legend(RowKey(id))).chain(folds.then_some(ChartTarget::LegendMore)).collect();
-        let cap = if state.legend_open { ((legend_space.1 / row_h).floor() as usize).max(1) } else { most };
+        let targets: Vec<ChartTarget> = entries.iter().take(shown).filter_map(|e| e.id.clone()).map(|id| ChartTarget::Legend(RowKey(id))).chain(folds.then_some(ChartTarget::LegendMore)).chain(unread_key.then_some(ChartTarget::Unread)).collect();
+        let side_key = usize::from(keyed.is_some() && placed == LegendAt::Side);
+        let mut entries = entries;
+        entries.extend(keyed);
+        let cap = if state.legend_open { ((legend_space.1 / row_h).floor() as usize).max(1) } else { most + side_key };
         let h = rows(&entries).min(cap) as f32 * row_h;
         (targets, entries, h, hidden)
     };
     let lead = st.plot_pad_top;
-    let shows_legend = spec.legend || (!spec.end_labels && spec.months.is_none()) || (spec.form == Form::Lines && labels.len() > fit(body.y0 + lead));
+    let shows_legend = spec.legend || unread_key || (!spec.end_labels && spec.months.is_none()) || (spec.form == Form::Lines && labels.len() > fit(body.y0 + lead));
     let legend_inputs = |s: &ChartState| (s.focus.clone(), s.line.clone(), s.legend_open);
     let carried = prior
         .as_mut()
-        .filter(|p| shows_legend && p.extends && p.layout.body == body && legend_inputs(p.state) == legend_inputs(state))
+        .filter(|p| shows_legend && p.extends && p.layout.body == body && legend_inputs(p.state) == legend_inputs(state) && p.layout.legend.as_ref().is_some_and(|(_, e, _)| e.iter().any(months::is_unread_entry) == unread_key))
         .and_then(|p| Some((p.layout.legend.take()?, p.layout.legend_hidden)));
     let (legend_keys, entries, legend_h, legend_hidden, mut carried) = match carried {
         Some(((rect, entries, hits), hidden)) => (Vec::new(), entries, rect.height(), hidden, Some(hits)),
@@ -844,38 +887,6 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let all = both(extent(model, glide), next.and_then(|n| extent(n, window_next)));
         (all, all)
     };
-    let month_colours: Vec<(Color, f32)> = if spec.months.is_some() {
-        keys.iter()
-            .map(|k| {
-                let (colour, _, opacity, _) = line_look(model, k, state, cx);
-                (colour, opacity)
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let mut month_before: Option<months::Before> = None;
-    let month_cols = spec.months.map(|_| {
-        let shown = months::shown_for(columns, months::months_shown(model, window));
-        let taken = prior.as_mut().and_then(|p| p.layout.months.take().map(|m| (m, p.extends, p.model.hour())));
-        let mut prior_years = Vec::new();
-        let kept = taken.and_then(|(m, extends, hour)| {
-            let same = m.columns == columns;
-            let stamps = if same { m.cols.iter().map(|c| (c.month, c.stamp)).collect() } else { Vec::new() };
-            let reuse = extends && m.colours == month_colours;
-            if same && columns == months::Columns::Years {
-                prior_years.clone_from(&m.cols);
-            }
-            let monthly = m.months.unwrap_or(m.cols);
-            month_before = Some(months::Before { slots: if same { m.slots } else { Vec::new() }, labels: m.labels, stamps, so_far: m.so_far });
-            reuse.then_some((monthly, hour))
-        });
-        let monthly = months::columns(model, shown, &month_colours, kept);
-        match columns {
-            months::Columns::Years => (months::years(model, &monthly, &month_colours, &prior_years), Some(monthly)),
-            months::Columns::Months | months::Columns::Year(_) => (monthly, None),
-        }
-    });
     let month_extent = month_cols.as_ref().map(|(cols, _)| months::extent(cols));
     let (data, data_next) = match month_extent {
         Some(e) => (e, e),

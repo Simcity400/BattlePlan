@@ -271,7 +271,7 @@ pub(super) fn names_only_what_is_displayed(panel: &widget_core::Panel<TimeChart>
     let legend = |t: &ChartTarget| l.legend.as_ref().is_some_and(|(_, _, hits)| hits.iter().any(|(x, _)| x == t));
     let drawn = match &s.over {
         None | Some(ChartTarget::Hour(_)) => true,
-        Some(t @ (ChartTarget::Legend(_) | ChartTarget::LegendMore)) => legend(t),
+        Some(t @ (ChartTarget::Legend(_) | ChartTarget::LegendMore | ChartTarget::Unread)) => legend(t),
         Some(ChartTarget::Label(k)) => l.labels.iter().any(|e| &e.key == k),
         Some(ChartTarget::Marker(k)) => l.markers.iter().any(|x| &x.key == k),
         Some(ChartTarget::MarkerGap(k)) => l.marker_gaps.iter().any(|x| &x.key == k),
