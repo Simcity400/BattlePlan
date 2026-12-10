@@ -467,9 +467,7 @@ pub fn refusal(what: &str, absent: &[TableId]) -> String {
     format!("The recording holds no {}, which {what} reads", names.join(", "))
 }
 
-pub fn panicked(payload: &(dyn std::any::Any + Send)) -> String {
-    payload.downcast_ref::<&str>().map(|text| (*text).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_else(|| "a panic with no message".to_owned())
-}
+pub use viewer_runtime::errors::panicked;
 
 fn attempt<B: Build, T>(build: &B, run: impl FnOnce() -> io::Result<T>) -> Result<T, String> {
     let ran = std::panic::catch_unwind(AssertUnwindSafe(|| engine_executable::executable_tables::scope(build.tables(), run)));

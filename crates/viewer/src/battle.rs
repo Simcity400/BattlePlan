@@ -845,8 +845,8 @@ impl Reader {
             return;
         }
         let (lazy, settling, wake) = (Arc::clone(lazy), Arc::clone(&self.settling), Arc::clone(wake));
-        let started = std::thread::Builder::new().name("battle art settle".into()).spawn(move || {
-            while lazy.settle() {}
+        let started = std::thread::Builder::new().name("battle art settle".into()).spawn_carried(move || {
+            lazy.settle_all();
             settling.store(false, Ordering::Release);
             wake();
         });

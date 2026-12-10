@@ -600,9 +600,10 @@ impl Assets {
                         info.refusals.push((*kind, why.clone()));
                     }
                 } else {
+                    let why = self.portraits.failure(path).unwrap_or_else(|| "no reason was recorded".to_owned());
                     info.refusals.push((
                         native_gui::RefusalKind::MissingResource,
-                        format!("sprite texture {path} failed without a recorded decode reason"),
+                        format!("sprite texture {path} failed: {why}"),
                     ));
                 }
             }
