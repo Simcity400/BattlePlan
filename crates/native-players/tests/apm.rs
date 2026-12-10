@@ -8,10 +8,11 @@ use dataset_fixtures::command_packet::{Event, Origin};
 use dataset::testing::Campaign;
 use dataset::{Registration, State};
 use native_players::apm::{
-    APM, BELOW, DATASET, EAPM, GAP, HOUR_NO_TIME, NOT_RECORDED, ORDERS, ORDERS_UNKNOWN, PAUSED, PAUSED_UNKNOWN, PLAYED, PLAYER, PLAYER_APM, PLAYER_DATASET,
-    RATE_UNKNOWN, SERIES_DECIMALS, WINDOW_SHORT, unattributed,
+    APM, BELOW, DATASET, EAPM, GAP, HOUR_UNKNOWN, NOT_RECORDED, ORDERS, ORDERS_UNKNOWN, PAUSED, PAUSED_UNKNOWN, PLAYED, PLAYER, PLAYER_APM, PLAYER_DATASET,
+    PRESENT, RATE_UNKNOWN, SERIES_DECIMALS, UNPAUSED, unattributed,
 };
-use native_players::eapm::{GRAPH, PLAYERS, TABLE};
+use native_players::eapm::{GRAPH, INCLUDE_PAUSED, PLAYERS, TABLE, TIME};
+use views::OptionValue;
 use views::{Beside, Population, Program, Side};
 use widget_data::model::{Cell, Column, Paint, RowKey, Table};
 use widget_data::{Bound, Fixed, Reason, TextValue, Value};
@@ -21,6 +22,10 @@ const QRL: u64 = 6;
 
 fn instance() -> dataset::Instance {
     APM.instance(APM.defaults())
+}
+
+fn instance_with(descriptor: &'static dataset::Descriptor, params: &[(&str, &str)]) -> dataset::Instance {
+    descriptor.instance(descriptor.params(params.iter().copied()).unwrap())
 }
 
 fn order(qpc: u64, hour: i32, actor: u64, origin: Origin, paused: bool, kind: u32) -> Event {
@@ -135,8 +140,8 @@ fn players_apm_keeps_running_totals_per_country_and_a_rate_over_the_last_unpause
     assert_eq!(value(ten, KRR, PAUSED.key), Value::known(Fixed::integer(1)));
     assert_eq!(value(ten, KRR, PLAYED.key), Value::known(Fixed::integer(30)));
     assert_eq!(value(ten, QRL, EAPM.key), Value::known(Fixed::integer(2)));
-    assert_eq!(lines.at(10, KRR), Held::Missing(Arc::from(WINDOW_SHORT)), "half a minute of play is not yet a whole minute behind the point");
-    assert_eq!(lines.at(10, QRL), Held::Missing(Arc::from(WINDOW_SHORT)));
+    assert_eq!(lines.at(10, KRR), Held::Missing(Arc::from(UNPAUSED.window_short)), "half a minute of play is not yet a whole minute behind the point");
+    assert_eq!(lines.at(10, QRL), Held::Missing(Arc::from(UNPAUSED.window_short)));
 
     let eleven = &decoded[&11];
     assert_eq!(value(eleven, KRR, EAPM.key), Value::known(fixed(2_666_666, 6)), "four orders in one and a half minutes, cut, never rounded");
@@ -155,16 +160,16 @@ fn players_apm_keeps_running_totals_per_country_and_a_rate_over_the_last_unpause
         "the capture's clock jumped from hour 11 to 13 while KRR was playing, so the period's orders and time are not whole"
     );
     assert!(matches!(value(thirteen, KRR, EAPM.key), Value::NotRecorded(why) if why.as_str() == RATE_UNKNOWN));
-    assert_eq!(lines.at(13, KRR), Held::Missing(Arc::from(WINDOW_SHORT)), "the unobserved hour 12 and the clock's jump start the minute again");
+    assert_eq!(lines.at(13, KRR), Held::Missing(Arc::from(UNPAUSED.window_short)), "the unobserved hour 12 and the clock's jump start the minute again");
 
-    assert_eq!(lines.at(14, KRR), Held::Missing(Arc::from(HOUR_NO_TIME)), "a paused hour has no rate, not a zero");
+    assert_eq!(lines.at(14, KRR), Held::Missing(Arc::from(UNPAUSED.hour_no_time)), "a paused hour has no rate, not a zero");
 
     assert!(lines.dark(15).is_some(), "the seam between two captures is not observed");
 
     let nineteen = &decoded[&19];
     assert_eq!(value(nineteen, QRL, ORDERS.key), gap(Fixed::integer(2)), "a new stretch starts its totals again");
     assert_eq!(value(nineteen, KRR, ORDERS.key), gap(Fixed::integer(1)), "the seam hour 18 is unobserved, so the new stretch is partial");
-    assert_eq!(lines.at(19, QRL), Held::Missing(Arc::from(WINDOW_SHORT)), "a new stretch starts its minute again");
+    assert_eq!(lines.at(19, QRL), Held::Missing(Arc::from(UNPAUSED.window_short)), "a new stretch starts its minute again");
     let unclear = format!("{GAP} {}", unattributed(1));
     assert!(
         matches!(value(&decoded[&20], QRL, EAPM.key), Value::Partial { reason, bound: Bound::Partial, .. } if reason.as_str() == unclear),
@@ -245,6 +250,7 @@ fn players_apm_pin_v2() {
     dataset_fixtures::shapes::property(&campaign(), Registration::Chain(&DATASET), &instance(), 16).unwrap();
     dataset_fixtures::shapes::property(&campaign(), Registration::Chain(&PLAYER_DATASET), &PLAYER_APM.instance(PLAYER_APM.defaults()), 16).unwrap();
     dataset_fixtures::shapes::property(&paced(&steady_with_pause()), Registration::Chain(&DATASET), &instance(), 16).unwrap();
+    dataset_fixtures::shapes::property(&campaign(), Registration::Chain(&DATASET), &instance_with(&APM, &[("paused", "counted"), ("axis", "game")]), 16).unwrap();
 }
 
 fn paced(hours: &[(u64, bool, u64, u64)]) -> Campaign {
@@ -273,7 +279,7 @@ fn the_eapm_line_reads_the_same_at_every_game_speed() {
         assert_eq!(slow.at(hour, KRR), Held::Value(6_000), "a slow hour is a whole unpaused minute of six orders");
     }
     for hour in 0..5 {
-        assert_eq!(fast.at(hour, KRR), Held::Missing(Arc::from(WINDOW_SHORT)), "ten-second hours fill a minute only at hour 5");
+        assert_eq!(fast.at(hour, KRR), Held::Missing(Arc::from(UNPAUSED.window_short)), "ten-second hours fill a minute only at hour 5");
     }
     for hour in 5..24 {
         assert_eq!(fast.at(hour, KRR), Held::Value(6_000), "ten-second hours alternating two orders and none read six a minute at hour {hour}, never twelve or zero");
@@ -290,7 +296,7 @@ fn the_eapm_line_keeps_its_minute_across_a_pause_and_bounds_it_while_an_unattrib
     let campaign = paced(&steady_with_pause());
     let lines = series(&campaign, Registration::Chain(&DATASET), &inst);
     assert_eq!(lines.at(7, KRR), Held::Value(6_000));
-    assert_eq!(lines.at(8, KRR), Held::Missing(Arc::from(HOUR_NO_TIME)), "a paused hour has no rate, not a zero");
+    assert_eq!(lines.at(8, KRR), Held::Missing(Arc::from(UNPAUSED.hour_no_time)), "a paused hour has no rate, not a zero");
     assert_eq!(lines.at(9, KRR), Held::Value(6_000), "the minute behind hour 9 reaches back past the pause");
     for hour in 10..16 {
         assert_eq!(lines.at(hour, KRR), Held::AtLeast(6_000, Arc::from(unattributed(1))), "hour 10's unresolved order is in the minute at hour {hour}");
@@ -301,6 +307,55 @@ fn the_eapm_line_keeps_its_minute_across_a_pause_and_bounds_it_while_an_unattrib
     assert_eq!(value(last, KRR, EAPM.key), bound(Fixed::integer(6)), "sixteen orders in 160 unpaused seconds, and one more that may count");
     assert_eq!(value(last, KRR, ORDERS.key), bound(Fixed::integer(16)));
     assert_eq!(value(last, KRR, PLAYED.key), Value::known(Fixed::integer(160)));
+}
+
+#[test]
+fn include_paused_counts_every_order_over_all_time_present_and_refuses_paused_orders_it_cannot_attribute() {
+    let counted = instance_with(&APM, &[("paused", "counted")]);
+    let decoded = states(&campaign(), Registration::Chain(&DATASET), &counted);
+    let ten = &decoded[&10];
+    assert_eq!(ten.table.columns()[ten.table.column(EAPM.key).unwrap()].label.as_ref(), "APM");
+    assert_eq!(ten.table.columns()[ten.table.column(PLAYED.key).unwrap()].label.as_ref(), "Present");
+    assert_eq!(value(ten, KRR, EAPM.key), Value::known(Fixed::integer(4)), "three unpaused orders and one paused in a whole minute present");
+    assert_eq!(value(ten, KRR, ORDERS.key), Value::known(Fixed::integer(4)));
+    assert_eq!(value(ten, KRR, PLAYED.key), Value::known(Fixed::integer(60)), "the paused half minute counts as time present");
+    let lines = series(&campaign(), Registration::Chain(&DATASET), &counted);
+    assert_eq!(lines.at(10, KRR), Held::Value(4_000), "a whole minute present lies behind hour 10 once paused time counts");
+    assert_eq!(lines.at(11, KRR), Held::Value(1_000));
+    assert_eq!(lines.at(13, KRR), Held::Missing(Arc::from(HOUR_UNKNOWN)), "a paused order of an unknown kind leaves the hour's orders unproven");
+    assert_eq!(lines.at(14, KRR), Held::Missing(Arc::from(PRESENT.window_short)), "a paused hour holds time present, so it is no longer an hour without time");
+
+    let by_player = states(&campaign(), Registration::Chain(&PLAYER_DATASET), &instance_with(&PLAYER_APM, &[("paused", "counted")]));
+    let at = |key: &str| by_player[&10].table.position(&RowKey::new(key)).unwrap();
+    let rate = |key: &str| by_player[&10].table.cell(at(key), by_player[&10].table.column(EAPM.key).unwrap()).value().cloned().unwrap();
+    assert_eq!(rate("#5:0"), Value::known(Fixed::integer(3)), "Vexil's two unpaused orders and one paused in a minute present");
+    assert_eq!(rate("#5:1"), Value::known(Fixed::integer(1)));
+}
+
+#[test]
+fn the_game_time_axis_keeps_each_game_hours_own_rate() {
+    let game = instance_with(&APM, &[("axis", "game")]);
+    let lines = series(&campaign(), Registration::Chain(&DATASET), &game);
+    assert_eq!(lines.at(10, KRR), Held::Value(6_000), "three orders in the hour's half unpaused minute");
+    assert_eq!(lines.at(11, KRR), Held::Value(1_000));
+    assert_eq!(lines.at(14, KRR), Held::Missing(Arc::from(UNPAUSED.hour_no_time)));
+    assert_eq!(lines.at(20, QRL), Held::AtLeast(0, Arc::from(unattributed(1))), "the hour's only order is unresolved, so its rate is at least zero");
+    let fast_hours: Vec<_> = (0..8).map(|hour| (100, false, if hour % 2 == 0 { 2 } else { 0 }, 0)).collect();
+    let fast = series(&paced(&fast_hours), Registration::Chain(&DATASET), &game);
+    assert_eq!((fast.at(6, KRR), fast.at(7, KRR)), (Held::Value(12_000), Held::Value(0)), "game time shows each ten-second hour as it was");
+    let table = &states(&campaign(), Registration::Chain(&DATASET), &game)[&11];
+    assert_eq!(value(table, KRR, EAPM.key), Value::known(fixed(2_666_666, 6)), "the axis changes only the graph");
+}
+
+#[test]
+fn the_eapm_options_pick_the_counted_time_and_the_graph_axis() {
+    let chosen = |view: &'static views::View, given: Vec<(String, OptionValue)>| view.sources(&view.options(given).unwrap()).unwrap().remove(0);
+    assert_eq!(chosen(&GRAPH, Vec::new()), instance(), "real time and paused left out by default");
+    let both = vec![(TIME.name.to_owned(), OptionValue::Choice("game".into())), (INCLUDE_PAUSED.name.to_owned(), OptionValue::Toggle(true))];
+    assert_eq!(chosen(&GRAPH, both), instance_with(&APM, &[("paused", "counted"), ("axis", "game")]));
+    let paused = || vec![(INCLUDE_PAUSED.name.to_owned(), OptionValue::Toggle(true))];
+    assert_eq!(chosen(&TABLE, paused()), instance_with(&APM, &[("paused", "counted")]));
+    assert_eq!(chosen(&PLAYERS, paused()), instance_with(&PLAYER_APM, &[("paused", "counted")]));
 }
 
 #[test]
