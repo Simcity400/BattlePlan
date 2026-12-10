@@ -406,6 +406,26 @@ fn scenes() -> Vec<(&'static str, Scene)> {
         settings.update = Some(state);
         scenes.push((name, panel_of(settings)));
     }
+    let long = |state: UpdateState| UpdateState { current_version: "0.1.412-nightly.20261210+7f3c2a1", available_version: state.available_version.as_ref().map(|_| "0.1.418-nightly.20261214+c41d9e0".to_owned()), downloaded_version: state.downloaded_version.as_ref().map(|_| "0.1.418-nightly.20261214+c41d9e0".to_owned()), ..state };
+    for (name, state) in [
+        ("36a-settings-unread", None),
+        ("36b-settings-checking", Some(update(Status::Checking, None, None))),
+        ("36c-settings-downloading-0", Some(UpdateState { download_percent: Some(0.0), ..update(Status::Downloading, Some("0.1.418"), None) })),
+        ("36d-settings-downloading-100", Some(UpdateState { download_percent: Some(100.0), ..update(Status::Downloading, Some("0.1.418"), None) })),
+        ("36e-settings-blocked", Some(UpdateState { install_blocked: Some("BattlePlan Recorder is recording. Stop the recording, then restart.".into()), ..update(Status::Available, Some("0.1.418"), Some("0.1.418")) })),
+        ("36f-settings-download-failed", Some(UpdateState { status: Status::Error, error_context: Some(app_update::Action::Download), message: Some("Update 0.1.418 couldn’t be downloaded: the connection was reset.".into()), ..update(Status::Available, Some("0.1.418"), None) })),
+        ("36g-settings-updates-off", Some(UpdateState { enabled: false, ..update(Status::UpToDate, None, None) })),
+        ("36h-settings-long-up-to-date", Some(long(update(Status::UpToDate, None, None)))),
+        ("36i-settings-long-available", Some(long(update(Status::Available, Some("x"), None)))),
+        ("36j-settings-long-downloading", Some(long(update(Status::Downloading, Some("x"), None)))),
+        ("36k-settings-long-switch", Some(UpdateState { downgrade: true, ..long(update(Status::Available, Some("x"), Some("x"))) })),
+        ("36l-settings-long-blocked", Some(UpdateState { install_blocked: Some("BattlePlan Recorder is recording. Stop the recording, then restart.".into()), ..long(update(Status::Available, Some("x"), Some("x"))) })),
+    ] {
+        let mut settings = model(recording());
+        settings.view = View::Settings;
+        settings.update = state;
+        scenes.push((name, panel_of(settings)));
+    }
     let mut check_failed = model(recording());
     check_failed.view = View::Settings;
     check_failed.update = Some(UpdateState { status: Status::Error, error_context: Some(app_update::Action::Check), message: Some("error sending request for url (https://example.invalid/feed.json): connection refused (os error 10061)".into()), ..update(Status::UpToDate, None, None) });
