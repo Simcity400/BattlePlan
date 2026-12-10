@@ -30,7 +30,7 @@ const VERSION_MOVEMENT: u32 = 2;
 const VERSION_NAMES: u32 = 2;
 const VERSION_ASSET_BITMAPS: u32 = 7;
 const VERSION_INTEL_CELLS: u32 = 2;
-const VERSION_SNOW_CELLS: u32 = 2;
+const VERSION_SNOW_CELLS: u32 = 3;
 const VERSION_LOC_ASSETS: u32 = 2;
 
 #[derive(Clone, Debug)]
@@ -203,15 +203,21 @@ impl MapCache {
         &self,
         build: impl FnOnce() -> io::Result<map_snow::SnowCells>,
     ) -> io::Result<map_snow::SnowCells> {
-        let comp = disk_cache::load_or_build_serde(
-            self.dir(),
-            NAMESPACE,
-            "snow_cells",
-            VERSION_SNOW_CELLS,
-            self.recorded_key,
-            || build().map(|c| (*c).clone()),
-        )?;
-        Ok(map_snow::SnowCells::from_composition(comp))
+        if let Some(dir) = self.dir() {
+            let path = disk_cache::entry_path(dir, NAMESPACE, "snow_cells");
+            if let Some(payload) = disk_cache::read_verified(&path, VERSION_SNOW_CELLS, self.recorded_key)
+                && let Some(comp) = map_snow::SnowComposition::decode_binary(&payload)
+            {
+                return Ok(map_snow::SnowCells::from_composition(comp));
+            }
+            let built = build()?;
+            if let Some(encoded) = built.encode_binary() {
+                let frame = disk_cache::encode_frame(VERSION_SNOW_CELLS, self.recorded_key, &encoded);
+                disk_cache::write_async(path, frame);
+            }
+            return Ok(built);
+        }
+        build()
     }
 
     pub fn loc_assets(

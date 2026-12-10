@@ -1,4 +1,4 @@
-use std::{collections::{BTreeMap, BTreeSet}, io, sync::{Arc, OnceLock}};
+use std::{collections::BTreeMap, io, sync::{Arc, OnceLock}};
 
 use super::{
     bytes_serde,
@@ -22,10 +22,56 @@ pub enum Lookup<'a> {
     Nothing,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpriteSummary<'a> {
+    pub leader_portrait: bool,
+    pub lazy_plain_base: bool,
+    pub has_texture: bool,
+    pub lazy_effect: Option<&'a [u8]>,
+}
+
+const FLAG_LEADER_PORTRAIT: u8 = 1 << 0;
+const FLAG_LAZY_PLAIN_BASE: u8 = 1 << 1;
+const FLAG_HAS_TEXTURE: u8 = 1 << 2;
+const EFFECT_SHIFT: u8 = 3;
+const EFFECT_OVERFLOW: u8 = 31;
+const MAX_INDEXED_EFFECTS: usize = 30;
+const KEPT_REGISTRY_VERSION: u32 = 2;
+
+fn sprite_summary_of(facts: &SpriteFacts) -> SpriteSummary<'_> {
+    match &facts.kind {
+        sprites::SpriteKind::Plain(plain) => {
+            let leader_portrait = plain.texture.starts_with(b"gfx/leaders/");
+            let lazy_ok = facts.refusals.is_empty()
+                && plain.masking_texture.is_empty()
+                && (plain.legacy_lazy_load || plain.animations.is_empty());
+            let lazy_effect = lazy_ok.then(|| plain.effect());
+            let lazy_plain_base = lazy_ok
+                && !plain.transparence_check
+                && plain.frames >= 0
+                && std::str::from_utf8(&plain.texture).is_ok();
+            let has_texture = !plain.texture.is_empty();
+            SpriteSummary {
+                leader_portrait,
+                lazy_plain_base,
+                has_texture,
+                lazy_effect,
+            }
+        }
+        _ => SpriteSummary {
+            leader_portrait: false,
+            lazy_plain_base: false,
+            has_texture: false,
+            lazy_effect: None,
+        },
+    }
+}
+
 struct KeptRegistry {
     table: content_reader_layers::kept::Table,
     decoded: Arc<[OnceLock<Option<Box<(String, SpriteFacts)>>>]>,
-    leader_portraits: BTreeSet<Vec<u8>>,
+    lazy_effects: Vec<Vec<u8>>,
+    sprite_flags: Vec<u8>,
     objects: Vec<ObjectFacts>,
     file_refusals: Vec<String>,
     overlay_fallbacks: Vec<String>,
@@ -46,7 +92,9 @@ struct KeptRegistryMeta {
     cursor_offset: [i32; 2],
     selection_offset: [i32; 2],
     #[serde(with = "bytes_serde::vec")]
-    leader_portraits: Vec<Vec<u8>>,
+    lazy_effects: Vec<Vec<u8>>,
+    #[serde(with = "bytes_serde")]
+    sprite_flags: Vec<u8>,
     objects: Vec<ObjectFacts>,
     file_refusals: Vec<String>,
     overlay_fallbacks: Vec<String>,
@@ -76,13 +124,14 @@ impl Registry {
     pub fn load_object_layers_kept(layers: &ResolvedLayers) -> io::Result<Self> {
         let cache_dir = layers.cache_dir();
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-        hasher.update_str("gui_registry_kept/v1");
+        hasher.update_str("gui_registry_kept/v2");
         hasher.update_fixed(&layers.context_digest());
         hasher.update_fixed(&layers.art_stack_key());
         let key = hasher.finish();
         if let Some(cache_dir) = &cache_dir {
             let path = content_reader_layers::disk_cache::entry_path(cache_dir, "gui", "registry");
-            if let Some(payload) = content_reader_layers::disk_cache::read_verified(&path, 1, key)
+            if let Some(payload) =
+                content_reader_layers::disk_cache::read_verified(&path, KEPT_REGISTRY_VERSION, key)
                 && let Some(registry) = Self::from_kept_bytes(Arc::new(payload))
             {
                 if let Some(kept) = &registry.kept {
@@ -102,8 +151,11 @@ impl Registry {
                 .name("gui registry cache encode".into())
                 .spawn(move || {
                     if let Some(payload) = reg_clone.to_kept_bytes() {
-                        let frame =
-                            content_reader_layers::disk_cache::encode_frame(1, key, &payload);
+                        let frame = content_reader_layers::disk_cache::encode_frame(
+                            KEPT_REGISTRY_VERSION,
+                            key,
+                            &payload,
+                        );
                         content_reader_layers::disk_cache::write_async(path, frame);
                     }
                 });
@@ -117,18 +169,38 @@ impl Registry {
             .iter()
             .flat_map(|(_, read)| read.fonts.iter().cloned())
             .collect();
-        let mut leader_portraits = BTreeSet::new();
+        let mut lazy_effects: Vec<Vec<u8>> = Vec::new();
+        let mut effect_ids: BTreeMap<Vec<u8>, u8> = BTreeMap::new();
+        let mut sprite_flags = Vec::with_capacity(self.sprites.len());
         let mut encoded = Vec::with_capacity(self.sprites.len());
         for (name, &(file, index)) in self.sprites.iter() {
             let (path, read) = &self.files[file];
             let sprite = &read.sprites[index];
-            if sprite
-                .kind
-                .plain()
-                .is_some_and(|plain| plain.texture.starts_with(b"gfx/leaders/"))
-            {
-                leader_portraits.insert(name.clone());
+            let summary = sprite_summary_of(sprite);
+            let mut flags = 0u8;
+            if summary.leader_portrait {
+                flags |= FLAG_LEADER_PORTRAIT;
             }
+            if summary.lazy_plain_base {
+                flags |= FLAG_LAZY_PLAIN_BASE;
+            }
+            if summary.has_texture {
+                flags |= FLAG_HAS_TEXTURE;
+            }
+            if let Some(effect) = summary.lazy_effect {
+                let code = if let Some(&existing) = effect_ids.get(effect) {
+                    existing
+                } else if lazy_effects.len() < MAX_INDEXED_EFFECTS {
+                    let id = (lazy_effects.len() + 1) as u8;
+                    lazy_effects.push(effect.to_vec());
+                    effect_ids.insert(effect.to_vec(), id);
+                    id
+                } else {
+                    EFFECT_OVERFLOW
+                };
+                flags |= code << EFFECT_SHIFT;
+            }
+            sprite_flags.push(flags);
             let entry = rmp_serde::to_vec(&(path.as_str(), sprite)).ok()?;
             encoded.push((name.as_slice(), entry));
         }
@@ -149,7 +221,8 @@ impl Registry {
             text_colors: (*self.text_colors).clone(),
             cursor_offset: self.cursor_offset,
             selection_offset: self.selection_offset,
-            leader_portraits: leader_portraits.into_iter().collect(),
+            lazy_effects,
+            sprite_flags,
             objects,
             file_refusals,
             overlay_fallbacks,
@@ -166,7 +239,7 @@ impl Registry {
         let meta_bytes = input.bytes().ok()?;
         let meta: KeptRegistryMeta = rmp_serde::from_slice(meta_bytes).ok()?;
         let (table, end) = content_reader_layers::kept::Table::read(&bytes, input.at()).ok()?;
-        if end != bytes.len() {
+        if end != bytes.len() || meta.sprite_flags.len() != table.len() {
             return None;
         }
         let fonts = Fonts::new(meta.font_events.iter().collect::<Vec<&FontEvent>>());
@@ -179,7 +252,8 @@ impl Registry {
             kept: Some(Arc::new(KeptRegistry {
                 table,
                 decoded,
-                leader_portraits: meta.leader_portraits.into_iter().collect(),
+                lazy_effects: meta.lazy_effects,
+                sprite_flags: meta.sprite_flags,
                 objects: meta.objects,
                 file_refusals: meta.file_refusals,
                 overlay_fallbacks: meta.overlay_fallbacks,
@@ -256,25 +330,70 @@ impl Registry {
         visible
     }
 
-    pub fn visible_sprite_names_and_portraits(&self) -> BTreeMap<&[u8], bool> {
-        let mut visible = self
-            .base
-            .as_deref()
-            .map_or_else(BTreeMap::new, Self::visible_sprite_names_and_portraits);
+    fn kept_summary<'a>(&'a self, kept: &'a KeptRegistry, index: usize) -> SpriteSummary<'a> {
+        let flags = kept.sprite_flags[index];
+        let effect_code = flags >> EFFECT_SHIFT;
+        let lazy_effect = match effect_code {
+            0 => None,
+            EFFECT_OVERFLOW => self
+                .kept_entry(kept, index)
+                .and_then(|(_, sprite)| sprite_summary_of(sprite).lazy_effect),
+            code => kept.lazy_effects.get((code - 1) as usize).map(Vec::as_slice),
+        };
+        SpriteSummary {
+            leader_portrait: flags & FLAG_LEADER_PORTRAIT != 0,
+            lazy_plain_base: flags & FLAG_LAZY_PLAIN_BASE != 0,
+            has_texture: flags & FLAG_HAS_TEXTURE != 0,
+            lazy_effect,
+        }
+    }
+
+    pub fn sprite_summary(&self, name: &[u8]) -> Option<SpriteSummary<'_>> {
+        if let Some(&(file, index)) = self.sprites.get(name) {
+            return Some(sprite_summary_of(&self.files[file].1.sprites[index]));
+        }
+        if let Some(kept) = &self.kept
+            && let Some(index) = kept.table.find(name)
+        {
+            return Some(self.kept_summary(kept, index));
+        }
+        self.base.as_deref().and_then(|base| base.sprite_summary(name))
+    }
+
+    pub fn for_each_visible_sprite_summary<'a>(&'a self, mut visit: impl FnMut(&'a [u8], SpriteSummary<'a>)) {
+        self.visit_visible_sprite_summaries(&mut visit);
+    }
+
+    fn visit_visible_sprite_summaries<'a>(&'a self, visit: &mut dyn FnMut(&'a [u8], SpriteSummary<'a>)) {
+        if let Some(base) = &self.base {
+            let shadowed_by_kept = |key: &[u8]| {
+                self.kept.as_ref().is_some_and(|kept| kept.table.find(key).is_some())
+            };
+            base.visit_visible_sprite_summaries(&mut |key, summary| {
+                if !self.sprites.contains_key(key) && !shadowed_by_kept(key) {
+                    visit(key, summary);
+                }
+            });
+        }
         if let Some(kept) = &self.kept {
             for index in 0..kept.table.len() {
-                if let Some(key) = kept.table.key(index) {
-                    visible.insert(key, kept.leader_portraits.contains(key));
+                if let Some(key) = kept.table.key(index)
+                    && !self.sprites.contains_key(key)
+                {
+                    visit(key, self.kept_summary(kept, index));
                 }
             }
         }
         for (name, &(file, index)) in self.sprites.iter() {
-            let portrait = self.files[file].1.sprites[index]
-                .kind
-                .plain()
-                .is_some_and(|plain| plain.texture.starts_with(b"gfx/leaders/"));
-            visible.insert(name.as_slice(), portrait);
+            visit(name.as_slice(), sprite_summary_of(&self.files[file].1.sprites[index]));
         }
+    }
+
+    pub fn visible_sprite_names_and_portraits(&self) -> BTreeMap<&[u8], bool> {
+        let mut visible = BTreeMap::new();
+        self.for_each_visible_sprite_summary(|key, summary| {
+            visible.insert(key, summary.leader_portrait);
+        });
         visible
     }
 
@@ -884,5 +1003,49 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn kept_registry_v2_sprite_summary_matches_full_registry_including_overlays() {
+        let mk = |name: &[u8], texture: &[u8], effect_file: Option<&[u8]>| SpriteFacts {
+            name: name.to_vec(),
+            load_type: 0,
+            kind: sprites::SpriteKind::Plain(Plain {
+                texture: texture.to_vec(),
+                effect_file: effect_file.map(Vec::from).unwrap_or_else(|| Plain::default().effect_file),
+                ..Plain::default()
+            }),
+            refusals: Vec::new(),
+        };
+        let full = Registry::from_files(vec![(
+            "interface/test.gfx".to_owned(),
+            Sprites {
+                sprites: vec![
+                    mk(b"GFX_plain", b"gfx/interface/plain.dds", None),
+                    mk(b"GFX_leader_a", b"gfx/leaders/a.dds", None),
+                    mk(b"GFX_fx", b"gfx/interface/fx.dds", Some(b"gfx/FX/buttonstate.lua")),
+                ],
+                ..Sprites::default()
+            },
+        )]);
+        let bytes = Arc::new(full.to_kept_bytes().expect("encode kept registry"));
+        let kept = Arc::new(Registry::from_kept_bytes(bytes).expect("decode kept registry"));
+
+        for name in [&b"GFX_plain"[..], &b"GFX_leader_a"[..], &b"GFX_fx"[..]] {
+            assert_eq!(kept.sprite_summary(name), full.sprite_summary(name), "summary mismatch for {name:?}");
+        }
+
+        let overlay = vec![mk(b"GFX_plain", b"gfx/interface/plain_override.dds", Some(b"gfx/FX/override.lua"))];
+        let with_overlay = Registry::with_sprites(kept, "interface/overlay.gfx".to_owned(), overlay);
+
+        let mut seen = BTreeMap::new();
+        with_overlay.for_each_visible_sprite_summary(|k, s| {
+            let prev = seen.insert(k.to_vec(), (s.leader_portrait, s.lazy_plain_base, s.has_texture, s.lazy_effect.map(Vec::from)));
+            assert!(prev.is_none(), "overlay must shadow base entry without duplicate visits for {k:?}");
+        });
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[b"GFX_plain".as_slice()].3.as_deref(), Some(b"gfx/FX/override.lua".as_slice()));
+        assert!(seen[b"GFX_leader_a".as_slice()].0);
+        assert_eq!(seen[b"GFX_fx".as_slice()].3.as_deref(), Some(b"gfx/FX/buttonstate.lua".as_slice()));
     }
 }

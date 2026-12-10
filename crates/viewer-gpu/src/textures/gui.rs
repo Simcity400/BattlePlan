@@ -716,6 +716,32 @@ impl DeferredGui {
         }).as_ref()?.get(layer)
     }
 
+    pub fn warm_pages(&self, indices: &[usize]) {
+        let mut group_ids: Vec<usize> = indices
+            .iter()
+            .filter_map(|&index| match self.pages.get(index)?.as_ref()? {
+                GuiPage::Packed { group, .. } if self.groups[*group].loaded.get().is_none() => Some(*group),
+                _ => None,
+            })
+            .collect();
+        if group_ids.is_empty() {
+            return;
+        }
+        group_ids.sort_unstable();
+        group_ids.dedup();
+        if group_ids.len() == 1 {
+            if let Some(&first) = self.groups[group_ids[0]].indices.first() {
+                let _ = self.get(first);
+            }
+        } else {
+            let _ = content_reader_layers::parallel::map(&group_ids, |&group| {
+                if let Some(&first) = self.groups[group].indices.first() {
+                    let _ = self.get(first);
+                }
+            });
+        }
+    }
+
     pub fn warnings(&self) -> Vec<String> {
         self.warnings.lock().unwrap_or_else(|error| error.into_inner()).clone()
     }

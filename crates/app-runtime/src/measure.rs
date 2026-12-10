@@ -747,13 +747,14 @@ impl Session {
         *self.peak.borrow_mut() = PeakState::default();
         self.watches.remove(name).unwrap_or_else(|| {
             let beside = recording(shell);
+            let bytes = Bytes::now(shell, beside.as_deref());
             let reading = Reading::now(shell);
             if !viewer_runtime::load_record::on()
                 && std::env::var_os("BATTLEPLAN_MAP_LOAD_RECORD").is_some_and(|v| !v.is_empty())
             {
                 viewer_runtime::load_record::begin(reading.at);
             }
-            Start { reading, bytes: Bytes::now(shell, beside.as_deref()), beside }
+            Start { reading, bytes, beside }
         })
     }
 

@@ -1867,8 +1867,9 @@ fn read_layers_kept_with(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Res
     hasher.update_u32(viewport[0] as u32);
     hasher.update_u32(viewport[1] as u32);
     let key = hasher.finish();
+    let cache_name = format!("windows_{}x{}", viewport[0], viewport[1]);
     if let Some(cache_dir) = &cache_dir {
-        let path = content_reader_layers::disk_cache::entry_path(cache_dir, "gui", "windows");
+        let path = content_reader_layers::disk_cache::entry_path(cache_dir, "gui", &cache_name);
         if let Some(payload) = content_reader_layers::disk_cache::read_verified(&path, 1, key)
             && let Some(guis) = Guis::from_kept_bytes(Arc::new(payload))
         {
@@ -1891,7 +1892,7 @@ fn read_layers_kept_with(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Res
     guis.needs_viewport = tested.needed;
     guis.viewport = Some(tested.comparisons);
     if let Some(cache_dir) = cache_dir {
-        let path = content_reader_layers::disk_cache::entry_path(&cache_dir, "gui", "windows");
+        let path = content_reader_layers::disk_cache::entry_path(&cache_dir, "gui", &cache_name);
         let guis_clone = guis.clone();
         let _ = std::thread::Builder::new()
             .name("gui windows cache encode".into())

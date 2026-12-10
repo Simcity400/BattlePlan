@@ -1010,9 +1010,10 @@ fn first_scene(
     let textures = match prebuilt.as_mut().and_then(|p| p.textures.take()) {
         Some(textures) => {
             let _stage = stage("scene.textures");
+            let prebuilt_icons = prebuilt.as_mut().and_then(|p| p.icon_textures.take());
             document
                 .scene_textures
-                .rebind_icons(device, queue, textures)?
+                .rebind_icons(device, queue, textures, prebuilt_icons)?
         }
         None => {
             let _stage = stage("scene.textures");
@@ -4857,7 +4858,9 @@ impl Viewer {
                     && !withdrawn
                     && self.rendered.is_none()
                     && !self.playing
-                    && self.overlay_frame.is_none()
+                    && (self.overlay_frame.is_none()
+                        || (side.has_campaign_scripts()
+                            && !side.scripts_overlay_matches(self.overlay_tables.as_deref())))
                     && side.products().overlay_coming()
                     && !side.composing()
                     && side.products().applied.is_some()

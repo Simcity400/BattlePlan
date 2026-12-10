@@ -209,7 +209,7 @@ impl CounterAssets {
             (language, map_size, decode),
             images,
             lazy,
-            |_| Ok(()),
+            |_, _| Ok(()),
         )
         .map(|(counters, ())| counters)
     }
@@ -223,7 +223,10 @@ impl CounterAssets {
         (language, map_size, decode): (&str, [u32; 2], content_reader_image::native::Decode),
         images: &mut Vec<viewer_gpu::textures::GuiSource>,
         lazy: &Arc<LazyTextures>,
-        alongside: impl FnOnce(&mut Vec<viewer_gpu::textures::GuiSource>) -> io::Result<R> + Send,
+        alongside: impl FnOnce(
+            &mut Vec<viewer_gpu::textures::GuiSource>,
+            std::sync::mpsc::Receiver<Arc<viewer_native_gui::lazy_icons::LazyFlags>>,
+        ) -> io::Result<R> + Send,
     ) -> io::Result<(Self, R)> {
         let layers: &ResolvedLayers = shared;
         let sheet_names: Vec<&str> = layouts.sprite_names();
@@ -246,10 +249,13 @@ impl CounterAssets {
             ability_sprites,
             ability_warnings,
             early_extra_loaded,
-            (mut gui, map_window_assets),
+            (mut gui, gui_images),
         ) = std::thread::scope(|scope| -> io::Result<_> {
+            let (large_flags_tx, large_flags_rx) = std::sync::mpsc::sync_channel(1);
             let images_ref = &mut *images;
-            let h_side = content_reader_layers::parallel::spawn(scope, move || alongside(images_ref));
+            let h_side = content_reader_layers::parallel::spawn(scope, move || {
+                alongside(images_ref, large_flags_rx)
+            });
             let h_sheets = content_reader_layers::parallel::spawn(scope, || {
                 let _s = viewer_runtime::load_record::stage("counters.sheets");
                 content_reader_layers::parallel::map(&sheet_names, |name| {
@@ -285,8 +291,10 @@ impl CounterAssets {
                     let h_small = content_reader_layers::parallel::spawn(s, move || {
                         flag_set(shared, FlagSet::Small, small_cell, |_| {}, lazy)
                     });
-                    let h_large = content_reader_layers::parallel::spawn(s, move || {
-                        flag_set(shared, FlagSet::Normal, normal_cell, |_| {}, lazy)
+                    let h_large = content_reader_layers::parallel::spawn(s, move || -> io::Result<_> {
+                        let large = flag_set(shared, FlagSet::Normal, normal_cell, |_| {}, lazy)?;
+                        let _ = large_flags_tx.send(Arc::clone(&large));
+                        Ok(large)
                     });
                     let medium_flags = flag_set(
                         shared,
@@ -317,10 +325,13 @@ impl CounterAssets {
             });
             let h_gui_prefetch = {
                 let windows_ref = &windows;
-                content_reader_layers::parallel::spawn(scope, move || {
+                content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
+                    let _s = viewer_runtime::load_record::stage("counters.gui_load");
                     let map_assets = windows_ref.assets(&Default::default());
-                    let gui = GuiResources::new(Arc::clone(registry), language.as_bytes(), map_size, decode);
-                    (gui, map_assets)
+                    let mut gui = GuiResources::new(Arc::clone(registry), language.as_bytes(), map_size, decode);
+                    let mut gui_images = Vec::new();
+                    gui.load(layers, &map_assets, &mut gui_images)?;
+                    Ok((gui, gui_images))
                 })
             };
             let mut ability_warnings = Vec::new();
@@ -373,7 +384,7 @@ impl CounterAssets {
             let built_flags = content_reader_layers::parallel::join(h_flags)?;
             let type_bundle = content_reader_layers::parallel::join(h_types)?;
             let portrait_bundle = content_reader_layers::parallel::join(h_portraits)?;
-            let gui_bundle = content_reader_layers::parallel::join(h_gui_prefetch);
+            let gui_bundle = content_reader_layers::parallel::join(h_gui_prefetch)?;
             Ok((
                 side_result,
                 decoded,
@@ -519,8 +530,9 @@ impl CounterAssets {
             }
         }
         {
-            let _s = viewer_runtime::load_record::stage("counters.gui_load");
-            gui.load(layers, &map_window_assets, images)?;
+            let gui_offset = images.len();
+            images.extend(gui_images);
+            gui.shift_texture_ids(gui_offset);
         }
         let land_action = layouts.land.as_ref().ok().map(|layout| {
             ActionContent::load(

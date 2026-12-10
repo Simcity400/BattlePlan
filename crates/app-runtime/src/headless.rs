@@ -335,8 +335,16 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     driver.install_gpu(&mut shell, gpu, cache.as_deref())?;
                 }
                 shell.wait_gpu_retire();
-                recording::broadcast_workers(engine_heap::return_freed);
-                dashboard_engine::broadcast_workers(engine_heap::return_freed);
+                content_reader_layers::disk_cache::flush_async();
+                recording::release_scratch();
+                recording::broadcast_workers(|| {
+                    recording::release_scratch();
+                    engine_heap::return_freed();
+                });
+                dashboard_engine::broadcast_workers(|| {
+                    recording::release_scratch();
+                    engine_heap::return_freed();
+                });
                 engine_heap::purge_all();
                 driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
             }

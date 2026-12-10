@@ -240,6 +240,10 @@ impl GuiResources {
         &self.registry
     }
 
+    pub fn set_registry(&mut self, registry: impl Into<Arc<Registry>>) {
+        self.registry = registry.into();
+    }
+
     pub fn defer_window_art(&mut self, layers: &ResolvedLayers, assets: &Assets, textures: &Arc<LazyTextures>) {
         let mut reader = Self::unloaded(Arc::clone(&self.registry), &self.language, self.globals.clone(), self.decode);
         reader.recorded_registry.clone_from(&self.recorded_registry);
@@ -299,21 +303,32 @@ impl GuiResources {
     ) -> Result<(), String> {
         let mut effects: BTreeSet<Vec<u8>> = BTreeSet::new();
         let registry = Arc::clone(&self.registry);
+        let mut resolved: Vec<(&[u8], Vec<u8>)> = Vec::with_capacity(names.len());
         for name in names {
             let key = name.as_bytes();
-            let Some(facts) = registry.sprite(key) else {
-                return Err(format!("undeclared lazy sprite {name}"));
-            };
-            let Declared::Plain(plain) = &facts.kind else {
-                return Err(format!("lazy sprite {name} is not plain"));
-            };
-            if !plain.masking_texture.is_empty()
-                || (!plain.legacy_lazy_load && !plain.animations.is_empty())
-                || !facts.refusals.is_empty()
+            let effect = if let Some(summary) = registry.sprite_summary(key)
+                && let Some(effect) = summary.lazy_effect
             {
-                return Err(format!("lazy sprite {name} requires eager resources"));
+                effect
+            } else {
+                let Some(facts) = registry.sprite(key) else {
+                    return Err(format!("undeclared lazy sprite {name}"));
+                };
+                let Declared::Plain(plain) = &facts.kind else {
+                    return Err(format!("lazy sprite {name} is not plain"));
+                };
+                if !plain.masking_texture.is_empty()
+                    || (!plain.legacy_lazy_load && !plain.animations.is_empty())
+                    || !facts.refusals.is_empty()
+                {
+                    return Err(format!("lazy sprite {name} requires eager resources"));
+                }
+                plain.effect()
+            };
+            if !effects.contains(effect) {
+                effects.insert(effect.to_vec());
             }
-            effects.insert(plain.effect().to_vec());
+            resolved.push((key, effect.to_vec()));
         }
         let mut effect_diag: BTreeMap<Vec<u8>, Diagnostics> = BTreeMap::new();
         for effect in effects {
@@ -322,15 +337,9 @@ impl GuiResources {
             });
             effect_diag.insert(effect, diag);
         }
-        self.lazy_plain.reserve(names.len());
-        for name in names {
-            let key = name.as_bytes();
-            let effect = registry
-                .sprite(key)
-                .and_then(|f| f.kind.plain())
-                .map(|p| p.effect())
-                .unwrap_or_default();
-            let diag = effect_diag.get(effect).cloned().unwrap_or_default();
+        self.lazy_plain.reserve(resolved.len());
+        for (key, effect) in resolved {
+            let diag = effect_diag.get(&effect).cloned().unwrap_or_default();
             diag.credit();
             self.sprites.remove(key);
             self.sprite_diagnostics.remove(key);
@@ -544,6 +553,64 @@ impl GuiResources {
         self.prefetched.clear();
         self.shared_layers = None;
         result
+    }
+
+    pub fn shift_texture_ids(&mut self, offset: usize) {
+        if offset == 0 {
+            return;
+        }
+        debug_assert!(
+            self.window.is_none() && self.uploads.is_none(),
+            "shift_texture_ids must run before dynamic or deferred window art binds"
+        );
+        let shift = |texture: &mut usize| {
+            if *texture != NO_TEXTURE && *texture < crate::lazy_icons::DYNAMIC_BASE {
+                *texture += offset;
+            }
+        };
+        for loaded in self.textures.values_mut() {
+            shift(&mut loaded.texture);
+        }
+        for prepared in self.sprites.values_mut() {
+            shift(&mut prepared.sheet.texture);
+            if let Some(second) = &mut prepared.second {
+                shift(&mut second.texture);
+            }
+            if let Some(masking) = &mut prepared.masking {
+                shift(&mut masking.texture);
+            }
+            for animation in &mut prepared.animations {
+                shift(&mut animation.mask);
+                shift(&mut animation.texture);
+            }
+        }
+        for lazy in self.lazy_plain.values_mut() {
+            if let Some(prepared) = lazy.prepared.get_mut() {
+                shift(&mut prepared.sheet.texture);
+                if let Some(second) = &mut prepared.second {
+                    shift(&mut second.texture);
+                }
+                if let Some(masking) = &mut prepared.masking {
+                    shift(&mut masking.texture);
+                }
+                for animation in &mut prepared.animations {
+                    shift(&mut animation.mask);
+                    shift(&mut animation.texture);
+                }
+            }
+        }
+        if !self.alpha.is_empty() {
+            let old = std::mem::take(&mut self.alpha);
+            for (mut id, mask) in old {
+                shift(&mut id);
+                self.alpha.insert(id, mask);
+            }
+        }
+        for font in self.fonts.values_mut() {
+            for page in font.pages.iter_mut().flatten() {
+                shift(&mut page.texture);
+            }
+        }
     }
 
     fn effect_result(

@@ -327,6 +327,7 @@ pub struct Scene {
     empty_placements: Placements,
     rivers: Option<RiverPass>,
     pub native_map_frame: Option<ModelPass>,
+    frame_geometry_warmed: bool,
     ambient: Option<crate::mapframe::Presentation>,
     strikes: viewer_models::strike_effects::Presentation,
     missile_clock: Option<f32>,
@@ -729,9 +730,13 @@ impl TextureCache {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         built: Arc<SceneTextures>,
+        prebuilt_icons: Option<Arc<IconTextures>>,
     ) -> io::Result<Arc<SceneTextures>> {
         let mut uploads = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let icons = uploads.icons_for(device, queue)?;
+        let icons = match prebuilt_icons {
+            Some(icons) => icons,
+            None => uploads.icons_for(device, queue)?,
+        };
         let mut rebound = (*built).clone();
         rebound.icon_textures = icons;
         let rebound = Arc::new(rebound);
@@ -878,7 +883,10 @@ pub struct PrebuiltScene {
         ModelPass,
         crate::mapframe::Presentation,
         viewer_models::strike_effects::Presentation,
+        shader_pipeline::gpu::Arena,
     )>,
+    sprite_pass: Option<SpritePass>,
+    pub icon_textures: Option<Arc<IconTextures>>,
 }
 
 pub struct PrebuildChannels {
@@ -889,6 +897,12 @@ pub struct PrebuildChannels {
     pub river_mesh: std::sync::mpsc::Receiver<Arc<RiverMesh>>,
     pub orders: std::sync::mpsc::Receiver<Arc<OrderAssets>>,
     pub frame: std::sync::mpsc::Receiver<Arc<FrameAssets>>,
+    pub sprites: std::sync::mpsc::Receiver<(
+        Vec<Arc<shader_pipeline::library::Effect>>,
+        Arc<viewer_native_gui::lazy_icons::LazyTextures>,
+        Arc<[viewer_gpu::textures::GuiSource]>,
+        Vec<usize>,
+    )>,
 }
 
 impl PrebuiltScene {
@@ -918,8 +932,9 @@ impl PrebuiltScene {
             river_mesh: river_mesh_rx,
             orders: orders_rx,
             frame: frame_assets_rx,
+            sprites: sprites_rx,
         } = channels;
-        let (from_assets, borders, political, built_rivers, frame) =
+        let (from_assets, borders, political, built_rivers, frame, sprite_pass) =
             std::thread::scope(|scope| -> io::Result<_> {
                 let dev_a = &device;
                 let h_from_assets = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
@@ -932,6 +947,7 @@ impl PrebuiltScene {
                             let Ok((sources, warnings)) = terrain_sources_rx.recv() else {
                                 return Ok(None);
                             };
+                            let _s = viewer_runtime::load_record::stage("prebuild.textures");
                             SceneTextures::new_with_warnings(
                                 dev_a,
                                 queue,
@@ -943,7 +959,8 @@ impl PrebuiltScene {
                             .map(Some)
                         });
                         let h_terrain = content_reader_layers::parallel::spawn(inner, || -> io::Result<_> {
-                            let mut terrain = viewer_terrain::terrain_shader::Terrain::new(
+                            let _s = viewer_runtime::load_record::stage("prebuild.terrain");
+                            viewer_terrain::terrain_shader::Terrain::new_warmed(
                                 dev_a,
                                 queue,
                                 &assets.terrain_shader,
@@ -951,18 +968,15 @@ impl PrebuiltScene {
                                 [assets.map.width, assets.map.height],
                                 samples,
                                 workers,
-                            )?;
-                            terrain.warm(
-                                dev_a,
                                 &[
                                     viewer_terrain::terrain_shader::Mode::Underwater,
                                     viewer_terrain::terrain_shader::Mode::Receiver,
                                     viewer_terrain::terrain_shader::Mode::Lit(high),
                                 ],
-                            );
-                            Ok(terrain)
+                            )
                         });
                         let h_post = content_reader_layers::parallel::spawn(inner, || {
+                            let _s = viewer_runtime::load_record::stage("prebuild.post");
                             PostPass::new(dev_a, queue, &assets.post, OUTPUT_FORMAT)
                         });
                         let arrow_effect = &assets.arrow_shader;
@@ -970,23 +984,33 @@ impl PrebuiltScene {
                             let Ok(order_assets) = orders_rx.recv() else {
                                 return Ok(None);
                             };
-                            let mut radar = None;
-                            let mut radar_refusal = None;
-                            let mut air_ranges = None;
-                            let mut air_ranges_refusal = None;
-                            let mut air_transfers = None;
-                            let mut air_transfers_refusal = None;
-                            Scene::warm_radar_parts(
-                                [
-                                    (&mut radar, &mut radar_refusal),
-                                    (&mut air_ranges, &mut air_ranges_refusal),
-                                    (&mut air_transfers, &mut air_transfers_refusal),
-                                ],
-                                (dev_a, queue),
-                                (samples, arrow_effect),
-                                &order_assets,
-                            );
-                            let pass = OrderPass::new(dev_a, samples, queue, &order_assets, arrow_effect)?;
+                            let _s = viewer_runtime::load_record::stage("prebuild.orders");
+                            let (
+                                (radar, radar_refusal, air_ranges, air_ranges_refusal, air_transfers, air_transfers_refusal),
+                                pass,
+                            ) = std::thread::scope(|s| -> io::Result<_> {
+                                let h_radar = content_reader_layers::parallel::spawn(s, || {
+                                    let mut radar = None;
+                                    let mut radar_refusal = None;
+                                    let mut air_ranges = None;
+                                    let mut air_ranges_refusal = None;
+                                    let mut air_transfers = None;
+                                    let mut air_transfers_refusal = None;
+                                    Scene::warm_radar_parts(
+                                        [
+                                            (&mut radar, &mut radar_refusal),
+                                            (&mut air_ranges, &mut air_ranges_refusal),
+                                            (&mut air_transfers, &mut air_transfers_refusal),
+                                        ],
+                                        (dev_a, queue),
+                                        (samples, arrow_effect),
+                                        &order_assets,
+                                    );
+                                    (radar, radar_refusal, air_ranges, air_ranges_refusal, air_transfers, air_transfers_refusal)
+                                });
+                                let pass = OrderPass::new(dev_a, samples, queue, &order_assets, arrow_effect)?;
+                                Ok((content_reader_layers::parallel::join(h_radar), pass))
+                            })?;
                             Ok(Some(PrebuiltOrders {
                                 pass,
                                 radar,
@@ -998,6 +1022,7 @@ impl PrebuiltScene {
                             }))
                         });
                         let h_water = content_reader_layers::parallel::spawn(inner, move || {
+                            let _s = viewer_runtime::load_record::stage("prebuild.water");
                             let water = WaterPass::new(
                                 &assets.water_shader,
                                 [assets.map.width, assets.map.height],
@@ -1011,10 +1036,14 @@ impl PrebuiltScene {
                         });
                         let h_sky = graphics.sky.then(|| {
                             content_reader_layers::parallel::spawn(inner, move || {
+                                let _s = viewer_runtime::load_record::stage("prebuild.sky");
                                 sky_pipeline(dev_a, &assets.sky_shader, samples)
                             })
                         });
-                        let shadow = ShadowPass::new(dev_a, &assets.shadow_blur)?;
+                        let shadow = {
+                            let _s = viewer_runtime::load_record::stage("prebuild.shadow");
+                            ShadowPass::new(dev_a, &assets.shadow_blur)?
+                        };
                         let textures = content_reader_layers::parallel::join(h_textures)?;
                         let sky = h_sky.map(content_reader_layers::parallel::join);
                         Ok(Some((
@@ -1033,6 +1062,7 @@ impl PrebuiltScene {
                     let Ok((border_assets, border_meshes, straits)) = borders_rx.recv() else {
                         return Ok(None);
                     };
+                    let _s = viewer_runtime::load_record::stage("prebuild.borders");
                     Self::build_borders(
                         dev_b,
                         queue,
@@ -1050,6 +1080,7 @@ impl PrebuiltScene {
                     else {
                         return Ok(None);
                     };
+                    let _s = viewer_runtime::load_record::stage("prebuild.rivers");
                     let mut pass = RiverPass::new(dev_r, samples, queue, SCENE_FORMAT, &river_assets)?;
                     pass.upload(dev_r, &river_mesh)?;
                     if graphics.rivers {
@@ -1062,40 +1093,73 @@ impl PrebuiltScene {
                     let Ok(frame_assets) = frame_assets_rx.recv() else {
                         return Ok(None);
                     };
+                    let _s = viewer_runtime::load_record::stage("prebuild.frame");
                     let mut pass = ModelPass::new(&frame_assets.library, "map frame");
                     pass.set_field(&frame_assets.library, frame_assets.field.clone());
                     pass.make_all_resident(dev_f, queue)?;
                     pass.warm_pipelines(dev_f, [map.width, map.height], samples);
+                    let arena = shader_pipeline::gpu::Arena::new(dev_f);
+                    pass.warm_geometry(&arena, [map.width, map.height])?;
+                    let mut uploads =
+                        dev_f.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("map frame geometry warmup"),
+                        });
+                    arena.flush_into(&mut uploads);
+                    queue.submit(std::iter::once(uploads.finish()));
                     Ok(Some((
                         pass,
                         frame_assets.presentation.clone(),
                         viewer_models::strike_effects::Presentation::new(
                             frame_assets.strikes.clone(),
                         ),
+                        arena,
                     )))
                 });
-                let strategic =
-                    viewer_map_modes::political::strategic_regions_of(map, strategic_regions)?;
-                let base = political_cache.warm(
-                    &device,
-                    queue,
-                    viewer_map_modes::political_gpu::Inputs {
-                        map: ProvinceMap {
-                            width: map.width,
-                            height: map.height,
-                            ids: &map.province_ids,
+                let dev_s = &device;
+                let h_sprite = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
+                    let Ok((effects, lazy, icon_sources, warm_pages)) = sprites_rx.recv() else {
+                        return Ok(None);
+                    };
+                    let _s = viewer_runtime::load_record::stage("prebuild.sprite");
+                    std::thread::scope(|inner| -> io::Result<_> {
+                        let h_icons = content_reader_layers::parallel::spawn(inner, move || -> io::Result<_> {
+                            let icons = Arc::new(IconTextures::deferred(dev_s, queue, icon_sources)?);
+                            icons.warm_pages(&warm_pages);
+                            Ok(icons)
+                        });
+                        let empty = IconTextures::new(dev_s, queue, &[])?;
+                        let mut pass = SpritePass::new(dev_s, queue, &empty, &lazy, OUTPUT_FORMAT)?;
+                        pass.warm(dev_s, effects);
+                        let icons = content_reader_layers::parallel::join(h_icons)?;
+                        Ok(Some((pass, icons)))
+                    })
+                });
+                let political = {
+                    let _s = viewer_runtime::load_record::stage("prebuild.political");
+                    let strategic =
+                        viewer_map_modes::political::strategic_regions_of(map, strategic_regions)?;
+                    let base = political_cache.warm(
+                        &device,
+                        queue,
+                        viewer_map_modes::political_gpu::Inputs {
+                            map: ProvinceMap {
+                                width: map.width,
+                                height: map.height,
+                                ids: &map.province_ids,
+                            },
+                            strategic: &strategic,
+                            field,
                         },
-                        strategic: &strategic,
-                        field,
-                    },
-                )?;
-                let political = viewer_map_modes::political_gpu::View::new(base, &device, queue)?;
+                    )?;
+                    viewer_map_modes::political_gpu::View::new(base, &device, queue)?
+                };
                 Ok((
                     content_reader_layers::parallel::join(h_from_assets)?,
                     content_reader_layers::parallel::join(h_borders)?,
                     political,
                     content_reader_layers::parallel::join(h_rivers)?,
                     content_reader_layers::parallel::join(h_frame)?,
+                    content_reader_layers::parallel::join(h_sprite)?,
                 ))
             })?;
         let (textures, terrain, post, orders, water, sky, shadow) = match from_assets {
@@ -1109,6 +1173,10 @@ impl PrebuiltScene {
                 Some(shadow),
             ),
             None => (None, None, None, None, None, None, None),
+        };
+        let (sprite_pass, icon_textures) = match sprite_pass {
+            Some((pass, icons)) => (Some(pass), Some(icons)),
+            None => (None, None),
         };
         Ok(Self {
             device,
@@ -1124,6 +1192,8 @@ impl PrebuiltScene {
             sky,
             shadow,
             frame,
+            sprite_pass,
+            icon_textures,
         })
     }
 
@@ -1202,6 +1272,7 @@ impl Scene {
         let pre_sky = prebuilt.as_mut().and_then(|p| p.sky.take());
         let pre_shadow = prebuilt.as_mut().and_then(|p| p.shadow.take());
         let pre_frame = prebuilt.as_mut().and_then(|p| p.frame.take());
+        let pre_sprite_pass = prebuilt.as_mut().and_then(|p| p.sprite_pass.take());
         let fow = fow_size(assets.map);
         let intel_map = data_texture(
             device,
@@ -1333,7 +1404,13 @@ impl Scene {
                     let order_label_pass = [label_pass()?, label_pass()?, label_pass()?];
                     Ok((name_pass, near_name_pass, order_label_pass))
                 });
-                let sprite_pass = SpritePass::new(device, queue, &icon_textures, lazy, OUTPUT_FORMAT)?;
+                let sprite_pass = match pre_sprite_pass {
+                    Some(mut pass) => {
+                        pass.rebind_textures(device, &icon_textures);
+                        pass
+                    }
+                    None => SpritePass::new(device, queue, &icon_textures, lazy, OUTPUT_FORMAT)?,
+                };
                 Ok((
                     content_reader_layers::parallel::join(h_shadow)?,
                     content_reader_layers::parallel::join(h_terrain)?,
@@ -1361,9 +1438,9 @@ impl Scene {
                 ),
                 None => (None, None, None, None, None, None, None),
             };
-        let (native_map_frame, ambient, strikes) = match pre_frame {
-            Some((pass, ambient, strikes)) => (Some(pass), Some(ambient), strikes),
-            None => (None, None, Default::default()),
+        let (native_map_frame, ambient, strikes, pre_arena, frame_geometry_warmed) = match pre_frame {
+            Some((pass, ambient, strikes, arena)) => (Some(pass), Some(ambient), strikes, Some(arena), true),
+            None => (None, None, Default::default(), None, false),
         };
         let scene = Self {
             #[cfg(any(test, feature = "test-support"))]
@@ -1429,7 +1506,7 @@ impl Scene {
             arrow_effect: assets.arrow_shader.clone(),
             tree_effect: assets.tree_shader.clone(),
             sky: pre_sky,
-            arena: shader_pipeline::gpu::Arena::new(device),
+            arena: pre_arena.unwrap_or_else(|| shader_pipeline::gpu::Arena::new(device)),
             last_animation_time: None,
             last_transition_time: None,
             interaction_hour: None,
@@ -1469,6 +1546,7 @@ impl Scene {
             empty_placements: Placements::default(),
             rivers: pre_rivers,
             native_map_frame,
+            frame_geometry_warmed,
             ambient,
             strikes,
             missile_clock: None,
@@ -1765,18 +1843,31 @@ impl Scene {
             (&assets.air_range, "Air ranges"),
             (&assets.air_transfer, "Air transfer progress"),
         ];
-        for ((pass, refusal), (page, label)) in passes.into_iter().zip(pages) {
-            if pass.is_some() || refusal.is_some() {
-                continue;
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = passes
+                .into_iter()
+                .zip(pages)
+                .map(|((pass, refusal), (page, label))| {
+                    content_reader_layers::parallel::spawn(scope, move || {
+                        if pass.is_some() || refusal.is_some() {
+                            return;
+                        }
+                        match page.as_ref().map_err(Clone::clone).and_then(|page| {
+                            viewer_aircraft::radar_symbols::Pass::named(
+                                device, queue, samples, page, effect, label,
+                            )
+                            .map_err(|e| e.to_string())
+                        }) {
+                            Ok(value) => *pass = Some(value),
+                            Err(reason) => *refusal = Some(reason),
+                        }
+                    })
+                })
+                .collect();
+            for handle in handles {
+                content_reader_layers::parallel::join(handle);
             }
-            match page.as_ref().map_err(Clone::clone).and_then(|page| {
-                viewer_aircraft::radar_symbols::Pass::named(device, queue, samples, page, effect, label)
-                    .map_err(|e| e.to_string())
-            }) {
-                Ok(value) => *pass = Some(value),
-                Err(reason) => *refusal = Some(reason),
-            }
-        }
+        });
     }
 
     pub fn set_air_ranges(&mut self, field: &viewer_aircraft::radar_symbols::Field) {
@@ -1850,6 +1941,7 @@ impl Scene {
         let mut pass = ModelPass::new(&assets.library, "map frame");
         pass.set_field(&assets.library, assets.field.clone());
         self.native_map_frame = Some(pass);
+        self.frame_geometry_warmed = false;
         self.ambient = Some(assets.presentation.clone());
         self.strikes = viewer_models::strike_effects::Presentation::new(assets.strikes.clone());
         Ok(())
@@ -2837,6 +2929,9 @@ impl Scene {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> io::Result<()> {
+        if self.frame_geometry_warmed {
+            return Ok(());
+        }
         if let Some(pass) = self.native_map_frame.as_mut() {
             pass.make_all_resident(device, queue)?;
             pass.warm_geometry(&self.arena, self.map_size)?;
@@ -2846,6 +2941,7 @@ impl Scene {
                 });
             self.arena.flush_into(&mut uploads);
             queue.submit(std::iter::once(uploads.finish()));
+            self.frame_geometry_warmed = true;
         }
         Ok(())
     }

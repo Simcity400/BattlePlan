@@ -215,21 +215,137 @@ pub struct SnowComposition {
     province_cells: std::collections::BTreeMap<u32, Vec<usize>>,
 }
 
+impl SnowComposition {
+    pub fn encode_binary(&self) -> Option<Vec<u8>> {
+        let offsets_len = u32::try_from(self.offsets.len()).ok()?;
+        let entries_len = u32::try_from(self.entries.len()).ok()?;
+        let perm_len = u32::try_from(self.perm.len()).ok()?;
+        let prov_count = u32::try_from(self.province_cells.len()).ok()?;
+        let total_cells: usize = self.province_cells.values().map(Vec::len).sum();
+        let cap = 28
+            + self.offsets.len() * 4
+            + self.entries.len() * 6
+            + self.perm.len()
+            + self.province_cells.len() * 8
+            + total_cells * 4;
+        let mut out = Vec::with_capacity(cap);
+        out.extend_from_slice(&self.largest.to_le_bytes());
+        out.extend_from_slice(&self.width.to_le_bytes());
+        out.extend_from_slice(&self.height.to_le_bytes());
+        out.extend_from_slice(&offsets_len.to_le_bytes());
+        out.extend_from_slice(&entries_len.to_le_bytes());
+        out.extend_from_slice(&perm_len.to_le_bytes());
+        out.extend_from_slice(&prov_count.to_le_bytes());
+        for &offset in &self.offsets {
+            out.extend_from_slice(&u32::try_from(offset).ok()?.to_le_bytes());
+        }
+        for &(province, snow, mud) in &self.entries {
+            out.extend_from_slice(&province.to_le_bytes());
+            out.push(snow);
+            out.push(mud);
+        }
+        out.extend_from_slice(&self.perm);
+        for (&province, cells) in &self.province_cells {
+            out.extend_from_slice(&province.to_le_bytes());
+            out.extend_from_slice(&u32::try_from(cells.len()).ok()?.to_le_bytes());
+            for &cell in cells {
+                out.extend_from_slice(&u32::try_from(cell).ok()?.to_le_bytes());
+            }
+        }
+        Some(out)
+    }
+
+    pub fn decode_binary(mut bytes: &[u8]) -> Option<Self> {
+        let take_u32 = |buf: &mut &[u8]| -> Option<u32> {
+            let (head, rest) = buf.split_at_checked(4)?;
+            *buf = rest;
+            Some(u32::from_le_bytes(head.try_into().ok()?))
+        };
+        let largest = take_u32(&mut bytes)?;
+        let width = take_u32(&mut bytes)?;
+        let height = take_u32(&mut bytes)?;
+        let offsets_len = take_u32(&mut bytes)? as usize;
+        let entries_len = take_u32(&mut bytes)? as usize;
+        let perm_len = take_u32(&mut bytes)? as usize;
+        let prov_count = take_u32(&mut bytes)? as usize;
+
+        let (offsets_raw, rest) = bytes.split_at_checked(offsets_len.checked_mul(4)?)?;
+        bytes = rest;
+        let mut offsets = Vec::with_capacity(offsets_len);
+        for chunk in offsets_raw.chunks_exact(4) {
+            offsets.push(u32::from_le_bytes(chunk.try_into().ok()?) as usize);
+        }
+
+        let (entries_raw, rest) = bytes.split_at_checked(entries_len.checked_mul(6)?)?;
+        bytes = rest;
+        let mut entries = Vec::with_capacity(entries_len);
+        for chunk in entries_raw.chunks_exact(6) {
+            let province = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            entries.push((province, chunk[4], chunk[5]));
+        }
+
+        let (perm_raw, rest) = bytes.split_at_checked(perm_len)?;
+        bytes = rest;
+        let perm = perm_raw.to_vec();
+
+        let mut province_cells = std::collections::BTreeMap::new();
+        for _ in 0..prov_count {
+            let province = take_u32(&mut bytes)?;
+            let count = take_u32(&mut bytes)? as usize;
+            let (cells_raw, rest) = bytes.split_at_checked(count.checked_mul(4)?)?;
+            bytes = rest;
+            let mut cells = Vec::with_capacity(count);
+            for chunk in cells_raw.chunks_exact(4) {
+                cells.push(u32::from_le_bytes(chunk.try_into().ok()?) as usize);
+            }
+            province_cells.insert(province, cells);
+        }
+        if !bytes.is_empty() {
+            return None;
+        }
+        Some(Self {
+            largest,
+            width,
+            height,
+            offsets,
+            entries,
+            perm,
+            province_cells,
+        })
+    }
+}
+
 impl SnowCells {
     pub fn from_composition(composition: SnowComposition) -> Self {
         Self(map_display_data::retained::Retained::new(composition))
     }
 
     pub fn write_identity(&self, out: &mut impl std::io::Write) -> io::Result<()> {
-        for value in [self.largest, self.width, self.height] {
-            out.write_all(&value.to_le_bytes())?;
-        }
-        for value in &self.offsets {
-            out.write_all(&(*value as u64).to_le_bytes())?;
+        let mut header = [0u8; 12];
+        header[0..4].copy_from_slice(&self.largest.to_le_bytes());
+        header[4..8].copy_from_slice(&self.width.to_le_bytes());
+        header[8..12].copy_from_slice(&self.height.to_le_bytes());
+        out.write_all(&header)?;
+        const BUF_CAP: usize = 64 * 1024;
+        let mut buf = Vec::with_capacity(BUF_CAP);
+        for &value in &self.offsets {
+            if buf.len() + 8 > BUF_CAP {
+                out.write_all(&buf)?;
+                buf.clear();
+            }
+            buf.extend_from_slice(&(value as u64).to_le_bytes());
         }
         for &(province, snow, mud) in &self.entries {
-            out.write_all(&province.to_le_bytes())?;
-            out.write_all(&[snow, mud])?;
+            if buf.len() + 6 > BUF_CAP {
+                out.write_all(&buf)?;
+                buf.clear();
+            }
+            buf.extend_from_slice(&province.to_le_bytes());
+            buf.push(snow);
+            buf.push(mud);
+        }
+        if !buf.is_empty() {
+            out.write_all(&buf)?;
         }
         out.write_all(&self.perm)
     }
@@ -953,6 +1069,34 @@ mod table_contract_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn snow_composition_binary_round_trip_and_truncation_rejection() {
+        let map = MapData {
+            width: 12,
+            height: 12,
+            province_ids: (0..144).map(|i| if i < 72 { 1 } else { 2 }).collect(),
+            definitions: Default::default(),
+            country_colors: Default::default(),
+        };
+        let cells = SnowCells::new(&map, &[false; 144]).unwrap();
+        let encoded = cells.encode_binary().expect("encode SnowComposition");
+        let decoded = SnowComposition::decode_binary(&encoded).expect("decode SnowComposition");
+        let round_tripped = SnowCells::from_composition(decoded);
+
+        assert_eq!(round_tripped.largest, cells.largest);
+        assert_eq!(round_tripped.width, cells.width);
+        assert_eq!(round_tripped.height, cells.height);
+        assert_eq!(round_tripped.offsets, cells.offsets);
+        assert_eq!(round_tripped.entries, cells.entries);
+        assert_eq!(round_tripped.perm, cells.perm);
+        assert_eq!(round_tripped.province_cells, cells.province_cells);
+
+        assert!(SnowComposition::decode_binary(&encoded[..encoded.len() - 1]).is_none());
+        let mut with_trailing = encoded;
+        with_trailing.push(0);
+        assert!(SnowComposition::decode_binary(&with_trailing).is_none());
     }
 }
 

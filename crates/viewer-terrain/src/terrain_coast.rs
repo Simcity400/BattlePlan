@@ -35,30 +35,73 @@ impl Level {
 impl Coast {
     pub fn new(bytes: &[u8], map: [u32; 2], water: f32, scale: f32, widest: u32) -> Self {
         let below = |byte: u8| f32::from(byte) * scale < water;
-        let cap = (0..=u8::MAX).rev().find(|&byte| below(byte)).unwrap_or(0);
+        let threshold = (0..=u8::MAX).rev().find(|&byte| below(byte));
+        let cap = threshold.unwrap_or(0);
         let mut levels: Vec<Level> = Vec::new();
         let mut step = 2;
         while step <= widest.max(2) {
             let [columns, rows] = map.map(|side| side.div_ceil(step));
             let mut wet = vec![false; columns as usize * rows as usize];
-            for row in 0..rows {
-                for column in 0..columns {
-                    wet[(row * columns + column) as usize] = match levels.last() {
-                        None => (0..2).any(|dz| {
-                            (0..2).any(|dx| {
-                                let [x, z] = [column * 2 + dx, row * 2 + dz];
-                                x < map[0]
-                                    && z < map[1]
-                                    && below(bytes[((map[1] - 1 - z) * map[0] + x) as usize])
-                            })
-                        }),
-                        Some(finer) => (0..2).any(|dz| {
-                            (0..2).any(|dx| {
-                                let [x, z] = [column * 2 + dx, row * 2 + dz];
-                                x < finer.columns && z < finer.rows && finer.wet(x, z)
-                            })
-                        }),
-                    };
+            match levels.last() {
+                None => {
+                    if let Some(max_wet) = threshold {
+                        let map_w = map[0] as usize;
+                        let map_h = map[1] as usize;
+                        let cols = columns as usize;
+                        for row in 0..rows as usize {
+                            let z0 = row * 2;
+                            let z1 = z0 + 1;
+                            let r0 = (z0 < map_h).then(|| (map_h - 1 - z0) * map_w);
+                            let r1 = (z1 < map_h).then(|| (map_h - 1 - z1) * map_w);
+                            let dst = &mut wet[row * cols..(row + 1) * cols];
+                            for (column, out) in dst.iter_mut().enumerate() {
+                                let x0 = column * 2;
+                                let x1 = x0 + 1;
+                                let mut found = false;
+                                if let Some(base) = r0 {
+                                    if x0 < map_w && bytes[base + x0] <= max_wet {
+                                        found = true;
+                                    } else if x1 < map_w && bytes[base + x1] <= max_wet {
+                                        found = true;
+                                    }
+                                }
+                                if !found && let Some(base) = r1 {
+                                    if x0 < map_w && bytes[base + x0] <= max_wet {
+                                        found = true;
+                                    } else if x1 < map_w && bytes[base + x1] <= max_wet {
+                                        found = true;
+                                    }
+                                }
+                                *out = found;
+                            }
+                        }
+                    }
+                }
+                Some(finer) => {
+                    let fcols = finer.columns as usize;
+                    let frows = finer.rows as usize;
+                    let cols = columns as usize;
+                    for row in 0..rows as usize {
+                        let z0 = row * 2;
+                        let z1 = z0 + 1;
+                        let dst = &mut wet[row * cols..(row + 1) * cols];
+                        for (column, out) in dst.iter_mut().enumerate() {
+                            let x0 = column * 2;
+                            let x1 = x0 + 1;
+                            let mut found = false;
+                            if z0 < frows {
+                                let base = z0 * fcols;
+                                found = (x0 < fcols && finer.wet[base + x0])
+                                    || (x1 < fcols && finer.wet[base + x1]);
+                            }
+                            if !found && z1 < frows {
+                                let base = z1 * fcols;
+                                found = (x0 < fcols && finer.wet[base + x0])
+                                    || (x1 < fcols && finer.wet[base + x1]);
+                            }
+                            *out = found;
+                        }
+                    }
                 }
             }
             levels.push(Level { columns, rows, wet });
