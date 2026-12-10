@@ -5,7 +5,7 @@ use replay_data::rows::TableId;
 use replay_frame::frame::{DecodedFrame, Metrics, not_selected};
 
 use super::{
-    EventObject, EventScope, EventScopes, Link, ScriptedContent, ScriptedText, TABLES,
+    EventObject, EventScope, EventScopes, Link, ScopeName, ScriptedContent, ScriptedText, TABLES,
     probe_unselected_tables, probe_unselected_tables_with_inputs,
 };
 
@@ -18,12 +18,14 @@ pub enum Scope<'a> {
     Tag(&'a str),
     State(u32),
     Faction(u64),
+    Occurrence(&'a EventScopes),
 }
 
 impl Scope<'_> {
     pub fn root_and_scopes(self) -> (u32, EventScopes) {
         let (root_id, object) = match self {
             Self::Empty | Self::Tag(_) | Self::Faction(_) => return (0, EventScopes::new(Vec::new())),
+            Self::Occurrence(scopes) => return (occurrence_root(scopes), scopes.clone()),
             Self::Country(slot) => (slot, EventObject::Country(slot)),
             Self::State(state) => (0, EventObject::State(state)),
         };
@@ -33,6 +35,20 @@ impl Scope<'_> {
         scope.prev = Link::Unknown;
         scope.random_seed_refusal = Some(UNRECORDED_RANDOM_SEED);
         (root_id, EventScopes::new(vec![scope]))
+    }
+}
+
+fn occurrence_root(scopes: &EventScopes) -> u32 {
+    let Some(first) = scopes.scopes.first() else { return 0 };
+    let at = match first.root {
+        Link::Itself => 0,
+        Link::Scope(at) => at,
+        Link::Unknown => return 0,
+    };
+    let proven = !matches!(scopes.occurrence.as_ref().and_then(|names| names.get(at)), Some(ScopeName::Unproven(_)));
+    match scopes.scopes.get(at).map(|scope| scope.this) {
+        Some(EventObject::Country(slot) | EventObject::CountryState { country: slot, .. }) if proven => slot,
+        _ => 0,
     }
 }
 

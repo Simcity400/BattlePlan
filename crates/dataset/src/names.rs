@@ -39,6 +39,85 @@ pub enum Scope<'a> {
     Country(u32),
     Tag(&'a str),
     Faction(u64),
+    Occurrence(&'a Occurrence),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Holds {
+    Country(u32),
+    State(u32),
+    CountryState { country: u32, state: u32 },
+    Unproven(Arc<str>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct OccurrenceScope {
+    pub holds: Holds,
+    pub root: u32,
+    pub from: u32,
+    pub prev: u32,
+    pub names: Option<[Arc<str>; 3]>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Occurrence {
+    pub scopes: Vec<OccurrenceScope>,
+}
+
+const HOLDS_COUNTRY: u8 = 0;
+const HOLDS_STATE: u8 = 1;
+const HOLDS_COUNTRY_STATE: u8 = 2;
+const HOLDS_UNPROVEN: u8 = 3;
+
+impl Occurrence {
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut w = widget_data::model::Writer::default();
+        w.list(&self.scopes, |w, scope| {
+            match &scope.holds {
+                Holds::Country(slot) => {
+                    w.u8(HOLDS_COUNTRY);
+                    w.u64(u64::from(*slot));
+                }
+                Holds::State(state) => {
+                    w.u8(HOLDS_STATE);
+                    w.u64(u64::from(*state));
+                }
+                Holds::CountryState { country, state } => {
+                    w.u8(HOLDS_COUNTRY_STATE);
+                    w.u64(u64::from(*country));
+                    w.u64(u64::from(*state));
+                }
+                Holds::Unproven(why) => {
+                    w.u8(HOLDS_UNPROVEN);
+                    w.str(why);
+                }
+            }
+            for link in [scope.root, scope.from, scope.prev] {
+                w.u64(u64::from(link));
+            }
+            w.opt(&scope.names, |w, names| names.iter().for_each(|name| w.str(name)));
+        });
+        w.bytes
+    }
+
+    pub fn of(bytes: &[u8]) -> Result<Self, widget_data::model::CodecError> {
+        use widget_data::model::CodecError;
+        let mut r = widget_data::model::Reader::new(bytes);
+        let word = |r: &mut widget_data::model::Reader<'_>| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber);
+        let scopes = r.list(|r| {
+            let holds = match r.u8()? {
+                HOLDS_COUNTRY => Holds::Country(word(r)?),
+                HOLDS_STATE => Holds::State(word(r)?),
+                HOLDS_COUNTRY_STATE => Holds::CountryState { country: word(r)?, state: word(r)? },
+                HOLDS_UNPROVEN => Holds::Unproven(r.str()?),
+                tag => return Err(CodecError::BadTag(tag)),
+            };
+            let (root, from, prev) = (word(r)?, word(r)?, word(r)?);
+            let names = r.opt(|r| Ok([r.str()?, r.str()?, r.str()?]))?;
+            Ok(OccurrenceScope { holds, root, from, prev, names })
+        })?;
+        if r.is_done() { Ok(Self { scopes }) } else { Err(CodecError::BadNumber) }
+    }
 }
 
 pub trait ScriptedSource: Send + Sync {
