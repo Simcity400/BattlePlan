@@ -1129,7 +1129,9 @@ fn library_line(ui: &mut egui::Ui, model: &Model, at: usize, response: &egui::Re
         }
         LibLine::Action(_, enter) => enter,
         LibLine::Note(text, reason) => {
-            let _ = response.clone().on_hover_text(reason.as_deref().unwrap_or(text));
+            if let Some(reason) = reason.as_deref().and_then(|reason| chrome_controls::tip::adds(Some(text), reason)) {
+                let _ = response.clone().on_hover_text(reason);
+            }
             return;
         }
     };

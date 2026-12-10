@@ -54,11 +54,16 @@ pub struct Node {
     pub bounds: Rect,
     pub grid: Option<Grid>,
     pub pressed: Option<bool>,
+    pub label: Option<String>,
 }
 
 impl Node {
     pub fn new(key: Key, role: Role, bounds: Rect) -> Self {
-        Self { key, parent: None, role, name: String::new(), value: None, hour: None, bounds, grid: None, pressed: None }
+        Self { key, parent: None, role, name: String::new(), value: None, hour: None, bounds, grid: None, pressed: None, label: None }
+    }
+
+    pub fn label(self, label: impl Into<String>) -> Self {
+        Self { label: Some(label.into()), ..self }
     }
 
     pub fn pressed(self, pressed: bool) -> Self {

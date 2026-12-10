@@ -1962,11 +1962,14 @@ fn a_keyed_table_without_an_initial_sort_sorts_on_a_header_click() {
     let mut t = TableBuilder::new(1);
     let name = t.who("c", "Country").id();
     let v = t.figure("v", "Value", Format::Integer).id();
-    t.row("a").who(name, Who::named("A")).value(v, known(1));
-    t.row("b").who(name, Who::named("B")).value(v, known(5));
+    let defined = t.figure("d", "Factories", Format::Integer).hint("Factories available after damage and other commitments").id();
+    t.row("a").who(name, Who::named("A")).value(v, known(1)).value(defined, known(2));
+    t.row("b").who(name, Who::named("B")).value(v, known(5)).value(defined, known(3));
     let m = t.build().unwrap().into_model();
     assert_eq!(sorted_names(&m, &TableState::default()), ["a", "b"], "insertion order until the first click");
     let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 300.0));
+    assert!(tooltip(&m, &d.layout, &TableTarget::Head("c".into())).is_none() && tooltip(&m, &d.layout, &TableTarget::Head("v".into())).is_none(), "a head shown whole with no definition has no tooltip repeating it");
+    assert!(tooltip(&m, &d.layout, &TableTarget::Head("d".into())).is_some_and(|tip| tip.note.is_some()), "a head's tooltip gives its definition");
     let head = d.layout.heads.iter().find(|h| h.column == v.index()).unwrap();
     assert!(head.sortable);
     let target = TableTarget::Head("v".into());
@@ -2300,7 +2303,7 @@ fn a_hovered_header_and_a_focused_cell_have_their_own_tooltips() {
     let head = p.layout().unwrap().heads.iter().find(|h| h.column == 3).unwrap().rect;
     p.pointer_move(&cx, head.centre());
     p.rebuild(&cx, Fades::NONE);
-    assert_eq!(p.tooltip().map(|t| t.title), Some("Divisions".to_owned()), "the header's tooltip");
+    assert_eq!(p.tooltip().map(|t| t.title), None, "a header shown whole with no definition has no tooltip repeating it");
     p.pointer_leave(&cx);
     p.key(&cx, Nav::Down, Mods::default(), 0);
     p.key(&cx, Nav::Right, Mods::default(), 1);
@@ -3558,7 +3561,7 @@ fn a_repeated_column_heading_anchors_in_the_hovered_pane() {
     let cx = kit.cx();
     let mut t = TableBuilder::new(1);
     let name = t.who("c", "Country").id();
-    let score = t.figure("s", "Contribution", Format::Integer).id();
+    let score = t.figure("s", "Contribution", Format::Integer).hint("What each country adds to world tension").id();
     let left = t.pane("allies", TextValue::Known(Text::new("Allies").unwrap()), None);
     let right = t.pane("axis", TextValue::Known(Text::new("Axis").unwrap()), None);
     t.row("ENG").who(name, Who::named("United Kingdom")).value(score, known(5)).pane(left);
