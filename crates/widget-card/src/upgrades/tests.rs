@@ -18,7 +18,7 @@ fn upgrade(key: &str, levels: u32, held: Held, work: Option<Work>) -> Upgrade {
 }
 
 fn work(level: i128) -> Work {
-    Work { level: hour(level), done: hour(6), cost: hour(22), started: hour(100), unit: Arc::from("Days") }
+    Work { level: hour(level), done: hour(6), cost: hour(22), left: hour(16), started: hour(100), unit: Arc::from("Days") }
 }
 
 #[test]

@@ -4005,6 +4005,9 @@ impl Captured {
                 upgrade_level: r.upgrade.level.into(),
                 upgrade_identity_status: r.upgrade.identity_status.into(),
                 upgrade_time_modifier_raw: r.upgrade.time_modifier_raw.into(),
+                upgrade_factory_use_raw: r.upgrade.factory_use_raw.into(),
+                upgrade_factories_available: r.upgrade.factories_available.into(),
+                upgrade_shared_slots: r.upgrade.shared_slots.into(),
             }
         })
     }

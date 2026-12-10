@@ -19,6 +19,7 @@ pub const IN_PROGRESS: &str = "In Progress";
 pub const ACQUIRED: &str = "Acquired";
 pub const PROGRESS: &str = "Progress";
 pub const STARTED: &str = "Started";
+pub const LEFT: &str = "Left";
 pub const LEVEL: &str = "Level";
 pub const UPGRADES: &str = "Upgrades";
 
@@ -172,7 +173,9 @@ fn work_rows(upgrade: &Upgrade) -> Vec<TipRow> {
     } else {
         TipValue::Figure(format!("{} / {} {}", done.drawn, cost.drawn, work.unit))
     };
-    vec![TipRow { divider: true, ..TipRow::new(PROGRESS, progress) }, TipRow::new(STARTED, date(&work.started))]
+    let left = marks::count(&work.left);
+    let left = if left.look.is_missing() { TipValue::of(&left) } else { TipValue::Figure(format!("{} {}", left.drawn, work.unit)) };
+    vec![TipRow { divider: true, ..TipRow::new(PROGRESS, progress) }, TipRow::new(LEFT, left), TipRow::new(STARTED, date(&work.started))]
 }
 
 fn sub(branch: &Branch, upgrade: &Upgrade, created: bool) -> String {

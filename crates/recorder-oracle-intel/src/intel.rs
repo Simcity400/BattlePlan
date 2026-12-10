@@ -1966,6 +1966,10 @@ fn compare_upgrade_in_progress(
         "the agency_upgrade_time modifier the upgrade's cost needs is runtime-only; the save does not serialize it",
         format!("{subject}.upgrade_time_modifier"),
     );
+    report.limitation(
+        "the civilian_factory_use modifier, the projects' available civilian factories and the faction's sharing slots the upgrade's daily rate needs are runtime-only; the save does not serialize them",
+        format!("{subject}.upgrade_daily_rate"),
+    );
 }
 
 fn compare_agency_upgrade_levels(
@@ -4420,8 +4424,7 @@ mod tests {
         };
         let matching = compare(vec![agency(101, b"Bureau", Some(900), Some(3), 0), agency(102, b"Idle", None, None, 1)]);
         assert!(matching.differences.is_empty(), "{:?}", matching.differences);
-        assert!(matching.limitations.values().flatten().any(|field| field.ends_with(".upgrade_time_modifier")), "the modifier is named as unsaved");
-        let wrong = compare(vec![agency(101, b"Bureau", Some(901), Some(2), 0), agency(102, b"Idle", Some(900), Some(1), 0)]);
+        assert!(matching.limitations.values().flatten().any(|field| field.ends_with(".upgrade_time_modifier")), "the modifier is named as unsaved");        let wrong = compare(vec![agency(101, b"Bureau", Some(901), Some(2), 0), agency(102, b"Idle", Some(900), Some(1), 0)]);
         let fields: Vec<&str> = wrong.differences.iter().filter_map(|line| line.split_once(':').map(|(field, _)| field)).collect();
         assert_eq!(fields, ["GER.intelligence_agency.upgrade", "GER.intelligence_agency.upgrade_level", "FRA.intelligence_agency.upgrade"], "{:?}", wrong.differences);
         let mut older = agency(101, b"Bureau", None, None, 0);

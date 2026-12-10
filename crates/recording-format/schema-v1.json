@@ -3563,6 +3563,21 @@
           "kind": "OptionalI64",
           "name": "upgrade_time_modifier_raw",
           "stored": "number"
+        },
+        {
+          "kind": "OptionalI64",
+          "name": "upgrade_factory_use_raw",
+          "stored": "number"
+        },
+        {
+          "kind": "OptionalI32",
+          "name": "upgrade_factories_available",
+          "stored": "number"
+        },
+        {
+          "kind": "OptionalI32",
+          "name": "upgrade_shared_slots",
+          "stored": "number"
         }
       ],
       "id": 82,

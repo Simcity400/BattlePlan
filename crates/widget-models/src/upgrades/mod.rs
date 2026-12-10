@@ -69,6 +69,7 @@ pub struct Work {
     pub level: Value,
     pub done: Value,
     pub cost: Value,
+    pub left: Value,
     pub started: Value,
     pub unit: Arc<str>,
 }
@@ -176,12 +177,13 @@ impl Codec for Work {
         self.level.encode(w);
         self.done.encode(w);
         self.cost.encode(w);
+        self.left.encode(w);
         self.started.encode(w);
         w.str(&self.unit);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Work { level: Value::decode(r)?, done: Value::decode(r)?, cost: Value::decode(r)?, started: Value::decode(r)?, unit: r.str()? })
+        Ok(Work { level: Value::decode(r)?, done: Value::decode(r)?, cost: Value::decode(r)?, left: Value::decode(r)?, started: Value::decode(r)?, unit: r.str()? })
     }
 }
 

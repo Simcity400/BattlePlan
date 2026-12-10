@@ -6,8 +6,11 @@ use engine_native_memory::{
     read,
     walk::Outcome,
 };
-use engine_native::ccountry;
-use engine_native_parts::{modifier_accumulator, modifier_definition::NamedKey};
+use engine_native::{ccountry, cfaction, cproduction_status};
+use engine_native_parts::{
+    cdiplomacy_status_layout, civ_factory_consumer, modifier_accumulator,
+    modifier_definition::NamedKey,
+};
 use crate::cintelligence_agency;
 
 pub const ACQUIRED: usize = 0x60;
@@ -84,6 +87,9 @@ pub struct Current {
     pub level: Option<i32>,
     pub identity_status: u8,
     pub time_modifier_raw: Option<i64>,
+    pub factory_use_raw: Option<i64>,
+    pub factories_available: Option<i32>,
+    pub shared_slots: Option<i32>,
 }
 
 impl Default for Current {
@@ -94,11 +100,15 @@ impl Default for Current {
             level: None,
             identity_status: NULL_DEFINITION,
             time_modifier_raw: None,
+            factory_use_raw: None,
+            factories_available: None,
+            shared_slots: None,
         }
     }
 }
 
 pub const UPGRADE_TIME_MODIFIER: &[u8] = b"agency_upgrade_time";
+pub const FACTORY_USE_MODIFIER: &[u8] = b"civilian_factory_use";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Refusal {
@@ -177,6 +187,7 @@ pub struct Catalog {
     unavailable: Option<u8>,
     witness: Option<cpdx_lexer::PreparedWitness>,
     upgrade_time: NamedKey,
+    factory_use: NamedKey,
 }
 
 impl Catalog {
@@ -192,6 +203,7 @@ impl Catalog {
             unavailable: None,
             witness: None,
             upgrade_time: NamedKey::new(UPGRADE_TIME_MODIFIER),
+            factory_use: NamedKey::new(FACTORY_USE_MODIFIER),
         }
     }
     pub fn capacity(&self) -> usize {
@@ -346,10 +358,11 @@ impl<'a> Capture<'a> {
     pub(crate) fn failed(&mut self, reason: &'static str) {
         self.failure.get_or_insert(reason);
     }
-    pub(crate) fn agency(
+    pub(crate) fn agency<M: Memory>(
         &mut self,
-        memory: &impl Memory,
+        memory: &M,
         base: usize,
+        countries: &ccountry::Reader<'_, M>,
         country: engine_native_memory::country_identity::Country,
         agency: usize,
         current: usize,
@@ -360,23 +373,27 @@ impl<'a> Capture<'a> {
         }
         self.catalog.prepare(memory, base);
         let identity = self.catalog.resolve(current);
-        let time_modifier_raw = self
-            .catalog
-            .upgrade_time
-            .get(memory, base)
-            .ok()
-            .flatten()
-            .zip(country.pointer.checked_add(engine_native_memory::country_identity::MODIFIER_ACCUMULATOR))
-            .and_then(|(key, accumulator)| {
-                modifier_accumulator::lookup_effective_at(memory, base, accumulator, key).ok()
-            })
-            .map(|value| value.effective);
+        let modifier = |key: &mut NamedKey| {
+            key.get(memory, base)
+                .ok()
+                .flatten()
+                .zip(country.pointer.checked_add(engine_native_memory::country_identity::MODIFIER_ACCUMULATOR))
+                .and_then(|(key, accumulator)| {
+                    modifier_accumulator::lookup_effective_at(memory, base, accumulator, key).ok()
+                })
+                .map(|value| value.effective)
+        };
         Current {
             upgrade_token: identity.upgrade_token,
             branch_token: identity.branch_token,
             level: acquired.map(|level| level.map_or(1, |level| level.saturating_add(1))),
             identity_status: identity.status,
-            time_modifier_raw,
+            time_modifier_raw: modifier(&mut self.catalog.upgrade_time),
+            factory_use_raw: modifier(&mut self.catalog.factory_use),
+            factories_available: factories_available(memory, base, country).ok(),
+            shared_slots: acquired.and_then(|held| {
+                shared_slots(memory, base, countries, country, current, held.unwrap_or(0)).ok()
+            }),
         }
     }
     fn acquired(
@@ -521,6 +538,130 @@ impl<'a> Capture<'a> {
             refusal_counts: self.refusal_counts,
         }
     }
+}
+
+fn factories_available(
+    memory: &impl Memory,
+    base: usize,
+    country: engine_native_memory::country_identity::Country,
+) -> Result<i32, &'static str> {
+    let status = cproduction_status::manager(memory, base, country)?;
+    let consumer = at(status, cproduction_status::SPECIAL_PROJECTS)?;
+    let vtable = engine_sites::at(base, civ_factory_consumer::SPECIAL_PROJECTS_VTABLE_RVA)
+        .ok_or("agency upgrade address overflow")?;
+    if read::<u64>(memory, consumer) != Some(vtable as u64) {
+        return Err("projects factory consumer vtable mismatch");
+    }
+    read::<i32>(memory, at(consumer, civ_factory_consumer::AVAILABLE)?)
+        .ok_or("projects factory consumer unreadable")
+}
+
+fn pointer_at(memory: &impl Memory, address: usize, offset: usize) -> Result<usize, &'static str> {
+    read::<u64>(memory, at(address, offset)?)
+        .and_then(|pointer| usize::try_from(pointer).ok())
+        .ok_or("agency upgrade sharing pointer unreadable")
+}
+
+fn faction_at(
+    memory: &impl Memory,
+    base: usize,
+    address: usize,
+    offset: usize,
+) -> Result<usize, &'static str> {
+    let faction = pointer_at(memory, address, offset)?;
+    let vtable =
+        engine_sites::at(base, cfaction::VTABLE_RVA).ok_or("agency upgrade address overflow")?;
+    if faction != 0 && read::<u64>(memory, faction) != Some(vtable as u64) {
+        return Err("agency upgrade sharing faction vtable mismatch");
+    }
+    Ok(faction)
+}
+
+fn held_level(memory: &impl Memory, agency: usize, current: usize) -> Result<i32, &'static str> {
+    let acquired = array(memory, agency, ACQUIRED, ENTRY_STRIDE)?;
+    for ordinal in 0..acquired.count {
+        let entry = read::<[u8; ENTRY_STRIDE]>(
+            memory,
+            acquired
+                .element(ordinal, ENTRY_STRIDE)
+                .ok_or("agency upgrade entry address overflow")?,
+        )
+        .ok_or("agency upgrade acquired entry unreadable")?;
+        if u64::from_le_bytes(entry[..8].try_into().unwrap()) == current as u64 {
+            return Ok(i32::from_le_bytes(entry[8..12].try_into().unwrap()));
+        }
+    }
+    Ok(0)
+}
+
+fn shared_slots<M: Memory>(
+    memory: &M,
+    base: usize,
+    countries: &ccountry::Reader<'_, M>,
+    country: engine_native_memory::country_identity::Country,
+    current: usize,
+    held: i32,
+) -> Result<i32, &'static str> {
+    let diplomacy = pointer_at(memory, country.pointer, ccountry::DIPLOMACY_STATUS)?;
+    let vtable = engine_sites::at(base, cdiplomacy_status_layout::VTABLE_RVA)
+        .ok_or("agency upgrade address overflow")?;
+    if diplomacy == 0
+        || read::<u64>(memory, diplomacy) != Some(vtable as u64)
+        || pointer_at(memory, diplomacy, cdiplomacy_status_layout::COUNTRY)? != country.pointer
+    {
+        return Err("agency upgrade sharing diplomacy unauthenticated");
+    }
+    let faction = faction_at(memory, base, diplomacy, cdiplomacy_status_layout::FACTION)?;
+    if faction == 0 {
+        return Ok(0);
+    }
+    let slots = Array::read(
+        memory,
+        at(faction, cfaction::ADVISOR_SLOTS)?,
+        cfaction::ADVISOR_SLOT_STRIDE,
+    )
+    .ok_or("agency upgrade sharing slots unreadable or invalid")?;
+    let mut held_slots = 0_i32;
+    for ordinal in 0..slots.count {
+        let slot = slots
+            .element(ordinal, cfaction::ADVISOR_SLOT_STRIDE)
+            .ok_or("agency upgrade sharing slot address overflow")?;
+        let owner = read::<i32>(memory, at(slot, cfaction::ADVISOR_SLOT_COUNTRY)?)
+            .ok_or("agency upgrade sharing slot unreadable")?;
+        if owner > 0 {
+            held_slots += 1;
+        }
+    }
+    if held_slots == 0 {
+        return Ok(0);
+    }
+    let owner = faction_at(memory, base, faction, cfaction::UPGRADE_STATUS_FACTION)?;
+    if owner == 0 {
+        return Err("agency upgrade sharing status has no faction");
+    }
+    let members = Array::read(memory, at(owner, cfaction::MEMBERS)?, 8)
+        .ok_or("agency upgrade sharing members unreadable or invalid")?;
+    for ordinal in 0..members.count {
+        let address = members
+            .element(ordinal, 8)
+            .ok_or("agency upgrade sharing member address overflow")?;
+        let member = countries.of_pointer(pointer_at(memory, address, 0)?)?;
+        if member.id == country.id
+            || (member.id != 0
+                && country.id != 0
+                && member.canonical_slot == country.canonical_slot)
+        {
+            continue;
+        }
+        let level = match cintelligence_agency::root(memory, base, member)? {
+            Some(agency) => held_level(memory, agency, current)?,
+            None => 0,
+        };
+        if level > held {
+            return Ok(held_slots);
+        }
+    }
+    Ok(0)
 }
 
 fn database(memory: &impl Memory, base: usize) -> Result<(Array, Array), &'static str> {

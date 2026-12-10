@@ -584,6 +584,9 @@ fn the_current_upgrade_reads_its_identity_and_next_level_and_a_null_pointer_mean
         level,
         identity_status,
         time_modifier_raw: None,
+        factory_use_raw: None,
+        factories_available: None,
+        shared_slots: None,
     };
     assert_eq!(
         read(&fixture),
@@ -605,4 +608,65 @@ fn the_current_upgrade_reads_its_identity_and_next_level_and_a_null_pointer_mean
             Current::default(),
         ]
     );
+}
+
+#[test]
+fn the_daily_rate_reads_the_projects_factories_and_counts_sharing_slots_only_while_another_member_is_ahead() {
+    let mut fixture = Fixture::new(3);
+    let module = fixture.world.module;
+    let [first, second, third] = [1, 2, 3].map(|slot| fixture.world.object(slot));
+    let current = fixture.definitions[1];
+    let agencies = fixture.agencies.clone();
+    fixture.world.u64(agencies[0] + cintelligence_agency::CURRENT_UPGRADE, current as u64);
+    let held = |fixture: &mut Fixture, agency: usize, level: i32| {
+        let entries = fixture.world.alloc(ENTRY_STRIDE);
+        fixture.world.u64(entries, current as u64);
+        fixture.world.put(entries + 8, &level.to_le_bytes());
+        fixture.world.array(agency + ACQUIRED, entries, 1);
+    };
+    held(&mut fixture, agencies[0], 1);
+    held(&mut fixture, agencies[2], 1);
+
+    let status = fixture.world.alloc(cproduction_status::CONTRACT_PAYMENTS);
+    fixture.world.u64(status, (module + cproduction_status::VTABLE_RVA.0) as u64);
+    fixture.world.u64(status + cproduction_status::COUNTRY, first as u64);
+    let projects = status + cproduction_status::SPECIAL_PROJECTS;
+    fixture.world.u64(projects, (module + civ_factory_consumer::SPECIAL_PROJECTS_VTABLE_RVA.0) as u64);
+    fixture.world.u32(projects + civ_factory_consumer::AVAILABLE, 3);
+    fixture.world.u64(first + ccountry::PRODUCTION_STATUS, status as u64);
+
+    let faction = fixture.world.alloc(cfaction::COLOR);
+    fixture.world.u64(faction, (module + cfaction::VTABLE_RVA.0) as u64);
+    fixture.world.u64(faction + cfaction::UPGRADE_STATUS_FACTION, faction as u64);
+    let slots = fixture.world.alloc(3 * cfaction::ADVISOR_SLOT_STRIDE);
+    for (ordinal, owner) in [5_u32, 0, 7].into_iter().enumerate() {
+        fixture.world.u32(slots + ordinal * cfaction::ADVISOR_SLOT_STRIDE + cfaction::ADVISOR_SLOT_COUNTRY, owner);
+    }
+    fixture.world.array(faction + cfaction::ADVISOR_SLOTS, slots, 3);
+    let members = fixture.world.alloc(3 * 8);
+    for (ordinal, member) in [first, second, third].into_iter().enumerate() {
+        fixture.world.u64(members + ordinal * 8, member as u64);
+    }
+    fixture.world.array(faction + cfaction::MEMBERS, members, 3);
+    let diplomacy = fixture.world.alloc(cdiplomacy_status_layout::FACTION + 8);
+    fixture.world.u64(diplomacy, (module + cdiplomacy_status_layout::VTABLE_RVA.0) as u64);
+    fixture.world.u64(diplomacy + cdiplomacy_status_layout::COUNTRY, first as u64);
+    fixture.world.u64(diplomacy + cdiplomacy_status_layout::FACTION, faction as u64);
+    fixture.world.u64(first + ccountry::DIPLOMACY_STATUS, diplomacy as u64);
+
+    let read = |fixture: &Fixture| {
+        let mut agencies = Vec::new();
+        cintelligence_agency::walk_with_upgrades(fixture, module, fixture.world.game_state(), &mut agencies, &mut Vec::new(), &mut Vec::new(), &mut Catalog::new(0));
+        (agencies[0].upgrade.factories_available, agencies[0].upgrade.shared_slots)
+    };
+    assert_eq!(read(&fixture), (Some(3), Some(0)), "a member level with the holder is not ahead, and the second member holds none");
+    held(&mut fixture, agencies[2], 2);
+    assert_eq!(read(&fixture), (Some(3), Some(2)), "a member ahead counts every slot a member holds");
+    held(&mut fixture, agencies[0], 3);
+    assert_eq!(read(&fixture), (Some(3), Some(0)), "the holder's own higher level is never a member ahead");
+    fixture.world.u64(diplomacy + cdiplomacy_status_layout::FACTION, 0);
+    assert_eq!(read(&fixture), (Some(3), Some(0)), "no faction shares nothing");
+    fixture.world.u64(projects, 0);
+    fixture.world.u64(diplomacy, 0);
+    assert_eq!(read(&fixture), (None, None), "an unauthenticated consumer or diplomacy is not read");
 }

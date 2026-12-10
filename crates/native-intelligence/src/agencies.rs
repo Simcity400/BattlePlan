@@ -11,7 +11,7 @@ use widget_data::{Fixed, Format, Reason, Text, TextValue, Value};
 
 pub static AGENCIES: Descriptor = Descriptor {
     name: "intelligence.agencies",
-    version: 2,
+    version: 3,
     title: "Intelligence agencies",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag with an intelligence agency row at the hour, created or not, a created one before one not created",
@@ -49,11 +49,12 @@ pub static AGENCIES: Descriptor = Descriptor {
         ColumnSpec::new(UPGRADE_LEVEL, CellKind::Value, "The level the upgrade in progress will reach: one more than the level of its first entry in the agency's acquired list, or 1 when it has none; not applicable or not recorded as upgrade is, or when the acquired list was not read").label("Upgrade Level"),
         ColumnSpec::new(UPGRADE_PROGRESS, CellKind::Value, "Days of progress on the upgrade in progress, the recorded upgrade_progress_raw; the game fills its bar with the whole days of this over the cost; not applicable or not recorded as upgrade is").label("Upgrade Progress").decimals(5),
         ColumnSpec::new(UPGRADE_COST, CellKind::Value, "Days the upgrade in progress needs, as the game computes it: NOperatives.AGENCY_UPGRADE_DAYS from the recorded defines times one plus the holder's recorded agency_upgrade_time modifier, truncated to whole days; not applicable or not recorded as upgrade is, or naming the missing define or modifier").label("Upgrade Cost"),
+        ColumnSpec::new(UPGRADE_DAYS_LEFT, CellKind::Value, "Whole days left on the upgrade in progress, as the game's agency screen works them out: the cost less the progress, over the daily rate, truncated; the daily rate is one plus NFactions.FACTION_INTELLIGENCE_SHARING_BONUS from the recorded defines for each of the holder's faction upgrade slots held by a member, counted only while another member's agency holds this upgrade at a higher level, times the share of the factories the upgrade needs that it has: the holder's projects' available civilian factories over its civilian_factory_use modifier rounded to whole factories, at most one; not applicable when the rate is zero, which the game shows as blocked, or as upgrade is; not recorded as upgrade or cost is, or naming the operand the recording predates or could not read").label("Upgrade Days Left"),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while who holds each tag or IntelligenceAgencies is not complete; AgencyUpgradeLevels incomplete or invalid leaves upgrades not recorded naming why; counter-intelligence is formatted through AGENCY_DEFENSE_LEVEL from Facts.names or withheld naming why when the template or formatting is unavailable; an agency name that is not valid plain text is not recorded naming why; the upgrade in progress is not recorded in recordings made before it was read, and naming why when its identity was refused, LexicalTokens is not complete, or the define or modifier its cost needs is missing",
+    missing: "The hour is refused, naming why, while who holds each tag or IntelligenceAgencies is not complete; AgencyUpgradeLevels incomplete or invalid leaves upgrades not recorded naming why; counter-intelligence is formatted through AGENCY_DEFENSE_LEVEL from Facts.names or withheld naming why when the template or formatting is unavailable; an agency name that is not valid plain text is not recorded naming why; the upgrade in progress is not recorded in recordings made before it was read, and naming why when its identity was refused, LexicalTokens is not complete, or the define or modifier its cost needs is missing; its days left are not recorded in recordings made before its daily rate's operands were read, and naming the operand or define that is missing",
 };
 
 pub const UPGRADE: &str = "upgrade";
@@ -62,8 +63,9 @@ pub const UPGRADE_BRANCH: &str = "upgrade-branch";
 pub const UPGRADE_LEVEL: &str = "upgrade-level";
 pub const UPGRADE_PROGRESS: &str = "upgrade-progress";
 pub const UPGRADE_COST: &str = "upgrade-cost";
+pub const UPGRADE_DAYS_LEFT: &str = "upgrade-days-left";
 
-const AGENCY_FIELDS: [&str; 11] = [
+const AGENCY_FIELDS: [&str; 14] = [
     "created",
     "name",
     "defense_raw",
@@ -75,6 +77,9 @@ const AGENCY_FIELDS: [&str; 11] = [
     "upgrade_level",
     "upgrade_identity_status",
     "upgrade_time_modifier_raw",
+    "upgrade_factory_use_raw",
+    "upgrade_factories_available",
+    "upgrade_shared_slots",
 ];
 const LEVEL_FIELDS: [&str; 2] = ["level", "identity_status"];
 
@@ -100,18 +105,53 @@ const UPGRADE_KEY_MISSING: &str = "The upgrade in progress has no key in the rec
 const UPGRADE_LEVEL_MISSING: &str = "The level of the upgrade in progress was not read because the agency's acquired upgrades were not";
 const UPGRADE_TIME_MISSING: &str = "The holder's agency_upgrade_time modifier was not readable at this hour";
 const DAYS_DEFINE: (&str, &str) = ("NOperatives", "AGENCY_UPGRADE_DAYS");
+const SHARING_DEFINE: (&str, &str) = ("NFactions", "FACTION_INTELLIGENCE_SHARING_BONUS");
+const RATE_NOT_RECORDED: &str = "The upgrade's daily rate is not recorded: the recording predates this reading";
+const FACTORY_USE_MISSING: &str = "The holder's civilian_factory_use modifier was not readable at this hour";
+const AVAILABLE_MISSING: &str = "The holder's civilian factories available to projects were not readable at this hour";
+const SHARED_MISSING: &str = "The faction intelligence sharing that speeds the upgrade was not readable at this hour";
+const DAYS_LEFT_RANGE: &str = "The upgrade's days left are out of the range the game computes in";
+const BLOCKED: &str = "The upgrade makes no progress: the holder has none of the civilian factories it needs, which the game shows as blocked";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rate {
+    Predates,
+    Read { factory_use: Option<i64>, available: Option<i32>, shared: Option<i32> },
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum InProgress {
     NotRecorded,
     None,
     Refused(u8),
-    Upgrade { token: Option<u32>, branch: Option<u32>, level: Option<i32>, time: Option<i64> },
+    Upgrade { token: Option<u32>, branch: Option<u32>, level: Option<i32>, time: Option<i64>, rate: Rate },
 }
 
 pub fn upgrade_days(days: i32, time_modifier_raw: i64) -> Option<i64> {
     let scaled = time_modifier_raw.checked_add(100_000)?.checked_mul(i64::from(days))?;
     Some(i64::from((scaled / 100_000) as i32))
+}
+
+fn round_to_integer(raw: i64) -> i64 {
+    let (whole, part) = (raw / 100_000, raw % 100_000);
+    match part {
+        50_000.. => whole + 1,
+        ..=-50_000 => whole - 1,
+        _ => whole,
+    }
+}
+
+pub fn upgrade_daily_rate(factory_use_raw: i64, available: i32, shared_slots: i32, sharing_bonus_raw: i64) -> Option<i64> {
+    let needed = i64::from((round_to_integer(factory_use_raw) as i32).max(0));
+    let available = i64::from(available);
+    let share = if needed != 0 && available < needed { available.checked_mul(10_000_000_000)? / (needed * 100_000) } else { 100_000 };
+    let bonus = i64::from(shared_slots).checked_mul(sharing_bonus_raw)?;
+    Some(bonus.checked_add(100_000)?.checked_mul(share)? / 100_000)
+}
+
+pub fn upgrade_days_left(cost_days: i64, progress_raw: i64, daily_rate_raw: i64) -> Option<i64> {
+    let left = cost_days.checked_mul(100_000)?.checked_sub(progress_raw)?.checked_mul(100_000)?.checked_div(daily_rate_raw)?;
+    Some(i64::from((left / 100_000) as i32))
 }
 
 const AUTHENTICATED: u8 = 0;
@@ -260,12 +300,13 @@ fn int_cell(value: Option<i32>, why: &str) -> Cell {
 pub struct Agencies {
     names: Arc<Names>,
     days: Result<i32, String>,
+    sharing: Result<i64, String>,
     lexicon: Lexicon,
     defense: Result<DefenseTemplate, String>,
     shown: Shown<u32>,
     agencies: HashMap<u32, AgencyReading>,
     levels: HashMap<u32, BTreeMap<u32, (i32, u8)>>,
-    agency_fields: [usize; 11],
+    agency_fields: [usize; 14],
     level_fields: [usize; 2],
     levels_refusal: Option<String>,
     refused: bool,
@@ -290,6 +331,7 @@ impl Agencies {
         Self {
             names,
             days: definitions.define_i32(DAYS_DEFINE.0, DAYS_DEFINE.1).map_err(|why| format!("{}.{}: {why}", DAYS_DEFINE.0, DAYS_DEFINE.1)),
+            sharing: definitions.define_fixed5(SHARING_DEFINE.0, SHARING_DEFINE.1).map_err(|why| format!("{}.{}: {why}", SHARING_DEFINE.0, SHARING_DEFINE.1)),
             lexicon: Lexicon::default(),
             defense,
             shown: Shown::new(columns(&defense_label)),
@@ -317,10 +359,19 @@ impl Agencies {
     }
 
     fn read_upgrade(&self, at: &fold::In<'_>, slot: u32) -> InProgress {
-        let [token, branch, level, status, time] = [6, 7, 8, 9, 10].map(|at| self.agency_fields[at]);
+        let [token, branch, level, status, time, factory_use, available, shared] = [6, 7, 8, 9, 10, 11, 12, 13].map(|at| self.agency_fields[at]);
         if !at.recorded(status, slot) {
             return InProgress::NotRecorded;
         }
+        let rate = if [factory_use, available, shared].iter().all(|&column| at.recorded(column, slot)) {
+            Rate::Read {
+                factory_use: at.number(factory_use, slot),
+                available: at.number(available, slot).map(|v| v as i32),
+                shared: at.number(shared, slot).map(|v| v as i32),
+            }
+        } else {
+            Rate::Predates
+        };
         match at.number(status, slot).map(|v| v as u8) {
             Some(NO_IDENTITY) => InProgress::None,
             Some(AUTHENTICATED) => InProgress::Upgrade {
@@ -328,13 +379,14 @@ impl Agencies {
                 branch: at.number(branch, slot).map(|v| v as u32),
                 level: at.number(level, slot).map(|v| v as i32),
                 time: at.number(time, slot),
+                rate,
             },
             Some(status) => InProgress::Refused(status),
             None => InProgress::NotRecorded,
         }
     }
 
-    fn upgrade_cells(&self, tokens: &In<'_>, agency: &AgencyReading) -> [Cell; 6] {
+    fn upgrade_cells(&self, tokens: &In<'_>, agency: &AgencyReading) -> [Cell; 7] {
         let all = |text: TextValue, value: Value| {
             [
                 Cell::Text(text.clone()),
@@ -342,17 +394,18 @@ impl Agencies {
                 Cell::Text(text),
                 Cell::Value(value.clone()),
                 Cell::Value(value.clone()),
+                Cell::Value(value.clone()),
                 Cell::Value(value),
             ]
         };
-        let (token, branch, level, time) = match &agency.upgrade {
+        let (token, branch, level, time, rate) = match &agency.upgrade {
             InProgress::NotRecorded => return all(TextValue::NotRecorded(reason(UPGRADE_NOT_RECORDED)), Value::NotRecorded(reason(UPGRADE_NOT_RECORDED))),
             InProgress::Refused(status) => {
                 let why = reason(&format!("The recorder refused the identity of the upgrade in progress (agency upgrade identity status {status})"));
                 return all(TextValue::NotRecorded(why.clone()), Value::NotRecorded(why));
             }
             InProgress::None => return all(TextValue::NotApplicable(reason(NO_UPGRADE)), Value::NotApplicable(reason(NO_UPGRADE))),
-            InProgress::Upgrade { token, branch, level, time } => (*token, *branch, *level, *time),
+            InProgress::Upgrade { token, branch, level, time, rate } => (*token, *branch, *level, *time, *rate),
         };
         let spelled = |token: Option<u32>| -> Result<Text, String> {
             let token = token.ok_or_else(|| UPGRADE_KEY_MISSING.to_owned())?;
@@ -366,16 +419,20 @@ impl Agencies {
             Err(why) => TextValue::NotRecorded(reason(why)),
         };
         let cost = match (&self.days, time) {
-            (Err(why), _) => Value::NotRecorded(reason(why)),
-            (Ok(days), Some(time)) => match upgrade_days(*days, time) {
-                Some(days) => Value::known(Fixed::integer(i128::from(days))),
-                None => Value::NotRecorded(reason(UPGRADE_TIME_MISSING)),
-            },
-            (Ok(_), None) => Value::NotRecorded(reason(UPGRADE_TIME_MISSING)),
+            (Err(why), _) => Err(why.clone()),
+            (Ok(days), Some(time)) => upgrade_days(*days, time).ok_or_else(|| UPGRADE_TIME_MISSING.to_owned()),
+            (Ok(_), None) => Err(UPGRADE_TIME_MISSING.to_owned()),
         };
         let progress = match agency.progress_raw.map(|raw| Fixed::new(i128::from(raw), 5)) {
             Some(Ok(days)) => Value::known(days),
             Some(Err(_)) | None => Value::NotRecorded(reason(UPGRADE_NOT_RECORDED)),
+        };
+        let days_left = match (&cost, agency.progress_raw, &self.daily_rate(rate)) {
+            (Err(why), _, _) | (_, _, Err(why)) => Value::NotRecorded(reason(why)),
+            (_, None, _) => Value::NotRecorded(reason(UPGRADE_NOT_RECORDED)),
+            (_, _, Ok(0)) => Value::NotApplicable(reason(BLOCKED)),
+            (Ok(cost), Some(progress), Ok(rate)) => upgrade_days_left(*cost, progress, *rate)
+                .map_or_else(|| Value::NotRecorded(reason(DAYS_LEFT_RANGE)), |days| Value::known(Fixed::integer(i128::from(days)))),
         };
         [
             Cell::Text(name),
@@ -383,8 +440,23 @@ impl Agencies {
             text(spelled(branch)),
             int_cell(level, UPGRADE_LEVEL_MISSING),
             Cell::Value(progress),
-            Cell::Value(cost),
+            Cell::Value(cost.map_or_else(|why| Value::NotRecorded(reason(&why)), |days| Value::known(Fixed::integer(i128::from(days))))),
+            Cell::Value(days_left),
         ]
+    }
+
+    fn daily_rate(&self, rate: Rate) -> Result<i64, String> {
+        let Rate::Read { factory_use, available, shared } = rate else {
+            return Err(RATE_NOT_RECORDED.to_owned());
+        };
+        let factory_use = factory_use.ok_or(FACTORY_USE_MISSING)?;
+        let available = available.ok_or(AVAILABLE_MISSING)?;
+        let shared = shared.ok_or(SHARED_MISSING)?;
+        let bonus = match shared {
+            0 => 0,
+            _ => self.sharing.clone()?,
+        };
+        upgrade_daily_rate(factory_use, available, shared, bonus).ok_or_else(|| DAYS_LEFT_RANGE.to_owned())
     }
 
     fn defense_cell(&self, raw: Option<i64>) -> Cell {
@@ -593,9 +665,9 @@ impl Fold for Agencies {
 
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        let days = self.days.clone();
+        let (days, sharing) = (self.days.clone(), self.sharing.clone());
         *self = Agencies::new(Arc::clone(&self.names));
-        self.days = days;
+        (self.days, self.sharing) = (days, sharing);
         shown.clear();
         shown.populate(Population::default());
         shown.refuse(Some(Arc::from(why)));
