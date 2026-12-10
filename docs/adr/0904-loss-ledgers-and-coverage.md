@@ -68,6 +68,6 @@ Where the mark stays, the bound says what it may miss and when. Each fold keeps 
 - an hour no session read;
 - an hour read only in part.
 
-A run that starts the hour after its parent's last hour missed that hour's update, so its first hour reads as read only in part, never as a load. A table-wide hole that began at an hour is said from the hours counted since it, so its words grow with later loads. A hole a single country or source carries keeps its own words.
+A run that starts the hour after its parent's last hour missed that hour's update, so its first hour reads as read only in part, never as a load. A table-wide hole that began at an hour is said from the hours counted since it, so its words grow with later loads. A hole a single country or source carries keeps its own words. The equipment loss coverage row starts again with each run, so a partial-interval drain is said from every hour the branch could not count, not from the run's own.
 
 [Air and building ledgers](../../crates/replay-rows-air/src/air_ledger.rs) · [Division deletion and loss causes](../../crates/replay-rows-economy/src/equipment_destruction.rs)

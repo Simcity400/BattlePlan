@@ -1571,11 +1571,11 @@ fn loaded_losses_from(missed: bool, load: i32) -> Campaign {
         let made = i64::from(ordinal) + 1;
         let cost = if run == 0 { 2_000_000 } else { 4_000_000 };
         snapshot(synthetic, TableId::ProductionTotals, &[ProductionTotalRow { country: KQA, variant: rifle, purpose: PURPOSE_NEW, units: 10 * made, spent: Recorded::Value(cost * made), ..ProductionTotalRow::default() }]);
-        let partial = paused && run == 1 && ordinal == 0;
+        let partial = paused && ordinal == 0;
         let counting = EquipmentLossCoverageRow {
             slot: EquipmentLossCoverageRow::RUN,
             country: EquipmentLossCoverageRow::RUN,
-            counted_from: Recorded::Value(Some(if paused && run == 1 { from + 1 } else { from })),
+            counted_from: Recorded::Value(Some(if paused { from + 1 } else { from })),
             withheld_from: Recorded::Value(None),
             drain_state: Recorded::Value(if partial { EquipmentLossCoverageRow::DRAIN_STATE_PARTIAL_INTERVAL } else { EquipmentLossCoverageRow::DRAIN_STATE_COMPLETE }),
             unread: Recorded::Value(0),
@@ -1616,7 +1616,8 @@ fn equipment_losses_after_a_load_at_the_parents_last_hour_say_they_may_miss_what
     let paused = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", widget_data::date::format_day(4));
     let state = next.shown();
     let whole = state.table.cell(state.table.position(&RowKey::new("KQA#0")).expect("the country's row"), state.table.column(dataset::parts::VALUE).unwrap()).value().cloned().unwrap();
-    assert!(matches!(&whole, Value::Partial { reason, .. } if reason.as_str() == paused), "the drain the collector could not count at the load names the pause there and its date: {whole:?}");
+    let both = format!("{paused}; May miss anything in an hour read only in part on {}", widget_data::date::format_day(0));
+    assert!(matches!(&whole, Value::Partial { reason, .. } if reason.as_str() == both), "the drain the collector could not count at the load and at the attach before it are both named, though each run's coverage starts again: {whole:?}");
 }
 
 #[test]

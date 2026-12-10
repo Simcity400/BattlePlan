@@ -1231,7 +1231,10 @@ impl Losses {
         let run = &self.run_cov;
         let destruction_withheld = run.withheld_from.is_some_and(|w| hour >= w);
         let destruction_counting = run.counted_from.is_some_and(|c| hour >= c);
-        let issue = run.drain_issue.as_ref().map(|hole| hole.text(&self.uncounted, EQUIPMENT_DESTRUCTION_PARTIAL_WHY));
+        let issue = run.drain_issue.as_ref().map(|hole| match hole {
+            Hole::From(_) => self.uncounted.reason().unwrap_or_else(|| EQUIPMENT_DESTRUCTION_PARTIAL_WHY.to_owned()),
+            Hole::Said(why) => why.clone(),
+        });
         let destruction_reason = if destruction_withheld {
             issue.or_else(|| Some("Equipment losses were not recorded in this part of the recording".to_owned()))
         } else if !destruction_counting {
