@@ -157,6 +157,9 @@ fn drill_of<'m>(model: &'m BarsModel, part: &str) -> Option<&'m widget_core::dri
 }
 
 pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {
+    if let BarTarget::Legend(id) = target {
+        return l.legend.as_ref().filter(|_| widget_core::legend_toggle::is_more(id)).and_then(|(rect, entries)| widget_core::paint::more_tip(entries, *rect));
+    }
     if let BarTarget::Head(which) = target {
         return l.heads.iter().find(|h| h.head == Some(*which) && !h.whole).map(|h| Tooltip::new(h.name.clone(), None, Vec::new(), h.rect));
     }

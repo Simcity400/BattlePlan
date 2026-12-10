@@ -137,6 +137,7 @@ pub struct BreakdownLayout {
     pub fresh: bool,
     pub missing_root: Option<String>,
     pub tip_parts: usize,
+    pub more: Option<widget_core::paint::LegendEntry>,
 }
 
 pub const NOT_IN_RECORDING: &str = "Is Not In This Recording";
@@ -717,6 +718,7 @@ pub fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         fresh: false,
         missing_root: None,
         tip_parts: c.cx.styles.breakdown.tip_parts_count as usize,
+        more: None,
     }
 }
 

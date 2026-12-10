@@ -736,7 +736,7 @@ fn legend_entries(out: &mut Out<ChartTarget>, rect: Rect, entries: &[LegendEntry
     for (i, ((target, r), entry)) in placed.iter().zip(entries).enumerate() {
         out.owned(target.clone(), reach, |out| legend(out, key.child(i), Rect::new(r.x0, r.y0, rect.x1, r.y1), std::slice::from_ref(entry), None, cx));
         if let Some(id) = &entry.id {
-            out.node(widget_core::legend_toggle::node(key.child(("toggle", &**id)), *r, &entry.label, entry.hidden));
+            out.node(widget_core::legend_toggle::node(key.child(("toggle", &**id)), *r, &widget_core::legend_toggle::spoken(entry), entry.hidden));
         }
     }
 }

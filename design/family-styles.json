@@ -242,6 +242,7 @@
   "swatchRadiusMax": 2,
   "wrapMinHeight": 240,
   "foldRowCount": 2,
+  "foldTipCount": 12,
   "unitMaxRatio": 0.3,
   "font": "type-label",
   "ink": "text-secondary",

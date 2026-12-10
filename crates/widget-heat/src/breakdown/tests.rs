@@ -472,7 +472,11 @@ fn a_mosaic_legend_hides_a_part_or_other_from_the_tiles_and_the_foot_and_more_op
     let mut p = panel(&kit, model(&[]), (360.0, 320.0));
     let shut = toggles(&p);
     let (more, _) = shut.last().cloned().unwrap();
-    assert!(more.starts_with('+') && more.ends_with(crate::breakdown::facts::MORE), "a full legend folds behind +N More: {more}");
+    let (label, said) = more.split_once(": ").expect("+N More says what it hides");
+    assert!(label.starts_with('+') && label.ends_with(crate::breakdown::facts::MORE), "a full legend folds behind +N More: {more}");
+    let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &Piece::Legend(RowKey(std::sync::Arc::from(MORE_ID)))).expect("hovering +N More names what it hides");
+    assert_eq!((tip.title.as_str(), tip.rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>().join(", ")), (label, said.to_owned()), "the hover and the spoken name list the same keys");
+    assert!(!said.contains("Part Number 0"), "the largest part is never folded away: {said}");
     let more_at = |p: &Panel<Breakdown>| p.layout().unwrap().picture.iter().find_map(|m| match m { crate::breakdown::Mark::Area { piece: Piece::Legend(k), rect } if k.as_str() == MORE_ID => Some(rect.centre()), _ => None }).expect("More is a target");
     let press = |p: &mut Panel<Breakdown>| {
         let (cx, at) = (kit.cx(), more_at(p));

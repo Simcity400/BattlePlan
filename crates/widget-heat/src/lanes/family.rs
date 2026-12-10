@@ -257,7 +257,10 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
         let rect = layout.lane_rect(model, key)?;
         return Some(Tooltip::new(format!("{} {}", marks::REMOVE, facts::lane_name(model, i).drawn), None, Vec::new(), rect));
     }
-    if matches!(target, LaneTarget::Add | LaneTarget::Legend(_)) {
+    if let LaneTarget::Legend(id) = target {
+        return layout.legend_marks.more_tip().filter(|_| widget_core::legend_toggle::is_more(id));
+    }
+    if matches!(target, LaneTarget::Add) {
         return None;
     }
     if let (Some((hour, x)), LaneTarget::Run(..) | LaneTarget::Hole(..) | LaneTarget::Lane(_)) = (layout.hover, target) {

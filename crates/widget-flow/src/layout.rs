@@ -747,11 +747,12 @@ fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], cx
     let spec = &model.spec.0;
     let mut entries = Vec::new();
     if spec.legend.is_some() && spec.tint == Tint::Own && cols.parts.len() > 1 {
-        for &(_, p) in &cols.parts {
+        let size = |c: usize| (0..model.edges.rows().len()).filter_map(|e| model.edges.cell(e, c).value().and_then(widget_core::Value::measured)).map(|f| f.approx_f64().abs()).sum::<f64>();
+        for &(c, p) in &cols.parts {
             let r = &model.parts.rows()[p];
             let label = r.cells[cols.part_name].text().map_or_else(|| r.key.as_str().to_owned(), |t| crate::facts::text_of(t, "Part").drawn);
             let colour = r.cells[cols.part_paint].paint().map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| p.resolve(cx.tokens));
-            entries.push(LegendEntry::new(label, colour).toggles(Arc::from(r.key.as_str()), &spec.hidden));
+            entries.push(LegendEntry::new(label, colour).toggles(Arc::from(r.key.as_str()), &spec.hidden).sized(Some(size(c))));
         }
     }
     let ground = cx.ink(cx.styles.missing.hatch_ground);
@@ -981,7 +982,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         let links: Vec<Placed> = (0..plan.links.len()).filter_map(|l| place_link(&c, l, next_pair)).collect();
         let nodes: Vec<Placed> = (0..plan.entries.len()).map(|i| place_node(&c, i)).collect();
         let side_w = cx.styles.legend.side_width;
-        let entries = legend_fit(legend(model, &cols, &nodes, &links, cx), if at == LegendAt::Side { side_w } else { body.width() }, (lines, state.legend_open), None, at, cx);
+        let entries = legend_fit(legend(model, &cols, &nodes, &links, cx), if at == LegendAt::Side { side_w } else { body.width() }, widget_core::paint::Fold { lines, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, None, at, cx);
         let band = if entries.is_empty() || at == LegendAt::Side { 0.0 } else { legend_height(&entries, body.width(), body.height(), None, cx) };
         let side = if entries.is_empty() || at != LegendAt::Side { 0.0 } else { side_w };
         (plan, geo, columns, links, nodes, entries, (band, side), plot, split.legend)

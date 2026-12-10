@@ -21,7 +21,7 @@ pub fn formatted(v: &Value, model: &TimeChartModel) -> Formatted {
 
 pub fn name_of(t: Option<&TextValue>) -> Formatted {
     let fallback = TextValue::NotRecorded(widget_core::value::Reason::new(crate::model::NO_NAME).expect("fixed reason"));
-    format_text(t.unwrap_or(&fallback), &FormatOptions { figure: Some("Name"), ..FormatOptions::default() })
+    widget_core::missing::named(format_text(t.unwrap_or(&fallback), &FormatOptions { figure: Some("Name"), ..FormatOptions::default() }))
 }
 
 pub const UNREAD: &str = "No reading is recorded in the hours this chart shows.";

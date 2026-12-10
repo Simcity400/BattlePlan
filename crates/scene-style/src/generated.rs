@@ -3040,6 +3040,7 @@ pub struct LegendStyle {
     pub swatch_radius_max: f32,
     pub wrap_min_height: f32,
     pub fold_row_count: u32,
+    pub fold_tip_count: u32,
     pub unit_max_ratio: f32,
     pub font: TypeRole,
     pub ink: ColourRole,
@@ -3061,6 +3062,7 @@ impl LegendStyle {
         swatch_radius_max: 2.0,
         wrap_min_height: 240.0,
         fold_row_count: 2,
+        fold_tip_count: 12,
         unit_max_ratio: 0.3,
         font: TypeRole::Label,
         ink: ColourRole::TextSecondary,
@@ -3082,6 +3084,7 @@ impl LegendStyle {
             swatch_radius_max: scale.px(d.swatch_radius_max),
             wrap_min_height: scale.px(d.wrap_min_height),
             fold_row_count: d.fold_row_count,
+            fold_tip_count: d.fold_tip_count,
             unit_max_ratio: d.unit_max_ratio,
             font: d.font,
             ink: d.ink,
@@ -3095,7 +3098,7 @@ impl LegendStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("legend", &["rowHeight", "entryGap", "swatch", "swatchGap", "swatchRadius", "swatchRadiusMax", "wrapMinHeight", "foldRowCount", "unitMaxRatio", "font", "ink", "hiddenInk", "sideWidth", "wideMin", "missingSwatchMark", "artWidth", "artHeight"])?;
+        let t = r.family("legend", &["rowHeight", "entryGap", "swatch", "swatchGap", "swatchRadius", "swatchRadiusMax", "wrapMinHeight", "foldRowCount", "foldTipCount", "unitMaxRatio", "font", "ink", "hiddenInk", "sideWidth", "wideMin", "missingSwatchMark", "artWidth", "artHeight"])?;
         Ok(Self {
             row_height: t.real("rowHeight")?,
             entry_gap: t.real("entryGap")?,
@@ -3105,6 +3108,7 @@ impl LegendStyle {
             swatch_radius_max: t.real("swatchRadiusMax")?,
             wrap_min_height: t.real("wrapMinHeight")?,
             fold_row_count: t.whole("foldRowCount")?,
+            fold_tip_count: t.whole("foldTipCount")?,
             unit_max_ratio: t.real("unitMaxRatio")?,
             font: t.role("font", &TypeRole::ALL, TypeRole::name)?,
             ink: t.colour("ink")?,
