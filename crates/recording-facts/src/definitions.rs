@@ -580,10 +580,7 @@ impl Decoded {
     pub fn decision(&self, from: &dyn Holder, token: &str) -> Result<Option<Decision>, String> {
         let decisions = self.decisions(from)?;
         match decisions.decision(token.as_bytes())? {
-            Some(decision) => {
-                let spelled = decisions.category(&decision.category)?.unwrap_or(&decision.category);
-                Ok(Some(Decision { category: text_of(spelled, "The decision's category")?, state_in_title: decision.has_state_targets || !decision.highlight_conditions.is_empty() }))
-            }
+            Some(decision) => Ok(Some(Decision { category: text_of(&decision.category, "The decision's category")?, state_in_title: decision.has_state_targets || !decision.highlight_conditions.is_empty() })),
             None => Ok(None),
         }
     }
