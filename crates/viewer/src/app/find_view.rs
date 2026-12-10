@@ -69,6 +69,7 @@ pub struct FindState {
     battle: Option<Battle>,
     pending_battle: Option<Battle>,
     focused: Option<u32>,
+    pub rect: Option<[f32; 4]>,
 }
 
 impl FindState {
@@ -115,6 +116,7 @@ impl FindState {
     pub fn close(&mut self) {
         self.open = false;
         self.field.focused = false;
+        self.rect = None;
     }
 
     pub fn click(&mut self, control: Control) {

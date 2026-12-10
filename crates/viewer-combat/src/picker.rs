@@ -86,6 +86,8 @@ pub struct State<'a> {
     pub all_tooltip: &'a str,
     pub default_tooltip: &'a str,
     pub shortcuts: &'a [(usize, Option<String>)],
+    pub over_root: &'a [[f32; 4]],
+    pub over_modes: &'a [[f32; 4]],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -162,6 +164,8 @@ pub struct PickerDrawn {
     pub controls: Vec<Placed>,
     pub clicked: Vec<(Control, usize)>,
     popup: Popup,
+    find: Popup,
+    window_at: Option<usize>,
 }
 
 #[derive(Clone, Default)]
@@ -170,33 +174,96 @@ struct Popup {
     controls: Vec<Placed>,
 }
 
+impl Popup {
+    fn again(&self) -> Self {
+        Self { drawn: self.drawn.again(), controls: self.controls.clone() }
+    }
+}
+
+pub fn pane_of(control: &Control) -> Option<super::stack::Pane> {
+    use super::stack::Pane;
+    match control {
+        Control::Entry(_) | Control::SlotEntry(_) | Control::Default | Control::Window => Some(Pane::Modes),
+        Control::Find(_) => Some(Pane::Find),
+        Control::Slot(_) | Control::All | Control::Toggle(_) | Control::FindView | Control::Minimap(_) => None,
+    }
+}
+
 impl PickerDrawn {
     fn again(&self) -> Self {
         Self {
             drawn: self.drawn.again(),
             controls: self.controls.clone(),
             clicked: Vec::new(),
-            popup: Popup {
-                drawn: self.popup.drawn.again(),
-                controls: self.popup.controls.clone(),
-            },
+            popup: self.popup.again(),
+            find: self.find.again(),
+            window_at: self.window_at,
         }
     }
 
     pub fn every_control(&self) -> impl Iterator<Item = &Placed> {
-        self.controls.iter().chain(&self.popup.controls)
+        self.controls.iter().chain(&self.popup.controls).chain(&self.find.controls)
     }
 
-    pub fn lift_popup(&mut self) {
-        let Popup { drawn, controls } = std::mem::take(&mut self.popup);
+    pub fn popup_rects(&self) -> impl Iterator<Item = [f32; 4]> + '_ {
+        self.popup.controls.iter().filter(|placed| placed.control == Control::Window).map(|placed| placed.rect)
+    }
+
+    pub fn set_find(&mut self, drawn: Drawn, controls: Vec<Placed>) {
+        self.find = Popup { drawn, controls };
+    }
+
+    pub fn stack(&mut self, order: &[super::stack::Pane]) {
+        use super::stack::Pane;
         let first = self.drawn.batch.quads.len();
-        self.drawn.batch.append(&drawn.batch);
+        for pane in order {
+            let part = match pane {
+                Pane::Window => {
+                    self.window_at = Some(self.drawn.batch.quads.len());
+                    continue;
+                }
+                Pane::Modes => std::mem::take(&mut self.popup),
+                Pane::Find => std::mem::take(&mut self.find),
+            };
+            self.drawn.batch.append(&part.drawn.batch);
+            self.drawn.tooltips.extend(part.drawn.tooltips);
+            self.controls.extend(part.controls);
+        }
+        for part in [std::mem::take(&mut self.popup), std::mem::take(&mut self.find)] {
+            self.drawn.batch.append(&part.drawn.batch);
+            self.drawn.tooltips.extend(part.drawn.tooltips);
+            self.controls.extend(part.controls);
+        }
         for (index, quad) in self.drawn.batch.quads.iter_mut().enumerate().skip(first) {
             quad.layer = super::window_layer(index);
         }
-        self.drawn.tooltips.extend(drawn.tooltips);
-        self.controls.extend(controls);
     }
+
+    pub fn under_window(&self) -> usize {
+        self.window_at.unwrap_or(self.drawn.batch.quads.len())
+    }
+}
+
+pub fn stacked_quads(picker: Option<PickerDrawn>, window: Option<Drawn>) -> Vec<viewer_native_gui::sprites::Quad> {
+    let window = window.map(|drawn| drawn.batch.quads).unwrap_or_default();
+    let mut quads = match picker {
+        Some(picker) => {
+            let at = picker.under_window();
+            let mut quads = picker.drawn.batch.quads;
+            let above = quads.split_off(at.min(quads.len()));
+            quads.extend(window);
+            quads.extend(above);
+            quads
+        }
+        None => window,
+    };
+    for (index, quad) in quads.iter_mut().enumerate() {
+        quad.layer = super::window_layer(index);
+    }
+    quads
+}
+
+impl PickerDrawn {
 
     pub fn put_under(&mut self, mut under: Drawn, controls: Vec<Placed>) {
         under.batch.append(&self.drawn.batch);
@@ -405,18 +472,16 @@ impl Picker {
                 .find(|(_, placed)| placed.contains(at))
                 .map(|(part, _)| *part)
         };
+        let covered = |rects: &[[f32; 4]], at: [f32; 2]| rects.iter().any(|&rect| viewer_runtime::geometry::contains(rect, at));
         let shared = |me: Part| {
             input
                 .as_ref()
                 .map(|input| input.shared(holder, owner, me))
+                .map(|input| if me == Part::Root { input } else { input.filter(|at| !covered(state.over_modes, at)) })
         };
         let above = std::mem::take(&mut self.above);
         let root_input = shared(Part::Root).map(|input| {
-            input.filter(|at| {
-                !above
-                    .iter()
-                    .any(|&rect| viewer_runtime::geometry::contains(rect, at))
-            })
+            input.filter(|at| !covered(&above, at) && !covered(state.over_root, at))
         });
         let values = &self.values;
         let generation = self.generation;
@@ -1179,6 +1244,8 @@ mod tests {
             all_tooltip: "",
             default_tooltip: "",
             shortcuts: &[],
+            over_root: &[],
+            over_modes: &[],
         };
         let (mut kept, mut grown) = (None, None);
         for frame in 0..3 {
@@ -1220,6 +1287,62 @@ mod tests {
         assert_eq!(drawn.control_at([100.0, 15.0]), None);
     }
 
+    fn part(texture: usize, rect: [f32; 4]) -> Drawn {
+        let mut drawn = Drawn::default();
+        drawn.batch.quads.push(viewer_native_gui::sprites::Quad {
+            texture,
+            rect,
+            uv: [0.0; 4],
+            color: [1.0; 4],
+            rotation: None,
+            layer: 0,
+            shade: 0.0,
+            exact: None,
+            anchor: None,
+            present: None,
+        });
+        drawn
+    }
+
+    #[test]
+    fn the_map_windows_draw_and_take_the_pointer_in_the_order_they_were_opened_or_pressed() {
+        use crate::find_view::Control as FindControl;
+        use crate::stack::{Pane, Stack};
+        let (cluster, list, find, window) = (1, 2, 3, 4);
+        let shown = |stack: &Stack| {
+            let mut drawn = PickerDrawn {
+                drawn: part(cluster, [900.0, 500.0, 100.0, 100.0]),
+                controls: vec![Placed::new([900.0, 500.0, 100.0, 100.0], Control::Slot(0))],
+                ..PickerDrawn::default()
+            };
+            drawn.popup = Popup { drawn: part(list, [800.0, 300.0, 180.0, 300.0]), controls: vec![Placed::new([800.0, 300.0, 180.0, 300.0], Control::Window), Placed::new([810.0, 320.0, 160.0, 20.0], Control::Entry("states".into()))] };
+            drawn.set_find(part(find, [780.0, 60.0, 260.0, 300.0]), vec![Placed::new([780.0, 60.0, 260.0, 300.0], Control::Find(FindControl::Window)), Placed::new([800.0, 320.0, 200.0, 22.0], Control::Find(FindControl::Home))]);
+            drawn.stack(stack.order());
+            drawn
+        };
+        let drawn_order = |drawn: PickerDrawn| -> Vec<usize> {
+            let mut quads = stacked_quads(Some(drawn), Some(part(window, [0.0, 0.0, 400.0, 400.0])));
+            quads.sort_by_key(|quad| quad.layer);
+            quads.iter().map(|quad| quad.texture).collect()
+        };
+        let mut stack = Stack::default();
+        stack.settle(|pane| pane == Pane::Modes);
+        stack.settle(|pane| matches!(pane, Pane::Modes | Pane::Find));
+        let drawn = shown(&stack);
+        assert_eq!(drawn.control_at([820.0, 330.0]), Some(&Control::Find(FindControl::Home)), "Go Home, opened over the list, takes the press where they overlap");
+        assert_eq!(drawn_order(drawn), [cluster, list, find, window], "Find draws over the list, and a window not open draws over every pane");
+        stack.raise(Pane::Modes);
+        let drawn = shown(&stack);
+        assert_eq!(drawn.control_at([820.0, 330.0]), Some(&Control::Entry("states".into())), "pressing the list brings it back over Find");
+        assert_eq!(drawn_order(drawn), [cluster, find, list, window]);
+        stack.settle(|_| true);
+        assert_eq!(drawn_order(shown(&stack)), [cluster, find, list, window], "a game window opened last draws over every pane");
+        stack.raise(Pane::Modes);
+        stack.raise(Pane::Find);
+        assert_eq!(stack.order(), [Pane::Window, Pane::Modes, Pane::Find]);
+        assert_eq!(drawn_order(shown(&stack)), [cluster, window, list, find], "panes pressed after the window draw over it, and the window stays over the cluster");
+    }
+
     #[test]
     fn the_find_view_button_opens_the_find_view_by_click_and_shortcut() {
         content_reader_script::test_game::enter();
@@ -1242,6 +1365,8 @@ mod tests {
             all_tooltip: "",
             default_tooltip: "",
             shortcuts: &[],
+            over_root: &[],
+            over_modes: &[],
         };
         assert!(
             picker_values(&state, root)
@@ -1296,6 +1421,8 @@ mod tests {
             all_tooltip: "",
             default_tooltip: "",
             shortcuts: &[],
+            over_root: &[],
+            over_modes: &[],
         };
         let mut picker = Picker::default();
         picker.refresh_values(&state, root);

@@ -210,13 +210,16 @@ impl Viewer {
         out: &mut PickerDrawn,
     ) {
         self.picker.minimap.now = time;
-        let picker_rects: Vec<[f32; 4]> = out.every_control().map(|placed| placed.rect).collect();
-        let free = |at: [f32; 2]| {
-            !picker_rects
-                .iter()
-                .any(|&rect| viewer_runtime::geometry::contains(rect, at))
+        let covered = |rects: &[[f32; 4]], at: [f32; 2]| rects.iter().any(|&rect| viewer_runtime::geometry::contains(rect, at));
+        let mut over_minimap: Vec<[f32; 4]> = out.every_control().map(|placed| placed.rect).collect();
+        over_minimap.extend(self.picker.find.rect.filter(|_| self.picker.find.open));
+        let over_find: Vec<[f32; 4]> = if self.picker.stack.above(viewer_combat::stack::Pane::Modes, Some(viewer_combat::stack::Pane::Find)) {
+            out.popup_rects().collect()
+        } else {
+            Vec::new()
         };
-        let input = input.map(|input| input.filter(free));
+        let find_input = input.clone().map(|input| input.filter(|at| !covered(&over_find, at)));
+        let input = input.map(|input| input.filter(|at| !covered(&over_minimap, at)));
         let footprint = self.camera.map(|placement| {
             let camera = placement.on(
                 viewer_gpu::camera::MapSize::of(&document.map),
@@ -282,7 +285,7 @@ impl Viewer {
             hovers,
             time,
             advance,
-            input.clone(),
+            input,
             &mut under,
             &mut refused,
         ) {
@@ -298,6 +301,7 @@ impl Viewer {
         }
         self.picker.minimap.refused = refused;
         if !self.picker.find.open {
+            self.picker.find.rect = None;
             return;
         }
         let find = &self.picker.find;
@@ -316,6 +320,7 @@ impl Viewer {
             results: &results,
             fingerprint: find.fingerprint(),
         };
+        let mut pane = viewer_combat::Drawn::default();
         match self.picker.find.view.draw(
             &document.combat,
             &state,
@@ -323,15 +328,20 @@ impl Viewer {
             hovers,
             time,
             advance,
-            input,
-            &mut out.drawn,
+            find_input,
+            &mut pane,
             &mut refused,
         ) {
             Ok(drawn) => {
                 if let Some(caret) = drawn.caret {
                     self.picker.find.field.press(caret, time);
                 }
-                out.controls.extend(drawn.controls);
+                self.picker.find.rect = drawn.controls.iter().find(|placed| placed.control == PickerControl::Find(find_view::Control::Window)).map(|placed| placed.rect);
+                out.drawn.sounds.append(&mut pane.sounds);
+                for (reason, count) in std::mem::take(&mut pane.refused) {
+                    *out.drawn.refused.entry(reason).or_default() += count;
+                }
+                out.set_find(pane, drawn.controls);
                 out.clicked.extend(drawn.clicked);
             }
             Err(error) => {

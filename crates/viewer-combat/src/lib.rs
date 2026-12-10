@@ -78,6 +78,7 @@ pub(crate) mod naval_terrain;
 mod naval_trees;
 mod naval_variants;
 pub mod picker;
+pub mod stack;
 mod presentation;
 mod state_view;
 mod tactics;

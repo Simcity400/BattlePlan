@@ -5239,12 +5239,18 @@ impl Viewer {
                 }
             }
         };
+        let stack = self.picker.stack.clone();
         let picker_placed_at = |at: [f32; 2]| {
             picker_controls
                 .iter()
                 .rev()
                 .find(|placed| placed.contains(at))
+                .filter(|placed| !over_window(at) || !stack.above(viewer_combat::stack::Pane::Window, viewer_combat::picker::pane_of(&placed.control)))
                 .cloned()
+        };
+        let pane_at = |at: [f32; 2]| match picker_placed_at(at) {
+            Some(placed) => viewer_combat::picker::pane_of(&placed.control),
+            None => over_window(at).then_some(viewer_combat::stack::Pane::Window),
         };
         let picker_at = |at: [f32; 2]| picker_placed_at(at).map(|placed| placed.control);
         let holder = if self.air_orders.holding() {
@@ -5279,6 +5285,7 @@ impl Viewer {
                 (options.input_options.max_click_dist, options.input_options.max_click_duration)
             });
         let mut pressed_on = self.pressed_on;
+        let mut raised = Vec::new();
         let mut bare_clicks = Vec::new();
         let mut off_picker_clicks = Vec::new();
         let mut box_press = self.selection_input.press;
@@ -5305,6 +5312,7 @@ impl Viewer {
             }
             let at = interface_at(pos);
             if pressed {
+                raised.extend(pane_at(at));
                 pressed_on = Some((owner(at), pos, input_time, false));
                 box_press = boxes_from(at).then(|| selection_input::BoxPress::new(pos, frame_point(pos)));
                 continue;
@@ -5334,6 +5342,9 @@ impl Viewer {
             box_press = None;
         }
         self.pressed_on = pressed_on;
+        for pane in raised {
+            self.picker.stack.raise(pane);
+        }
         self.selection_input.press = box_press;
         let mut secondary_clicks = Vec::new();
         let mut air_order_releases = Vec::new();
@@ -6963,12 +6974,7 @@ impl Viewer {
             if tooltip_misses != document.icons.counters.gui.window_art_misses() {
                 additions.quads.clear();
             }
-            if let Some(drawn) = drawn {
-                additions.quads.extend(drawn.batch.quads);
-            }
-            if let Some(picker_drawn) = picker_drawn {
-                additions.quads.extend(picker_drawn.drawn.batch.quads);
-            }
+            additions.quads.extend(viewer_combat::picker::stacked_quads(picker_drawn, drawn));
             if let Some(confirmation) = confirmation_drawn {
                 additions.quads.extend(confirmation.drawn.batch.quads);
             }
