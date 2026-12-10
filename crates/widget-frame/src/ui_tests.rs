@@ -798,15 +798,15 @@ fn the_kit_sees_each_kind_of_kept_path_defect_its_steps_never_named() {
     }
     let caught = [
         (Defect::LostRows, mutant_kept::<1>(0), "wants"),
-        (Defect::NarrowTarget, mutant_kept::<2>(0), "target"),
+        (Defect::NarrowTarget, mutant_kept::<2>(0), "the hit at Point { x: 8.0, y: 200.0 } differ"),
         (Defect::Tooltip, mutant_kept::<3>(0), "tooltips"),
         (Defect::StaleSize, mutant_kept::<4>(0), "Resize"),
         (Defect::Intent, mutant_kept::<5>(0), "intents"),
         (Defect::AnyRelease, mutant_kept::<6>(0), "released on"),
         (Defect::Silent, mutant_kept::<8>(0), "and its reading is empty"),
-        (Defect::Lost, mutant_kept::<9>(0), "rebuilt Some(Hit { target: Body(4)"),
+        (Defect::Lost, mutant_kept::<9>(0), "Some(Body(4)), Rect { x0: 20.0"),
         (Defect::Upward, mutant_kept::<10>(0), "a press on Some(Body(3)) released on Some(Body(0))"),
-        (Defect::Swapped, mutant_kept::<11>(0), "posed at 0.75: the target at"),
+        (Defect::Swapped, mutant_kept::<11>(0), "posed at 0.75: the hit at"),
     ];
     for (defect, result, said) in caught {
         let e = result.expect_err(&format!("{defect:?} is caught"));
