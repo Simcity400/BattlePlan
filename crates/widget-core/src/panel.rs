@@ -49,27 +49,48 @@ fn zoomed_pair(cx: &Ctx<'_>, zoom: f32) -> Option<(scene_style::Tokens, scene_st
     Some((tokens, styles))
 }
 
+fn within<'a>(zoomed: &'a Option<(scene_style::Tokens, scene_style::FamilyStyles)>, cx: &Ctx<'a>) -> Ctx<'a> {
+    match zoomed {
+        Some((tokens, styles)) => Ctx { tokens, styles, ..*cx },
+        None => *cx,
+    }
+}
+
 pub struct Measure<F: Family> {
     frame: FrameContent,
     size: (f32, f32),
     state: F::State,
     zoom: f32,
+    fit: f32,
+    natural: Option<crate::natural::Natural>,
 }
 
 impl<F: Family> Measure<F> {
     pub fn measure(&self, model: &F::Model, cx: &Ctx<'_>) {
-        let zoomed = zoomed_pair(cx, self.zoom);
-        let body_cx = match &zoomed {
-            Some((tokens, styles)) => Ctx { tokens, styles, ..*cx },
-            None => *cx,
-        };
+        let at = |fit: f32| zoomed_pair(cx, self.zoom * fit);
         let full = frame::layout(&self.frame, self.size.0, self.size.1, true, cx).body;
-        let foot = F::foot(model, &self.state, &body_cx);
+        let zoomed = at(self.fit);
+        let foot = F::foot(model, &self.state, &within(&zoomed, cx));
         let share = foot.share.as_deref().or_else(|| F::drillable(model).and_then(|d| d.share.as_deref()));
         let content = foot_content(&self.frame, &foot, share, true, cx);
         let measured = frame::foot_height(&content, cx);
         let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - measured.min(full.height()));
-        let layout = F::layout(model, None, &self.state, body, &body_cx);
+        let rules = crate::natural::Rules::of(&cx.styles.frame);
+        let room = (body.width(), body.height());
+        let mut fit = self.natural.map_or(self.fit, |natural| rules.next(self.fit, rules.ideal(natural, room)));
+        let mut zoomed = at(fit);
+        let mut layout = F::layout(model, None, &self.state, body, &within(&zoomed, cx));
+        for _ in 0..rules.kept {
+            let natural = F::natural(model, &layout, &self.state).filter(|_| !F::empty(model, &layout)).map(|natural| natural.at(1.0 / fit));
+            let solved = natural.map_or(1.0, |natural| rules.next(fit, rules.ideal(natural, room)));
+            if solved == fit {
+                break;
+            }
+            fit = solved;
+            zoomed = at(fit);
+            layout = F::layout(model, None, &self.state, body, &within(&zoomed, cx));
+        }
+        let body_cx = within(&zoomed, cx);
         let mut out = Out::new();
         F::marks(model, &layout, &self.state, &body_cx, &mut out);
         let seen = F::in_view(model, &self.state, &layout).filter(|seen| frame::foot_height(&foot_content(&self.frame, seen, share, true, cx), cx) == measured);
@@ -456,7 +477,7 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn measuring(&self) -> Measure<F> {
-        Measure { frame: backed(std::borrow::Cow::Borrowed(&self.frame), self.drill()).into_owned(), size: self.size, state: self.state.clone(), zoom: self.factor() }
+        Measure { frame: backed(std::borrow::Cow::Borrowed(&self.frame), self.drill()).into_owned(), size: self.size, state: self.state.clone(), zoom: self.zoom, fit: self.fit, natural: self.natural }
     }
 
     pub fn state(&self) -> &F::State {
