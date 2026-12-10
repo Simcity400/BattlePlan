@@ -19,7 +19,7 @@ pub const COL_TOKEN: &str = "token";
 
 pub static HISTORY: Descriptor = Descriptor {
     name: "research.history",
-    version: 1,
+    version: 2,
     title: "Research history",
     shape: Shape::History,
     key: "Active research assignment keyed by (holder_slot << 32 | slot_index) with identical lane and run id (first_observed_hour << 32 | tech_id); an ended assignment's row while ResearchAssignments holds it, keyed by (1 << 63 | holder_slot << 32 | row lane << 16 | slot_index) with the run's id and its outcome and start and end exactness packed in the lane; a ResearchCoverage row keyed by (1 << 62 | holder_slot << 32 | member) with the lane (holder_slot << 32 | member), run id since, and a known start when a slot opened while its holder was covered; a ResearchInputs slot read keyed by (3 << 62 | holder_slot << 32 | slot_index) with its reading packed in the lane (1 << 60 | progress in thousandths of a percent while researching, 2 << 60 | saved days in fixed5 while idle, 3 << 60 when the progress is not recorded), a new run where the reading changes, known to start when it changed while recorded",
@@ -27,7 +27,7 @@ pub static HISTORY: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "An hour the recording does not cover, or covers with ResearchAssignments or ResearchCoverage not complete, ends every run unseen and is a gap in the history; while CountryLinks, SliceReads or ResearchInputs is not complete no slot read is carried",
+    missing: "An hour the recording does not cover, or covers with ResearchAssignments or ResearchCoverage not complete, ends every run unseen and is a gap in the history; while CountryLinks, SliceReads or ResearchInputs is not complete no slot read is carried; across a load that missed no hour, an assignment the game kept in the same slot and a slot it kept open go on as the same run, though the recorder observes them afresh from the load",
 };
 
 pub static TECHNOLOGIES: Descriptor = Descriptor {
@@ -304,6 +304,9 @@ pub struct ResearchHistory {
     placed_covered: BTreeSet<u64>,
     placed_read: BTreeMap<u64, u64>,
     sync_all: bool,
+    handed: BTreeMap<u64, i64>,
+    handing: BTreeMap<u64, i64>,
+    kept: BTreeMap<u64, (i64, i64)>,
 }
 
 impl Default for ResearchHistory {
@@ -325,6 +328,9 @@ impl Default for ResearchHistory {
             placed_covered: BTreeSet::new(),
             placed_read: BTreeMap::new(),
             sync_all: true,
+            handed: BTreeMap::new(),
+            handing: BTreeMap::new(),
+            kept: BTreeMap::new(),
         }
     }
 }
@@ -361,7 +367,30 @@ impl ResearchHistory {
         Some(Entry::Ended(EndedEntry { key, id: pack_run_id(first_observed, tech), ending }))
     }
 
+    fn hand_over(&mut self) {
+        self.handed = self.out.open().filter(|(key, _)| matches!(spot(*key), Spot::Run { .. } | Spot::Covered { .. })).map(|(key, presence)| (key, presence.id)).collect();
+        self.kept.clear();
+    }
+
+    fn carried(&mut self, key: u64, fresh: i64, same: impl Fn(i64) -> bool) -> i64 {
+        if let Some(&(new, old)) = self.kept.get(&key) {
+            if new == fresh {
+                return old;
+            }
+            self.kept.remove(&key);
+        }
+        match self.handing.get(&key) {
+            Some(&old) if old != fresh && same(old) => {
+                self.kept.insert(key, (fresh, old));
+                old
+            }
+            _ => fresh,
+        }
+    }
+
     fn dark(&mut self, dark: Dark) {
+        self.handing.clear();
+        self.kept.clear();
         self.entries.clear();
         self.coverage.clear();
         self.links.clear();
@@ -435,8 +464,9 @@ impl ResearchHistory {
             self.out.absent(gone);
         }
         for (&lane, entry) in &runs {
-            let id = pack_run_id(entry.first_observed, entry.tech);
-            let began = entry.started_after.is_some() && entry.first_observed == hour;
+            let fresh = pack_run_id(entry.first_observed, entry.tech);
+            let id = self.carried(lane, fresh, |old| run_tech_id(old) == u64::from(entry.tech));
+            let began = id == fresh && entry.started_after.is_some() && entry.first_observed == hour;
             self.out.present(lane, lane, id, began);
         }
         for (&key, &(ending, id)) in &ended {
@@ -466,7 +496,9 @@ impl ResearchHistory {
             self.out.absent(gone);
         }
         for (&key, &(lane, since, began)) in &covered {
-            self.out.present(key, lane, i64::from(since), began);
+            let fresh = i64::from(since);
+            let id = self.carried(key, fresh, |old| old <= fresh);
+            self.out.present(key, lane, id, began && id == fresh);
         }
         self.placed_covered = next;
     }
@@ -543,6 +575,7 @@ impl ResearchHistory {
 impl Stream for ResearchHistory {
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
+        self.handing = std::mem::take(&mut self.handed);
         let assignments = at.input(0);
         let coverage = at.input(1);
         if !assignments.complete() {
@@ -698,8 +731,17 @@ impl Stream for ResearchHistory {
     }
 
     fn gap(&mut self, hour: i32, reason: &str) {
+        self.handed.clear();
         self.out.begin(hour);
         self.dark(Dark::Gap(Arc::from(reason)));
+    }
+
+    fn joined(&mut self, missed: bool) {
+        if missed {
+            self.handed.clear();
+        } else {
+            self.hand_over();
+        }
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
@@ -734,6 +776,7 @@ impl Stream for ResearchHistory {
             }
         }
         self.sync_all = true;
+        self.hand_over();
         Ok(())
     }
 
@@ -1136,6 +1179,54 @@ pub(crate) mod tests {
         assert_eq!((SlotReading::unpack(from(0).lane), from(0).held_before), (Some(SlotReading::Saved(0)), true), "a reading already there when the recording began has no known start");
         let idle = of(|s| s == Spot::Read { lane: research_lane(7, 1) });
         assert_eq!(idle.iter().map(|run| (run.start, run.end)).collect::<Vec<_>>(), [(0, Some(27)), (29, None)], "an unchanged reading is one run until a gap");
+    }
+
+    fn loaded_campaign() -> Campaign {
+        let rec = dataset::testing::recording_runs(&[(0, 10), (10, 10)], |s, run, ordinal| {
+            let hour = i32::try_from(ordinal).unwrap() + if run == 0 { 0 } else { 10 };
+            let restart = if run == 0 { 0 } else { 10 };
+            snapshot(s, TableId::TagNames, &[TagNameRow { number: 1, tag: b"KQA".to_vec() }]);
+            snapshot(s, TableId::TagHolders, &[holder("KQA", 1, 7, 100)]);
+            snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 7 }]);
+            snapshot(s, TableId::SliceReads, &[SliceReadRow { table: INPUTS_TABLE, owner: 100, sample_hour: hour }]);
+            snapshot(s, TableId::ResearchInputs, &[ResearchInputRow { country: 100, index: 0, technology_present: 1, progress_raw: 5_000, cost_raw: 100_000, cost_scale_raw: 100_000, ..Default::default() }]);
+            snapshot(
+                s,
+                TableId::ResearchCoverage,
+                &[
+                    ResearchCoverageRow { holder_slot: 7, holder_id: 100, member: ResearchCoverageRow::HOLDER, since: restart },
+                    ResearchCoverageRow { holder_slot: 7, holder_id: 100, member: 0, since: restart },
+                ],
+            );
+            let mut rows = Vec::new();
+            if hour >= 2 {
+                rows.push(ResearchAssignmentRow {
+                    holder_slot: 7,
+                    holder_id: 100,
+                    index: 0,
+                    lane: 0,
+                    technology_handle: 22,
+                    database_index: 22,
+                    token: b"zz_optic_relay".to_vec(),
+                    first_observed_hour: restart.max(2),
+                    started_after_hour: (run == 0).then_some(1),
+                    outcome: ResearchAssignmentRow::ACTIVE,
+                    ..Default::default()
+                });
+            }
+            snapshot(s, TableId::ResearchAssignments, &rows);
+        });
+        Campaign { facts: Facts::default(), recording: rec, stretches: vec![(0, 0, 9), (1, 10, 19)], span: Span::new(0, 19).unwrap(), witnessed: BTreeMap::new() }
+    }
+
+    #[test]
+    fn research_that_carries_on_across_a_load_that_missed_no_hour_is_one_run() {
+        let baked = dataset_fixtures::history(&loaded_campaign(), dataset::Registration::Stream(&DATASET), &HISTORY.instance(HISTORY.defaults()));
+        let runs = baked.runs();
+        let assignment: Vec<_> = runs.iter().filter(|run| matches!(spot(run.key), Spot::Run { .. })).map(|run| (run.id, run.start, run.end)).collect();
+        assert_eq!(assignment, [(pack_run_id(2, 22), 2, None)], "the recorder counts the assignment again from the load, but the game's research went on: one run, no outcome");
+        let covered: Vec<_> = runs.iter().filter(|run| spot(run.key) == Spot::Covered { holder_slot: 7, member: 0 }).map(|run| (run.id, run.start, run.end)).collect();
+        assert_eq!(covered, [(0, 0, None)], "a slot open across the load stays open since the start");
     }
 
     fn technologies_taken_up_after(plan: &Plan, covering: &Covering, stop: Option<usize>) -> Vec<(i32, Vec<u8>)> {
