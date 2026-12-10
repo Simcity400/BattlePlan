@@ -345,7 +345,7 @@ mod tests {
 
         dataset_fixtures::shapes::property(&camp, registration, &instance, 16).unwrap();
 
-        let started = Campaign { facts: Facts { definitions: Arc::new(Definitions::with_source(Arc::new(UpgradeDefs(Some(0))))), ..camp.facts.clone() }, ..campaign() };
+        let started = Campaign { facts: Facts { definitions: Arc::new(Definitions::with_source(Arc::new(UpgradeDefs(Some(0))))), ..camp.facts }, ..campaign() };
         let states = dataset_fixtures::states(&started, registration, &instance);
         let since = |h: i32, row: &str| {
             let t = &states[&h].table;

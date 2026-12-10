@@ -5,7 +5,7 @@ use dataset_fixtures::{states};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Registration, State};
 use native_air::bombing_totals::{
-    self, ABSENT, BOMBING_TOTALS, DEALT_COL, OVERFLOW_WHY, TAKEN_COL, UNATTRIBUTED_BOTH, UNATTRIBUTED_DEALT, UNATTRIBUTED_TAKEN, UNSUPPORTED_CAUSE,
+    self, BOMBING_TOTALS, DEALT_COL, OVERFLOW_WHY, TAKEN_COL, UNATTRIBUTED_BOTH, UNATTRIBUTED_DEALT, UNATTRIBUTED_TAKEN, UNSUPPORTED_CAUSE,
 };
 use native_air::bombing_totals_view;
 use replay_data::rows::{BombingTotalRow, BuildingBombingDamageCause, BuildingBombingDamageRow, Recorded, TableId, TagNameRow};
