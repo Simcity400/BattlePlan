@@ -35,6 +35,7 @@ _TOOLS = str(Path(__file__).resolve().parent)
 if _TOOLS not in sys.path:
     sys.path.insert(0, _TOOLS)
 import check_support
+from release_cache import UNIT_NAME, compiled_outputs, live_units
 
 ROOT = Path(__file__).resolve().parents[1]
 PIPELINE_PATH = "tools/ci.toml"
@@ -1307,34 +1308,6 @@ def set_times(target):
     print(f"file times: {len(newer) if source else 'every'} paths newer than the target folder"
           + (f" (built from {source[:10]})" if source else " (it names no commit this clone has)"), flush=True)
     return 0
-
-
-UNIT = re.compile(r"/build/[^/]+/([0-9a-f]{16})(?=/|$)")
-UNIT_NAME = re.compile(r"[0-9a-f]{16}")
-
-
-def live_units(messages):
-    """The unit hashes a Cargo build used, built or fresh, from its JSON messages: the unit folder
-    (`build/<package>/<hash>/`) holding each artifact and each build script's output."""
-    live = set()
-    for line in messages.splitlines():
-        try:
-            message = json.loads(line)
-        except ValueError:
-            continue
-        paths = message.get("filenames") or []
-        paths += [message["out_dir"]] if message.get("reason") == "build-script-executed" else []
-        for path in paths:
-            live.update(UNIT.findall(path.replace("\\", "/")))
-    return live
-
-
-def compiled_outputs(unit):
-    """The files rustc wrote into a unit folder's `out`; none for a build script, whose `out`
-    holds the script itself or, once it has run, the OUT_DIR it writes."""
-    if (unit / "run").exists():
-        return []
-    return [entry for entry in (unit / "out").glob("*") if entry.is_file() and not entry.name.startswith("build_script_")]
 
 
 def prune(profile, live):

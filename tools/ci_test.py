@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import importlib.util
 import io
+import os
 from pathlib import Path
 import re
 import shutil
@@ -717,30 +718,37 @@ class RestoredTarget(unittest.TestCase):
     def test_pruning_keeps_the_units_the_build_used_and_no_executables(self):
         import tempfile
         used, unused, script, ran, test = "0123456789abcdef", "fedcba9876543210", "1111222233334444", "5555666677778888", "9999aaaabbbbcccc"
-        messages = "\n".join([
-            ci.json.dumps({"reason": "compiler-artifact", "filenames": [f"D:\\t\\debug\\build\\a\\{used}\\out\\liba-{used}.rlib"]}),
-            ci.json.dumps({"reason": "compiler-artifact", "filenames": [f"D:\\t\\debug\\build\\a\\{script}\\out\\build_script_build.exe"]}),
-            ci.json.dumps({"reason": "build-script-executed", "out_dir": f"D:\\t\\debug\\build\\a\\{ran}\\out"}),
-            ci.json.dumps({"reason": "compiler-artifact", "filenames": [f"D:\\t\\debug\\build\\a\\{test}\\out\\a-{test}.exe"]}),
-            ci.json.dumps({"reason": "compiler-artifact", "filenames": ["D:\\t\\debug\\a.exe"]}),
-            "not json"])
-        live = ci.live_units(messages)
-        self.assertEqual(live, {used, script, ran, test})
+        binary, dylib, copy = "aaaabbbbccccdddd", "eeeeffff00001111", "2222333344445555"
         with tempfile.TemporaryDirectory() as folder:
             profile = Path(folder)
             for path in (f"build/a/{used}/out/liba-{used}.rlib", f"build/a/{used}/fingerprint/lib-a", f"build/a/{unused}/out/liba-{unused}.rlib",
                          f"build/a/{script}/out/build_script_build.exe", f"build/a/{script}/out/build_script_build.pdb",
                          f"build/a/{ran}/run/output", f"build/a/{ran}/out/generated.exe", f"build/a/{test}/out/a-{test}.exe", f"build/a/{test}/out/a-{test}.pdb",
-                         f"build/gone/{unused}/out/libgone-{unused}.rlib", f"build/old-{used}/out/x", f"deps/liba-{used}.rlib", f".fingerprint/a-{used}/lib-a", "a.exe"):
+                         f"build/a/{binary}/out/a.exe", f"build/a/{binary}/fingerprint/bin-a", f"build/a/{copy}/out/a.exe", f"build/dy/{dylib}/out/dy.dll",
+                         f"build/gone/{unused}/out/libgone-{unused}.rlib", f"build/old-{used}/out/x", f"deps/liba-{used}.rlib", f".fingerprint/a-{used}/lib-a"):
                 Path(profile, path).parent.mkdir(parents=True, exist_ok=True)
                 Path(profile, path).write_text("x", encoding="utf-8")
+            for unit, uplifted in ((f"build/a/{used}/out/liba-{used}.rlib", "liba.rlib"), (f"build/a/{binary}/out/a.exe", "a.exe"),
+                                   (f"build/dy/{dylib}/out/dy.dll", "dy.dll")):
+                os.link(profile / unit, profile / uplifted)
+            messages = "\n".join([
+                ci.json.dumps({"reason": "compiler-artifact", "filenames": [str(profile / "liba.rlib")]}),
+                ci.json.dumps({"reason": "compiler-artifact", "filenames": [str(profile / f"build/a/{script}/out/build_script_build.exe")]}),
+                ci.json.dumps({"reason": "build-script-executed", "out_dir": str(profile / f"build/a/{ran}/out")}),
+                ci.json.dumps({"reason": "compiler-artifact", "filenames": [str(profile / f"build/a/{test}/out/a-{test}.exe")]}),
+                ci.json.dumps({"reason": "compiler-artifact", "filenames": [str(profile / "a.exe"), str(profile / "a.pdb")]}),
+                ci.json.dumps({"reason": "compiler-artifact", "filenames": [str(profile / "dy.dll")]}),
+                "not json"])
+            live = ci.live_units(messages)
+            self.assertEqual(live, {used, script, ran, test, binary, dylib}, "a copy Cargo hard-linked up names the unit it came from")
             ci.prune(profile, live)
             left = sorted(path.relative_to(profile).as_posix() for path in profile.rglob("*") if path.is_file())
-            packages = [path.name for path in profile.iterdir()], [path.name for path in (profile / "build").iterdir()]
+            packages = sorted(path.name for path in profile.iterdir()), sorted(path.name for path in (profile / "build").iterdir())
         self.assertEqual(left, sorted([
             f"build/a/{used}/out/liba-{used}.rlib", f"build/a/{used}/fingerprint/lib-a", f"build/a/{script}/out/build_script_build.exe",
-            f"build/a/{script}/out/build_script_build.pdb", f"build/a/{ran}/run/output", f"build/a/{ran}/out/generated.exe"]))
-        self.assertEqual(packages, (["build"], ["a"]), "the folders of Cargo before 1.97 and emptied packages go")
+            f"build/a/{script}/out/build_script_build.pdb", f"build/a/{ran}/run/output", f"build/a/{ran}/out/generated.exe",
+            f"build/a/{binary}/fingerprint/bin-a", f"build/dy/{dylib}/out/dy.dll", "liba.rlib", "dy.dll"]))
+        self.assertEqual(packages, (["build", "dy.dll", "liba.rlib"], ["a", "dy"]), "the folders of Cargo before 1.97 and emptied packages go")
 
     def test_a_changed_job_definition_warms_again_though_no_rust_input_changed(self):
         import tempfile
