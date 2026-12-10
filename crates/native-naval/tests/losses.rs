@@ -705,7 +705,7 @@ fn naval_sunk_classes_withholds_unreconciled_ship_breakdown_while_keeping_totals
 }
 
 #[test]
-fn naval_sunk_classes_has_a_row_only_while_its_country_has_loss_totals_where_naval_losses_keeps_every_held_country() {
+fn naval_sunk_classes_keeps_a_held_country_whose_loss_totals_are_gone_as_a_recorded_zero_as_naval_losses_does() {
     let recorded = recording(1, |s, h| {
         if h > 3 {
             return;
@@ -729,7 +729,7 @@ fn naval_sunk_classes_has_a_row_only_while_its_country_has_loss_totals_where_nav
     let by_hour = states(&camp, reg, &instance);
     assert!(by_hour[&1].table.position(&RowKey::from("ZRR#1")).is_some(), "a country with loss totals has a class row");
     for hour in [2, 3] {
-        assert_eq!(by_hour[&hour].table.position(&RowKey::from("ZRR#1")), None, "hour {hour}: once its loss totals are gone it has none, as a fold begun there has none");
+        assert_eq!(cell(&by_hour[&hour], "ZRR#1", sunk_classes::SHIPS_COL.key), &Cell::Value(Value::Zero), "hour {hour}: a held country whose loss totals are gone lost nothing, a recorded zero, as a fold begun there reads too");
     }
     dataset_fixtures::shapes::property(&camp, reg, &instance, 16).unwrap();
     let losses = states(&camp, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()));

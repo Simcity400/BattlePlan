@@ -634,7 +634,7 @@ impl LossTracker {
             .or_else(|| ids.iter().copied().find(|&id| self.bank.banked_keys().any(|&(held, country, _)| held == slot && country == id)).map(|id| (id, Entries::default())))
     }
 
-    fn held(&self, holders: &Holders, slot: u32) -> Option<(u32, Entries)> {
+    pub(crate) fn held(&self, holders: &Holders, slot: u32) -> Option<(u32, Entries)> {
         self.recorded(holders, slot)
             .or_else(|| holders.holding().held(slot).then(|| (holders.holding().ids_of_slot(slot).next().unwrap_or(NavalLossTotalRow::NONE), Entries::default())))
     }
