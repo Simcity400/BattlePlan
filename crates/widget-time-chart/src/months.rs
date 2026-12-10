@@ -320,8 +320,13 @@ pub fn total(model: &TimeChartModel, drill: Option<i32>, window: (f32, f32)) -> 
     let mut sum = Fixed::ZERO;
     let mut short = false;
     let mut read = false;
+    let quiet = model.spec().months.and_then(|m| m.quiet).filter(|_| keys.is_empty());
     for month in a..=z {
         let col = column(model, &keys, &colours, month);
+        if quiet.is_some_and(|(first, last)| (first..=last).contains(&month)) && col.dark.is_none() {
+            read = true;
+            continue;
+        }
         if col.outside {
             continue;
         }
