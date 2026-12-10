@@ -42,12 +42,6 @@ pub struct Appearance {
     pub motion: Motion,
     pub chart_motion: ChartMotion,
     pub frame_rate: FrameRate,
-    #[serde(default = "actual_size")]
-    pub interface_scale: u16,
-}
-
-const fn actual_size() -> u16 {
-    100
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -356,6 +350,7 @@ impl Folders {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapSettings {
     pub vsync: bool,
+    pub interface_scale: u16,
     pub map_scale: Option<u16>,
     pub frame_limit: Option<u16>,
     pub fog: bool,
@@ -472,14 +467,14 @@ pub const SIDEBAR_WIDTHS: std::ops::RangeInclusive<u16> = 200..=400;
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            appearance: Appearance { scheme: Scheme::Dark, theme: DEFAULT_THEME.into(), motion: Motion::System, chart_motion: ChartMotion::Smooth, frame_rate: FrameRate::Sixty, interface_scale: actual_size() },
+            appearance: Appearance { scheme: Scheme::Dark, theme: DEFAULT_THEME.into(), motion: Motion::System, chart_motion: ChartMotion::Smooth, frame_rate: FrameRate::Sixty },
             typography: Typography::default(),
             sidebar_icons: BTreeMap::new(),
             widget_icons: BTreeMap::new(),
             themes: Vec::new(),
             sidebar: Sidebar { shown: true, width: 232, library_open: true },
             folders: Folders::default(),
-            map: MapSettings { vsync: true, map_scale: Some(100), frame_limit: None, fog: true, diagnostics: false, muted: false, choices: crate::map_settings::MapChoices::default(), overlay: None },
+            map: MapSettings { vsync: true, interface_scale: 100, map_scale: Some(100), frame_limit: None, fog: true, diagnostics: false, muted: false, choices: crate::map_settings::MapChoices::default(), overlay: None },
             channel: Channel::Stable,
             export_backend: ExportBackend::Auto,
             catalogue: CatalogueView::default(),
@@ -493,8 +488,8 @@ impl Default for Settings {
 
 pub type Range = std::ops::RangeInclusive<f32>;
 pub const TEXT_SIZE: Range = 12.0..=20.0;
-pub const INTERFACE_SCALES: [u16; 4] = [100, 110, 125, 150];
-pub const INTERFACE_STEPS: &str = "The interface scale is 100%, 110%, 125% or 150%.";
+pub const INTERFACE_SCALE: Range = 50.0..=300.0;
+pub const INTERFACE_SCALES: [u16; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
 pub const SMALLEST_LAYOUT: [u32; 2] = [800, 600];
 
 pub fn interface_fits(scale: u16, room: [u32; 2]) -> bool {
@@ -502,7 +497,10 @@ pub fn interface_fits(scale: u16, room: [u32; 2]) -> bool {
 }
 
 pub fn fitted_scale(chosen: u16, room: [u32; 2]) -> u16 {
-    INTERFACE_SCALES.into_iter().filter(|step| *step <= chosen && interface_fits(*step, room)).max().unwrap_or(100)
+    if interface_fits(chosen, room) {
+        return chosen;
+    }
+    INTERFACE_SCALES.into_iter().filter(|step| *step < chosen && interface_fits(*step, room)).max().unwrap_or(100)
 }
 pub const MAP_SCALE: Range = 50.0..=300.0;
 pub const FRAME_LIMIT: Range = 1.0..=1000.0;
@@ -524,9 +522,7 @@ impl Document for Settings {
         if !SIDEBAR_WIDTHS.contains(&self.sidebar.width) {
             return Err(Refusal::new("The sidebar is between 200 and 400 pixels wide."));
         }
-        if !INTERFACE_SCALES.contains(&self.appearance.interface_scale) {
-            return Err(Refusal::new(INTERFACE_STEPS));
-        }
+        within(f32::from(self.map.interface_scale), INTERFACE_SCALE, "Interface scale")?;
         if let Some(scale) = self.map.map_scale {
             within(f32::from(scale), MAP_SCALE, "Map interface scale")?;
         }

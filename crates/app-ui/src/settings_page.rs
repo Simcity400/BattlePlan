@@ -56,9 +56,9 @@ pub const CANCEL: &str = "Cancel";
 pub const UNCAPPED: &str = "Uncapped";
 pub const FONT_SIZE: &str = "Font Size";
 pub const WORD_WRAP: &str = "Word Wrapping";
-pub const LARGER_TEXT: &str = "For text larger than 20 px, raise Interface Scale.";
+pub const LARGER_TEXT: &str = "For text smaller than 12 px or larger than 20 px, use Interface Scale.";
 pub const INTERFACE_SCALE: &str = "Interface Scale";
-pub const INTERFACE_NOTE: &str = "Enlarges the whole app. The map’s own controls keep their size: set it with Map Interface Scale, under Map › Graphics.";
+pub const INTERFACE_NOTE: &str = "Zooms the whole app. The map’s own controls keep their size: set it with Map Interface Scale, under Map › Graphics.";
 pub const NEEDS_LARGER_WINDOW: &str = "Needs a larger window";
 
 pub const SHOW_HIDDEN: &str = "Show Hidden Game Content";
@@ -783,18 +783,16 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, (room, compact):
             });
         });
         settings_row(m, "appearance.interface_scale", false, Height::Row, |m| {
-            let (chosen, applied, room) = (look.interface_scale, app.interface_scale(), app.room());
+            let (chosen, applied, room) = (settings.map.interface_scale, app.interface_scale(), app.room());
             let note = if applied < chosen { format!("{} {INTERFACE_NOTE}", interface_held(applied)) } else { INTERFACE_NOTE.to_owned() };
             m.labelled_noted(INTERFACE_SCALE, &note, |m| {
                 let steps = app_state::settings::INTERFACE_SCALES;
-                let labels = steps.map(|step| format!("{step}%"));
-                let labels = labels.each_ref().map(String::as_str);
-                let held: Vec<usize> = steps.iter().enumerate().filter(|(_, step)| !app_state::settings::interface_fits(**step, room)).map(|(at, _)| at).collect();
-                let tips = steps.map(|step| if app_state::settings::interface_fits(step, room) { "" } else { NEEDS_LARGER_WINDOW });
-                if let Some(at) = m.segments(egui::Id::new("settings interface scale"), &Segments::new(INTERFACE_SCALE, &labels, steps.iter().position(|step| *step == applied)).tips(&tips).held(&held))
-                    && let Some(step) = steps.get(at).copied().filter(|step| *step != chosen)
-                {
-                    out.push(with(&|s| s.appearance.interface_scale = step));
+                let options: Vec<(u16, String)> = steps.iter().map(|step| (*step, format!("{step}%"))).collect();
+                let held: Vec<(usize, &str)> = steps.iter().enumerate().filter(|(_, step)| !app_state::settings::interface_fits(**step, room)).map(|(at, _)| (at, NEEDS_LARGER_WINDOW)).collect();
+                let shown = format!("{chosen}%");
+                let width = m.kit.c.settings_select_width;
+                if let Some(step) = m.select_marked(egui::Id::new("settings interface scale"), INTERFACE_SCALE, &chosen, &options, width, &crate::menu::build::Marks { held: &held, shown: Some(&shown), ..Default::default() }) {
+                    out.push(with(&|s| s.map.interface_scale = step));
                 }
             });
         });

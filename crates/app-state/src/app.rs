@@ -702,13 +702,13 @@ impl App {
     }
 
     pub fn interface_scale(&self) -> u16 {
-        crate::settings::fitted_scale(self.settings.value().appearance.interface_scale, self.room)
+        crate::settings::fitted_scale(self.settings.value().map.interface_scale, self.room)
     }
 
     fn interface_step(&self, larger: bool) -> Option<u16> {
         let applied = self.interface_scale();
         let mut steps = crate::settings::INTERFACE_SCALES.into_iter().filter(|step| crate::settings::interface_fits(*step, self.room));
-        if larger { steps.find(|step| *step > applied) } else { steps.filter(|step| *step < applied).last() }
+        if larger { steps.find(|step| *step > applied) } else { steps.rfind(|step| *step < applied) }
     }
 
     pub fn unsaved(&self) -> Unsaved {
@@ -1668,10 +1668,10 @@ impl App {
             Action::Sidebar => next.sidebar.shown = !next.sidebar.shown,
             Action::Diagnostics => next.map.diagnostics = !next.map.diagnostics,
             Action::InterfaceLarger | Action::InterfaceSmaller => match self.interface_step(shortcut == Action::InterfaceLarger) {
-                Some(step) => next.appearance.interface_scale = step,
+                Some(step) => next.map.interface_scale = step,
                 None => return Vec::new(),
             },
-            Action::InterfaceReset => next.appearance.interface_scale = 100,
+            Action::InterfaceReset => next.map.interface_scale = 100,
             _ => return Vec::new(),
         }
         self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings).collect()
