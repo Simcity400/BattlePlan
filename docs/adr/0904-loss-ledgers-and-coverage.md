@@ -48,9 +48,7 @@ Consumers begin counting at the first complete equipment interval. The initial p
 
 ## A load's partial first interval keeps its lower bound, said with its cause and date
 
-At a load each ledger discards what it holds between the parent's last read and the new world's first hourly update, and marks that interval partial: the drain at the first read of a newly loaded world (ADR 0101) refuses it. A run that starts at the very hour its parent last recorded (`Seam::same_hour`, the parent's last recorded hour and the run's first hour) shows that no hourly update ran between the two reads. So a ledger only the hourly update can feed would miss nothing in the discarded interval. A ledger that a player's command can feed while the game sits paused, before or after the load, can.
-
-There is a second loss at such a load. The run reads the hour of the load again and is handed the parent's state of the hour before (`carry::parent_records` takes `join.hour - 1`). Its ledgers hold nothing for that hour, so a fold summing a ledger does not count what the parent counted in it either. A ledger no command could feed would still miss the hour of the load until the carry hands such a fold the parent's last hour. In the 1.19.5 executable every ledger below can be fed that way, so each keeps its mark:
+At a load each ledger discards what it holds between the parent's last read and the new world's first hourly update, and marks that interval partial: the drain at the first read of a newly loaded world (ADR 0101) refuses it. A run that starts at the very hour its parent last recorded (`Seam::same_hour`, the parent's last recorded hour and the run's first hour) shows that no hourly update ran between the two reads. So a ledger only the hourly update can feed would miss nothing in the discarded interval. A ledger that a player's command can feed while the game sits paused, before or after the load, can. In the 1.19.5 executable every ledger below can be fed that way, so each keeps its mark:
 
 | Ledger and folds | Reached outside the hourly update by | Mark |
 | --- | --- | --- |
@@ -62,6 +60,8 @@ There is a second loss at such a load. The run reads the hour of the load again 
 | Market events (`economy.market-ledger`) | Trade, lend-lease and request commands. Its lower bounds already name their hours. | Kept |
 
 Naval result sources withhold only that hour's fields and leave no lasting bound.
+
+There is a second loss at such a load. The run reads the hour of the load again and is handed the parent's state of the hour before (`carry::parent_records` takes `join.hour - 1`). Its ledgers hold nothing for that hour, so a fold summing a ledger does not count what the parent counted in it either. A ledger no command could feed would still miss the hour of the load until the carry hands such a fold the parent's last hour.
 
 Where the mark stays, the bound says what it may miss and when. Each fold keeps the hours it could not count in its branch (`dataset::uncounted`) as runs of like hours, handed over with its state, with one of three causes:
 - a load whose run starts at its parent's last hour: anything in the hour of the load, and anything done while the game sat paused there, before or after the load;
