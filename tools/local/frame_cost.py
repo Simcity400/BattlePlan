@@ -368,7 +368,7 @@ def _resolve_recording(recording_arg: str, scratch_arg: str | None) -> Path:
     import recordings
     import scratch
     work = scratch.root(scratch_arg)
-    return recordings.path(work, recording_arg)
+    return recordings.path_of(work, recording_arg)
 
 
 def run(args) -> int:
