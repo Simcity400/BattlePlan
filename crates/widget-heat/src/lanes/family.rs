@@ -3,7 +3,6 @@ use std::sync::Arc;
 use scene_marks::Rect;
 use widget_core::date::{format_day, format_hour_span};
 use widget_core::list::{ListEvent, ListRules};
-use widget_core::missing::RECORDING_GAP;
 use widget_core::model::{Cell, RowKey};
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::value::Reason;
@@ -200,8 +199,8 @@ impl Family for HeatLanes {
 }
 
 fn value_at(model: &LanesModel, runs: &[&Run], hour: i32, label: &str) -> TipValue {
-    if let Some(why) = facts::gap_at(model, hour) {
-        return TipValue::NotRecorded(why.clone());
+    if let Some(g) = facts::gap_at(model, hour) {
+        return if g.kind.gives_reason() { TipValue::Text(format!("{}. {}", g.kind.label(), g.reason.as_str())) } else { TipValue::NotRecorded(g.reason.clone()) };
     }
     match runs.iter().rev().find(|r| r.start <= hour && r.last(model.hour) >= hour) {
         Some(run) => {
@@ -285,7 +284,7 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
         LaneTarget::Hole(_, start) => {
             let (a, b, why) = facts::uncovered(model, &runs).into_iter().find(|(a, ..)| a == start)?;
             match why {
-                Some(_) => vec![TipRow::new(RECORDING_GAP, TipValue::Text(format_hour_span(a, b)))],
+                Some(g) => vec![TipRow::new(g.kind.label(), TipValue::Text(facts::gap_said(g, format_hour_span(a, b))))],
                 None => vec![TipRow::new(label, TipValue::Text(facts::IDLE.to_owned())), facts::when(a, b)],
             }
         }

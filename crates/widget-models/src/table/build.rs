@@ -700,9 +700,9 @@ impl TableBuilder {
         self
     }
 
-    pub fn gap(&mut self, first: i32, last: i32, reason: Reason) -> &mut Self {
+    pub fn gap(&mut self, first: i32, last: i32, kind: widget_data::model::Darkness, reason: Reason) -> &mut Self {
         let mut gaps = self.spec.gaps.to_vec();
-        gaps.push(super::model::Gap { first, last, reason });
+        gaps.push(super::model::Gap { first, last, kind, reason });
         self.spec.gaps = gaps.into();
         self
     }

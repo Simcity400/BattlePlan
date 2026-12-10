@@ -159,7 +159,7 @@ pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hou
     let outcome = t.text("outcome", "Outcome").id();
     t.title(OPERATIONS_LOG.title);
     for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
+        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
     }
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;

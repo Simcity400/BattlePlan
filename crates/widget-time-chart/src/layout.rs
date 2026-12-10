@@ -1109,7 +1109,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let z = z.max(a + min_w);
             widget_core::missing::met(&g.reason, None, Some(g.first));
             let known = prior.as_ref().filter(|p| p.extends).and_then(|p| p.layout.gaps.iter().find(|x| x.key == g.key && x.reason == g.reason)).map(|x| x.words.clone());
-            let words = known.unwrap_or_else(|| cx.shape(widget_core::missing::RECORDING_GAP, TypeRole::Micro, None));
+            let words = known.unwrap_or_else(|| cx.shape(g.kind.label(), TypeRole::Micro, None));
             let label = ((z - a) * px_per_hour >= words.width + st.gap_label_gap).then(|| words.clone());
             Some(GapPlace { key: g.key, x0: a, x1: z, reason: g.reason, label, words })
         })

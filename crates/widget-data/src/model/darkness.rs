@@ -32,6 +32,17 @@ impl Darkness {
         Darkness::ALL.get(usize::from(at)).copied().ok_or(CodecError::BadTag(at))
     }
 
+    pub fn label(self) -> &'static str {
+        match self {
+            Darkness::Blind => crate::missing::READ_IN_PART,
+            Darkness::Gap | Darkness::Varies => crate::missing::RECORDING_GAP,
+        }
+    }
+
+    pub fn gives_reason(self) -> bool {
+        self == Darkness::Blind
+    }
+
     pub fn words(self) -> &'static str {
         match self {
             Darkness::Gap => "No session was recorded",

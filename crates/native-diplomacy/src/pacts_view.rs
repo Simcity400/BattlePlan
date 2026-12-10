@@ -95,7 +95,7 @@ fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option
             for event in replay.hour(*hour, records) {
                 match event {
                     HistoryEvent::GapBegins { hour, dark } if gaps.last().is_none_or(|g| g.last.is_some()) => {
-                        gaps.push(Gap { first: hour, last: None, kind: Darkness::Gap, reason: reason(dark.reason()) });
+                        gaps.push(Gap { first: hour, last: None, kind: dark.darkness(), reason: reason(dark.reason()) });
                     }
                     HistoryEvent::GapEnds { last } => {
                         if let Some(g) = gaps.last_mut().filter(|g| g.last.is_none()) {

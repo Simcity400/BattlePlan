@@ -290,8 +290,8 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     for category in categories(&shown_sides, beside, hour) {
         b.category(category);
     }
-    for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
-        b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
+    for (start, last, kind, why) in bands.iter().filter(|band| band.0 <= hour) {
+        b.gap(*start, last.map_or(hour, |l| l.min(hour)), *kind, reason(why));
     }
     let mut runs: Vec<(i32, u32, Option<i32>, Tile)> = Vec::new();
     for region in ordered {

@@ -94,7 +94,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     let state = t.status("status", "Status").id();
     t.title(LEDGER.title);
     for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
+        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
     }
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;

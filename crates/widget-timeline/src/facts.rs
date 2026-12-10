@@ -161,13 +161,17 @@ impl GapFacts<'_> {
         format_hour_span(self.first, self.last)
     }
 
+    fn said(&self) -> String {
+        if self.kind.gives_reason() { format!("{}. {}", self.range(), self.reason.as_str()) } else { self.range() }
+    }
+
     pub fn speech(&self) -> String {
         widget_core::missing::met_reason(self.reason, Some(self.first));
-        format!("{} {}", widget_core::missing::RECORDING_GAP, self.range())
+        format!("{} {}", self.kind.label(), self.said())
     }
 
     pub fn tip(&self) -> TipRow {
-        TipRow::new(widget_core::missing::RECORDING_GAP, TipValue::Text(self.range()))
+        TipRow::new(self.kind.label(), TipValue::Text(self.said()))
     }
 }
 

@@ -9,7 +9,7 @@ use widget_core::{Fact, Formatted, Look, Shown, TextValue, Value};
 
 use widget_core::model::Log;
 
-use crate::lanes::model::{LanesModel, Run, Score, Spanned, Tile, col};
+use crate::lanes::model::{Gap, LanesModel, Run, Score, Spanned, Tile, col};
 use crate::matrix::facts::name_of;
 use crate::scale::Category;
 use crate::span::{Seen, Span};
@@ -230,7 +230,7 @@ pub fn hole_starts(m: &LanesModel, ix: &Index, lane: &RowKey, at: i32) -> bool {
     at == m.spec.0.start || gap != gap_index(m, at - 1) || covered != run(at - 1)
 }
 
-type Hole<'a> = (i32, i32, Option<&'a Reason>);
+type Hole<'a> = (i32, i32, Option<&'a Gap>);
 
 fn split<'a>(m: &'a LanesModel, (a, b): (i32, i32), covered: bool, out: &mut Vec<Hole<'a>>) {
     let mut x = a;
@@ -240,7 +240,7 @@ fn split<'a>(m: &'a LanesModel, (a, b): (i32, i32), covered: bool, out: &mut Vec
         }
         let (ga, gb) = (g.first.max(x), g.last.min(b));
         if ga <= gb {
-            out.push((ga, gb, Some(&g.reason)));
+            out.push((ga, gb, Some(g)));
         }
         x = x.max(g.last + 1);
     }
@@ -294,8 +294,12 @@ fn gap_index(m: &LanesModel, hour: i32) -> Option<usize> {
     gaps.get(i).filter(|g| g.first <= hour).map(|_| i)
 }
 
-pub fn gap_at(m: &LanesModel, hour: i32) -> Option<&Reason> {
-    gap_index(m, hour).map(|i| &m.spec.0.gaps[i].reason)
+pub fn gap_at(m: &LanesModel, hour: i32) -> Option<&Gap> {
+    gap_index(m, hour).map(|i| &m.spec.0.gaps[i])
+}
+
+pub fn gap_said(g: &Gap, span: String) -> String {
+    if g.kind.gives_reason() { format!("{span}. {}", g.reason.as_str()) } else { span }
 }
 
 pub fn idle(v: &Value) -> bool {
@@ -352,11 +356,12 @@ pub fn census(m: &LanesModel, index: &Index) -> Census {
         let runs: Vec<&Run> = index.runs(m, &lane.key).collect();
         for (.., why) in uncovered(m, &runs) {
             match why {
+                Some(g) if g.kind.gives_reason() => seen.read_in_part = true,
                 Some(_) => seen.gap = true,
                 None => idle_seen = true,
             }
         }
-        if idle_seen && seen.gap {
+        if idle_seen && seen.gap && seen.read_in_part {
             break;
         }
     }

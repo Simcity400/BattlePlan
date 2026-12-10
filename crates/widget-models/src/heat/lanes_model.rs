@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use widget_data::model::{Cell, Codec, CodecError, Column, DeltaError, Log, LogDelta, Model, Reader, Refusal, RowKey, Spec, Table, TableDelta, Valid, Writer};
+use widget_data::model::{Cell, Codec, CodecError, Column, Darkness, DeltaError, Log, LogDelta, Model, Reader, Refusal, RowKey, Spec, Table, TableDelta, Valid, Writer};
 use widget_data::legend_at::LegendAt;
 use widget_data::value::Reason;
 use widget_data::{Art, Drillable, Fixed, TextValue, Value};
@@ -91,6 +91,7 @@ impl Spanned for Score {
 pub struct Gap {
     pub first: i32,
     pub last: i32,
+    pub kind: Darkness,
     pub reason: Reason,
 }
 
@@ -430,8 +431,8 @@ impl LanesBuilder {
         self
     }
 
-    pub fn gap(&mut self, first: i32, last: i32, reason: Reason) -> &mut Self {
-        self.spec.gaps.push(Gap { first, last, reason });
+    pub fn gap(&mut self, first: i32, last: i32, kind: Darkness, reason: Reason) -> &mut Self {
+        self.spec.gaps.push(Gap { first, last, kind, reason });
         self
     }
 
@@ -587,6 +588,7 @@ impl Codec for LanesSpec {
         w.list(&self.gaps, |w, g| {
             w.i64(i64::from(g.first));
             w.i64(i64::from(g.last));
+            g.kind.encode(w);
             g.reason.encode(w);
         });
         w.opt(&self.empty, |w, e| e.encode(w));
@@ -610,7 +612,7 @@ impl Codec for LanesSpec {
             categories: r.list(Category::decode)?,
             start: i32_of(r.i64()?)?,
             end: i32_of(r.i64()?)?,
-            gaps: r.list(|r| Ok(Gap { first: i32_of(r.i64()?)?, last: i32_of(r.i64()?)?, reason: Reason::decode(r)? }))?,
+            gaps: r.list(|r| Ok(Gap { first: i32_of(r.i64()?)?, last: i32_of(r.i64()?)?, kind: Darkness::decode(r)?, reason: Reason::decode(r)? }))?,
             empty: r.opt(widget_data::body::Empty::decode)?,
             legend: LegendAt::decode(r)?,
             ends: r.opt(|r| Ok((r.str()?, r.str()?)))?,

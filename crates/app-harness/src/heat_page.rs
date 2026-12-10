@@ -167,7 +167,7 @@ pub fn lanes_of(reply: &LanesReply, scale: HeatScale, categories: &[Category]) -
         b.category(c.clone());
     }
     for &(a, z) in &reply.gaps {
-        b.gap(a, z, reason("The recording holds no hour here."));
+        b.gap(a, z, widget_core::model::Darkness::Gap, reason("The recording holds no hour here."));
     }
     for l in &reply.lanes {
         b.lane(l.key, LaneHead::named(l.name));

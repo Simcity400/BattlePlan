@@ -214,7 +214,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
         .tips(tips);
 
     for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
+        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
     }
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;

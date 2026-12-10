@@ -808,8 +808,9 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let last = g.last.unwrap_or(model.hour()).min(model.hour());
             widget_core::missing::met(&g.reason, None, Some(g.first));
             let anchor = l.gaps.iter().find(|p| &p.key == k).map_or(l.plot, |p| Rect::new(l.to_px(p.x0), l.plot.y0, l.to_px(p.x1), l.plot.y1));
-            let title = format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_date_range(g.first, last));
-            Some(Tooltip::new(title, Some(g.first), Vec::new(), anchor))
+            let title = format!("{} \u{b7} {}", g.kind.label(), widget_core::date::format_date_range(g.first, last));
+            let why = g.kind.gives_reason().then(|| g.reason.clone());
+            Some(Tooltip::new(title, Some(g.first), Vec::new(), anchor).note(why))
         }
         ChartTarget::MarkerGap(k) => {
             let g = model.marker_gap(k)?;

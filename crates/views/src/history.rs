@@ -256,7 +256,7 @@ fn kind_now(gaps: &mut [Gap], replay: &HistoryReplay) {
 
 fn gap_events(gaps: &mut Vec<Gap>, event: &HistoryEvent) {
     match event {
-        HistoryEvent::GapBegins { hour, dark } if gaps.last().is_none_or(|g| g.last.is_some()) => gaps.push(Gap { first: *hour, last: None, kind: Darkness::Gap, reason: reason(dark.reason()) }),
+        HistoryEvent::GapBegins { hour, dark } if gaps.last().is_none_or(|g| g.last.is_some()) => gaps.push(Gap { first: *hour, last: None, kind: dark.darkness(), reason: reason(dark.reason()) }),
         HistoryEvent::GapEnds { last } => {
             if let Some(g) = gaps.last_mut().filter(|g| g.last.is_none()) {
                 g.last = Some((*last).max(g.first));

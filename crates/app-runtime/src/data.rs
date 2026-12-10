@@ -545,7 +545,13 @@ fn log(store: &mut dyn Reads, instance: &Instance, ask: &Ask, reasons: &mut Reas
     gaps.retain(|gap| gap.last >= from && gap.first <= to);
     gaps.sort_by_key(|gap| (gap.first, gap.last));
     let count = total - before;
-    let count = if gaps.is_empty() { json!(count) } else { envelope::cell(CellState::AtLeast, Some(json!(count)), reasons.index("Some hours asked were not recorded, so occurrences born in them are not known")) };
+    let count = if gaps.is_empty() {
+        json!(count)
+    } else if gaps.iter().all(|gap| matches!(gap.dark, Dark::Blind(_))) {
+        envelope::cell(CellState::AtLeast, Some(json!(count)), reasons.index("Some hours asked were read only in part, so occurrences born in them may be missing"))
+    } else {
+        envelope::cell(CellState::AtLeast, Some(json!(count)), reasons.index("Some hours asked were not recorded, so occurrences born in them are not known"))
+    };
     out.insert("columns".into(), Value::Array(columns.iter().map(|(_, spec)| spec_json(spec)).collect()));
     out.insert("asOf".into(), time(to));
     out.insert("occurrences".into(), Value::Array(occurrences));

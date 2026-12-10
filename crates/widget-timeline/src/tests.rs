@@ -222,6 +222,24 @@ fn gapped(hour: i32, since: Since, until: Until) -> TimelineModel {
 }
 
 #[test]
+fn hours_read_in_part_are_no_gap_and_say_so_with_their_reason() {
+    let kit = Kit::new();
+    let why = "The ideas were read in part in the hour of a load.";
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.gap(FIRST + 150 * DAY, Some(FIRST + 150 * DAY), crate::Darkness::Blind, reason(why));
+    b.lane("slot", text("Economy law"));
+    b.run("slot", "a", FIRST, Some(FIRST + 200 * DAY)).label(text("Civilian Economy"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 200.0);
+    let p = d.layout.placed(&RowKey::from("slot")).unwrap();
+    assert!(p.cache[0].speech.contains(widget_core::missing::READ_IN_PART) && p.cache[0].speech.contains(why) && !p.cache[0].speech.contains(widget_core::missing::RECORDING_GAP), "{}", p.cache[0].speech);
+    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::READ_IN_PART && matches!(&r.value, TipValue::Text(said) if said.ends_with(why))), "{:?}", tip.rows);
+    let keys: Vec<String> = crate::layout::legend_entries(&m, &kit.cx()).into_iter().filter(|e| e.hatched).map(|e| e.label).collect();
+    assert_eq!(keys, [widget_core::missing::READ_IN_PART], "the key names what the hatching is");
+}
+
+#[test]
 fn a_run_across_a_recording_gap_is_plain_and_the_gap_is_hatched_across_all_lanes() {
     let kit = Kit::new();
     let m = gapped(FIRST + 400 * DAY, Since::Seen, Until::Seen);

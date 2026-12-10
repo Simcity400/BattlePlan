@@ -24,6 +24,13 @@ impl Dark {
             Dark::Gap(why) | Dark::Blind(why) => why,
         }
     }
+
+    pub fn darkness(&self) -> widget_data::model::Darkness {
+        match self {
+            Dark::Gap(_) => widget_data::model::Darkness::Gap,
+            Dark::Blind(_) => widget_data::model::Darkness::Blind,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

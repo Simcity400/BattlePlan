@@ -6,7 +6,7 @@ use scene_style::TypeRole;
 use widget_core::art::unshown;
 use widget_core::date::{format_day, quarter_of};
 use widget_core::legend_at::{self, LegendAt};
-use widget_core::missing::{NOT_RECORDED, RECORDING_GAP};
+use widget_core::missing::NOT_RECORDED;
 use widget_core::model::{Cell, RowKey};
 use widget_core::stamp::row_stamp;
 use widget_core::{Art, Ctx, Fact, ListState, Previous, Rows, Shown, TextValue};
@@ -376,7 +376,7 @@ fn said_at(m: &LanesModel, runs: &[&Run], census: &Census, cx: &Ctx<'_>) -> Said
                 _ => Said2 { text: t.printed(), spoken: t.spoken(), shown: t.shown(), quiet: false },
             }
         }
-        None if facts::gap_at(m, m.hour).is_some() => Said2 { text: RECORDING_GAP.to_owned(), spoken: RECORDING_GAP.to_owned(), shown: Shown::Missing, quiet: true },
+        None if let Some(g) = facts::gap_at(m, m.hour) => Said2 { text: g.kind.label().to_owned(), spoken: facts::gap_said(g, g.kind.label().to_owned()), shown: Shown::Missing, quiet: true },
         None => Said2 { text: facts::IDLE_MARK.to_owned(), spoken: facts::IDLE.to_owned(), shown: Shown::Exact, quiet: true },
     }
 }

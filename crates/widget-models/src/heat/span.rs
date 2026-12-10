@@ -17,6 +17,7 @@ pub struct Span {
 pub struct Seen {
     pub missing: bool,
     pub gap: bool,
+    pub read_in_part: bool,
     pub unaccounted: bool,
     pub partial: bool,
     pub not_applicable: bool,
