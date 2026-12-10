@@ -397,6 +397,16 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     let key = name_key_at(&campaign, &lines::DATASET, BASE_HOUR, &row_a);
     let Some(dataset::keyed::Named::Cells(named)) = lines::named(&campaign.facts, &row_a, Some(&key), BASE_HOUR) else { panic!("the reader names the line from its key") };
     assert!(named.contains(cell(h0, &row_a, designs::EQUIPMENT.key)), "the reader names the equipment type from the row's key as the fold names it, because the recorder writes the row with no localisation: {named:?}");
+    assert_eq!(named[named.len() - 2..], [cell(h0, &row_a, lines::MIO_ART.key).clone(), cell(h0, &row_a, lines::MIO.key).clone()], "and names and pictures the organisation as the fold does, last, from its localisation key and owner");
+    let dataset::keyed::NameKey::List(parts) = &key else { panic!("a line's name key is its design and organisation") };
+    let recorded = |text: &str| dataset::keyed::NameKey::Recorded(Arc::from(text));
+    let before = dataset::keyed::NameKey::List(vec![parts[0].clone(), dataset::keyed::NameKey::List(vec![dataset::keyed::NameKey::Code(0), recorded("zq_foundry_works"), dataset::keyed::NameKey::List(vec![recorded("GFX_zq_foundry_explicit")]), dataset::keyed::NameKey::List(vec![recorded("GFX_zq_foundry_explicit")])])]);
+    let Some(dataset::keyed::Named::Cells(old)) = lines::named(&campaign.facts, &row_a, Some(&before), BASE_HOUR) else { panic!("a line stored before organisations were keyed by name still reads") };
+    assert_eq!(old.len(), named.len() - 1, "an old key answers every column but the organisation's name, so its stored name stays as it was: {old:?}");
+    assert!(matches!(old.last(), Some(Cell::Art(_))), "and still pictures the organisation: {old:?}");
+    let none = name_key_at(&campaign, &lines::DATASET, BASE_HOUR, &format!("KQA#0/{LINE_B}"));
+    let Some(dataset::keyed::Named::Cells(unassigned)) = lines::named(&campaign.facts, &row_a, Some(&none), BASE_HOUR) else { panic!("a line with no organisation reads") };
+    assert_eq!(unassigned.last(), Some(&Cell::Empty), "a line with no organisation has no icon and keeps its stored not-applicable name");
 
     let row_b = format!("KQA#0/{LINE_B}");
     assert_eq!(cell(h0, &row_b, lines::EFFICIENCY.key), &Cell::Value(Value::known(Fixed::from(100))));
