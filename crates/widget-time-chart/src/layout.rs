@@ -28,6 +28,7 @@ pub enum ChartTarget {
     MarkerGap(RowKey),
     Gap(RowKey),
     LegendMore,
+    Unread,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -192,10 +193,17 @@ pub struct ThresholdPlace {
     pub label_text: Option<Arc<str>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sample {
+    Solid,
+    Dashed((f32, f32)),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct EndLabel {
     pub key: RowKey,
     pub colour: Color,
+    pub sample: Option<Sample>,
     pub art: Option<Art>,
     pub unshown: Option<Arc<str>>,
     pub full_name: String,
@@ -559,12 +567,24 @@ fn line_look(model: &TimeChartModel, key: &RowKey, state: &ChartState, cx: &Ctx<
     } else {
         st.series_stroke
     });
-    let mut opacity = if role == Role::Comparison || (spec.form == Form::Lines && role == Role::Ceiling) { st.secondary_opacity } else { 1.0 };
+    let mut opacity = 1.0;
     if lit.is_some_and(|f| f != key) {
         opacity *= st.dim_opacity;
     }
     let area = spec.area && (spec.followed.is_none() || followed);
     (colour, width, opacity, area)
+}
+
+fn paired(model: &TimeChartModel) -> bool {
+    model.spec().form == Form::Lines && model.keys().any(|k| matches!(model.role(k), Role::Comparison | Role::Ceiling))
+}
+
+fn line_dash(model: &TimeChartModel, key: &RowKey, cx: &Ctx<'_>) -> Option<(f32, f32)> {
+    let st = &cx.styles.time_chart;
+    match model.role(key) {
+        Role::Comparison | Role::Ceiling if model.spec().form == Form::Lines => Some((st.paired_dash, st.paired_gap)),
+        _ => crate::model::dash(model.stroke(key), st),
+    }
 }
 
 fn spoken(model: &TimeChartModel, key: &RowKey, name: Option<String>) -> Spoken {
@@ -740,18 +760,52 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             };
             let art = model.art(k).cloned();
             let unshown = art.as_ref().and_then(|a| widget_core::art::unshown(a, cx));
-            let art_w = if art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap };
+            let sample = paired(model).then(|| line_dash(model, k, cx).map_or(Sample::Solid, Sample::Dashed));
+            let art_w = if art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap } + if sample.is_some() { st.end_label_sample + st.end_label_inner_gap } else { 0.0 };
             let show_name = art.is_none() || (spec.form != Form::Lines && !small);
             let full_name = before.map_or_else(|| name_of(model.name(k)).drawn, |e| e.full_name.clone());
             let name = show_name.then(|| named(before, &full_name, f32::INFINITY).unwrap_or_else(|| cx.shape(&full_name, st.end_label_font, None)));
             let name_w = name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap);
             let colour = line_look(model, k, state, cx).0;
-            labels.push(EndLabel { key: k.clone(), colour, art, unshown, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0, shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: f32::INFINITY, reading: p, printed, who: Stamp::fresh(), stamp: Stamp::fresh() });
+            labels.push(EndLabel { key: k.clone(), colour, sample, art, unshown, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0, shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: f32::INFINITY, reading: p, printed, who: Stamp::fresh(), stamp: Stamp::fresh() });
         }
         for l in &mut labels {
             l.width += l.value.width;
         }
     }
+    let month_colours: Vec<(Color, f32)> = if spec.months.is_some() {
+        keys.iter()
+            .map(|k| {
+                let (colour, _, opacity, _) = line_look(model, k, state, cx);
+                (colour, opacity)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut month_before: Option<months::Before> = None;
+    let month_cols = spec.months.map(|_| {
+        let shown = months::shown_for(columns, months::months_shown(model, window));
+        let taken = prior.as_mut().and_then(|p| p.layout.months.take().map(|m| (m, p.extends, p.model.hour())));
+        let mut prior_years = Vec::new();
+        let kept = taken.and_then(|(m, extends, hour)| {
+            let same = m.columns == columns;
+            let stamps = if same { m.cols.iter().map(|c| (c.month, c.stamp)).collect() } else { Vec::new() };
+            let reuse = extends && m.colours == month_colours;
+            if same && columns == months::Columns::Years {
+                prior_years.clone_from(&m.cols);
+            }
+            let monthly = m.months.unwrap_or(m.cols);
+            month_before = Some(months::Before { slots: if same { m.slots } else { Vec::new() }, labels: m.labels, stamps, so_far: m.so_far });
+            reuse.then_some((monthly, hour))
+        });
+        let monthly = months::columns(model, shown, &month_colours, kept);
+        match columns {
+            months::Columns::Years => (months::years(model, &monthly, &month_colours, &prior_years), Some(monthly)),
+            months::Columns::Months | months::Columns::Year(_) => (monthly, None),
+        }
+    });
+    let unread_key = month_cols.as_ref().is_some_and(|(cols, _)| cols.iter().any(months::MonthCol::hatched));
     let fit = |top: f32| capacity((top - f32::midpoint(st.end_label_height, 0.0), bottom.max(top + 1.0) + st.end_label_overhang), st.end_label_height, st.end_label_gap);
     let placed = spec.placed.shown(widget_core::paint::wide(body, cx));
     let side_w = cx.styles.legend.side_width.min(body.width());
@@ -764,26 +818,46 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             return (Vec::new(), Vec::new(), 0.0, None);
         }
         let size = |k: &RowKey| valued(model.answer(k, model.hour()), Scale::Linear).map(|(_, v)| f64::from(v.abs()));
-        let entries: Vec<LegendEntry> = all.iter().map(|k| LegendEntry { dash: crate::model::dash(model.stroke(k), &cx.styles.time_chart), ..LegendEntry::new(name_of(model.name(k)).drawn, line_look(model, k, state, cx).0) }.toggles(k.0.clone(), &spec.hidden).sized(size(k))).collect();
+        let stroked = paired(model);
+        let entries: Vec<LegendEntry> = all
+            .iter()
+            .map(|k| {
+                let dash = line_dash(model, k, cx);
+                let pattern = if stroked && dash.is_none() { widget_core::paint::Pattern::Stroke } else { widget_core::paint::Pattern::Solid };
+                LegendEntry { dash, pattern, ..LegendEntry::new(name_of(model.name(k)).drawn, line_look(model, k, state, cx).0) }.toggles(k.0.clone(), &spec.hidden).sized(size(k))
+            })
+            .collect();
         let row_h = cx.styles.legend.row_height;
         let rows = |e: &[LegendEntry]| legend_rows_at(e, legend_space.0, None, placed, cx).len();
-        let most = widget_core::paint::legend_lines(placed, legend_space.1, cx);
+        let keyed = unread_key.then(|| months::unread_entry(cx));
+        let (fold_w, fold_h) = match (&keyed, placed) {
+            (Some(_), LegendAt::Side) => (legend_space.0, legend_space.1 - row_h),
+            (Some(k), _) => {
+                let one = legend_places(std::slice::from_ref(k), Rect::new(0.0, 0.0, f32::MAX, row_h), None, LegendAt::Top, cx);
+                (legend_space.0 - one.first().map_or(0.0, Rect::width) - cx.styles.legend.entry_gap, legend_space.1)
+            }
+            (None, _) => legend_space,
+        };
+        let most = widget_core::paint::legend_lines(placed, fold_h, cx);
         let short = (spec.months.is_some() && narrow).then(|| usize::try_from(st.month_legend_narrow_count).unwrap_or(usize::MAX).max(1));
-        let entries = widget_core::paint::legend_fold(entries, legend_space.0, widget_core::paint::Fold { lines: most, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, short, None, placed, cx);
+        let entries = widget_core::paint::legend_fold(entries, fold_w, widget_core::paint::Fold { lines: most, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, short, None, placed, cx);
         let folds = entries.last().is_some_and(|e| e.id.as_deref().is_some_and(widget_core::legend_toggle::is_more));
         let shown = if folds { entries.len() - 1 } else { n };
         let hidden = (shown < n).then(|| Shown::of(crate::facts::hidden(n - shown).look));
-        let targets: Vec<ChartTarget> = entries.iter().take(shown).filter_map(|e| e.id.clone()).map(|id| ChartTarget::Legend(RowKey(id))).chain(folds.then_some(ChartTarget::LegendMore)).collect();
-        let cap = if state.legend_open { ((legend_space.1 / row_h).floor() as usize).max(1) } else { most };
+        let targets: Vec<ChartTarget> = entries.iter().take(shown).filter_map(|e| e.id.clone()).map(|id| ChartTarget::Legend(RowKey(id))).chain(folds.then_some(ChartTarget::LegendMore)).chain(unread_key.then_some(ChartTarget::Unread)).collect();
+        let side_key = usize::from(keyed.is_some() && placed == LegendAt::Side);
+        let mut entries = entries;
+        entries.extend(keyed);
+        let cap = if state.legend_open { ((legend_space.1 / row_h).floor() as usize).max(1) } else { most + side_key };
         let h = rows(&entries).min(cap) as f32 * row_h;
         (targets, entries, h, hidden)
     };
     let lead = st.plot_pad_top;
-    let shows_legend = spec.legend || (!spec.end_labels && spec.months.is_none()) || (spec.form == Form::Lines && labels.len() > fit(body.y0 + lead));
+    let shows_legend = spec.legend || unread_key || (!spec.end_labels && spec.months.is_none()) || labels.len() > fit(body.y0 + lead);
     let legend_inputs = |s: &ChartState| (s.focus.clone(), s.line.clone(), s.legend_open);
     let carried = prior
         .as_mut()
-        .filter(|p| shows_legend && p.extends && p.layout.body == body && legend_inputs(p.state) == legend_inputs(state))
+        .filter(|p| shows_legend && p.extends && p.layout.body == body && legend_inputs(p.state) == legend_inputs(state) && p.layout.legend.as_ref().is_some_and(|(_, e, _)| e.iter().any(months::is_unread_entry) == unread_key))
         .and_then(|p| Some((p.layout.legend.take()?, p.layout.legend_hidden)));
     let (legend_keys, entries, legend_h, legend_hidden, mut carried) = match carried {
         Some(((rect, entries, hits), hidden)) => (Vec::new(), entries, rect.height(), hidden, Some(hits)),
@@ -807,10 +881,11 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let fit = |top: f32| capacity((top - f32::midpoint(st.end_label_height, 0.0), bottom.max(top + 1.0) + st.end_label_overhang), st.end_label_height, st.end_label_gap);
     let top = body.y0 + if placed == LegendAt::Top || !shown_legend { legend_h } else { 0.0 } + lead;
     let room = fit(top);
-    if spec.form == Form::Lines && labels.len() > room {
-        let first = |e: &EndLabel| [spec.followed.as_ref().filter(|_| spec.emphasis), state.focus.as_ref(), state.line.as_ref()].contains(&Some(&e.key));
+    if labels.len() > room {
+        let first = |e: &EndLabel| [spec.followed.as_ref(), state.focus.as_ref(), state.line.as_ref()].contains(&Some(&e.key));
+        let size = |e: &EndLabel| if spec.form == Form::Lines { 0.0 } else { valued(e.reading.clone(), Scale::Linear).map_or(0.0, |(_, v)| v.abs()) };
         let mut order: Vec<usize> = (0..labels.len()).collect();
-        order.sort_by_key(|&i| !first(&labels[i]));
+        order.sort_by(|&a, &b| first(&labels[b]).cmp(&first(&labels[a])).then(size(&labels[b]).total_cmp(&size(&labels[a]))));
         let mut keep = vec![false; labels.len()];
         for &i in order.iter().take(room) {
             keep[i] = true;
@@ -844,38 +919,6 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let all = both(extent(model, glide), next.and_then(|n| extent(n, window_next)));
         (all, all)
     };
-    let month_colours: Vec<(Color, f32)> = if spec.months.is_some() {
-        keys.iter()
-            .map(|k| {
-                let (colour, _, opacity, _) = line_look(model, k, state, cx);
-                (colour, opacity)
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let mut month_before: Option<months::Before> = None;
-    let month_cols = spec.months.map(|_| {
-        let shown = months::shown_for(columns, months::months_shown(model, window));
-        let taken = prior.as_mut().and_then(|p| p.layout.months.take().map(|m| (m, p.extends, p.model.hour())));
-        let mut prior_years = Vec::new();
-        let kept = taken.and_then(|(m, extends, hour)| {
-            let same = m.columns == columns;
-            let stamps = if same { m.cols.iter().map(|c| (c.month, c.stamp)).collect() } else { Vec::new() };
-            let reuse = extends && m.colours == month_colours;
-            if same && columns == months::Columns::Years {
-                prior_years.clone_from(&m.cols);
-            }
-            let monthly = m.months.unwrap_or(m.cols);
-            month_before = Some(months::Before { slots: if same { m.slots } else { Vec::new() }, labels: m.labels, stamps, so_far: m.so_far });
-            reuse.then_some((monthly, hour))
-        });
-        let monthly = months::columns(model, shown, &month_colours, kept);
-        match columns {
-            months::Columns::Years => (months::years(model, &monthly, &month_colours, &prior_years), Some(monthly)),
-            months::Columns::Months | months::Columns::Year(_) => (monthly, None),
-        }
-    });
     let month_extent = month_cols.as_ref().map(|(cols, _)| months::extent(cols));
     let (data, data_next) = match month_extent {
         Some(e) => (e, e),
@@ -1005,7 +1048,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             } else {
                 None
             };
-            LinePlace { index, key: key.clone(), role, lineage: model.lineage(key).unwrap_or_default(), colour, width, dash: crate::model::dash(model.stroke(key), &cx.styles.time_chart), opacity, area, sparse, points, tail, stamp: Stamp::fresh(), head: head_val, now, spoken, top: on_top(model, key, state) }
+            LinePlace { index, key: key.clone(), role, lineage: model.lineage(key).unwrap_or_default(), colour, width, dash: line_dash(model, key, cx), opacity, area, sparse, points, tail, stamp: Stamp::fresh(), head: head_val, now, spoken, top: on_top(model, key, state) }
         })
         .collect();
     let stack_key = Key::of((

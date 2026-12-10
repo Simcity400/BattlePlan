@@ -573,6 +573,7 @@
   "endLabelArt": 24,
   "endLabelInnerGap": 6,
   "endLabelPad": 6,
+  "endLabelSample": 15,
   "padTopRatio": 0.08,
   "padBelowRatio": 0.12,
   "minGapWidth": 2,
@@ -587,12 +588,13 @@
   "wheelZoomRatio": 1.25,
   "minZoomCount": 24,
   "dimOpacity": 0.3,
-  "secondaryOpacity": 0.65,
-  "stackFillOpacity": 0.92,
+  "stackFillOpacity": 1,
   "stackEdge": 0.75,
   "stackRule": "mark-ring",
   "reuseDash": 2,
   "reuseGap": 2,
+  "pairedDash": 6,
+  "pairedGap": 3,
   "hoverHalo": 3.4,
   "tickFade": 16,
   "majorTickInk": "text-secondary",
@@ -934,15 +936,7 @@
     "selectedBand"
    ]
   },
-  "needMark": {
-   "role": "negative",
-   "on": [
-    "panel",
-    "hoverBand",
-    "selectedBand"
-   ],
-   "opacity": "needFillOpacity"
-  },
+  "needTint": "negative",
   "missingMark": {
    "role": "missing",
    "on": [
@@ -1144,6 +1138,14 @@
   "marginFont": "type-data",
   "hoverBand": "row-hover",
   "selectedBand": "row-selected",
+  "selectedEdge": 2,
+  "selectedEdgeMark": {
+   "role": "accent",
+   "on": [
+    "panel",
+    "selectedBand"
+   ]
+  },
   "nameInk": {
    "role": "text-primary",
    "on": [
@@ -1234,6 +1236,14 @@
   "playheadRule": "playhead",
   "hoverBand": "row-hover",
   "selectedBand": "row-selected",
+  "selectedEdge": 2,
+  "selectedEdgeMark": {
+   "role": "accent",
+   "on": [
+    "panel",
+    "selectedBand"
+   ]
+  },
   "nameInk": {
    "role": "text-primary",
    "on": [
@@ -1443,6 +1453,14 @@
   "dateChipFont": "type-micro",
   "hoverBand": "row-hover",
   "selectedBand": "row-selected",
+  "selectedEdge": 2,
+  "selectedEdgeMark": {
+   "role": "accent",
+   "on": [
+    "panel",
+    "selectedBand"
+   ]
+  },
   "nameInk": {
    "role": "text-primary",
    "on": [

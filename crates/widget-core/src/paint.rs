@@ -174,6 +174,7 @@ pub enum Pattern {
     Hatched,
     Outlined,
     Words,
+    Stroke,
 }
 
 pub use crate::legend_toggle::{FEWER, MORE, more_label};
@@ -187,6 +188,7 @@ fn swatch_room(e: &LegendEntry, cx: &Ctx<'_>) -> f32 {
 fn entry_width(e: &LegendEntry, font: &scene_style::TypeStyle, cx: &Ctx<'_>) -> f32 {
     swatch_room(e, cx) + cx.text.width(&e.label, font)
 }
+
 
 pub fn legend_more(count: usize, folded: Vec<String>) -> LegendEntry {
     LegendEntry { pattern: Pattern::Words, id: Some(Arc::from(crate::legend_toggle::MORE_ID)), hidden: true, folded, ..LegendEntry::new(more_label(count), Color::TRANSPARENT) }
@@ -371,7 +373,7 @@ pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entrie
                 out.b.hatch(k, sw, &hatch_in(cx, e.colour, radius));
             } else if e.pattern == Pattern::Outlined {
                 out.b.rect(k, sw, &outline_in(cx, e.colour, radius));
-            } else if let Some(dash) = e.dash {
+            } else if let Some(dash) = e.dash.or((e.pattern == Pattern::Stroke).then_some((0.0, 0.0))) {
                 let y = f32::midpoint(sw.y0, sw.y1);
                 out.b.dashed(k, (Point::new(sw.x0, y), Point::new(sw.x1, y)), cx.stroke(StrokeRole::Series), e.colour, dash, 0.0);
             } else {

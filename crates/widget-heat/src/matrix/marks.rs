@@ -330,15 +330,22 @@ fn under(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, 
         let colour = cx.ink(*role);
         let k = Key::of(("heat-matrix", "hover-band", n));
         let (y, x) = lit(model, l, t);
+        let edge = (n == 0).then(|| RectStyle::fill(cx.ink(st.selected_edge_mark)));
         if let Some(y) = y {
             enter(out, "heads", c.rows);
             out.b.rect(k.child("across"), Rect::new(g.body.x0, y, c.rows.x1, y + g.ch), &RectStyle::fill(colour).radius(radius));
+            if let Some(edge) = &edge {
+                out.b.rect(k.child("edge"), Rect::new(g.body.x0, y, g.body.x0 + st.selected_edge, y + g.ch), edge);
+            }
         }
         if let Some(x) = x {
             enter(out, "cells", c.cells);
             out.b.rect(k.child("down"), Rect::new(x, l.scroll_y, x + g.cw, l.scroll_y + g.grid.height()), &RectStyle::fill(colour));
             enter(out, "cols", c.cols);
             out.b.rect(k.child("top"), Rect::new(x, g.top, x + g.cw, g.grid.y0), &RectStyle::fill(colour).radius(radius).corners(Corners::ROUND_TOP));
+            if let Some(edge) = &edge {
+                out.b.rect(k.child("top edge"), Rect::new(x, g.top, x + g.cw, g.top + st.selected_edge), edge);
+            }
         }
     }
     leave(out);

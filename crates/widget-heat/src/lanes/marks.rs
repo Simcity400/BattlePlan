@@ -334,6 +334,9 @@ fn under(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, 
         let Some(t) = t.as_ref().filter(|t| widget_core::Rows::position(&rows, t).is_some()) else { continue };
         if let Some(r) = t.lane().and_then(|lane| row_band(model, l, lane)) {
             out.b.rect(Key::of(("heat-lanes", "band", n)), r, &RectStyle::fill(cx.ink(*role)).radius(st.row_band_radius));
+            if n == 0 {
+                out.b.rect(Key::of(("heat-lanes", "selected edge")), Rect::new(r.x0, r.y0, r.x0 + st.selected_edge, r.y1), &RectStyle::fill(cx.ink(st.selected_edge_mark)));
+            }
         }
     }
     select(out, body_slot(), None);

@@ -2030,7 +2030,7 @@ fn place(
                     if n > l0 || n_then > l1 {
                         in_shortage = n > l0;
                         let opening = Tween::new(Rect::new(l0 as f32, by, n.max(l0) as f32, by + bar_h), Rect::new(l1 as f32, by, n_then.max(l1) as f32, by + bar_h));
-                        r.marks.push(Mark::Bar { axis: 0, rect: opening, colour: cx.ink(st.need_mark).with_alpha(st.need_fill_opacity), corners: Corners::ROUND_RIGHT, radius, sign: Sign::Any });
+                        r.marks.push(Mark::Bar { axis: 0, rect: opening, colour: cx.ink(st.need_tint).with_alpha(st.need_fill_opacity), corners: Corners::ROUND_RIGHT, radius, sign: Sign::Any });
                         r.marks.push(Mark::Outline { axis: 0, rect: opening, colour: cx.ink(st.negative_mark), width: st.paired_outline, radius, corners: Corners::ROUND_RIGHT });
                         r.marks.push(Mark::Tick { axis: 0, x, y0: by + radius, y1: by + bar_h - radius, width: st.target_tick, colour: cx.ink(st.negative_mark) });
                         if let Some(s) = shortfall {

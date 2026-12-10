@@ -92,7 +92,7 @@ impl Family for TimeChart {
         }
         let tip = tooltip(model, layout, target)?;
         Some(match (target, posed) {
-            (ChartTarget::Gap(_) | ChartTarget::MarkerGap(_) | ChartTarget::Marker(_) | ChartTarget::Legend(_) | ChartTarget::LegendMore | ChartTarget::Label(_), Some(anchor)) => Tooltip { anchor, ..tip },
+            (ChartTarget::Gap(_) | ChartTarget::MarkerGap(_) | ChartTarget::Marker(_) | ChartTarget::Legend(_) | ChartTarget::LegendMore | ChartTarget::Unread | ChartTarget::Label(_), Some(anchor)) => Tooltip { anchor, ..tip },
             _ => tip,
         })
     }
@@ -246,7 +246,7 @@ fn drawn(l: &ChartLayout, t: &ChartTarget) -> bool {
         ChartTarget::Plot => true,
         ChartTarget::Hour(_) => false,
         ChartTarget::Legend(k) => legend(t) || l.panels.as_ref().is_some_and(|p| p.entries.iter().any(|e| e.id.as_deref() == Some(k.as_str()))),
-        ChartTarget::LegendMore => legend(t),
+        ChartTarget::LegendMore | ChartTarget::Unread => legend(t),
         ChartTarget::Label(k) => l.labels.iter().any(|e| &e.key == k),
         ChartTarget::Marker(k) => l.markers.iter().any(|m| &m.key == k),
         ChartTarget::MarkerGap(k) => l.marker_gaps.iter().any(|g| &g.key == k),
@@ -407,7 +407,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                         }
                     }
                 }
-                Some(ChartTarget::Hour(_) | ChartTarget::MarkerGap(_)) | None => {}
+                Some(ChartTarget::Hour(_) | ChartTarget::MarkerGap(_) | ChartTarget::Unread) | None => {}
             }
         }
         Input::Release { .. } => {}
@@ -776,6 +776,24 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             Some(Tooltip::new(said.name.drawn, Some(said.at), rows, l.plot).art(model.art(k).cloned()))
         }
         ChartTarget::LegendMore => l.legend.as_ref().and_then(|(rect, entries, _)| widget_core::paint::more_tip(entries, *rect)),
+        ChartTarget::Unread => {
+            let m = l.months.as_ref()?;
+            let anchor = l.legend.as_ref().and_then(|(_, _, hits)| hits.iter().find(|(t, _)| t == target).map(|(_, r)| *r)).unwrap_or(l.plot);
+            let rows = m
+                .slots
+                .iter()
+                .filter(|s| m.unread(s) || m.short(s))
+                .map(|s| {
+                    let sum = m.cols[s.cols.0].parts.iter().try_fold(Fixed::ZERO, |a, p| a.checked_add(p.value).ok());
+                    let value = match sum.filter(|_| m.short(s)) {
+                        Some(sum) => Value::partial(sum, widget_core::value::Reason::new(months::PART_UNREAD).expect("fixed reason"), widget_core::Bound::AtLeast),
+                        None => unread(MONTH_PART_UNREAD),
+                    };
+                    at_least(TipRow::of(m.slot_title(s), &formatted(&value, model)))
+                })
+                .collect();
+            Some(Tooltip::new(months::UNREAD_KEY.to_owned(), None, rows, anchor).note(Some(months::UNREAD_NOTE.to_owned())))
+        }
         ChartTarget::Plot => None,
         ChartTarget::Gap(k) => {
             let g = model.gap(k)?;

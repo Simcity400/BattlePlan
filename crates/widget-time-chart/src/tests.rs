@@ -1330,6 +1330,27 @@ fn end_labels_that_do_not_fit_the_lane_give_way_and_every_series_stays_reachable
     let more = hits.iter().any(|(t, _)| matches!(t, ChartTarget::LegendMore));
     assert!(listed == 12 || (more && listed < 12), "the legend lists every series or folds the rest behind More: {listed} listed, More {more}");
     assert_eq!(d.scene.semantics().iter().filter(|n| n.role == Role::Series).count(), 12);
+
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 500, "Tension", Format::Integer);
+    for e in 0..12 {
+        b.line(&format!("C{e:02}"), who(&format!("Country {e}"), e as u8)).readings([(H1936, known(10)), (H1936 + 500, known(10 + e))]);
+    }
+    b.follow("C00");
+    let m = b.build().unwrap().into_model();
+    for (w, h) in [(300.0, 150.0), (600.0, 190.0)] {
+        let d = draw(&kit, &m, None, &ChartState::default(), w, h);
+        let l = &d.layout;
+        let lane = l.label_lane;
+        assert!(!l.labels.is_empty() && l.labels.len() < 12, "a stacked chart keeps only the labels its plot holds: {}", l.labels.len());
+        assert!(lane.1 <= l.axis_band.y0 + st.end_label_overhang + 1e-3, "the lane ends at the plot, above the date axis: {lane:?} {:?}", l.axis_band);
+        let ys = d.picture.stacks[0].place(0.0, d.pose.domain(d.picture.stacks[0].axis).unwrap());
+        assert!(ys.iter().all(|y| *y - half >= lane.0 - 1e-3 && *y + half <= lane.1 + 1e-3), "{ys:?} in {lane:?}");
+        assert!(l.labels.iter().any(|e| e.key.as_str() == "C00"), "the followed series keeps its label though it is the smallest");
+        assert!(l.labels.iter().any(|e| e.key.as_str() == "C11"), "the largest band keeps its label");
+        let (_, _, hits) = l.legend.as_ref().expect("labels that give way go to the legend");
+        let listed = hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count();
+        assert!(listed == 12 || hits.iter().any(|(t, _)| matches!(t, ChartTarget::LegendMore)), "every series stays reachable");
+    }
 }
 
 #[test]
@@ -1403,6 +1424,32 @@ fn a_reused_colour_is_told_apart_by_its_stroke_on_the_line_and_its_legend_key() 
     let line_strokes: std::collections::BTreeSet<(u32, u32)> = drawn.iter().filter(|(r, s)| r.kind == kind::CAPSULE && in_data(s)).map(|(r, _)| (r.b[1].to_bits(), r.b[2].to_bits())).collect();
     assert_eq!(line_strokes, std::collections::BTreeSet::from([(0, 0), (dash.0.to_bits(), dash.1.to_bits())]), "one line is drawn solid and the other with its pattern");
     assert!(drawn.iter().any(|(r, s)| r.kind == kind::CAPSULE && !in_data(s) && r.b[1] == dash.0 && r.b[2] == dash.1), "the legend key draws the same pattern");
+}
+
+#[test]
+fn paired_measures_of_one_country_are_a_solid_and_a_dashed_line_in_its_hue_on_the_line_the_key_and_the_end_label() {
+    let kit = Kit::new();
+    let st = &kit.styles.time_chart;
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Air Kills & Losses", Format::Integer);
+    b.legend(true);
+    b.line("K~0", who("Korrland · Enemy Losses", 2)).readings([(H1936, known(1)), (H1936 + 100, known(9))]);
+    b.line("K~1", who("Korrland · Own Losses", 2).role(crate::Role::Comparison)).readings([(H1936, known(2)), (H1936 + 100, known(4))]);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
+    let paired = (st.paired_dash, st.paired_gap);
+    let look: Vec<(&str, Option<(f32, f32)>, f32)> = d.layout.lines.iter().map(|l| (l.key.as_str(), l.dash, l.opacity)).collect();
+    assert_eq!(look, [("K~0", None, 1.0), ("K~1", Some(paired), 1.0)], "the pair differs by stroke, never by opacity");
+    assert_eq!(d.layout.lines[0].colour, d.layout.lines[1].colour, "both lines keep the country's hue");
+    let (_, entries, _) = d.layout.legend.as_ref().unwrap();
+    let keyed: Vec<(widget_core::paint::Pattern, Option<(f32, f32)>)> = entries.iter().map(|e| (e.pattern, e.dash)).collect();
+    assert_eq!(keyed, [(widget_core::paint::Pattern::Stroke, None), (widget_core::paint::Pattern::Solid, Some(paired))], "the key draws a solid and a dashed line");
+    let samples: Vec<Option<crate::layout::Sample>> = d.layout.labels.iter().map(|e| e.sample).collect();
+    assert_eq!(samples, [Some(crate::layout::Sample::Solid), Some(crate::layout::Sample::Dashed(paired))], "each end label carries its line's stroke");
+
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
+    b.line("A", who("A", 0)).readings([(H1936, known(1)), (H1936 + 100, known(5))]);
+    b.line("B", who("B", 1)).readings([(H1936, known(2)), (H1936 + 100, known(4))]);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
+    assert!(d.layout.lines.iter().all(|l| l.dash.is_none()) && d.layout.labels.iter().all(|e| e.sample.is_none()), "one line per country stays solid with no stroke sample");
 }
 
 #[test]
