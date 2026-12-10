@@ -73,7 +73,7 @@ fn an_export_alone_asks_to_cancel_it_and_discarding_cancels_it_first() {
     let mut leaving = Leaving::Staying;
     let exporting = of([Item::Export { failed: false }]);
     let prompt = exporting.prompt(Leave::Restart);
-    assert_eq!((prompt.title, prompt.keep, prompt.save), ("Cancel video export and restart?", "Keep exporting", false));
+    assert_eq!((prompt.title, prompt.keep, prompt.save), ("Cancel video export and restart?", "Keep Exporting", false));
     leaving.step(LeavingEvent::Request { kind: Leave::Restart, unsaved: exporting });
     assert_eq!(leaving.step(LeavingEvent::Save), Outcome::Ignored(Ignored::NotNow));
     assert_eq!(leaving.step(LeavingEvent::Discard).effects(), [LeavingEffect::CancelExport, LeavingEffect::Restart]);
