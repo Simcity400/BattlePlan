@@ -459,8 +459,7 @@ fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], ch
         return;
     }
     ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
-    let timed = app.pages().placement(focused).and_then(|placement| crate::catalogue::find(&placement.view)).is_some_and(|view| !crate::catalogue::time_kinds(view).is_empty());
-    if let Some(rect) = spot.controls.time.or(spot.controls.menu.filter(|_| timed)) {
+    if let Some(rect) = spot.controls.time.or(spot.controls.menu.filter(|_| timed(app, spot))) {
         kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "time")), &time_reading(kit, app, spot, chooser), rect, false);
     }
 }
@@ -472,7 +471,8 @@ fn pointed_tooltip(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], ch
             return true;
         }
         if let Some(rect) = spot.controls.menu.filter(|rect| rect.contains(pointer)) {
-            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "menu")), "Widget Settings", rect, false);
+            let said = if spot.controls.time.is_none() && timed(app, spot) { format!("{} · {}", popover_name(Popover::Settings), time_reading(kit, app, spot, chooser)) } else { popover_name(Popover::Settings).to_owned() };
+            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "menu")), &said, rect, false);
             return true;
         }
         if let Some(rect) = spot.controls.country.filter(|rect| rect.contains(pointer)) {
@@ -518,11 +518,14 @@ fn country_tooltip_text(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChoo
 }
 
 fn time_reading(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChooser<'_>) -> String {
+    let measure = app.pages().placement(spot.placement).and_then(|placement| crate::catalogue::measure_label(&placement.view, &placement.options));
+    let scope = country_tooltip_text(kit, app, spot, chooser).or_else(|| folded_country(app, spot, chooser));
     let time = time_tooltip_text(app, spot);
-    match country_tooltip_text(kit, app, spot, chooser).or_else(|| folded_country(app, spot, chooser)) {
-        Some(country) => format!("{country} · {time}"),
-        None => time,
-    }
+    measure.map(str::to_owned).into_iter().chain(scope).chain(std::iter::once(time)).collect::<Vec<_>>().join(" · ")
+}
+
+fn timed(app: &App, spot: &Spot) -> bool {
+    app.pages().placement(spot.placement).and_then(|placement| crate::catalogue::find(&placement.view)).is_some_and(|view| !crate::catalogue::time_kinds(view).is_empty())
 }
 
 fn folded_country(app: &App, spot: &Spot, chooser: &CountryChooser<'_>) -> Option<String> {
