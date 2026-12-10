@@ -336,7 +336,7 @@ fn sense(model: &Model, ctl: Ctl) -> egui::Sense {
     match ctl {
         Ctl::Timeline | Ctl::Rail | Ctl::Page(_) | Ctl::Date => egui::Sense::click_and_drag(),
         Ctl::Search => egui::Sense::CLICK,
-        Ctl::Line(at) if matches!(model.side.as_ref().and_then(|side| side.library.get(at)), Some(LibLine::Note(_))) => egui::Sense::hover(),
+        Ctl::Line(at) if matches!(model.side.as_ref().and_then(|side| side.library.get(at)), Some(LibLine::Note(_, None))) => egui::Sense::hover(),
         _ => egui::Sense::click(),
     }
 }
