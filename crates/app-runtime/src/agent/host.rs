@@ -184,7 +184,14 @@ struct Asked {
 }
 
 fn serve(mut listener: Listener, asks: Sender<Asked>, stop: Arc<AtomicBool>, keep: Arc<AtomicBool>, cancel: Arc<AtomicBool>) {
-    while let Ok(stream) = listener.accept() {
+    loop {
+        let stream = match listener.accept() {
+            Ok(stream) => stream,
+            Err(error) => {
+                eprintln!("battleplan-cli session-host: the control pipe stopped accepting requests: {error}");
+                return;
+            }
+        };
         let (asks, stop, keep, cancel) = (asks.clone(), Arc::clone(&stop), Arc::clone(&keep), Arc::clone(&cancel));
         let _ = std::thread::Builder::new().name("battleplan session reply".into()).spawn(move || {
             let mut stream = stream;
@@ -299,13 +306,17 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
     let mut operator = Operator::new(frames);
     let idle = (options.idle > 0).then(|| Duration::from_secs(options.idle * 60));
     let mut last = Instant::now();
+    let mut pipe_lost = false;
     loop {
         let wait = idle.map_or(Duration::from_secs(3600), |idle| idle.saturating_sub(last.elapsed()));
         let asked = match asked.recv_timeout(wait) {
             Ok(asked) => asked,
             Err(RecvTimeoutError::Timeout) if idle.is_some_and(|idle| last.elapsed() >= idle) => break,
             Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Disconnected) => {
+                pipe_lost = true;
+                break;
+            }
         };
         if stop.load(Ordering::Acquire) || asked.request["control"] == "stop" {
             break;
@@ -339,5 +350,8 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
     let Headless { mut shell, .. } = frames;
     let ended = shell.end(Vec::new(), Vec::new());
     shell.shutdown();
+    if pipe_lost {
+        return Err("the session ended because no request could reach it".into());
+    }
     ended
 }
