@@ -764,7 +764,7 @@ impl Chrome {
             }));
             if shown.full_screen {
                 let sample = shown.app.sample();
-                let transport = sample.map(|sample| crate::frame::Transport { playing: sample.playing, can_play: sample.playing || shown.app.playback().extent().is_some_and(|extent| sample.hour() < extent.last), open: true, speed: shown.app.playback().speed().label(), speed_open: false, paused_by: 0.0, speed_was: None, steps: speed_steps(shown.app, shown.app.speed_scale().level_of(shown.app.chosen_speed()).map_or(0.0, f32::from)) });
+                let transport = sample.map(|sample| crate::frame::Transport { playing: sample.playing, can_play: sample.playing || shown.app.playback().extent().is_some_and(|extent| sample.hour() < extent.last), open: true, speed: shown.app.playback().speed().label(), speed_name: shown.app.speed_surface().speed_name(), speed_open: false, paused_by: 0.0, speed_was: None, steps: speed_steps(shown.app, shown.app.speed_scale().level_of(shown.app.chosen_speed()).map_or(0.0, f32::from)) });
                 let timeline = timeline_of(shown.app, |position| position, 0.0);
                 let overlay_shown = crate::overlay::Shown { app: shown.app, transport: transport.as_ref(), timeline: timeline.as_ref(), camera: crate::overlay::Shown::camera_of(shown.map), pop_out: true, map_inputs: &shown.map_inputs };
                 overlay.show(&ctx, &kit, &overlay_shown, &mut acts);
@@ -1700,6 +1700,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
             can_play: sample.is_some() && (playing || hour < last),
             open: sample.is_some(),
             speed: app.playback().speed().label(),
+            speed_name: app.speed_surface().speed_name(),
             speed_open: kit_ui::popover_is_open(ctx, crate::frame::input::speed_id()),
             paused_by: motion.play.value(),
             speed_was: motion.speed.as_ref().map(|(was, fade)| (was.clone(), fade.value())),
@@ -2110,7 +2111,6 @@ fn failed_write<T>(state: &app_state::document::Save<T>) -> Option<&str> {
     }
 }
 
-fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32, scroll_to: Option<f32>, expanded: bool) -> (egui::Rect, f32) {
 pub(crate) fn failed_saves(app: &App) -> Vec<(&'static str, &str, AppEvent)> {
     use app_state::document::SaveEvent::Retry;
     [
@@ -2147,6 +2147,7 @@ pub(crate) fn failed_saves_over(ctx: &egui::Context, kit: &Kit, app: &App, area:
         });
 }
 
+fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32, scroll_to: Option<f32>, expanded: bool) -> (egui::Rect, f32) {
     let reveal = ui.data_mut(|data| {
         let id = egui::Id::new(crate::arrange::GRID_REVEAL);
         let held = data.get_temp::<egui::Rect>(id);
@@ -2711,11 +2712,11 @@ mod tests {
         assert!(lines.iter().all(|line| !line.title.contains("os error") && !line.title.contains(":\\")), "no title carries a path or an OS message");
         shown_for!(&app, shown);
         let mut drive = Drive::new((1200.0, 900.0));
-        let icon = centre_of(&drive.settle(&shown), NOTICES).expect("the notice icon");
         let first = drive.settle(&shown);
         assert!(has(&first, SETTINGS_NOT_SAVED) && has(&first, TRY_AGAIN), "the failed save shows by name with Try Again before anything is opened");
         let again = centre_of(&first, TRY_AGAIN).expect("the shown failure offers Try Again");
         assert!(drive.click(&shown, again).contains(&Act::app(AppEvent::SettingsWrite(app_state::document::SaveEvent::Retry))), "and Try Again writes the settings again");
+        let icon = centre_of(&drive.settle(&shown), NOTICES).expect("the notice icon");
         drive.click(&shown, icon);
         let open = drive.settle(&shown);
         assert!(has(&open, SETTINGS_NOT_SAVED), "the row is named Settings Not Saved");

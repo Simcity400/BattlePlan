@@ -15,6 +15,15 @@ pub enum Surface {
     Pages,
 }
 
+impl Surface {
+    pub const fn speed_name(self) -> &'static str {
+        match self {
+            Surface::Map => "Map Speed",
+            Surface::Pages => "Page Speed",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fit {
     Exact,
@@ -144,19 +153,17 @@ impl Scale {
         let level = self.levels()[usize::from(n.clamp(1, LEVELS as u8) - 1)];
         match (self, level.fit) {
             (Scale::MapWithoutLevels(_), _) => NO_LEVELS.to_owned(),
-            (Scale::Pages, _) => format!("Page Speed {n} · {}", level.speed.label()),
-            (Scale::Map(_), Fit::Exact) => format!("Map Speed {n} · {}", level.speed.label()),
-            (Scale::Map(_), Fit::Unbound | Fit::TooFast) => format!("Map Speed {n} · Capped At {}", level.speed.label()),
-            (Scale::Map(_), Fit::TooSlow) => format!("Map Speed {n} · Raised To {}", level.speed.label()),
+            (Scale::Pages, _) | (Scale::Map(_), Fit::Exact) => format!("{} {n} · {}", self.surface().speed_name(), level.speed.label()),
+            (Scale::Map(_), Fit::Unbound | Fit::TooFast) => format!("{} {n} · Capped At {}", self.surface().speed_name(), level.speed.label()),
+            (Scale::Map(_), Fit::TooSlow) => format!("{} {n} · Raised To {}", self.surface().speed_name(), level.speed.label()),
         }
     }
 
     pub fn spoken(&self, chosen: Chosen) -> String {
         let speed = self.speed(chosen).label();
-        match (self.level_of(chosen), self.surface()) {
-            (Some(n), Surface::Pages) => format!("Page Speed {n}, {speed}"),
-            (Some(n), Surface::Map) => format!("Map Speed {n}, {speed}"),
-            (None, _) => speed,
+        match self.level_of(chosen) {
+            Some(n) => format!("{} {n}, {speed}", self.surface().speed_name()),
+            None => speed,
         }
     }
 }

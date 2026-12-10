@@ -191,6 +191,7 @@ pub struct Transport {
     pub can_play: bool,
     pub open: bool,
     pub speed: String,
+    pub speed_name: &'static str,
     pub speed_open: bool,
     pub paused_by: f32,
     pub speed_was: Option<(String, f32)>,

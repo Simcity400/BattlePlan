@@ -123,17 +123,16 @@ fn page_menu(index: usize, count: usize, delete_title: &str) -> Vec<(PageAction,
     ]
 }
 
-pub const PLAYBACK_SPEED: &str = "Playback Speed";
 pub const CANT_PIN_NOW: &str = "Can’t Pin Now";
 pub const GROUPS_UNAVAILABLE: &str = "Groups Unavailable";
 
-pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor: AnchorRect, align: PopoverAlign, acts: &mut Vec<Act>) {
+pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, title: &str, id: Id, anchor: AnchorRect, align: PopoverAlign, acts: &mut Vec<Act>) {
     let kit = kit.compact();
     let c = &kit.c;
-    let config = PopoverConfig::new(id, anchor, PLAYBACK_SPEED).align(align).width(c.speed_menu_width).padding(Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
+    let config = PopoverConfig::new(id, anchor, title).align(align).width(c.speed_menu_width).padding(Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
     let speeds: Vec<(Speed, String)> = Speed::all().map(|speed| (speed, speed.label())).collect();
     let out = crate::menu::popover(ctx, &kit, config, |m| {
-        m.boxed(taffy::Style { padding: crate::menu::build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..crate::menu::build::row(0.0) }, |m| m.group(PLAYBACK_SPEED));
+        m.boxed(taffy::Style { padding: crate::menu::build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..crate::menu::build::row(0.0) }, |m| m.group(title));
         let mut rows = Vec::new();
         let mut chosen = None;
         for (speed, label) in &speeds {
@@ -2049,7 +2048,7 @@ pub(crate) mod tests {
             let mut acts = Vec::new();
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
                 let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(200.0, 10.0), egui::vec2(60.0, 20.0)));
-                speed_popover(ui.ctx(), &kit, current, id, anchor, PopoverAlign::Centre, &mut acts);
+                speed_popover(ui.ctx(), &kit, current, app_state::speeds::Surface::Pages.speed_name(), id, anchor, PopoverAlign::Centre, &mut acts);
             });
             out.textures_delta.clear();
             (acts, out.platform_output.accesskit_update)
