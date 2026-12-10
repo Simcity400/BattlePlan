@@ -560,6 +560,36 @@ fn land_battles_log_tracks_ongoing_amendments_terminal_ends_result_only_disappea
 }
 
 #[test]
+fn land_battles_log_refreshes_live_battles_after_a_dark_hour() {
+    let rec = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        if hour != 1 {
+            snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+        }
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
+        snapshot(synthetic, TableId::Provinces, &[ProvinceRow { id: 10, state: 1, ..ProvinceRow::default() }]);
+        snapshot(synthetic, TableId::ProvinceNames, &[ProvinceNameRow { province: 10, name: b"Vorn Crossing".to_vec() }]);
+        snapshot(synthetic, TableId::States, &[StateRow { id: 1, custom_name: b"Vorn Lowlands".to_vec(), ..StateRow::default() }]);
+        snapshot(synthetic, TableId::VariantStats, &[] as &[VariantStatsRow]);
+        snapshot(synthetic, TableId::LandBattles, &[LandBattleRow { combat: 1, start_hour: 0, peak_attackers: Recorded::Value(40), peak_defenders: Recorded::Value(25), ..LandBattleRow::default() }]);
+        if hour == 0 {
+            snapshot(synthetic, TableId::LandCombats, &[LandCombatRow { id: 1, province: 10, attackers: vec![1, 2], defenders: vec![3], ..LandCombatRow::default() }]);
+        }
+        snapshot(synthetic, TableId::LandCombatSides, &[LandCombatSideRow { combat: 1, attacker_primary: vec![100], defender_primary: vec![101], ..LandCombatSideRow::default() }]);
+        snapshot(synthetic, TableId::LandCombatProgress, &[] as &[LandCombatProgressRow]);
+        snapshot(synthetic, TableId::LandBattleEnds, &[] as &[LandBattleEndRow]);
+    });
+    let campaign = Campaign { facts: Facts::default(), recording: rec, stretches: vec![(0, 0, 2)], span: Span::new(0, 2).unwrap(), witnessed: BTreeMap::new() };
+    let reg = Registration::Stream(&battles_log::DATASET);
+    let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
+    let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
+    let at0 = baked.page(0, Ask { offset: 0, limit: 10, filter: None });
+    assert_eq!(at0.rows[0].occurrence.cells[battles_log::ATTACKER_DIVISIONS], Cell::Value(Value::known(Fixed::integer(2))));
+    let at2 = baked.page(2, Ask { offset: 0, limit: 10, filter: None });
+    assert_eq!(at2.rows[0].occurrence.cells[battles_log::ATTACKER_DIVISIONS], Cell::Value(Value::known(Fixed::integer(40))));
+}
+
+#[test]
 fn land_battles_log_stored_bytes_and_version_pin() {
     let ordinary = battles_log_campaign();
     let reg = Registration::Stream(&battles_log::DATASET);

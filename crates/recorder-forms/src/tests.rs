@@ -71,7 +71,48 @@ struct Writing<'p> {
 
 impl<'p> Writing<'p> {
     fn new(facts: &'p Facts, raw: &'p [RecordedTable], stop: Option<(usize, bool)>, (carried, forms): (Option<bool>, RecordedForms)) -> Writing<'p> {
-        Writing { facts, raw, stop, carried, forms, writer: FileWriter::create(Vec::new()).expect("a new recording"), transposer: None, stretches: Vec::new(), open: None, hours: 0, failed: None }
+        Writing::with_writer(facts, raw, stop, (carried, forms), FileWriter::create(Vec::new()).expect("a new recording"))
+    }
+
+    fn with_writer(facts: &'p Facts, raw: &'p [RecordedTable], stop: Option<(usize, bool)>, (carried, forms): (Option<bool>, RecordedForms), writer: FileWriter<Vec<u8>>) -> Writing<'p> {
+        Writing { facts, raw, stop, carried, forms, writer, transposer: None, stretches: Vec::new(), open: None, hours: 0, failed: None }
+    }
+
+    fn fork_resumed(&mut self, store: &replay_columnar::store::Store) -> io::Result<Writing<'p>> {
+        let saved = self.forms.save()?;
+        self.writer.commit()?;
+        let committed_bytes = self.writer.sink().clone();
+        let committed = RecordingFile::open(Arc::new(committed_bytes.clone())).map_err(|why| io::Error::other(why.to_string()))?;
+        let mut resumed = RecordedForms::new(self.facts.clone());
+        resumed.load(&saved, &committed)?;
+        let again = resumed.save()?;
+        if again != saved {
+            let byte = again.iter().zip(&saved).position(|(a, b)| a != b).unwrap_or(again.len().min(saved.len()));
+            return Err(io::Error::other(format!("forms saved again before their next hour hold {} bytes against the {} loaded, first differing at byte {byte}", again.len(), saved.len())));
+        }
+        let mut writer = FileWriter::resume(committed_bytes, &committed, recording_format::Codec::Packed, recording_format::CloseRules::START)
+            .map_err(|why| io::Error::other(why.to_string()))?;
+        writer.set_parallel_compression(false);
+        let transposer = match self.open {
+            Some((id, _, _)) => {
+                let (mut registry, run_writer) = writer.run_with_forms(id).expect("the run is open");
+                Some(Transposer::resumed(&mut registry, run_writer, self.raw, store, Vec::new())?)
+            }
+            None => None,
+        };
+        Ok(Writing {
+            facts: self.facts,
+            raw: self.raw,
+            stop: None,
+            carried: self.carried,
+            forms: resumed,
+            writer,
+            transposer,
+            stretches: self.stretches.iter().map(|s| Stretch { run: s.run, campaign: s.campaign, first: s.first, last: s.last }).collect(),
+            open: self.open,
+            hours: self.hours,
+            failed: None,
+        })
     }
 
     fn seen(&mut self, store: &replay_columnar::store::Store, run: u32, hour: Hour, recorded: bool) {
@@ -547,9 +588,42 @@ fn ta_index(dir: &RunDir, table: &recording_format::TableDir) -> usize {
     dir.tables.iter().position(|held| std::ptr::eq(held, table)).expect("a table of its run")
 }
 
+fn live_input_tables() -> &'static [replay_data::rows::TableId] {
+    static TABLES: std::sync::OnceLock<Vec<replay_data::rows::TableId>> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| {
+        let forms = RecordedForms::new(Facts::default());
+        let mut tables: Vec<_> = forms
+            .datasets
+            .iter()
+            .filter(|dataset| dataset.decl.not_live.is_none())
+            .flat_map(|dataset| dataset.registration.inputs().iter().map(|input| input.table))
+            .collect();
+        tables.sort_unstable();
+        tables.dedup();
+        tables
+    })
+}
+
+fn kept_raw_tables() -> &'static [RecordedTable] {
+    static TABLES: std::sync::OnceLock<Vec<RecordedTable>> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| {
+        let facts = Facts::default();
+        let forms = RecordedForms::new(facts.clone());
+        let needed: HashSet<usize> = forms
+            .datasets
+            .iter()
+            .filter(|dataset| dataset.decl.not_live.is_none() && Folding::open(dataset.registration, &dataset.instance, &facts).reach().is_some())
+            .flat_map(|dataset| dataset.registration.inputs().iter().map(|input| input.table.index()))
+            .collect();
+        recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full)
+            .into_iter()
+            .filter(|table| needed.contains(&table.store))
+            .collect()
+    })
+}
+
 fn covering(seed: u64) -> Covering {
-    let forms = RecordedForms::new(Facts::default());
-    Covering::of(forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none()).flat_map(|dataset| dataset.registration.inputs().iter().map(|input| input.table)), seed)
+    Covering::of(live_input_tables().iter().copied(), seed)
 }
 
 const CASES: u64 = 24;
@@ -702,7 +776,7 @@ fn check_with(recorded: &Recorded, mut owns: Vec<Vec<Option<Hours>>>, wanted: im
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 16, failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 16, max_shrink_time: 60_000, failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
     fn every_form_read_back_equals_todays_fold_of_its_run_at_every_hour(plan in plans(), seed in any::<u64>()) {
@@ -711,8 +785,11 @@ proptest! {
     }
 
     #[test]
-    fn a_stop_and_a_load_at_any_hour_continue_to_the_same_bytes(plan in plans(), seed in any::<u64>(), stop in 1usize..60) {
-        stopped_and_loaded(&plan, seed, stop)?;
+    fn a_stop_and_a_load_at_any_hour_continue_to_the_same_bytes(plan in plans(), seed in any::<u64>(), stop in 0usize..1000) {
+        let recorded = plan.runs.iter().flat_map(|run| &run.hours).filter(|hour| hour.recorded).count();
+        if recorded > 0 {
+            stopped_and_loaded(&plan, seed, 1 + stop % recorded)?;
+        }
     }
 }
 
@@ -847,9 +924,40 @@ fn a_recorded_forms_stored_bytes_do_not_depend_on_the_recordings_localisation() 
 }
 
 fn stopped_and_loaded(plan: &Plan, seed: u64, stop: usize) -> Result<(), TestCaseError> {
-    let unbroken = record(plan, &covering(seed), Some((stop, false)), None);
-    let resumed = record(plan, &covering(seed), Some((stop, true)), None);
-    prop_assert!(unbroken.bytes == resumed.bytes, "the forms written after a stop at hour {} differ from an unbroken run: {}", stop, where_forms_differ(&unbroken.bytes, &resumed.bytes));
+    let facts = Facts { groups: Arc::new(plan.groups()), ..Facts::default() };
+    let raw = kept_raw_tables();
+    let mut writer = FileWriter::create(Vec::new()).expect("a new recording").with_codec(recording_format::Codec::Packed);
+    writer.set_parallel_compression(false);
+    let mut unbroken = Writing::with_writer(&facts, raw, None, (None, RecordedForms::new(facts.clone())), writer);
+    let mut resumed: Option<Writing<'_>> = None;
+    let mut fork_err: Option<io::Error> = None;
+    plan.visit_covering(&covering(seed), &mut |store, run, hour, recorded| {
+        if let Some(resumed) = resumed.as_mut() {
+            unbroken.seen(store, run, hour, recorded);
+            resumed.seen(store, run, hour, recorded);
+            return;
+        }
+        unbroken.seen(store, run, hour, recorded);
+        if unbroken.failed.is_none() && fork_err.is_none() && recorded && unbroken.hours == stop {
+            match unbroken.fork_resumed(store) {
+                Ok(forked) => resumed = Some(forked),
+                Err(err) => fork_err = Some(err),
+            }
+        }
+    });
+    if let Some(error) = fork_err {
+        panic!("the forms were not resumed: {error}");
+    }
+    let unbroken_bytes = unbroken.into_bytes();
+    if let Some(resumed) = resumed {
+        let resumed_bytes = resumed.into_bytes();
+        prop_assert!(
+            unbroken_bytes == resumed_bytes,
+            "the forms written after a stop at hour {} differ from an unbroken run: {}",
+            stop,
+            where_forms_differ(&unbroken_bytes, &resumed_bytes)
+        );
+    }
     Ok(())
 }
 
