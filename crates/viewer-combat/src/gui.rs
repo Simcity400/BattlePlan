@@ -35,7 +35,7 @@ pub struct Windows {
     pending: Vec<ScrollAction>,
     popup_rect: Option<[f32; 4]>,
     root_areas: Vec<[f32; 4]>,
-    size: Option<[i32; 2]>,
+    extent: Option<[i32; 4]>,
     settled: bool,
 }
 
@@ -1418,6 +1418,12 @@ pub(crate) fn region_rect(region: &Region, origin: [i32; 2]) -> Option<[f32; 4]>
     ])
 }
 
+fn drawn_extent(size: [i32; 2], regions: &[Region]) -> [i32; 4] {
+    regions.iter().filter_map(|region| region_rect(region, [0, 0])).fold([0, 0, size[0], size[1]], |[x0, y0, x1, y1], [x, y, w, h]| {
+        [x0.min(x.floor() as i32), y0.min(y.floor() as i32), x1.max((x + w).ceil() as i32), y1.max((y + h).ceil() as i32)]
+    })
+}
+
 pub(super) fn into_view(rest: [i32; 2], size: [i32; 2], view: [i32; 2]) -> [i32; 2] {
     [0, 1].map(|axis| {
         let (at, size, room) = (rest[axis], size[axis], view[axis]);
@@ -1606,12 +1612,15 @@ impl Windows {
         self.pending = popup_actions;
         let offset = offset.map(truncate_f32);
         let dragged = |at: [i32; 2]| [0, 1].map(|axis| at[axis].wrapping_add(offset[axis]));
-        let placed = |instance: &Instance, size: Option<[i32; 2]>| {
-            let shift = size.map_or([0, 0], |size| into_view(dragged(instance.resting()), size, viewport));
+        let placed = |instance: &Instance, extent: Option<[i32; 4]>| {
+            let shift = extent.map_or([0, 0], |[x0, y0, x1, y1]| {
+                let rest = dragged(instance.resting());
+                into_view([rest[0].wrapping_add(x0), rest[1].wrapping_add(y0)], [x1 - x0, y1 - y0], viewport)
+            });
             let at = dragged(instance.position());
             [0, 1].map(|axis| at[axis].wrapping_add(shift[axis]))
         };
-        let origin = placed(&retained.instance, self.size);
+        let origin = placed(&retained.instance, self.extent);
         let mut groups = Vec::new();
         if matches!(selection, Selection::Land(_)) {
             for side in 0..4 {
@@ -1676,8 +1685,8 @@ impl Windows {
             &mut drawn.refused,
         ) {
             clicked_at(&prepared, origin, &mut drawn.clicks);
-            self.size = Some(prepared.layout.size);
-            let origin = placed(&retained.instance, self.size);
+            self.extent = Some(drawn_extent(prepared.layout.size, &prepared.layout.regions));
+            let origin = placed(&retained.instance, self.extent);
             drawn.sounds.extend(prepared.sounds.iter().cloned());
             drawn.rect = [
                 origin[0] as f32,

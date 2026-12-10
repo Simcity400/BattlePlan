@@ -6529,7 +6529,7 @@ impl Viewer {
                 ui.ctx().request_repaint();
             }
             self.combat_painted = drawn.as_ref().map(combat::Drawn::footprint).unwrap_or_default();
-            self.pane_cut = drawn.as_ref().is_some_and(|drawn| drawn.rect[2] > extent[0] || drawn.rect[3] > extent[1]);
+            self.pane_cut = self.combat_painted.any(|[x, y, w, h]| x < 0.0 || y < 0.0 || x + w > extent[0] || y + h > extent[1]);
             if let Some(drawn) = &drawn {
                 self.interface_sounds.extend(
                     drawn
