@@ -81,6 +81,40 @@ impl Rules {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rest {
+    room: (f32, f32),
+    natural: Natural,
+}
+
+pub struct Solve {
+    rules: Rules,
+    room: (f32, f32),
+    rest: Option<Rest>,
+    ceiling: f32,
+}
+
+impl Solve {
+    pub fn new(rules: Rules, room: (f32, f32), rest: Option<Rest>) -> Self {
+        Self { rules, room, rest, ceiling: f32::INFINITY }
+    }
+
+    pub fn next(&mut self, current: f32, natural: Natural) -> f32 {
+        if self.rest == Some(Rest { room: self.room, natural }) {
+            return current;
+        }
+        let solved = self.rules.next(current, self.rules.ideal(natural, self.room));
+        if solved < current {
+            self.ceiling = self.ceiling.min(current);
+        }
+        if solved >= self.ceiling { current } else { solved }
+    }
+
+    pub fn rest(&self, natural: Option<Natural>) -> Option<Rest> {
+        natural.map(|natural| Rest { room: self.room, natural })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
