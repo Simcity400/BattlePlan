@@ -54,8 +54,9 @@ impl Run {
         path.to_string_lossy().into_owned()
     }
 
-    fn play(&self, data_sub: &str, size: [u32; 2], mut steps: Vec<Value>) {
-        steps.insert(0, json!({ "scratch": self.dir.to_string_lossy() }));
+    fn play(&self, data_sub: &str, size: [u32; 2], steps: Vec<Value>) {
+        let read = |step: &Value| step["shot"].as_str().map(|shot| json!({ "snapshot": read_beside(Path::new(shot)) }));
+        let steps: Vec<Value> = std::iter::once(json!({ "scratch": self.dir.to_string_lossy() })).chain(steps.into_iter().flat_map(|step| std::iter::once(step.clone()).chain(read(&step)))).collect();
         let script = self.dir.join(format!("script-{data_sub}.json"));
         let end = self.dir.join(format!("end-{data_sub}.json"));
         std::fs::write(&script, serde_json::to_vec(&Value::Array(steps)).unwrap()).unwrap();
@@ -129,7 +130,31 @@ fn shot_step(path: &Path) -> Value {
     json!({ "shot": path.to_string_lossy() })
 }
 
-fn golden(name: &str, path: &Path, failures: &mut Vec<String>) {
+fn read_beside(shot: &Path) -> PathBuf {
+    shot.with_extension("json")
+}
+
+fn naming(run: &Run, shot: &Path) -> Vec<[f32; 4]> {
+    let read: Value = serde_json::from_slice(&std::fs::read(read_beside(shot)).unwrap()).unwrap();
+    let scratch = run.dir.to_string_lossy();
+    let names = |node: &Value| ["label", "value"].iter().any(|key| node[key].as_str().is_some_and(|text| text.contains(&*scratch)));
+    read["accessibility"].as_array().unwrap().iter().filter(|node| names(node)).filter_map(|node| serde_json::from_value(node["bounds"].clone()).ok()).collect()
+}
+
+fn blanked(shot: &app_harness::Shot, rects: &[[f32; 4]]) -> app_harness::Shot {
+    let mut out = shot.clone();
+    let (w, h) = (out.width as usize, out.height as usize);
+    let span = |a: f32, b: f32, end: usize| (a.floor().max(0.0) as usize).min(end)..(b.ceil().max(0.0) as usize).min(end);
+    for &[x0, y0, x1, y1] in rects {
+        let xs = span(x0, x1, w);
+        for y in span(y0, y1, h) {
+            out.rgba[(y * w + xs.start) * 4..(y * w + xs.end) * 4].fill(0);
+        }
+    }
+    out
+}
+
+fn golden(name: &str, path: &Path, run: &Run, failures: &mut Vec<String>) {
     let shot = app_harness::Shot::read_png(path).unwrap_or_else(|e| panic!("read capture {}: {e}", path.display()));
     if let Some(dir) = std::env::var_os("BATTLEPLAN_CAPTURES").map(PathBuf::from) {
         std::fs::create_dir_all(&dir).unwrap();
@@ -143,7 +168,8 @@ fn golden(name: &str, path: &Path, failures: &mut Vec<String>) {
         return;
     }
     let want = app_harness::Shot::read_png(&target).unwrap_or_else(|e| panic!("{}: {e}; run with BATTLEPLAN_BLESS=1 to create it", target.display()));
-    let d = shot.compare(&want, 8).expect("golden has the same size");
+    let machine = naming(run, path);
+    let d = blanked(&shot, &machine).compare(&blanked(&want, &machine), 8).expect("golden has the same size");
     if d.over > 0.005 || d.mean > 0.6 {
         let failed = std::env::temp_dir().join(format!("{name}.actual.png"));
         shot.write_png(&failed).expect("write actual");
@@ -187,8 +213,9 @@ fn first_run_dashboard_settings_and_the_widget_picker_match_their_goldens_in_bot
                 shot_step(&first_wide),
             ],
         );
-        golden(&format!("first_run_narrow_{mode}"), &first_narrow, &mut failures);
-        golden(&format!("first_run_wide_{mode}"), &first_wide, &mut failures);
+        assert!(!naming(&run, &first_narrow).is_empty(), "the first run shows its default recordings folder, under this run's own folder");
+        golden(&format!("first_run_narrow_{mode}"), &first_narrow, &run, &mut failures);
+        golden(&format!("first_run_wide_{mode}"), &first_wide, &run, &mut failures);
 
         let open_sub = format!("open-{mode}");
         let open_config = run.config(&open_sub);
@@ -249,13 +276,13 @@ fn first_run_dashboard_settings_and_the_widget_picker_match_their_goldens_in_bot
                 shot_step(&picker_details),
             ],
         );
-        golden(&format!("dashboard_wide_{mode}"), &dash_wide, &mut failures);
-        golden(&format!("dashboard_narrow_{mode}"), &dash_narrow, &mut failures);
-        golden(&format!("settings_narrow_{mode}"), &settings_narrow, &mut failures);
-        golden(&format!("settings_wide_{mode}"), &settings_wide, &mut failures);
-        golden(&format!("picker_wide_{mode}"), &picker_wide, &mut failures);
-        golden(&format!("picker_narrow_{mode}"), &picker_narrow, &mut failures);
-        golden(&format!("picker_narrow_details_{mode}"), &picker_details, &mut failures);
+        golden(&format!("dashboard_wide_{mode}"), &dash_wide, &run, &mut failures);
+        golden(&format!("dashboard_narrow_{mode}"), &dash_narrow, &run, &mut failures);
+        golden(&format!("settings_narrow_{mode}"), &settings_narrow, &run, &mut failures);
+        golden(&format!("settings_wide_{mode}"), &settings_wide, &run, &mut failures);
+        golden(&format!("picker_wide_{mode}"), &picker_wide, &run, &mut failures);
+        golden(&format!("picker_narrow_{mode}"), &picker_narrow, &run, &mut failures);
+        golden(&format!("picker_narrow_details_{mode}"), &picker_details, &run, &mut failures);
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
