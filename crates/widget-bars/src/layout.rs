@@ -1115,19 +1115,20 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     for a in &mut axes {
         a.span = a.span.max(0.0);
     }
+    let rows_end = rows_top + window.min(viewport);
     let mut ticks_kept = false;
     let ticks = (want_axis && form == Form::Race).then(|| {
         let a = axes[0];
         let earlier = prior.as_mut().and_then(|p| {
             let same = p.axes.first().is_some_and(|b| b.target == a.target && b.scale() == a.scale());
-            p.ticks.take_if(|t| same && t.top == rows_bottom && t.height == axis_h)
+            p.ticks.take_if(|t| same && t.top == rows_end && t.height == axis_h)
         });
         ticks_kept = earlier.is_some();
         earlier.unwrap_or_else(|| {
             let at = ticks(0.0, f64::from(a.target), tick_count, whole);
             let list: Vec<(Decimal, ShapedText)> = at.iter().zip(tick_labels(&at, &spec.axis_format)).map(|(d, label)| (*d, cx.shape(&label, TypeRole::Label, None))).collect();
             let every = label_every(&list, &a, st.value_gap);
-            AxisTicks { top: rows_bottom, height: axis_h, ticks: list, every }
+            AxisTicks { top: rows_end, height: axis_h, ticks: list, every }
         })
     });
     let caption = has_caption.then(|| Rect::new(geo.left, caption_top, geo.right, rows_top));
@@ -1137,12 +1138,12 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         LegendAt::Side if keyed && !legend_entries.is_empty() => Some((Rect::new((geo.right + side_gap).min(body.x1), rows_top, body.x1, rows_bottom), legend_entries)),
         LegendAt::Side => None,
         LegendAt::Top => (legend_h > 0.0).then_some((band_rect, legend_entries)),
-        LegendAt::Bottom => (legend_h > 0.0).then(|| (Rect::new(geo.left, rows_bottom + axis_h, geo.right, rows_bottom + axis_h + legend_h), legend_entries)),
+        LegendAt::Bottom => (legend_h > 0.0).then(|| (Rect::new(geo.left, rows_end + axis_h, geo.right, rows_end + axis_h + legend_h), legend_entries)),
     };
     let below = if on_top { 0.0 } else { legend_h };
     let head_rect = headed.then(|| Rect::new(geo.left, caption_top, geo.right, rows_top));
     let heads = head_rect.map(|rect| heads(model, &cols, state, rect, &geo, cx)).unwrap_or_default();
-    let info_rect = spec.info.as_ref().map(|_| Rect::new(geo.left, rows_bottom + axis_h + below, geo.right, rows_bottom + axis_h + below + info_h));
+    let info_rect = spec.info.as_ref().map(|_| Rect::new(geo.left, rows_end + axis_h + below, geo.right, rows_end + axis_h + below + info_h));
     let info_kept = prior.as_mut().and_then(|p| p.info.take()).filter(|(r, _)| Some(*r) == info_rect);
     let same_info = info_kept.is_some() || info_rect.is_none();
     let info = match (info_kept, &spec.info, info_rect) {
