@@ -226,6 +226,44 @@ impl Tooltip {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowFit {
+    pub label: f32,
+    pub value: Vec<String>,
+}
+
+pub fn fit_row(label: f32, value: &str, room: f32, gap: f32, width: impl Fn(&str) -> f32) -> RowFit {
+    let share = (room - gap).max(0.0);
+    let whole = width(value);
+    if label + whole <= share {
+        return RowFit { label, value: vec![value.to_owned()] };
+    }
+    let label = label.min(f32::midpoint(0.0, share).max(share - whole));
+    let room = share - label;
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in value.split_whitespace() {
+        let candidate = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+        if !line.is_empty() && width(&candidate) > room {
+            lines.push(std::mem::replace(&mut line, word.to_owned()));
+        } else {
+            line = candidate;
+        }
+    }
+    lines.push(line);
+    let value = lines.into_iter().map(|line| shortened(line, room, &width)).collect();
+    RowFit { label, value }
+}
+
+fn shortened(line: String, room: f32, width: &impl Fn(&str) -> f32) -> String {
+    if width(&line) <= room {
+        return line;
+    }
+    let ends: Vec<usize> = line.char_indices().map(|(at, _)| at).skip(1).collect();
+    let fits = ends.partition_point(|&end| width(&format!("{}\u{2026}", &line[..end])) <= room);
+    fits.checked_sub(1).map_or_else(|| "\u{2026}".to_owned(), |n| format!("{}\u{2026}", &line[..ends[n]]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{TipRow, TipValue, Tooltip};
@@ -285,5 +323,22 @@ mod tests {
         assert_eq!(tip.rows.iter().map(|r| tip.row_hour(r)).collect::<Vec<_>>(), [None, Some(64), None]);
         let undated = Tooltip { hour: None, ..tip };
         assert_eq!(undated.rows.iter().map(|r| undated.row_hour(r)).collect::<Vec<_>>(), [Some(100), Some(64), None]);
+    }
+
+    #[test]
+    fn a_long_value_wraps_beside_its_label_and_never_pushes_it_out() {
+        let width = |text: &str| 6.0 * text.chars().count() as f32;
+        let defenders = "France, Spain, Regional Defense Council of Aragón";
+        let short = super::fit_row(width("Attackers"), "Nationalist Spain", 300.0, 12.0, width);
+        assert_eq!(short, super::RowFit { label: 54.0, value: vec!["Nationalist Spain".into()] }, "a value that fits keeps one line");
+        let long = super::fit_row(width("Defenders"), defenders, 300.0, 12.0, width);
+        assert_eq!(long.label, 54.0, "the label keeps its whole width");
+        assert_eq!(long.value, ["France, Spain, Regional Defense Council", "of Aragón"], "the value wraps after whole words into the room beside it");
+        assert!(long.value.iter().all(|line| long.label + 12.0 + width(line) <= 300.0));
+        let named = super::fit_row(width("A label as long as the card is wide, or longer"), defenders, 300.0, 12.0, width);
+        assert_eq!(named.label, 144.0, "a label too long for the line keeps half of it and shortens");
+        assert!(named.value.iter().all(|line| width(line) <= 144.0), "{:?}", named.value);
+        let word = super::fit_row(width("Name"), "Supercalifragilisticexpialidocious-and-more", 120.0, 12.0, width);
+        assert_eq!(word.value, ["Supercalifrag\u{2026}"], "a word too long for its line shortens with an ellipsis");
     }
 }

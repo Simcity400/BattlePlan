@@ -1264,6 +1264,10 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                         m.space(c.tooltip_mark_gap);
                     }
                     crate::missing::met_value(&row.label, &row.value, row.hour.or(tip.hour));
+                    let (role, ink) = if row.strong { (c.tooltip_value_font, c.overlay_ink) } else { (c.tooltip_font, c.overlay_quiet_ink) };
+                    let (text, value_role, value_ink) = tip_value(c, &row.value, row.tone);
+                    let lead: f32 = [row.indent.then_some(c.tooltip_swatch_size), row.swatch.map(|_| c.tooltip_swatch_size), row.art.as_ref().map(|_| c.tooltip_row_flag_width)].into_iter().flatten().map(|width| width + c.tooltip_mark_gap).sum();
+                    let fit = widget_core::tooltip::fit_row(natural(&row.label, role), &text, inner - lead, c.tooltip_value_gap, |line| natural(line, value_role));
                     m.row(c.tooltip_mark_gap, |m| {
                         if row.indent {
                             m.space_x(c.tooltip_swatch_size);
@@ -1274,11 +1278,12 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                         if let Some(art) = &row.art {
                             m.flag(art.clone(), c.tooltip_row_flag_width, c.tooltip_row_flag_height);
                         }
-                        let (role, ink) = if row.strong { (c.tooltip_value_font, c.overlay_ink) } else { (c.tooltip_font, c.overlay_quiet_ink) };
-                        m.label(&row.label, role, ink, false);
+                        let kept = taffy::Size { width: taffy::prelude::length(fit.label), height: taffy::prelude::auto() };
+                        m.boxed(taffy::Style { flex_grow: 1.0, flex_shrink: 1.0, min_size: kept, ..crate::menu::build::column(0.0) }, |m| m.label(&row.label, role, ink, false));
                         m.boxed(taffy::Style { margin: taffy::Rect { left: taffy::prelude::length(c.tooltip_value_gap - c.tooltip_mark_gap), right: taffy::prelude::zero(), top: taffy::prelude::zero(), bottom: taffy::prelude::zero() }, align_items: taffy::AlignItems::FLEX_END, ..crate::menu::build::column(0.0) }, |m| {
-                            let (text, role, ink) = tip_value(c, &row.value, row.tone);
-                            m.text(&text, role, ink);
+                            for line in &fit.value {
+                                m.text(line, value_role, value_ink);
+                            }
                             if let Some(hour) = tip.row_hour(row) {
                                 m.text(&widget_core::date::format_date_time(hour), TypeRole::Label, c.overlay_quiet_ink);
                             }
