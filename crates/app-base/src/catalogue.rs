@@ -1,11 +1,16 @@
 use std::sync::Arc;
 
-use app_state::layout::{Catalogue, Cell, DefaultPage, Is, OptionEntry, OptionKind, OptionValue, PageId, Size, TimeKind, Unset, ViewEntry, ViewRef, When};
+use app_state::layout::{Catalogue, Cell, DefaultPage, Is, OptionEntry, OptionKind, OptionValue, PageId, Size, TimeKind, Unset, ViewEntry, ViewRef, When, COLUMNS};
 use widget_data::icons::Icon;
 
-const SIZE: Size = Size { w: 4, h: 10 };
+const SIZE: Size = Size { w: COLUMNS / 3, h: 10 };
 const MATRIX_SIZE: Size = Size { h: 13, ..SIZE };
-const MIN: Size = Size { w: 3, h: 6 };
+const MIN: Size = Size { w: COLUMNS / 6, h: 5 };
+const SHORTER: [(&str, u16); 4] = [("active-research", 3), ("national-spirits", 3), ("decryption", 4), ("doctrine-mastery", 4)];
+
+fn least(kind: &str) -> Size {
+    SHORTER.iter().find(|(shorter, _)| *shorter == kind).map_or(MIN, |(_, h)| Size { h: *h, ..MIN })
+}
 
 fn option(spec: &views::OptionSpec) -> OptionEntry {
     let kind = match spec.kind.plain() {
@@ -539,8 +544,8 @@ fn map_entry() -> ViewEntry {
         view: map_view(),
         title: MAP_TITLE.to_owned(),
         category: category("map", "Overview").to_owned(),
-        min: Size { w: 3, h: 8 },
-        size: Size { w: 7, h: 11 },
+        min: Size { h: 8, ..MIN },
+        size: Size { w: COLUMNS * 7 / 12, h: 11 },
         options: Vec::new(),
         times: vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin],
         totals: None,
@@ -557,7 +562,7 @@ pub fn build() -> Catalogue {
             view: view_ref(view),
             title: view.title.to_owned(),
             category: category(view.kind, view.group).to_owned(),
-            min: MIN,
+            min: least(view.kind),
             size: if view.family == views::Family::HeatMatrix { MATRIX_SIZE } else { SIZE },
             options: view.options.iter().map(option).chain(view.looks().into_iter().map(option)).collect(),
             times: time_kinds(view),
@@ -565,7 +570,7 @@ pub fn build() -> Catalogue {
             map: false,
         }))
         .collect();
-    let columns = app_state::layout::COLUMNS / SIZE.w;
+    let columns = COLUMNS / SIZE.w;
     let mut pages: Vec<DefaultPage> = Vec::new();
     for entry in views.iter().filter(|entry| !entry.map) {
         let at = match pages.iter().position(|page| page.label == entry.category) {
@@ -727,6 +732,23 @@ mod tests {
         let chosen = std::collections::BTreeMap::from([("leader".to_owned(), OptionValue::Row(Some("2671469662825".into())))]);
         assert_eq!(super::header_rows_label(&dossier, &chosen, |_| None, None).as_deref(), Some(widget_data::missing::NOT_RECORDED));
         assert_eq!(super::header_rows_label(&dossier, &chosen, |_| Some("Fedor von Bock".to_owned()), None).as_deref(), Some("Fedor von Bock"));
+    }
+
+    #[test]
+    fn every_view_takes_a_sixth_of_the_page_and_no_more_height_than_the_old_app_let_it_shrink_to() {
+        use app_state::layout::{Size, COLUMNS};
+        let built = super::build();
+        let older = [("active-research", 3), ("national-spirits", 3), ("decryption", 4), ("doctrine-mastery", 4), ("map", 8)];
+        for entry in &built.views {
+            let h = older.iter().find(|(kind, _)| *kind == entry.view.kind).map_or(5, |(_, h)| *h);
+            assert_eq!(entry.min, Size { w: COLUMNS / 6, h }, "{:?}", entry.view);
+            assert!(app_state::layout::stop(entry.size.w), "{:?} opens on a stop", entry.view);
+        }
+        for page in &built.pages {
+            for (view, cell) in &page.views {
+                assert!(app_state::layout::stop(cell.x) && app_state::layout::stop(cell.x + cell.w) && cell.w == COLUMNS / 3, "{view:?} on {:?} sits a third wide on stops: {cell:?}", page.id);
+            }
+        }
     }
 
     #[test]

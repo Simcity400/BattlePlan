@@ -84,7 +84,7 @@ impl Drop for Scratch {
 }
 
 fn placed(catalogue: &Catalogue, kind: &str, view: &str, id: u32, at: u16) -> app_state::layout::Placement {
-    catalogue.placement(&ViewRef { kind: kind.to_owned(), view: view.to_owned() }, PlacementId(id), Some(Cell { x: at * 6, y: 0, w: 6, h: 8 })).unwrap()
+    catalogue.placement(&ViewRef { kind: kind.to_owned(), view: view.to_owned() }, PlacementId(id), Some(Cell { x: at * 30, y: 0, w: 30, h: 8 })).unwrap()
 }
 
 fn document() -> PagesDocument {

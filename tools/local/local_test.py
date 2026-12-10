@@ -253,10 +253,11 @@ class FrameCostTest(unittest.TestCase):
             with_map.write_text(json.dumps(doc), encoding="utf-8")
             self.assertEqual(frame_cost.compact_pages_file(with_map, include_map=True), 5)
             packed = json.loads(with_map.read_text(encoding="utf-8"))["document"]["pages"][0]["layouts"][0]["placements"]
+            self.assertEqual(json.loads(with_map.read_text(encoding="utf-8"))["version"], 2, "the cells are written on the 60-column grid")
             self.assertEqual(packed[0]["view"]["kind"], "map")
-            self.assertEqual(packed[0]["cell"], {"x": 0, "y": 0, "w": 3, "h": 8})
+            self.assertEqual(packed[0]["cell"], {"x": 0, "y": 0, "w": 15, "h": 8})
             for pl in packed[1:]:
-                self.assertEqual((pl["cell"]["w"], pl["cell"]["h"]), (3, 6))
+                self.assertEqual((pl["cell"]["w"], pl["cell"]["h"]), (15, 6))
             for i, a in enumerate(packed):
                 ca = a["cell"]
                 for b in packed[i + 1:]:

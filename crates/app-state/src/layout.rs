@@ -7,7 +7,9 @@ use crate::machine::Refusal;
 use crate::session::Role;
 use crate::widget_defaults::{bound, Key};
 
-pub const COLUMNS: u16 = 12;
+pub const COLUMNS: u16 = 60;
+pub const STOPS: [u16; 2] = [COLUMNS / 12, COLUMNS / 5];
+const V1_COLUMNS: u16 = 12;
 pub const ZOOMS: std::ops::RangeInclusive<u16> = 50..=200;
 pub const COUNTRY_OPTION: &str = "country";
 pub const FOLLOW_OPTION: &str = "follow";
@@ -773,7 +775,19 @@ impl Catalogue {
 
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
+    const CONVERTS: &'static [u32] = &[1];
+
+    fn converted(mut self, from: u32) -> Self {
+        if from == 1 {
+            let scale = COLUMNS / V1_COLUMNS;
+            for placement in self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements) {
+                placement.cell.x = placement.cell.x.saturating_mul(scale);
+                placement.cell.w = placement.cell.w.saturating_mul(scale);
+            }
+        }
+        self
+    }
 
     fn check(&self) -> Result<(), Refusal> {
         let broken = |what: &str| Err(Refusal(format!("The pages and layouts document is inconsistent: {what}.")));
@@ -812,8 +826,7 @@ impl Document for PagesDocument {
     }
 }
 
-pub const BREAKPOINTS: [(u32, u16); 4] = [(1280, 12), (850, 12), (520, 6), (0, 2)];
-pub const WIDEN_TO_EDIT: &str = "Widen the window to edit this layout. A narrow window shows it stacked.";
+pub const BREAKPOINTS: [(u32, u16); 4] = [(1280, COLUMNS), (850, COLUMNS), (520, 6), (0, 2)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GridMetrics {
@@ -831,15 +844,45 @@ pub struct Rect {
 
 pub fn cell_rect(cell: Cell, columns: u16, width: f32, metrics: GridMetrics) -> Rect {
     let GridMetrics { row, gap } = metrics;
-    let columns = f32::from(columns.max(1));
-    let column = (width - gap * (columns - 1.0)) / columns;
-    let span = |cells: u16, size: f32| size * f32::from(cells) + gap * f32::from(cells.saturating_sub(1));
+    let edge = |at: u16| (width + gap) * f32::from(at) / f32::from(columns.max(1));
+    let span = |cells: u16| row * f32::from(cells) + gap * f32::from(cells.saturating_sub(1));
     Rect {
-        x: ((column + gap) * f32::from(cell.x)).round(),
+        x: edge(cell.x).round(),
         y: ((row + gap) * f32::from(cell.y)).round(),
-        w: span(cell.w, column).round(),
-        h: span(cell.h, row).round(),
+        w: (edge(cell.x.saturating_add(cell.w)) - edge(cell.x) - gap).round(),
+        h: span(cell.h).round(),
     }
+}
+
+pub fn stop(at: u16) -> bool {
+    at <= COLUMNS && STOPS.iter().any(|step| at % step == 0)
+}
+
+pub fn landings(w: u16) -> impl Iterator<Item = u16> {
+    let last = COLUMNS - w.min(COLUMNS);
+    (0..=last).filter(move |x| stop(*x) || *x == last)
+}
+
+fn nearest(candidates: impl Iterator<Item = u16>, at: f32) -> Option<u16> {
+    let at = if at.is_finite() { at } else { 0.0 };
+    candidates.min_by(|a, b| (f32::from(*a) - at).abs().total_cmp(&(f32::from(*b) - at).abs()))
+}
+
+pub fn landing(at: f32, w: u16) -> u16 {
+    nearest(landings(w), at).unwrap_or(0)
+}
+
+pub fn reach(at: f32, x: u16, least: u16) -> u16 {
+    let floor = x.saturating_add(least.max(1)).min(COLUMNS);
+    nearest((floor..=COLUMNS).filter(|right| stop(*right)), at).map_or(least, |right| right - x)
+}
+
+pub fn column_at(at: f32, columns: u16, width: f32, metrics: GridMetrics) -> f32 {
+    let across = (width + metrics.gap) / f32::from(columns.max(1));
+    if !(across > 0.0 && across.is_finite() && at.is_finite()) {
+        return 0.0;
+    }
+    (at / across).clamp(0.0, f32::from(columns))
 }
 
 fn stride(columns: u16, width: f32, metrics: GridMetrics) -> Option<(f32, f32)> {
@@ -904,12 +947,12 @@ pub fn columns_at(width: u32) -> u16 {
     BREAKPOINTS.iter().find(|(from, _)| width >= *from).map_or(2, |(_, columns)| *columns)
 }
 
-pub fn narrow(width: u32) -> bool {
-    columns_at(width) < COLUMNS
+pub fn arranged(placements: &[Placement], width: u32, metrics: GridMetrics) -> Arrangement {
+    arranged_at(placements, columns_at(width), width, metrics)
 }
 
-pub fn arranged(placements: &[Placement], width: u32, metrics: GridMetrics) -> Arrangement {
-    let columns = columns_at(width);
+pub fn arranged_at(placements: &[Placement], columns: u16, width: u32, metrics: GridMetrics) -> Arrangement {
+    let columns = columns.clamp(1, COLUMNS);
     let cells: Vec<(PlacementId, Cell)> = if columns == COLUMNS {
         placements.iter().map(|placement| (placement.id, placement.cell)).collect()
     } else {

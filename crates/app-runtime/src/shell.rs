@@ -2873,7 +2873,7 @@ impl Shell {
             return (*version, Arc::clone(cached));
         }
         let previewed = self.lift.as_ref().and_then(|lift| self.app.pages().arranged_with(lift.placement, lift.cell));
-        let built = Arc::new(previewed.map_or_else(|| self.app.arrangement(), |placements| app_state::layout::arranged(&placements, width, self.grid)));
+        let built = Arc::new(previewed.map_or_else(|| self.app.arrangement(), |placements| app_state::layout::arranged_at(&placements, self.app.columns(), width, self.grid)));
         self.arrangement_version = self.arrangement_version.wrapping_add(1);
         let version = self.arrangement_version;
         self.arrangement_cache = Some((key.0, key.1, key.2, version, Arc::clone(&built)));

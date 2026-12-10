@@ -227,7 +227,7 @@ mod tests {
     }
 
     fn goals() -> Goals {
-        Goals { side: 1.0, over: 0.0, page: Some(0), playing: false, speed: "1 h/s".into(), position: Some(100.0), follow: false, editing: false, level: 1.0, surface: 0, actions: crate::frame::PageActions::View { narrow: false }, expanded: None }
+        Goals { side: 1.0, over: 0.0, page: Some(0), playing: false, speed: "1 h/s".into(), position: Some(100.0), follow: false, editing: false, level: 1.0, surface: 0, actions: crate::frame::PageActions::View, expanded: None }
     }
 
     fn changes() -> Vec<(&'static str, Goals)> {

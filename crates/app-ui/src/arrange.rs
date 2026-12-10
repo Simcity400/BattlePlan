@@ -162,20 +162,21 @@ fn step_of(key: egui::Key, shift: bool) -> Option<Step> {
 }
 
 fn step_to(app: &App, placement: &Placement, step: Step) -> Option<(Cell, Vec<Placement>)> {
+    use app_state::layout::{landings, stop, COLUMNS as columns};
     let (draft, _) = editing(app)?;
     let (id, cell) = (placement.id, placement.cell);
-    let columns = app_state::layout::COLUMNS;
     let changed = |target: Cell| app.pages().arranged_with(id, target).filter(|next| next != draft).map(|next| (target, next));
+    let right = cell.x + cell.w;
     match step {
-        Step::Move(Way::Left) => cell.x.checked_sub(1).and_then(|x| changed(Cell { x, ..cell })),
-        Step::Move(Way::Right) => (cell.x + cell.w < columns).then(|| Cell { x: cell.x + 1, ..cell }).and_then(changed),
+        Step::Move(Way::Left) => landings(cell.w).filter(|x| *x < cell.x).last().and_then(|x| changed(Cell { x, ..cell })),
+        Step::Move(Way::Right) => landings(cell.w).find(|x| *x > cell.x).and_then(|x| changed(Cell { x, ..cell })),
         Step::Move(Way::Up) => cell.y.checked_sub(1).and_then(|y| changed(Cell { y, ..cell })),
         Step::Move(Way::Down) => {
             let floor = draft.iter().map(|placed| placed.cell.y.saturating_add(placed.cell.h)).max().unwrap_or(0);
             (cell.y.saturating_add(1)..=floor).find_map(|y| changed(Cell { y, ..cell }))
         }
-        Step::Resize(Way::Left) => cell.w.checked_sub(1).filter(|w| *w > 0).and_then(|w| changed(Cell { w, ..cell })),
-        Step::Resize(Way::Right) => (cell.x + cell.w < columns).then(|| Cell { w: cell.w + 1, ..cell }).and_then(changed),
+        Step::Resize(Way::Left) => (cell.x + 1..right).rev().find(|edge| stop(*edge)).and_then(|edge| changed(Cell { w: edge - cell.x, ..cell })),
+        Step::Resize(Way::Right) => (right + 1..=columns).find(|edge| stop(*edge)).and_then(|edge| changed(Cell { w: edge - cell.x, ..cell })),
         Step::Resize(Way::Up) => cell.h.checked_sub(1).filter(|h| *h > 0).and_then(|h| changed(Cell { h, ..cell })),
         Step::Resize(Way::Down) => cell.h.checked_add(1).and_then(|h| changed(Cell { h, ..cell })),
         Step::Start => (cell.x > 0).then_some(Cell { x: 0, ..cell }).and_then(changed),
@@ -341,19 +342,19 @@ fn dragging(ui: &Ui, app: &App, response: &egui::Response, resizing: bool, place
     let at = if response.drag_stopped() { release.or(pointer) } else { pointer };
     let travel = at? - held.from;
     let cell = held.cell;
-    let columns = app_state::layout::COLUMNS;
     let base = grid.rect(cell);
     let (rect, target) = if resizing {
         let min = app.pages().catalogue().minimum(&placement.view);
         let least = grid.rect(Cell { x: 0, y: 0, w: min.w, h: min.h }).size();
         let size = (base.size() + travel).max(least);
         let size = Vec2::new(size.x.min(grid.origin.x + grid.width - base.min.x).max(least.x), size.y);
-        let (w, h) = grid.span(size);
-        (egui::Rect::from_min_size(base.min, size), Cell { w: w.min(columns - cell.x).max(min.w), h: h.max(min.h), ..cell })
+        let (_, h) = grid.span(size);
+        let w = app_state::layout::reach(grid.right_column(base.min.x + size.x), cell.x, min.w);
+        (egui::Rect::from_min_size(base.min, size), Cell { w, h: h.max(min.h), ..cell })
     } else {
         let rect = base.translate(travel);
-        let (x, y) = grid.at(rect.min + grid.half_cell());
-        (rect, Cell { x: x.min(columns - cell.w), y, ..cell })
+        let (_, y) = grid.at(rect.min + grid.half_cell());
+        (rect, Cell { x: app_state::layout::landing(grid.left_column(rect.min.x), cell.w), y, ..cell })
     };
     if response.drag_stopped() {
         if released && target != cell {

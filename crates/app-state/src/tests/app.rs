@@ -112,10 +112,10 @@ fn the_change_count_moves_with_every_applied_or_refused_event_and_not_with_a_tic
     assert!(shown > playing, "going to another page is a change");
     assert_eq!(app.step(AppEvent::Go(Location::Analytics)), Outcome::Ignored(Ignored::Unchanged));
     assert_eq!(app.changes(), shown, "an ignored event changes nothing");
-    app.step(AppEvent::Width(700));
-    let narrow = app.changes();
-    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Edit)), Outcome::refuse(crate::layout::WIDEN_TO_EDIT));
-    assert!(app.changes() > narrow, "a refusal raises its notice, a change");
+    assert!(app.step(AppEvent::Pages(PagesEvent::Edit)).applied());
+    let before = app.changes();
+    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Move(crate::layout::PlacementId(999), 0, 0))), Outcome::refuse(crate::pages::NO_WIDGET));
+    assert!(app.changes() > before, "a refusal raises its notice, a change");
 }
 
 #[test]
@@ -382,26 +382,30 @@ fn a_save_that_fails_while_leaving_is_asked_about_again_and_stay_keeps_the_app_o
 }
 
 #[test]
-fn a_narrow_window_refuses_editing_by_name_and_draws_the_stacked_arrangement() {
+fn a_narrow_window_draws_the_stacked_arrangement_and_edits_the_one_layout_on_the_whole_grid() {
+    use crate::layout::COLUMNS;
     let mut app = start();
     app.step(AppEvent::Width(700));
-    assert_eq!(app.arrangement().columns, 6);
-    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Edit)), Outcome::refuse(crate::layout::WIDEN_TO_EDIT));
-    assert!(app.narrow());
+    assert_eq!(app.arrangement().columns, 6, "a narrow window shows the page stacked");
+    let stacked = app.arrangement();
+    assert!(app.step(AppEvent::Pages(PagesEvent::Edit)).applied(), "and Edit Layout opens there as on a wide one");
+    let edited = app.arrangement();
+    assert_eq!(edited.columns, COLUMNS, "while editing, the narrow window draws the one layout on the whole grid");
+    assert!(edited.widgets.iter().all(|w| app.pages().placement(w.id).is_some_and(|p| p.cell == w.cell)), "at the cells it is stored with");
+    let id = app.pages().placements()[0].id;
+    assert!(app.step(AppEvent::Pages(PagesEvent::Move(id, 20, 0))).applied(), "a widget moves on a narrow window");
     let before = app.pages().placements().len();
-    assert!(app.step(AppEvent::Pages(PagesEvent::Picker)).applied(), "Add Widget opens the catalogue from a narrow, stacked page");
+    assert!(app.step(AppEvent::Pages(PagesEvent::Picker)).applied());
     let view = app.pages().catalogue().views[0].view.clone();
     assert!(app.step(AppEvent::Pages(PagesEvent::Add(view))).applied());
     app.step(AppEvent::Pages(PagesEvent::Back));
     assert!(app.step(AppEvent::Pages(PagesEvent::Done)).applied());
     assert_eq!(app.pages().placements().len(), before + 1, "and what it adds is kept");
+    assert_eq!(app.pages().placement(id).map(|p| p.cell.x), Some(20));
+    assert_eq!(app.arrangement().columns, 6, "done, the narrow window stacks it again");
+    assert_eq!(app.arrangement().widgets.len(), stacked.widgets.len() + 1);
     app.step(AppEvent::Width(1400));
-    assert!(!app.narrow());
-    assert!(app.step(AppEvent::Pages(PagesEvent::Edit)).applied());
-    app.step(AppEvent::Width(500));
-    let id = app.pages().placements()[0].id;
-    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Move(id, 3, 0))), Outcome::refuse(crate::layout::WIDEN_TO_EDIT));
-    assert!(app.step(AppEvent::Pages(PagesEvent::Done)).applied(), "a narrowed window can still finish the edit");
+    assert_eq!(app.arrangement().widgets.iter().map(|w| w.cell).collect::<Vec<_>>(), app.pages().placements().iter().map(|p| p.cell).collect::<Vec<_>>(), "widened, it draws the stored layout");
 }
 
 #[test]
@@ -691,8 +695,8 @@ fn a_refusal_is_shown_by_the_app_until_dismissed_or_the_next_step_in_its_area_an
     assert!(app.step(AppEvent::ExportOf(Target::Map)).applied());
     let shown = app.notices().about(&playback).expect("the refusal waits in the notices");
     assert_eq!((shown.text.as_str(), shown.dismissal), (crate::playback::OUTSIDE_BRANCH, Dismissal::ByUserOrNext));
-    app.step(AppEvent::Width(700));
-    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Edit)), Outcome::refuse(crate::layout::WIDEN_TO_EDIT));
+    assert!(app.step(AppEvent::Pages(PagesEvent::Edit)).applied());
+    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Move(crate::layout::PlacementId(999), 0, 0))), Outcome::refuse(crate::pages::NO_WIDGET));
     app.step(AppEvent::Playback(PlaybackEvent::Seek(-5)));
     let areas: Vec<_> = app.notices().shown().iter().map(|notice| notice.about.clone()).collect();
     assert_eq!(areas, [About::Refusal("pages".into()), playback.clone()], "one notice per area, the newest last");

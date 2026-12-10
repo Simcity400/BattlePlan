@@ -219,7 +219,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             n.value = bar.transport.as_ref().map(|t| t.speed.clone());
             n.expanded = bar.transport.as_ref().map(|t| t.speed_open);
         }),
-        Ctl::Edit => Named::button(crate::arrange::EDIT).with(|n| n.description = model.bar.page_actions.held_back(Ctl::Edit).map(str::to_owned)),
+        Ctl::Edit => Named::button(crate::arrange::EDIT),
         Ctl::ExportPage => Named::button(EXPORT_PAGE),
         Ctl::AddWidget => Named::button(crate::arrange::ADD_WIDGET),
         Ctl::ResetLayout => Named::button(crate::arrange::CONFIRM_RESET),
@@ -567,9 +567,8 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
             _ => tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label),
         }
         .filter(|_| !opened);
-        let response = match (tip, model.bar.page_actions.held_back(ctl)) {
-            (Some(tip), Some(why)) if !tip.is_empty() => kit_ui::on_hover_tooltip(response, kit, &format!("{tip} · {why}"), true),
-            (Some(tip), None) if !tip.is_empty() && enabled(model, ctl) => kit_ui::on_hover_tooltip(response, kit, &tip, true),
+        let response = match tip {
+            Some(tip) if !tip.is_empty() && enabled(model, ctl) => kit_ui::on_hover_tooltip(response, kit, &tip, true),
             _ => response,
         };
         if matches!(ctl, Ctl::Close(_)) && response.hovered() {
@@ -713,7 +712,7 @@ fn enabled(model: &Model, ctl: Ctl) -> bool {
         Ctl::Speed => transport.is_some_and(|t| t.open),
         Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Timeline | Ctl::Date => model.timeline.as_ref().is_some_and(|t| t.enabled),
         Ctl::ResetLayout => matches!(model.bar.page_actions, PageActions::Arranging { reset: true, .. }),
-        _ => model.bar.page_actions.held_back(ctl).is_none(),
+        _ => true,
     }
 }
 

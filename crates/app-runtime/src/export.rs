@@ -1396,12 +1396,12 @@ mod layout_tests {
     fn placement(id: u32, x: u16, y: u16) -> Placement {
         let catalogue = crate::catalogue::build();
         let view = catalogue.views.iter().find(|entry| !entry.map).map(|entry| entry.view.clone()).unwrap_or(ViewRef { kind: "bars".into(), view: "default".into() });
-        catalogue.placement(&view, PlacementId(id), Some(Cell { x, y, w: 4, h: 4 })).expect("a catalogue view places")
+        catalogue.placement(&view, PlacementId(id), Some(Cell { x, y, w: 20, h: 4 })).expect("a catalogue view places")
     }
 
     #[test]
     fn a_tall_page_shows_its_first_two_widgets_in_page_order_and_never_more_than_the_shape_holds() {
-        let page = [placement(5, 4, 0), placement(2, 0, 0), placement(9, 0, 4), placement(7, 4, 4)];
+        let page = [placement(5, 20, 0), placement(2, 0, 0), placement(9, 0, 4), placement(7, 20, 4)];
         let ids = |chosen: Vec<Placement>| chosen.into_iter().map(|placement| placement.id.0).collect::<Vec<_>>();
         assert_eq!(ids(chosen_widgets(&page, &[], Shape::Tall)), [2, 5], "the first two in page order, top row left to right");
         assert_eq!(ids(chosen_widgets(&page, &[PlacementId(7), PlacementId(2), PlacementId(9), PlacementId(5)], Shape::Tall)), [2, 5, 9], "9:16 holds three");

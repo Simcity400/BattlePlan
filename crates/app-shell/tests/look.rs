@@ -94,7 +94,7 @@ fn fixture_pages() -> PagesDocument {
         .map(|(at, &(kind, view))| {
             let entry = catalogue.view(&ViewRef { kind: kind.to_owned(), view: view.to_owned() }).unwrap_or_else(|| panic!("{kind}/{view} is in the catalogue"));
             let at = u16::try_from(at).unwrap();
-            let cell = Cell { x: at % 3 * 4, y: at / 3 * 10, w: 4, h: 10 };
+            let cell = Cell { x: at % 3 * 20, y: at / 3 * 10, w: 20, h: 10 };
             catalogue.placement(&entry.view, PlacementId(u32::from(at) + 1), Some(cell)).unwrap()
         })
         .collect();

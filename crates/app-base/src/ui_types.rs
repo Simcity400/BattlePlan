@@ -132,6 +132,14 @@ impl Grid {
         egui::Rect::from_min_size(self.origin + egui::Vec2::new(r.x, r.y), egui::Vec2::new(r.w, r.h))
     }
 
+    pub fn left_column(&self, x: f32) -> f32 {
+        app_state::layout::column_at(x - self.origin.x, self.columns, self.width, self.metrics)
+    }
+
+    pub fn right_column(&self, x: f32) -> f32 {
+        app_state::layout::column_at(x - self.origin.x + self.metrics.gap, self.columns, self.width, self.metrics)
+    }
+
     pub fn half_cell(&self) -> egui::Vec2 {
         let one = self.rect(Cell { x: 0, y: 0, w: 1, h: 1 });
         one.center() - one.min

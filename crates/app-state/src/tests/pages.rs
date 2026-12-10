@@ -25,10 +25,10 @@ pub fn catalogue() -> Catalogue {
     let country = OptionEntry { name: "country".into(), label: "Country".into(), kind: OptionKind::Country, single_country: true, when: None };
     Catalogue {
         views: vec![
-            entry("bars", Size { w: 3, h: 4 }, Size { w: 6, h: 8 }, vec![metric, top], vec![TimeKind::Follow, TimeKind::Pin]),
-            entry("table", Size { w: 4, h: 6 }, Size { w: 12, h: 10 }, vec![country], vec![TimeKind::Follow]),
-            entry("chart", Size { w: 2, h: 2 }, Size { w: 4, h: 5 }, Vec::new(), vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range]),
-            entry("map", Size { w: 3, h: 6 }, Size { w: 6, h: 10 }, Vec::new(), vec![TimeKind::Follow]),
+            entry("bars", Size { w: 15, h: 4 }, Size { w: 30, h: 8 }, vec![metric, top], vec![TimeKind::Follow, TimeKind::Pin]),
+            entry("table", Size { w: 20, h: 6 }, Size { w: 60, h: 10 }, vec![country], vec![TimeKind::Follow]),
+            entry("chart", Size { w: 10, h: 2 }, Size { w: 20, h: 5 }, Vec::new(), vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range]),
+            entry("map", Size { w: 15, h: 6 }, Size { w: 30, h: 10 }, Vec::new(), vec![TimeKind::Follow]),
         ],
         presets: vec![PresetEntry {
             id: PresetId("bars:divisions".into()),
@@ -38,8 +38,8 @@ pub fn catalogue() -> Catalogue {
             options: BTreeMap::from([("metric".into(), OptionValue::Choice("divisions".into()))]),
         }],
         pages: vec![
-            DefaultPage { id: PageId("overview".into()), label: "Overview".into(), views: vec![(view("bars"), Cell { x: 0, y: 0, w: 6, h: 8 }), (view("chart"), Cell { x: 6, y: 0, w: 6, h: 8 })] },
-            DefaultPage { id: PageId("land".into()), label: "Army".into(), views: vec![(view("table"), Cell { x: 0, y: 0, w: 12, h: 10 })] },
+            DefaultPage { id: PageId("overview".into()), label: "Overview".into(), views: vec![(view("bars"), Cell { x: 0, y: 0, w: 30, h: 8 }), (view("chart"), Cell { x: 30, y: 0, w: 30, h: 8 })] },
+            DefaultPage { id: PageId("land".into()), label: "Army".into(), views: vec![(view("table"), Cell { x: 0, y: 0, w: 60, h: 10 })] },
         ],
         widgets: Default::default(),
     }
@@ -126,8 +126,8 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         36 | 37 => PagesEvent::AddPreset(some_preset),
         38 | 39 => PagesEvent::ResetOverrides(crate::widget_defaults::Key::Top),
         33 | 34 => PagesEvent::Change(top_list(pages, pick), Change::Option("top".into(), OptionValue::Count(Some([15, 10][pick as usize / 3 % 2])))),
-        21 => PagesEvent::Move(id, (pick % 14) as u16, (pick / 5 % 30) as u16),
-        22 => PagesEvent::Resize(id, (pick % 14) as u16, (pick / 3 % 12) as u16),
+        21 => PagesEvent::Move(id, (pick % 70) as u16, (pick / 5 % 30) as u16),
+        22 => PagesEvent::Resize(id, (pick % 70) as u16, (pick / 3 % 12) as u16),
         23 => PagesEvent::Remove(id),
         24 => PagesEvent::Name(["", "Default", "Wide", "default", "Second", "Air", " "][pick as usize % 7].into()),
         25 | 26 => PagesEvent::Save(if pick % 2 == 0 { SaveAs::Update } else { SaveAs::New }),
@@ -264,16 +264,25 @@ fn moving_a_widget_onto_another_pushes_it_down_and_the_grid_compacts_up() {
     let catalogue = catalogue();
     let cell = |x, y, w, h| Cell { x, y, w, h };
     let place = |id, kind, c| Placement { cell: c, ..catalogue.placement(&view(kind), PlacementId(id), None).unwrap() };
-    let grid = vec![place(1, "chart", cell(0, 0, 6, 4)), place(2, "chart", cell(6, 0, 6, 4)), place(3, "chart", cell(0, 4, 12, 4))];
-    let moved = layout::arrange(grid, PlacementId(3), cell(3, 0, 12, 4), Size { w: 2, h: 2 }).unwrap();
+    let grid = vec![place(1, "chart", cell(0, 0, 30, 4)), place(2, "chart", cell(30, 0, 30, 4)), place(3, "chart", cell(0, 4, 60, 4))];
+    let moved = layout::arrange(grid, PlacementId(3), cell(15, 0, 60, 4), Size { w: 10, h: 2 }).unwrap();
     let at = |grid: &[Placement], id| grid.iter().find(|p| p.id == PlacementId(id)).unwrap().cell;
-    assert_eq!(at(&moved, 3), cell(0, 0, 12, 4), "the moved widget keeps its width inside the columns and rises");
+    assert_eq!(at(&moved, 3), cell(0, 0, 60, 4), "the moved widget keeps its width inside the columns and rises");
     assert_eq!((at(&moved, 1).y, at(&moved, 2).y), (4, 4), "the widgets it landed on are pushed below it");
     grid_holds(&moved);
     let removed = layout::remove(moved, PlacementId(3)).unwrap();
     assert_eq!((at(&removed, 1).y, at(&removed, 2).y), (0, 0));
-    let added = layout::add(removed, place(4, "table", cell(5, 0, 12, 10)));
-    assert_eq!(at(&added, 4), cell(0, 4, 12, 10), "a new widget lands at the bottom on the left");
+    let added = layout::add(removed, place(4, "table", cell(25, 0, 60, 10)));
+    assert_eq!(at(&added, 4), cell(0, 4, 60, 10), "a new widget lands at the bottom on the left");
+    let fifths: Vec<Placement> = (0..5).map(|n| place(10 + n, "chart", cell(n as u16 * 12, 0, 12, 4))).collect();
+    let row = layout::arrange(fifths.clone(), PlacementId(14), cell(0, 0, 12, 4), Size { w: 10, h: 2 }).unwrap();
+    assert_eq!(at(&row, 14), cell(0, 0, 12, 4), "a fifth dropped on the first fifth takes its place");
+    assert_eq!(at(&row, 10), cell(0, 4, 12, 4), "and the fifth it landed on goes below it");
+    grid_holds(&row);
+    let sixths: Vec<Placement> = (0..6).map(|n| place(20 + n, "chart", cell(n as u16 * 10, 0, 10, 4))).collect();
+    grid_holds(&sixths);
+    let added = layout::add(fifths, place(30, "chart", cell(0, 0, 10, 4)));
+    assert_eq!(at(&added, 30), cell(0, 4, 10, 4), "a full row of fifths sends a sixth to the next row");
     grid_holds(&added);
 }
 
@@ -282,10 +291,10 @@ fn the_arrangement_previewed_during_a_drag_is_the_one_the_drop_commits() {
     let mut pages = pages();
     let (bars, chart) = (pages.placements()[0].id, pages.placements()[1].id);
     let cell_of = |pages: &Pages, id| pages.placement(id).unwrap().cell;
-    assert_eq!(pages.arranged_with(bars, Cell { x: 6, y: 0, w: 6, h: 8 }), None, "nothing is previewed outside editing");
+    assert_eq!(pages.arranged_with(bars, Cell { x: 30, y: 0, w: 30, h: 8 }), None, "nothing is previewed outside editing");
     pages.step(PagesEvent::Edit);
     let before = pages.placements().to_vec();
-    let preview = pages.arranged_with(chart, Cell { x: 0, y: 0, w: 6, h: 8 }).unwrap();
+    let preview = pages.arranged_with(chart, Cell { x: 0, y: 0, w: 30, h: 8 }).unwrap();
     assert_eq!(pages.placements(), before, "a preview changes nothing");
     assert_eq!(preview.iter().find(|p| p.id == bars).unwrap().cell.y, 8, "the preview reflows the widget it lands on");
     pages.step(PagesEvent::Move(chart, 0, 0));
@@ -293,7 +302,7 @@ fn the_arrangement_previewed_during_a_drag_is_the_one_the_drop_commits() {
     let shrunk = pages.arranged_with(chart, Cell { w: 1, h: 1, ..cell_of(&pages, chart) }).unwrap();
     pages.step(PagesEvent::Resize(chart, 1, 1));
     assert_eq!(pages.placements(), shrunk);
-    assert_eq!((cell_of(&pages, chart).w, cell_of(&pages, chart).h), (2, 2), "preview and commit both stop at the catalogue minimum");
+    assert_eq!((cell_of(&pages, chart).w, cell_of(&pages, chart).h), (10, 2), "preview and commit both stop at the catalogue minimum");
     assert_eq!(pages.arranged_with(PlacementId(99), Cell { x: 0, y: 0, w: 2, h: 2 }), None);
 }
 
@@ -392,7 +401,7 @@ fn a_cell_is_placed_in_pixels_by_the_old_grid_rule_and_the_arrangement_draws_exa
     assert_eq!(cell_rect(cell(0, 0, 2, 3), 2, 400.0, metrics).w, 400.0);
     let catalogue = catalogue();
     let place = |id, c| Placement { cell: c, ..catalogue.placement(&view("chart"), PlacementId(id), None).unwrap() };
-    let grid = vec![place(1, cell(6, 0, 6, 5)), place(2, cell(0, 0, 6, 8)), place(3, cell(0, 8, 12, 4))];
+    let grid = vec![place(1, cell(30, 0, 30, 5)), place(2, cell(0, 0, 30, 8)), place(3, cell(0, 8, 60, 4))];
     for width in [1400, 900, 700, 300] {
         let arranged = layout::arranged(&grid, width, metrics);
         for widget in &arranged.widgets {
@@ -402,6 +411,76 @@ fn a_cell_is_placed_in_pixels_by_the_old_grid_rule_and_the_arrangement_draws_exa
         assert_eq!(arranged.height, bottom, "the grid is as tall as its lowest widget at {width} px");
     }
     assert_eq!(layout::arranged(&[], 1400, metrics).height, 0.0);
+    for width in [850.0f32, 907.0, 1200.0, 1534.0, 1914.0, 2548.0] {
+        for x in 0..12u16 {
+            for w in 1..=12 - x {
+                let twelfths = cell_rect(cell(x, 3, w, 4), 12, width, metrics);
+                assert_eq!(cell_rect(cell(x * 5, 3, w * 5, 4), COLUMNS, width, metrics), twelfths, "{x} and {w} twelfths draw on the same pixels at {width} px");
+            }
+        }
+        for parts in [5u16, 6] {
+            let one = COLUMNS / parts;
+            let drawn: Vec<Rect> = (0..parts).map(|at| cell_rect(cell(at * one, 0, one, 4), COLUMNS, width, metrics)).collect();
+            let widths: BTreeSet<i32> = drawn.iter().map(|rect| rect.w as i32).collect();
+            assert!(widths.last().unwrap() - widths.first().unwrap() <= 1, "{parts} across at {width} px share one width to the pixel: {drawn:?}");
+            assert!(drawn.last().is_some_and(|rect| (rect.x + rect.w - width).abs() <= 1.0), "and fill the row: {drawn:?}");
+            assert!(drawn.windows(2).all(|pair| (pair[1].x - (pair[0].x + pair[0].w) - metrics.gap).abs() <= 1.0), "{parts} across keep the gap: {drawn:?}");
+        }
+    }
+}
+
+#[test]
+fn a_move_or_resize_lands_on_twelfths_fifths_and_sixths_of_the_page() {
+    use layout::{landing, landings, reach, stop};
+    for parts in [1u16, 2, 3, 4, 5, 6, 12] {
+        for k in 0..=parts {
+            assert!(stop(COLUMNS * k / parts), "{k}/{parts} of the page is a stop");
+        }
+    }
+    let stops: Vec<u16> = (0..=COLUMNS).filter(|at| stop(*at)).collect();
+    assert_eq!(stops, [0, 5, 10, 12, 15, 20, 24, 25, 30, 35, 36, 40, 45, 48, 50, 55, 60], "twelfths and fifths of the page, and nothing between");
+    assert!((0..=12).all(|old| stop(old * 5)), "every column of the old twelve is a stop");
+    assert_eq!(landing(13.4, 12), 12, "a fifth dropped near the second fifth lands on it");
+    assert_eq!(landing(26.0, 10), 25, "a sixth lands on the nearest stop");
+    assert_eq!(landing(-40.0, 20), 0, "past the left edge is the left edge");
+    assert_eq!(landing(70.0, 20), 40, "past the right edge is the right edge");
+    assert_eq!(landing(f32::NAN, 20), 0);
+    assert_eq!(landing(10.6, 13), 10, "the left edge lands on a stop");
+    assert_eq!(landing(46.4, 13), 47, "or the widget sits flush against the right edge");
+    assert!(landings(13).all(|x| stop(x) || x + 13 == COLUMNS), "every landing is a stop or flush right");
+    assert_eq!(reach(23.4, 0, 10), 24, "a resize ends on the nearest stop");
+    assert_eq!(reach(3.0, 0, 10), 10, "and never below the least width");
+    assert_eq!(reach(3.0, 12, 10), 12, "from the second fifth the least width ends on the next stop past it");
+    assert_eq!(reach(90.0, 12, 10), 48, "and never past the right edge");
+    assert_eq!(reach(59.0, 55, 10), 5, "a least width that cannot fit is left for the arrangement to shift");
+}
+
+#[test]
+fn a_version_one_pages_document_opens_on_the_new_grid_exactly_as_it_was_drawn() {
+    use crate::document::Stored;
+    use layout::{cell_rect, GridMetrics, PagesDocument};
+    let metrics = GridMetrics { row: 26.0, gap: 6.0 };
+    let catalogue = catalogue();
+    let old = [(1, Cell { x: 0, y: 0, w: 4, h: 10 }), (2, Cell { x: 4, y: 0, w: 8, h: 13 }), (3, Cell { x: 3, y: 13, w: 3, h: 6 }), (4, Cell { x: 0, y: 19, w: 12, h: 2 })];
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = old.iter().map(|(id, cell)| Placement { cell: *cell, ..catalogue.placement(&view("chart"), PlacementId(*id), None).unwrap() }).collect();
+    doc.pages[1].layouts[0].placements[0].cell = Cell { x: 0, y: 0, w: 12, h: 10 };
+    let text = serde_json::to_string(&Stored(doc.clone())).unwrap().replacen("{\"version\":2,", "{\"version\":1,", 1);
+    assert!(text.starts_with("{\"version\":1,"), "{text}");
+    let read = serde_json::from_str::<Stored<PagesDocument>>(&text).expect("a version 1 document is read").0;
+    crate::document::Document::check(&read).unwrap();
+    let cells: Vec<Cell> = read.pages[0].layouts[0].placements.iter().map(|placement| placement.cell).collect();
+    assert_eq!(cells, [Cell { x: 0, y: 0, w: 20, h: 10 }, Cell { x: 20, y: 0, w: 40, h: 13 }, Cell { x: 15, y: 13, w: 15, h: 6 }, Cell { x: 0, y: 19, w: 60, h: 2 }], "columns are five times finer and rows are as they were");
+    assert_eq!(read.pages[1].layouts[0].placements[0].cell, Cell { x: 0, y: 0, w: 60, h: 10 }, "every page converts");
+    for width in [850, 1280, 1534, 1914] {
+        let drawn = layout::arranged(&read.pages[0].layouts[0].placements, width, metrics);
+        for ((_, cell), now) in old.iter().zip(&drawn.widgets) {
+            assert_eq!(now.rect, cell_rect(*cell, 12, width as f32, metrics), "{cell:?} draws where it did at {width} px");
+        }
+    }
+    let written = serde_json::to_string(&Stored(read.clone())).unwrap();
+    assert!(written.starts_with("{\"version\":2,"), "the converted document is written as version 2: {written}");
+    assert_eq!(serde_json::from_str::<Stored<PagesDocument>>(&written).unwrap().0, read, "and reads back without converting again");
 }
 
 #[test]
@@ -443,14 +522,16 @@ fn a_narrow_window_stacks_the_one_stored_arrangement_at_full_width_in_reading_or
     let catalogue = catalogue();
     let cell = |x, y, w, h| Cell { x, y, w, h };
     let place = |id, c| Placement { cell: c, ..catalogue.placement(&view("chart"), PlacementId(id), None).unwrap() };
-    let grid = vec![place(1, cell(6, 0, 6, 5)), place(2, cell(0, 0, 6, 8)), place(3, cell(0, 8, 12, 4))];
+    let grid = vec![place(1, cell(30, 0, 30, 5)), place(2, cell(0, 0, 30, 8)), place(3, cell(0, 8, 60, 4))];
     let cells = |width| layout::arranged(&grid, width, super::app::GRID).widgets.into_iter().map(|w| (w.id, w.cell)).collect::<Vec<_>>();
     assert_eq!(cells(1300), grid.iter().map(|p| (p.id, p.cell)).collect::<Vec<_>>(), "wide windows draw what is stored");
-    assert_eq!(layout::arranged(&grid, 900, super::app::GRID).columns, 12);
+    assert_eq!(layout::arranged(&grid, 900, super::app::GRID).columns, COLUMNS);
     assert_eq!(layout::arranged(&grid, 700, super::app::GRID).columns, 6);
     assert_eq!(cells(700), vec![(PlacementId(2), cell(0, 0, 6, 8)), (PlacementId(1), cell(0, 8, 6, 5)), (PlacementId(3), cell(0, 13, 6, 4))]);
     assert_eq!(cells(300)[2], (PlacementId(3), cell(0, 13, 2, 4)));
-    assert!(layout::narrow(519) && layout::narrow(849) && !layout::narrow(850));
+    assert_eq!([519, 849, 850].map(layout::columns_at), [2, 6, COLUMNS], "a window narrower than 850 px stacks");
+    let edited = layout::arranged_at(&grid, COLUMNS, 700, super::app::GRID);
+    assert_eq!(edited.widgets.iter().map(|w| (w.id, w.cell)).collect::<Vec<_>>(), cells(1300), "the one layout is edited on the whole grid at any width");
 }
 
 #[test]
@@ -458,16 +539,16 @@ fn add_takes_the_first_free_slot_reading_down_and_moves_nothing_else() {
     let catalogue = catalogue();
     let cell = |x, y, w, h| Cell { x, y, w, h };
     let place = |id, c| Placement { cell: c, ..catalogue.placement(&view("chart"), PlacementId(id), None).unwrap() };
-    let grid = vec![place(1, cell(0, 0, 12, 2)), place(2, cell(0, 2, 4, 6)), place(3, cell(8, 2, 4, 6)), place(4, cell(0, 8, 12, 4))];
+    let grid = vec![place(1, cell(0, 0, 60, 2)), place(2, cell(0, 2, 20, 6)), place(3, cell(40, 2, 20, 6)), place(4, cell(0, 8, 60, 4))];
     let sized = |id, w, h| Placement { cell: cell(0, 0, w, h), ..catalogue.placement(&view("bars"), PlacementId(id), None).unwrap() };
-    let added = layout::add(grid.clone(), sized(5, 4, 6));
-    assert_eq!(added.last().unwrap().cell, cell(4, 2, 4, 6), "a 4-wide widget fills the 4-wide gap in the second row");
+    let added = layout::add(grid.clone(), sized(5, 20, 6));
+    assert_eq!(added.last().unwrap().cell, cell(20, 2, 20, 6), "a third-wide widget fills the third-wide gap in the second row");
     assert_eq!(&added[..4], &grid[..], "nothing else moves");
     grid_holds(&added);
-    let wide = layout::add(grid.clone(), sized(5, 6, 3));
-    assert_eq!(wide.last().unwrap().cell, cell(0, 12, 6, 3), "wider than every gap: the bottom, at column 0");
+    let wide = layout::add(grid.clone(), sized(5, 30, 3));
+    assert_eq!(wide.last().unwrap().cell, cell(0, 12, 30, 3), "wider than every gap: the bottom, at column 0");
     assert_eq!(&wide[..4], &grid[..]);
-    assert_eq!(layout::add(Vec::new(), sized(1, 20, 0)).last().unwrap().cell, cell(0, 0, 12, 1), "a size is held inside the grid");
+    assert_eq!(layout::add(Vec::new(), sized(1, 100, 0)).last().unwrap().cell, cell(0, 0, 60, 1), "a size is held inside the grid");
 
     let mut pages = pages();
     let before = pages.placements().to_vec();
@@ -498,8 +579,8 @@ fn extreme_drag_coordinates_cannot_overflow_a_widgets_bottom_row() {
             let (x, y) = cell_at((10.0, near), 12, 1200.0, metrics);
             let (w, h) = span_at((100.0, far), 12, 1200.0, metrics);
             assert!(y.checked_add(h).is_some(), "row {y} and span {h} from ({near}, {far}) are a representable placement");
-            let grid = vec![place(1, cell(0, 0, 6, 4)), place(2, cell(0, 4, 12, 4))];
-            let moved = layout::arrange(grid, PlacementId(2), cell(x, y, w, h), Size { w: 2, h: 2 }).unwrap();
+            let grid = vec![place(1, cell(0, 0, 30, 4)), place(2, cell(0, 4, 60, 4))];
+            let moved = layout::arrange(grid, PlacementId(2), cell(x, y, w, h), Size { w: 10, h: 2 }).unwrap();
             assert!(moved.iter().all(|placed| placed.cell.y.checked_add(placed.cell.h).is_some()), "{moved:?}");
         }
     }
@@ -510,8 +591,8 @@ fn narrowing_a_layout_with_three_valid_tall_widgets_keeps_every_bottom_represent
     use layout::GridMetrics;
     let catalogue = catalogue();
     let tall = layout::ROWS;
-    let place = |id, x| Placement { cell: Cell { x, y: 0, w: 4, h: tall }, ..catalogue.placement(&view("chart"), PlacementId(id), None).unwrap() };
-    let grid = vec![place(1, 0), place(2, 4), place(3, 8)];
+    let place = |id, x| Placement { cell: Cell { x, y: 0, w: 20, h: tall }, ..catalogue.placement(&view("chart"), PlacementId(id), None).unwrap() };
+    let grid = vec![place(1, 0), place(2, 20), place(3, 40)];
     for width in [1400, 700, 300] {
         let arranged = layout::arranged(&grid, width, GridMetrics { row: 26.0, gap: 6.0 });
         assert!(arranged.widgets.iter().all(|widget| widget.cell.y.checked_add(widget.cell.h).is_some()), "{width}: {:?}", arranged.widgets.iter().map(|w| w.cell).collect::<Vec<_>>());
