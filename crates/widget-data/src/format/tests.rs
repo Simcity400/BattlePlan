@@ -908,3 +908,23 @@ fn a_date_figure_prints_an_hour_as_the_app_draws_dates_and_every_older_format_ke
         assert_eq!(Format::from_bytes(&format.to_bytes()), Ok(format.clone()), "{format:?} round-trips");
     }
 }
+
+#[test]
+fn a_set_of_figures_shown_together_shares_one_precision_and_one_compaction() {
+    let print = |values: &[f64], format: &Format, compact: bool| -> Vec<String> {
+        let values: Vec<Fixed> = values.iter().map(|x| f(*x)).collect();
+        let shared = shared_form(values.iter().copied(), format, compact);
+        values.iter().map(|v| format_shared(*v, format, &shared).unwrap()).collect()
+    };
+    assert_eq!(print(&[24_659.6, 16_984.14, 8_000.0, 0.0], &Format::Amount, false), ["24,659.60", "16,984.14", "8,000.00", "0"], "the column takes the most decimals any row shows and pads the rest; an exact zero stays 0");
+    assert_eq!(print(&[24_659.0, 8_000.0], &Format::Amount, false), ["24,659", "8,000"], "no row needs a decimal, so none shows one");
+    assert_eq!(print(&[60.37, 43.0], &Format::RecordedPercent(1), false), ["60.3%", "43.0%"], "a recorded percentage keeps its game precision for every row");
+    assert_eq!(print(&[1_037_319.0, 842_674.0, 135_888.0, 12.0], &Format::Integer, true), ["1.03M", "0.84M", "0.13M", "<0.01M"], "a compacted set takes the tier and decimals of its largest figure");
+    assert_eq!(print(&[13_023.75, 16_250.0], &Format::Amount, true), ["13.0K", "16.2K"], "13K and 16.2K become one precision");
+    assert_eq!(print(&[850.0, 12.5], &Format::Amount, true), ["850.0", "12.5"], "nothing reaches a thousand, so nothing is compacted");
+    assert_eq!(print(&[1_500.0, -2_250.0], &Format::Number(number(0).signed()), true), ["+1.50K", "\u{2212}2.25K"], "signs survive a shared compaction");
+    assert_eq!(print(&[0.5, 0.25], &Format::Percent2, false), ["0.50%", "0.25%"], "a fixed format keeps its own precision");
+    let shared = shared_form([f(1_234.5)], &Format::Amount, false);
+    assert_eq!(format_exact(f(1_234.5), &Format::Amount).unwrap(), "1,234.5", "the exact figure is untouched by the shared form");
+    assert_eq!(format_shared(f(1_234.5), &Format::Amount, &shared).unwrap(), "1,234.5");
+}

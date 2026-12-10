@@ -108,15 +108,15 @@ impl CellCx<'_, '_> {
 
     fn whole_figure(&mut self, right: f32, f: &Formatted, value: Option<&Value>, role: TypeRole, ink: Color, room: f32) -> f32 {
         let style = self.cx.ty(role);
-        let shown = if !self.col.compact && self.cx.text.width(&f.drawn, &style) <= room {
-            f.drawn.clone()
+        let format = &self.model.columns()[self.column].format;
+        let column = crate::fit::printed(f, value, format, &self.col.form);
+        let shown = if self.cx.text.width(&column, &style) <= room {
+            column
         } else {
-            let format = &self.model.columns()[self.column].format;
             let forms = value.and_then(Value::measured).map(|v| widget_core::format::shorter_forms(v, format)).unwrap_or_default();
-            let fitting = if self.col.compact { forms.last() } else { forms.iter().find(|form| self.cx.text.width(form, &style) <= room).or(forms.last()) };
-            fitting.cloned().unwrap_or_else(|| f.drawn.clone())
+            forms.iter().find(|form| self.cx.text.width(form, &style) <= room).or(forms.last()).cloned().unwrap_or(column)
         };
-        self.partial |= shown != f.unabbreviated;
+        self.partial |= widget_core::format::unpadded(&shown) != widget_core::format::unpadded(&f.unabbreviated);
         let t = self.shape(&shown, role, None);
         let x = right - t.width;
         self.text_at(x, t, ink);

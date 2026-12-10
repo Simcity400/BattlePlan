@@ -381,6 +381,34 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
 }
 
 #[test]
+fn a_figure_column_prints_every_row_at_one_precision_and_one_compaction() {
+    let kit = Kit::new();
+    let amount = |x: f64| Value::known(Fixed::from_f64(x).unwrap());
+    let build = || {
+        let mut t = TableBuilder::new(1);
+        let name = t.who("giver", "Giver").pinned().id();
+        let balance = t.figure("balance", "Balance", Format::Amount).id();
+        t.sort(balance, Direction::Descending);
+        for (key, x) in [("A", 24_659.6), ("B", 16_984.14), ("C", 8_000.0), ("D", 0.0)] {
+            t.row(key).who(name, Who::named("United Kingdom")).value(balance, amount(x));
+        }
+        t.build().unwrap().into_model()
+    };
+    let model = build();
+    let shown = |l: &TableLayout, key: &str| texts(l.placed(&RowKey::from(key)).unwrap()).into_iter().filter(|t| t.chars().any(|c| c.is_ascii_digit())).collect::<Vec<_>>();
+    let roomy = draw(&kit, &model, None, &TableState::default(), body(600.0, 300.0)).layout;
+    assert_eq!([shown(&roomy, "A"), shown(&roomy, "B"), shown(&roomy, "C"), shown(&roomy, "D")], [vec!["24,659.60".to_owned()], vec!["16,984.14".to_owned()], vec!["8,000.00".to_owned()], vec!["0".to_owned()]], "every row of the column takes the most decimals any row shows");
+    let tip = tooltip(&model, &roomy, &TableTarget::Row(RowKey::from("A")));
+    assert!(tip.is_none_or(|tip| tip.rows.iter().all(|r| r.label != "Balance")), "a padded figure is shown whole, so the row's card does not repeat it");
+    let cx = kit.cx();
+    let at_rest = crate::fit::natural(&model, 1, Some(1), &cx);
+    let name = crate::fit::natural(&model, 0, Some(1), &cx);
+    let narrow = draw(&kit, &model, None, &TableState::default(), body(name + at_rest * 0.6, 300.0)).layout;
+    let compact = [shown(&narrow, "A"), shown(&narrow, "B"), shown(&narrow, "C")];
+    assert_eq!(compact, [vec!["24.6K".to_owned()], vec!["16.9K".to_owned()], vec!["8.0K".to_owned()]], "a compacted column takes one tier and one precision for every row");
+}
+
+#[test]
 fn a_narrow_table_compacts_its_least_important_figures_before_it_hides_a_column() {
     let kit = Kit::new();
     let build = |value: i64| {
