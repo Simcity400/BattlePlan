@@ -8,7 +8,8 @@ use widget_models::table::{TableBuilder, TableModel, Who};
 
 use crate::clock_log::{CHANGE, CLOCK_CHANGES, DATE, PLAYER, SLOT, TIME};
 
-pub const EMPTY: &str = "No Pause & Speed Changes";
+pub const EMPTY: &str = "No Pause & Speed Changes In The Last Seven Days";
+pub const EMPTY_DETAIL: &str = "This table lists the seven game days up to the hour shown. The Campaign Clock counts every pause and speed change since the stretch began.";
 const NOT_STORED: &str = "The table holds no value here";
 
 const READS: &[Read] = &[Read { dataset: &CLOCK_CHANGES, params: &[] }, views::series::HOLDERS];
@@ -73,7 +74,7 @@ pub fn clock_table(_: &Options, state: &State, population: &Population, beside: 
     }
     t.noun("Change", "Changes");
     if table.is_empty() {
-        t.empty(EMPTY, None);
+        t.empty(EMPTY, Some(EMPTY_DETAIL));
     }
     t.build().map_err(|e| e.to_string())
 }
