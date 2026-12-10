@@ -410,6 +410,7 @@ pub struct PopOutShown<'a> {
     pub loading: Option<String>,
     pub pane_cut: bool,
     pub access: Option<crate::access::MapTree<'a>>,
+    pub ring: Option<egui::Rect>,
     pub map_inputs: MapGearInputs<'a>,
     pub flag: Option<widget_data::art::Art>,
     pub full_screen: bool,

@@ -648,16 +648,107 @@ fn body_stops(ui: &egui::Ui, kit: &Kit, shown: &Shown<'_>, laid: &Laid, acts: &m
             acts.push(Act::KeysInto { into: *surface, back });
         }
     }
+    let step = ctx.input_mut(|input| {
+        if input.consume_key(egui::Modifiers::SHIFT, egui::Key::F6) {
+            Some(true)
+        } else {
+            input.consume_key(egui::Modifiers::NONE, egui::Key::F6).then_some(false)
+        }
+    });
+    if let Some(back) = step {
+        region_step(ctx, laid, &stops, back, acts);
+    }
     if let Some(surface) = held.filter(|surface| stops.iter().any(|(stop, ..)| stop == surface)) {
         let id = stop_id(surface);
         if !ctx.memory(|memory| memory.has_focus(id)) {
             ctx.memory_mut(|memory| memory.request_focus(id));
         }
     }
-    if held == Some(Surface::Map(0)) && kit_ui::keyboard_led(ctx) {
-        let layer = egui::LayerId::new(egui::Order::Foreground, map_stop_id());
-        ctx.layer_painter(layer).extend(chrome_controls::focus::ring_shapes(&kit.tokens, egui_rect(laid.main), egui::CornerRadius::ZERO, true));
+    let map_held = held == Some(Surface::Map(0)) || matches!((held, app.map_place()), (Some(Surface::Widget(placement)), Some(MapSurface::Widget(tile))) if placement == tile);
+    if map_held && kit_ui::keyboard_led(ctx) {
+        let area = match app.map_place() {
+            Some(MapSurface::Widget(_)) => shown.map_tile.unwrap_or_else(|| egui_rect(laid.main)),
+            _ => egui_rect(laid.main),
+        };
+        match shown.map_ring {
+            Some(control) => map_ring(ctx, kit, control, area),
+            None if held == Some(Surface::Map(0)) => {
+                let layer = egui::LayerId::new(egui::Order::Foreground, map_stop_id());
+                ctx.layer_painter(layer).extend(chrome_controls::focus::ring_shapes(&kit.tokens, area, egui::CornerRadius::ZERO, true));
+            }
+            None => {}
+        }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Region {
+    Sidebar,
+    TitleBar,
+    Page,
+}
+
+pub fn next_region(regions: &[Region], current: Option<Region>, back: bool) -> Option<Region> {
+    let count = regions.len();
+    if count == 0 {
+        return None;
+    }
+    let at = current.and_then(|current| regions.iter().position(|region| *region == current));
+    let next = match (at, back) {
+        (None, false) => 0,
+        (None, true) => count - 1,
+        (Some(at), false) => (at + 1) % count,
+        (Some(at), true) => (at + count - 1) % count,
+    };
+    Some(regions[next])
+}
+
+fn region_step(ctx: &egui::Context, laid: &Laid, stops: &[(app_state::input::Surface, egui::Rect, &str)], back: bool, acts: &mut Vec<Act>) {
+    let first = |area: egui::Rect, across: bool| {
+        laid.controls()
+            .filter(|(_, _, _, rect, _)| area.contains(egui_rect(*rect).center()))
+            .min_by(|a, b| if across { a.3.x0.total_cmp(&b.3.x0) } else { a.3.y0.total_cmp(&b.3.y0).then(a.3.x0.total_cmp(&b.3.x0)) })
+            .map(|(_, ctl, ..)| ctl)
+    };
+    let side = laid.side.map(egui_rect).filter(|side| side.is_positive());
+    let bar = egui_rect(laid.bar).union(laid.line.map_or(egui::Rect::NOTHING, egui_rect));
+    let sidebar = side.and_then(|side| first(side, false));
+    let title = first(egui_rect(laid.bar), true);
+    let regions: Vec<Region> = [(Region::Sidebar, sidebar.is_some()), (Region::TitleBar, title.is_some()), (Region::Page, !stops.is_empty())]
+        .into_iter()
+        .filter_map(|(region, shown)| shown.then_some(region))
+        .collect();
+    let current = ctx.memory(|memory| memory.focused()).and_then(|id| {
+        if stops.iter().any(|(surface, ..)| stop_id(*surface) == id) {
+            return Some(Region::Page);
+        }
+        let at = ctx.read_response(id)?.rect.center();
+        if side.is_some_and(|side| side.contains(at)) {
+            Some(Region::Sidebar)
+        } else if bar.contains(at) {
+            Some(Region::TitleBar)
+        } else {
+            Some(Region::Page)
+        }
+    });
+    match next_region(&regions, current, back) {
+        Some(Region::Sidebar) => ctx.memory_mut(|memory| memory.request_focus(id_of(sidebar.expect("a sidebar region has a control")))),
+        Some(Region::TitleBar) => ctx.memory_mut(|memory| memory.request_focus(id_of(title.expect("a title region has a control")))),
+        Some(Region::Page) => {
+            let (into, ..) = stops[0];
+            ctx.memory_mut(|memory| memory.request_focus(stop_id(into)));
+            acts.push(Act::KeysInto { into, back: false });
+        }
+        None => {}
+    }
+}
+
+pub fn map_ring(ctx: &egui::Context, kit: &Kit, control: egui::Rect, area: egui::Rect) {
+    let from = Rect::new(control.left(), control.top(), control.right(), control.bottom());
+    let [_, outer] = scene_controls::paint::ring_bands(&kit.tokens, from, 0.0, 1.0, false);
+    let reach = egui::Rect::from_min_max(egui::pos2(outer.rect.x0, outer.rect.y0), egui::pos2(outer.rect.x1, outer.rect.y1));
+    let layer = egui::LayerId::new(egui::Order::Foreground, map_stop_id().with("control"));
+    ctx.layer_painter(layer).with_clip_rect(area).extend(chrome_controls::focus::ring_shapes(&kit.tokens, control, egui::CornerRadius::ZERO, !area.contains_rect(reach)));
 }
 
 fn stop_id(surface: app_state::input::Surface) -> egui::Id {
@@ -1471,4 +1562,23 @@ pub fn reveal_page(frame: &mut Frame, laid: &Laid, c: &scene_style::ChromeStyle,
     let moved = (next - frame.scroll.pages).abs() > f32::EPSILON;
     frame.scroll.pages = next;
     moved
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Region, next_region};
+
+    #[test]
+    fn f6_cycles_the_sidebar_the_title_bar_and_the_page_and_shift_f6_goes_back() {
+        let all = [Region::Sidebar, Region::TitleBar, Region::Page];
+        assert_eq!(next_region(&all, None, false), Some(Region::Sidebar), "from nowhere F6 starts at the sidebar");
+        assert_eq!(next_region(&all, None, true), Some(Region::Page), "and Shift+F6 at the page");
+        assert_eq!(next_region(&all, Some(Region::Sidebar), false), Some(Region::TitleBar));
+        assert_eq!(next_region(&all, Some(Region::TitleBar), false), Some(Region::Page), "one key from the title bar reaches the first widget or the map");
+        assert_eq!(next_region(&all, Some(Region::Page), false), Some(Region::Sidebar), "and wraps");
+        assert_eq!(next_region(&all, Some(Region::Page), true), Some(Region::TitleBar));
+        let hidden = [Region::TitleBar, Region::Page];
+        assert_eq!(next_region(&hidden, Some(Region::Page), false), Some(Region::TitleBar), "a hidden sidebar is skipped");
+        assert_eq!(next_region(&[], None, false), None);
+    }
 }

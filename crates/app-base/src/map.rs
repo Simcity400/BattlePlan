@@ -119,6 +119,7 @@ struct Held {
     moving: Option<Place>,
     placed: Option<Place>,
     access: Option<(egui::accesskit::TreeUpdate, f32)>,
+    ring: Option<egui::Rect>,
     settings: dashboard_core::protocol::ResolvedMapSettings,
     host: Host,
 }
@@ -215,7 +216,7 @@ impl MapView {
         apply(&mut map, &camera);
         map.context().enable_accesskit();
         self.opened += 1;
-        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: None, pane_cut: false, followed: false, sent: None, moving: kept.place, placed: kept.place, access: None, settings: settings.clone(), host });
+        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: None, pane_cut: false, followed: false, sent: None, moving: kept.place, placed: kept.place, access: None, ring: None, settings: settings.clone(), host });
         Ok(())
     }
 
@@ -345,6 +346,25 @@ impl MapView {
         }
     }
 
+    #[must_use]
+    pub fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) -> bool {
+        self.held.as_mut().is_some_and(|held| held.map.key(key, modifiers))
+    }
+
+    pub fn enter(&mut self, back: bool) {
+        if let Some(held) = &mut self.held {
+            held.map.enter(back);
+        }
+    }
+
+    pub fn holds_focus(&self) -> bool {
+        self.held.as_ref().is_some_and(|held| held.map.holds_focus())
+    }
+
+    pub fn focus_ring(&self) -> Option<egui::Rect> {
+        self.held.as_ref().and_then(|held| held.ring)
+    }
+
     pub fn release_input(&mut self) {
         if let Some(held) = &mut self.held {
             held.map.release_input();
@@ -364,6 +384,7 @@ impl MapView {
         }
         held.loading = output.loading;
         held.pane_cut = output.pane_cut;
+        held.ring = output.focus_ring;
         if let Some(tree) = output.platform.accesskit_update.take() {
             held.access = Some((tree, view.pixels_per_point));
         }

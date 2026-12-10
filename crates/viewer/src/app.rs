@@ -73,6 +73,7 @@ pub(crate) mod highlight;
 pub(crate) mod laid_proof;
 pub(crate) mod map_hits;
 mod hover_report;
+pub(crate) mod map_keys;
 mod observe;
 mod switch_trace;
 pub(crate) mod hover_rows;
@@ -899,6 +900,7 @@ pub struct Viewer {
     picker_error: Option<String>,
     picker_refused: std::collections::BTreeMap<String, usize>,
     picker_controls: Option<([f32; 2], Vec<viewer_combat::picker::Placed>)>,
+    pub(crate) map_keys: map_keys::MapKeys,
     capture: Option<Capture>,
     capture_note: Option<String>,
     private_playhead: bool,
@@ -1581,6 +1583,7 @@ impl Viewer {
             picker_error: None,
             picker_refused: Default::default(),
             picker_controls: None,
+            map_keys: Default::default(),
             capture,
             capture_note: None,
             private_playhead: false,
@@ -5239,12 +5242,19 @@ impl Viewer {
                 }
             }
         };
+        let stack = self.picker.stack.clone();
+        let window_drawn_at = |at: [f32; 2]| combat_geometry.as_ref().is_some_and(|window| window.drawn_at(at));
         let picker_placed_at = |at: [f32; 2]| {
             picker_controls
                 .iter()
                 .rev()
                 .find(|placed| placed.contains(at))
+                .filter(|placed| !window_drawn_at(at) || !stack.above(viewer_combat::stack::Pane::Window, viewer_combat::picker::pane_of(&placed.control)))
                 .cloned()
+        };
+        let pane_at = |at: [f32; 2]| match picker_placed_at(at) {
+            Some(placed) => viewer_combat::picker::pane_of(&placed.control),
+            None => over_window(at).then_some(viewer_combat::stack::Pane::Window),
         };
         let picker_at = |at: [f32; 2]| picker_placed_at(at).map(|placed| placed.control);
         let holder = if self.air_orders.holding() {
@@ -5279,6 +5289,7 @@ impl Viewer {
                 (options.input_options.max_click_dist, options.input_options.max_click_duration)
             });
         let mut pressed_on = self.pressed_on;
+        let mut raised = Vec::new();
         let mut bare_clicks = Vec::new();
         let mut off_picker_clicks = Vec::new();
         let mut box_press = self.selection_input.press;
@@ -5305,6 +5316,7 @@ impl Viewer {
             }
             let at = interface_at(pos);
             if pressed {
+                raised.extend(pane_at(at));
                 pressed_on = Some((owner(at), pos, input_time, false));
                 box_press = boxes_from(at).then(|| selection_input::BoxPress::new(pos, frame_point(pos)));
                 continue;
@@ -5334,6 +5346,12 @@ impl Viewer {
             box_press = None;
         }
         self.pressed_on = pressed_on;
+        if primary.iter().chain(&secondary).any(|&(_, _, pressed)| pressed) {
+            self.map_keys.ring = false;
+        }
+        for pane in raised {
+            self.picker.stack.raise(pane);
+        }
         self.selection_input.press = box_press;
         let mut secondary_clicks = Vec::new();
         let mut air_order_releases = Vec::new();
@@ -6643,6 +6661,12 @@ impl Viewer {
                     clicks.extend(box_releases.iter().map(|&(from, to, order)| (order, Act::Box(from, to))));
                 }
             }
+            for (target, secondary) in std::mem::take(&mut self.map_keys.queued) {
+                clicks.push((0, match target {
+                    viewer_combat::focus::Target::Picker(control) => Act::Picker(control, secondary),
+                    viewer_combat::focus::Target::Window(key) => Act::Keyed(key),
+                }));
+            }
             clicks.sort_by_key(|(order, _)| *order);
             self.answer_held(document, frame, ui.ctx());
             let mut closed = false;
@@ -6806,6 +6830,11 @@ impl Viewer {
                     Act::Picker(control, secondary) => {
                         self.picker_click(document, &control, secondary);
                     }
+                    Act::Keyed(key) => {
+                        if let Some(window) = &drawn {
+                            self.combat.press(window, &key);
+                        }
+                    }
                     Act::Combat(at) => {
                         if let Some(window) = &drawn {
                             let (path, rect, _) = &window.clicks[at];
@@ -6850,6 +6879,13 @@ impl Viewer {
                 _ => None,
             });
             laps.lap("map_tooltip");
+            if picker_drawn.is_some() || self.picker.hidden {
+                let placed = picker_drawn.as_ref().map(|picker| picker.controls.as_slice()).unwrap_or_default();
+                let window_targets = drawn.as_ref().map(viewer_combat::Drawn::targets).unwrap_or_default();
+                self.map_stops(document, extent, placed, &window_targets, rect.min, ui_scale / scale);
+            }
+            let ctx = ui.ctx().clone();
+            self.map_access(&ctx, response.id, |id, bounds| drop(ui.new_child(egui::UiBuilder::new().id(id).max_rect(bounds).accessibility_parent(response.id))));
             self.hover = hover_report::describe(
                 point.and_then(|point| picker_drawn.as_ref()?.control_at(point)),
                 self.counter_view.hovered,
@@ -6963,12 +6999,7 @@ impl Viewer {
             if tooltip_misses != document.icons.counters.gui.window_art_misses() {
                 additions.quads.clear();
             }
-            if let Some(drawn) = drawn {
-                additions.quads.extend(drawn.batch.quads);
-            }
-            if let Some(picker_drawn) = picker_drawn {
-                additions.quads.extend(picker_drawn.drawn.batch.quads);
-            }
+            additions.quads.extend(viewer_combat::picker::stacked_quads(picker_drawn, drawn));
             if let Some(confirmation) = confirmation_drawn {
                 additions.quads.extend(confirmation.drawn.batch.quads);
             }
@@ -7883,6 +7914,7 @@ fn audio_mix(
 
 enum Act {
     Picker(viewer_combat::picker::Control, bool),
+    Keyed(String),
     Combat(usize),
     Dismiss,
     Confirmation(viewer_combat::confirmation::Control),
