@@ -730,6 +730,11 @@ impl Book {
         held
     }
 
+    fn characters(&self, country: u32) -> impl Iterator<Item = u32> + '_ {
+        let range = (u128::from(country) << 32)..(u128::from(country) + 1) << 32;
+        self.advisors.range(range).filter_map(|(_, (character, _, _))| *character)
+    }
+
     fn countries(&self) -> BTreeSet<u32> {
         self.ideas.keys().chain(self.advisors.keys()).map(|key| (key >> 32) as u32).collect()
     }
@@ -1412,18 +1417,13 @@ impl IdeaTable {
         let ctx = held_tag(holders, id).map(|(slot, tag)| country_ctx(appearance, self.appearance_fields, id, slot, &tag));
         self.retag(id, ctx.as_ref().map(|ctx| ctx.tag.as_str()));
         let held: Vec<(String, Option<(Option<u32>, String)>)> = self.book.held(id).into_iter().map(|(t, s)| (t.to_owned(), s.map(|seat| (seat.character, seat.slot.to_owned())))).collect();
-        let mut reads = Reads::default();
+        let characters: Vec<u32> = self.book.characters(id).collect();
+        let tokens = characters.iter().filter_map(|&character| read_character_token(aux, character)).collect();
+        self.read(id, Reads { characters, tokens });
         for (token, seat) in held {
-            if let Some((Some(character), _)) = &seat {
-                reads.characters.push(*character);
-                if let Some(tok) = read_character_token(aux, *character) {
-                    reads.tokens.push(tok);
-                }
-            }
             let seat_ref = seat.as_ref().map(|(character, slot)| Seat { character: *character, slot: slot.as_str() });
             self.note(&token, seat_ref, ctx.as_ref(), (holders, appearance, aux, hour));
         }
-        self.read(id, reads);
     }
 
     fn note_country_tokens(&mut self, id: u32, tokens: &BTreeSet<String>, holders: &fold::Holders, appearance: &In<'_>, aux: &Aux<'_>, hour: i32) {

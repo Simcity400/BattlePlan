@@ -422,6 +422,56 @@ fn check_history(bytes: Vec<u8>, history: &History, committed: Option<Hour>) -> 
     Ok(())
 }
 
+fn epochs_close_by_the_rule(changes: &[[bool; 2]], rule: CloseRule, commits: &[bool]) -> Result<(), TestCaseError> {
+    const KEYS: u64 = 128;
+    let mut writer = FileWriter::create(Vec::new()).expect("a new recording").with_rules(rules(rule));
+    let columns = [(ColumnKind::Number, Class::Hourly), (ColumnKind::Number, Class::Hourly)];
+    let index = writer.begin_run(RUN, start(0)).expect("the run begins").declare(TableSpec::state(STATE, Refresh::Hourly, false, &columns));
+    for (hour, changed) in changes.iter().enumerate() {
+        let table = writer.run(RUN).expect("the run is open").state(index).expect("a state table");
+        for key in 0..KEYS as usize {
+            let ordinal = table.born(key_of(key));
+            for (column, &changed) in changed.iter().enumerate() {
+                if changed || hour == 0 {
+                    table.set(ordinal, column as u16, Cell::number(hour as i64));
+                }
+            }
+        }
+        writer.end_hour(RUN, hour as Hour).expect("the hour ends");
+        if commits[hour] {
+            writer.commit().expect("the revision commits");
+        }
+    }
+    writer.finish_run(RUN).expect("the run finishes");
+    let file = open(writer.into_sink());
+    let dir = file.run_dir(RUN).expect("the run directory reads");
+    let table = table_at(&dir, STATE);
+    for value in 0..columns.len() as u16 {
+        let entries = epochs_of(&file, &dir, table, column_of(&dir, table, Field::Value(value)));
+        let last = changes.len() as Hour - 1;
+        prop_assert_eq!(entries.first().map(|entry| entry.first), Some(0));
+        prop_assert_eq!(entries.last().map(|entry| entry.last), Some(last));
+        for pair in entries.windows(2) {
+            prop_assert_eq!(pair[1].first, pair[0].last, "each epoch opens at the hour the one before it closed");
+        }
+        let threshold = u64::from(rule.r) * CloseRule::held_for(KEYS * CloseRule::NUMBER_BYTES) / CloseRule::NUMBER_BYTES;
+        prop_assert!(entries.iter().all(|entry| entry.closed), "a finished run closes every epoch");
+        prop_assert_eq!(entries.iter().map(|entry| entry.parts.iter().map(|part| part.changes).sum::<u32>()).collect::<Vec<_>>(), entries.iter().map(|entry| entry.changes).collect::<Vec<_>>());
+        for entry in &entries[..entries.len() - 1] {
+            let span = entry.last - entry.first + 1;
+            prop_assert!(span >= rule.floor.max(1), "column {} closed before the floor: {:?}", value, entry);
+            prop_assert!(u64::from(entry.changes) >= threshold || span >= rule.ceiling, "column {} closed before the rule: {:?}", value, entry);
+            if entry.last - 1 > entry.first {
+                let epoch = file.epoch(entry, entry.chunks()).expect("the epoch decodes");
+                let before = epoch.through(entry.last - 1) as u64;
+                let earlier = span - 1 >= rule.floor.max(1) && (before >= threshold || span - 1 >= rule.ceiling);
+                prop_assert!(!earlier, "column {} could have closed an hour earlier: {:?}", value, entry);
+            }
+        }
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 48, failure_persistence: None, ..ProptestConfig::default() })]
 
@@ -447,52 +497,19 @@ proptest! {
 
     #[test]
     fn every_epoch_closes_by_the_close_rule_and_no_earlier(
-        changes in proptest::collection::vec(proptest::collection::vec(any::<bool>(), 6), 1..120),
+        changes in proptest::collection::vec(any::<[bool; 2]>(), 1..120),
         rule in rule(),
         commits in proptest::collection::vec(proptest::bool::weighted(0.3), 120),
     ) {
-        const KEYS: u64 = 6;
-        let mut writer = FileWriter::create(Vec::new()).expect("a new recording").with_rules(rules(rule));
-        let index = writer.begin_run(RUN, start(0)).expect("the run begins").declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
-        for (hour, changed) in changes.iter().enumerate() {
-            let table = writer.run(RUN).expect("the run is open").state(index).expect("a state table");
-            for (key, &changed) in changed.iter().enumerate() {
-                let ordinal = table.born(key_of(key));
-                if changed || hour == 0 {
-                    table.set(ordinal, 0, Cell::number(hour as i64));
-                }
-            }
-            writer.end_hour(RUN, hour as Hour).expect("the hour ends");
-            if commits[hour] {
-                writer.commit().expect("the revision commits");
-            }
-        }
-        writer.finish_run(RUN).expect("the run finishes");
-        let file = open(writer.into_sink());
-        let dir = file.run_dir(RUN).expect("the run directory reads");
-        let table = table_at(&dir, STATE);
-        let entries = epochs_of(&file, &dir, table, column_of(&dir, table, Field::Value(0)));
-        let last = changes.len() as Hour - 1;
-        prop_assert_eq!(entries.first().map(|entry| entry.first), Some(0));
-        prop_assert_eq!(entries.last().map(|entry| entry.last), Some(last));
-        for pair in entries.windows(2) {
-            prop_assert_eq!(pair[1].first, pair[0].last, "each epoch opens at the hour the one before it closed");
-        }
-        let threshold = u64::from(rule.r) * CloseRule::held_for(KEYS * CloseRule::NUMBER_BYTES) / CloseRule::NUMBER_BYTES;
-        prop_assert!(entries.iter().all(|entry| entry.closed), "a finished run closes every epoch");
-        prop_assert_eq!(entries.iter().map(|entry| entry.parts.iter().map(|part| part.changes).sum::<u32>()).collect::<Vec<_>>(), entries.iter().map(|entry| entry.changes).collect::<Vec<_>>());
-        for entry in &entries[..entries.len() - 1] {
-            let span = entry.last - entry.first + 1;
-            prop_assert!(span >= rule.floor.max(1), "closed before the floor: {:?}", entry);
-            prop_assert!(u64::from(entry.changes) >= threshold || span >= rule.ceiling, "closed before the rule: {:?}", entry);
-            if entry.last - 1 > entry.first {
-                let epoch = file.epoch(entry, entry.chunks()).expect("the epoch decodes");
-                let before = epoch.through(entry.last - 1) as u64;
-                let earlier = span - 1 >= rule.floor.max(1) && (before >= threshold || span - 1 >= rule.ceiling);
-                prop_assert!(!earlier, "could have closed an hour earlier: {:?}", entry);
-            }
-        }
+        epochs_close_by_the_rule(&changes, rule, &commits)?;
     }
+}
+
+#[test]
+fn a_column_reaching_its_close_rule_in_the_hour_another_column_closes_closes_in_that_hour() {
+    let busy = [4, 6, 7, 9, 11, 14, 15, 16, 17, 19, 20, 22, 25, 27, 30, 31, 32];
+    let changes: Vec<[bool; 2]> = (0..33).map(|hour| [false, busy.contains(&hour)]).collect();
+    epochs_close_by_the_rule(&changes, CloseRule { r: 1, floor: 1, ceiling: 32 }, &[false; 33]).unwrap_or_else(|why| panic!("{why}"));
 }
 
 #[test]
