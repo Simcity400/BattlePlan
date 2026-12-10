@@ -587,7 +587,7 @@ fn army_losses_by_month_view_draws_each_months_bar_on_a_month_axis_by_source_or_
     let beside = Beside::new(view.beside(), &sides);
     let model = (stepping.project)(&options("source", "fold", "KRR"), &slice, &beside, hour).unwrap();
     assert_eq!(model.spec().form, Form::Stacked);
-    assert_eq!(model.spec().months, Some(widget_models::time_chart::Months { fold: true, yearly: true }), "Fold unrecorded months and By Year columns are the defaults");
+    assert_eq!(model.spec().months, Some(widget_models::time_chart::Months { fold: true, yearly: true, quiet: None }), "Fold unrecorded months and By Year columns are the defaults");
     let monthly = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("columns".to_owned(), OptionValue::Choice(Arc::from("month")))]).unwrap();
     assert_eq!((stepping.project)(&monthly, &slice, &beside, hour).unwrap().spec().months.map(|m| m.yearly), Some(false), "Columns By Month draws every month");
     let last_year = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("window".to_owned(), OptionValue::Choice(Arc::from("year")))]).unwrap();
