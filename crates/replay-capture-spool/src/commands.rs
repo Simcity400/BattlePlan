@@ -221,6 +221,7 @@ pub fn index_with(
         }
     }
     let scanned = packets.len();
+    let mut unpacker = replay_recording::command_packet::Unpacker::new()?;
     for ((key, _), packet) in packets {
         check()?;
         let window = windows.entry(key).or_insert_with(|| Window {
@@ -239,7 +240,7 @@ pub fn index_with(
             .ordinal
             .checked_add(1)
             .ok_or_else(|| invalid("command packet ordinal overflow"))?;
-        let batch = packet.unpack()?;
+        let batch = unpacker.unpack(packet)?;
         if packet.ordinal == 0 && batch.kinds.is_empty() {
             window.complete = false;
         }
