@@ -1578,6 +1578,16 @@ fn widest_value(t: &Table, col: Option<usize>, shown: usize, short: bool, role: 
     (0..shown).filter_map(|i| t.cell(i, c).value()).map(|v| cx.text.width(&shown_value(v, fmt, short).drawn, &style)).fold(0.0, f32::max)
 }
 
+fn widest_ratio(t: &Table, cols: &Cols, shown: usize, sample: usize, decimals: u8, cx: &Ctx<'_>) -> f32 {
+    let (Some(l), Some(r)) = (cols.left, cols.right) else { return 0.0 };
+    let texts: Vec<String> = (0..shown).filter_map(|i| Some(Ratio::of(t.cell(i, l).value()?, t.cell(i, r).value()?).text(decimals))).collect();
+    let mut lengths: Vec<(usize, usize)> = texts.iter().enumerate().map(|(i, text)| (i, text.chars().count())).collect();
+    let style = cx.ty(RATIO_FONT);
+    longest_indices(&mut lengths, sample).iter().map(|&(i, _)| cx.text.width(&texts[i], &style)).fold(0.0, f32::max)
+}
+
+const RATIO_FONT: TypeRole = TypeRole::DataStrong;
+
 fn sample_total_width(t: &Table, col: Option<usize>, shown: usize, sample: usize, short: bool, cx: &Ctx<'_>) -> f32 {
     let Some(c) = col else { return 0.0 };
     let style = cx.ty(cx.styles.bars.share_total_font);
@@ -1741,7 +1751,14 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
             g.gutter_left = column.max(sample_value_width(t, cols.left, shown, sample, g.short, st.value_font, cx).ceil());
             g.gutter_right = column.max(sample_value_width(t, cols.right, shown, sample, g.short, st.value_font, cx).ceil());
             g.show_readout = spec.ratio.is_some() && !narrow;
-            g.readout_w = if g.show_readout { st.paired_ratio } else { 0.0 };
+            g.readout_w = match spec.ratio.filter(|_| g.show_readout) {
+                Some((_, decimals)) => {
+                    let head = cx.text.width(crate::ratio::RATIO, &cx.ty(st.head_font)) + cx.styles.table.sort_arrow_width;
+                    let drawn = widest_ratio(t, cols, shown, sample, decimals, cx) + st.readout_pad;
+                    st.paired_ratio.max(head).max(drawn).ceil()
+                }
+                None => 0.0,
+            };
             g.readout_x = right - g.readout_w;
             let end = if g.show_readout { g.readout_x - g.gap } else { right };
             let least_plot = st.min_bar + st.min_bar + g.gap + g.gap;
@@ -2273,7 +2290,7 @@ fn place(
                     r.shows(field, f.look);
                 }
                 if let (true, Some((ratio, decimals)), Some((tone, _))) = (g.show_readout, ratio, spec.ratio) {
-                    let text = cx.shape(&ratio.text(*decimals), TypeRole::DataStrong, None);
+                    let text = cx.shape(&ratio.text(*decimals), RATIO_FONT, None);
                     let ink = match (ratio, tone, ratio.at_least_one()) {
                         (Ratio::Unknown(_), ..) => cx.ink(st.missing_ink),
                         (_, RatioTone::HigherIsBetter, Some(true)) => cx.ink(st.positive_ink),

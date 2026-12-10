@@ -23,9 +23,13 @@ struct Kit {
 
 impl Kit {
     fn new() -> Self {
+        Self::at(Scale::ONE)
+    }
+
+    fn at(scale: Scale) -> Self {
         widget_frame::install();
         let theme = Theme::built_in(Mode::Dark);
-        Kit { tokens: Tokens::resolve(theme, Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
+        Kit { tokens: Tokens::resolve(theme, scale), styles: FamilyStyles::at(scale), text: MonoMeasure { em: 0.55 } }
     }
 
     fn cx(&self) -> Ctx<'_> {
@@ -246,6 +250,32 @@ fn a_butterfly_ratio_divides_right_by_left_and_is_toned_only_where_higher_is_bet
     let narrow = layout_of(&kit, &toned, None, st.columns_below - 20.0, 200.0);
     assert!(!narrow.geo.show_readout && ink_of(&narrow, "up", "2.50").is_none(), "below the columns width the ratio column drops");
     assert!(narrow.heads.iter().all(|h| h.head != Some(Head::Ratio)));
+
+    let two = Format::Number(NumberFormat::new(2));
+    let mut b = BarsBuilder::butterfly(1, "Industry Received", "Industry Sent", two.clone());
+    b.name_header("Country").ratio(RatioTone::Neutral, 2);
+    let hundredths = |v: i64| Value::known(Fixed::new(i128::from(v), 2).unwrap());
+    b.sides_row("DEI", who("Dutch East Indies", 0), hundredths(8_000), hundredths(157_009));
+    b.sides_row("WIDE", who("Wide", 1), hundredths(1), hundredths(1_098_414));
+    b.sides_row("ZERO", who("Zero", 2), hundredths(4_000), Value::Zero);
+    b.sides_row("UNDIVIDED", who("Undivided", 3), Value::Zero, hundredths(6_321));
+    let lend = b.build().unwrap();
+    for scale in [1.0f32, 1.5] {
+        let kit = Kit::at(Scale::new(scale).unwrap());
+        let l = layout_of(&kit, &lend, None, 900.0 * scale, 260.0 * scale);
+        let ratio = l.heads.iter().find(|h| h.head == Some(Head::Ratio)).expect("a wide butterfly heads its ratio column");
+        assert_eq!(ratio.text.as_ref().map(glyph_string).as_deref(), Some("Ratio"), "at {scale}x the ratio column's head is cut while the page has room");
+        for key in ["DEI", "WIDE", "ZERO", "UNDIVIDED"] {
+            let spans: Vec<(String, f32, f32)> = l.placed(&RowKey::from(key)).unwrap().marks.iter().filter_map(|m| match m {
+                Mark::Text { origin, text, .. } => Some((glyph_string(text), origin.from.x, origin.from.x + text.width)),
+                _ => None,
+            }).collect();
+            let value = spans.iter().filter(|s| s.1 > l.geo.centre).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+            let readout = spans.iter().filter(|s| s.1 > value.1).max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+            assert!(value.2 + l.geo.gap <= readout.1, "at {scale}x {key}'s value {:?} runs into its ratio {:?}", value, readout);
+            assert!(readout.1 >= l.geo.readout_x, "at {scale}x {key}'s ratio {:?} starts left of its column at {}", readout, l.geo.readout_x);
+        }
+    }
 }
 
 #[test]
