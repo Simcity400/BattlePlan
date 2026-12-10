@@ -542,8 +542,13 @@ impl<'u> Menu<'u> {
                         node.set_description(reason);
                     }
                 });
-                if let Some(reason) = shown.reason {
-                    kit_ui::reason_tip(title, &m.kit, reason);
+                match chrome_controls::status::reason_on_face(shown) {
+                    Some(reason) => m.wrapped(reason, TypeRole::Label, c.overlay_quiet_ink),
+                    None => {
+                        if let Some(reason) = shown.reason {
+                            kit_ui::reason_tip(title, &m.kit, reason);
+                        }
+                    }
                 }
                 if shown.action.is_some() || shown.details.is_some() {
                     m.boxed(Style { align_self: Some(AlignSelf::FLEX_START), ..row(c.button_gap) }, |m| {

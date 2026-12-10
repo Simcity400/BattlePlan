@@ -373,12 +373,19 @@ fn hidden(_: &std::fs::DirEntry) -> bool {
     false
 }
 
+fn save_failure(name: &str, why: &str) -> String {
+    match why.split_once('\n') {
+        Some((cause, technical)) => format!("{cause}\nCouldn’t save the {name}: {technical}"),
+        None => format!("{why}\nCouldn’t save the {name}."),
+    }
+}
+
 pub fn write<T: Document>(published: &crate::publish::Published, path: &Path, document: &Stored<T>, stopped: &AtomicBool) -> Result<Option<String>, String> {
     off_frame();
-    let failed = |why: String| format!("Couldn’t save the {}: {why}", T::NAME);
+    let failed = |why: String| save_failure(T::NAME, &why);
     if let Some(folder) = path.parent() {
         crate::publish::judge(&published.now(), path).map_err(failed)?;
-        std::fs::create_dir_all(folder).map_err(|error| failed(error.to_string()))?;
+        std::fs::create_dir_all(folder).map_err(|error| failed(chrome_controls::status::explained(&error)))?;
     }
     let lock = path.with_extension("lock");
     crate::publish::publish(published, path, Some(&lock), stopped, |out| serde_json::to_writer_pretty(out, document).map_err(io::Error::from)).map_err(failed)
@@ -561,6 +568,20 @@ mod scan_tests {
         assert_eq!(fifth.iter().filter(|e| e.unread.is_none()).count(), 0);
 
         let _ = std::fs::remove_dir_all(&folder);
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    #[test]
+    fn a_failed_save_leads_with_its_cause_in_plain_words_and_keeps_the_os_text_for_details() {
+        use chrome_controls::status::{explained, failure};
+        let denied = super::save_failure("settings", &explained(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
+        let shown = failure("Settings Not Saved", "Try Again", &denied);
+        assert_eq!(shown.reason, Some("Windows denied access to the file."), "the cause in plain words is the quiet line");
+        assert!(shown.details.is_some_and(|details| details.contains("Couldn’t save the settings")), "the whole text stays behind Details: {shown:?}");
+        let odd = super::save_failure("pages", "D:\\pages.json: the device is not ready");
+        assert_eq!(failure("Pages Not Saved", "Try Again", &odd).reason, None, "a cause with no plain words gives no line rather than a guess");
     }
 }
 

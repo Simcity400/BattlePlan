@@ -208,7 +208,7 @@ pub fn publish(published: &Published, destination: &Path, lock: Option<&Path>, s
             write(out)?;
             out.flush()?;
             if failing {
-                return Err(io::Error::other(FAILED_WRITE));
+                return Err(io::Error::new(io::ErrorKind::StorageFull, FAILED_WRITE));
             }
             if stopped.load(Ordering::Acquire) {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, STOPPED));
@@ -220,7 +220,7 @@ pub fn publish(published: &Published, destination: &Path, lock: Option<&Path>, s
         Some(lock) => EXIT.under_lock(lock, What::Change, stage),
         None => EXIT.admit(What::Change).and_then(|receipt| stage(&receipt)),
     };
-    let applied = applied.map_err(|error| error.to_string())?;
+    let applied = applied.map_err(|error| chrome_controls::status::explained(&error))?;
     if published.unconfirming() {
         return Ok(replay_settings::exit::Applied::unconfirmed(&io::Error::other(UNCONFIRMED_BY_SCRIPT)).warning);
     }

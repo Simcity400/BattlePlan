@@ -24,7 +24,7 @@ pub const STOPPED: &str = "The map stopped";
 pub const COULD_NOT_OPEN: &str = "Map Couldn’t Open";
 pub const OPEN_FOLDER_SETTINGS: &str = "Open Folder Settings";
 pub const BATTLE_MAP_FAILED: &str = "The campaign map couldn’t open, so the battle window can’t show the game";
-pub const DEVICE_LOST: &str = "The graphics device was lost, so the map was closed. Try again to reopen it.";
+pub const DEVICE_LOST: &str = "The graphics device was reset, so the map closed.";
 pub const NO_MAP_OPEN: &str = "No map is open to export";
 pub const NO_SELECTION: &str = "The map wasn’t given this campaign’s chosen history, so it shows none rather than another";
 
