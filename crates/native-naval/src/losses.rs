@@ -627,12 +627,16 @@ impl LossTracker {
         }
     }
 
-    pub(crate) fn active(&self, holders: &Holders, slot: u32) -> Option<(u32, Entries)> {
+    pub(crate) fn recorded(&self, holders: &Holders, slot: u32) -> Option<(u32, Entries)> {
         let ids: Vec<u32> = holders.holding().ids_of_slot(slot).collect();
         ids.iter()
             .find_map(|&id| self.entries.get(&(slot, id)).map(|entries| (id, *entries)))
             .or_else(|| ids.iter().copied().find(|&id| self.bank.banked_keys().any(|&(held, country, _)| held == slot && country == id)).map(|id| (id, Entries::default())))
-            .or_else(|| holders.holding().held(slot).then(|| (ids.first().copied().unwrap_or(NavalLossTotalRow::NONE), Entries::default())))
+    }
+
+    fn held(&self, holders: &Holders, slot: u32) -> Option<(u32, Entries)> {
+        self.recorded(holders, slot)
+            .or_else(|| holders.holding().held(slot).then(|| (holders.holding().ids_of_slot(slot).next().unwrap_or(NavalLossTotalRow::NONE), Entries::default())))
     }
 
     pub(crate) fn unplaced(&self, holders: &Holders) -> Population {
@@ -689,7 +693,7 @@ impl NavalLosses {
         let slots: BTreeSet<u32> = self.tracker.slots().into_iter().chain(self.shown.ids()).chain(holders.slots()).collect();
         let mut live: BTreeSet<u64> = BTreeSet::new();
         for slot in slots {
-            let row = self.tracker.active(holders, slot).zip(holders.country(slot).cloned());
+            let row = self.tracker.held(holders, slot).zip(holders.country(slot).cloned());
             let Some(((id, entries), country)) = row else {
                 self.shown.remove(slot);
                 continue;

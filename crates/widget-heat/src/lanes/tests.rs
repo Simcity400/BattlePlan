@@ -1383,6 +1383,6 @@ fn a_drilled_region_rises_while_the_others_slide_out_and_the_detail_grows_from_i
     p.set_model(regions(true), None);
     p.rebuild(&cx, fades);
     p.pose(&cx, &widget_core::Clock { reduced: true, ..step });
-    assert_eq!(y(&p, "2"), top, "reduced motion snaps");
+    assert_eq!(y(&p, "2"), top.round(), "reduced motion snaps to the top, on the whole pixel every slide is drawn at");
     assert_eq!(p.scene().transform(detail).unwrap().scale.y, 1.0);
 }

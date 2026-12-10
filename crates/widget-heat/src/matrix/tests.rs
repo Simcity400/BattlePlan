@@ -1286,7 +1286,7 @@ fn whole_figures_print_with_separators_and_a_column_turns_compact_only_together(
         b.build().unwrap()
     };
     let printed = |m: &MatrixModel| {
-        let d = draw::<HeatMatrix>(&kit, m, None, &MatrixState::default(), body(700.0, 300.0));
+        let d = draw::<HeatMatrix>(&kit, m, None, &MatrixState::default(), body(700.0, 140.0));
         let total = |r: &str| d.layout.placed(&RowKey::from(r)).and_then(|p| p.margin.as_ref()).and_then(|m| m.text.as_ref()).map(|t| glyphs(&t.1)).unwrap_or_default();
         let cell = |r: &str, c: &str| d.layout.placed(&RowKey::from(r)).and_then(|p| p.cells.iter().find(|x| &*x.column == c)).and_then(|x| x.label.as_ref()).map(|l| glyphs(&l.1)).unwrap_or_default();
         (["A", "B", "C"].map(total), cell("A", "B"), cell("B", "A"), cell("A", "C"), cell("B", "C"))
@@ -1295,7 +1295,7 @@ fn whole_figures_print_with_separators_and_a_column_turns_compact_only_together(
     assert_eq!(totals, ["1,072", "768", "572"], "whole figures read in full with a thousands separator");
     assert_eq!((a_b.as_str(), b_a.as_str()), ("1,072", "8"), "and so do cells that fit");
     let (totals, .., a_c, b_c) = printed(&build([6_570_000, 768, 572], [5_233_838, 239_000, 2]));
-    assert_eq!(totals, ["6.57M", "768", "572"], "a Total too wide for its column turns the whole column compact");
+    assert_eq!(totals, ["6.57M", "768", "572"], "in a matrix that fills its frame, so its cells do not grow, a Total too wide for its column turns the whole column compact");
     assert_eq!((a_c.as_str(), b_c.as_str()), ("5.23M", "239K"), "a cell column too narrow for one figure is compact throughout");
 }
 
@@ -1308,17 +1308,19 @@ fn a_leaving_country_slides_out_past_the_grid_while_the_rest_close_up() {
     let column_slot = |k: &str| Key::of(("heat-matrix", "column-slot", k));
     let cell_slot = |r: &str, c: &str| Key::of(("heat-matrix", "cell-slot", r, c));
     let ty = |p: &Panel<HeatMatrix>, k: Key| p.scene().transform(k).map(|t| t.translate);
+    let row_y = |p: &Panel<HeatMatrix>, k: &str| p.layout().unwrap().placed(&RowKey::from(k)).unwrap().y;
     let step = widget_core::Clock { dt: 0.03, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
     let leaving = |reduced: bool| {
         let mut p = panel_of(ranked(&["A", "B", "C"], &[1, 2, 3]), (900.0, 420.0), &cx);
         p.pose(&cx, &widget_core::Clock::still(0.0));
         let rest = (ty(&p, row_slot("B")).unwrap(), ty(&p, column_slot("B")).unwrap());
+        let c_was = row_y(&p, "C");
         p.set_model(ranked(&["A", "C"], &[1, 2]), None);
         p.rebuild(&cx, fades);
         p.pose(&cx, &widget_core::Clock { reduced, ..step });
-        (p, rest)
+        (p, rest, c_was)
     };
-    let (mut p, (row_rest, column_rest)) = leaving(false);
+    let (mut p, (row_rest, column_rest), c_was) = leaving(false);
     let geo = p.layout().unwrap().geo;
     let away = |p: &Panel<HeatMatrix>| (ty(p, row_slot("B")).map(|t| t.y - row_rest.y), ty(p, column_slot("B")).map(|t| t.x - column_rest.x));
     let (down, right) = away(&p);
@@ -1327,7 +1329,8 @@ fn a_leaving_country_slides_out_past_the_grid_while_the_rest_close_up() {
     let rising = ty(&p, row_slot("C")).unwrap().y - row_rest.y;
     assert!(rising > 0.0 && rising < geo.ch, "while C closes up from below: {rising}");
     let (gone_cell, kept_cell) = (ty(&p, cell_slot("C", "B")).unwrap(), ty(&p, cell_slot("C", "A")).unwrap());
-    assert!((gone_cell.y - kept_cell.y + geo.ch).abs() < 1.0, "B's cell in C's row rides up with C: {gone_cell:?} against {kept_cell:?}");
+    let c_moved = row_y(&p, "C") - c_was;
+    assert!((gone_cell.y - kept_cell.y - c_moved).abs() < 1.0, "B's cell in C's row rides up with C, each slot moved from its own place, the gone cell's in C's old row: {gone_cell:?} against {kept_cell:?}, C moved {c_moved}");
     let mut last = (0.0, 0.0);
     for _ in 0..240 {
         if let (Some(d), Some(r)) = away(&p) {
@@ -1339,6 +1342,6 @@ fn a_leaving_country_slides_out_past_the_grid_while_the_rest_close_up() {
     assert!(last.0 >= geo.grid.height() - geo.ch && last.1 >= geo.grid.width() - geo.cw, "B was drawn until it cleared the grid: {last:?}");
     assert_eq!(away(&p), (None, None), "then it is gone");
     assert!((ty(&p, row_slot("C")).unwrap().y - row_rest.y).abs() < 1.0, "and C rests in B's old place");
-    let (q, _) = leaving(true);
+    let (q, ..) = leaving(true);
     assert_eq!(away(&q), (None, None), "reduced motion takes it straight out");
 }

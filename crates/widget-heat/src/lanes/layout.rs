@@ -452,24 +452,24 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let viewport = fits(axis_y0 - rows_top);
     let lanes = (0..model.lanes.len()).filter(|&i| !facts::is_section(model, i)).count();
     let sections = model.lanes.len() - lanes;
-    let room = if lanes > 0 { ((viewport - sections as f32 * st.section_height - st.add_height) / lanes as f32).floor() - st.row_gap - label_h } else { st.row_height };
+    let room = if lanes > 0 { ((viewport - sections as f32 * st.section_height - st.add_height) / lanes as f32).floor() - widget_core::list::whole(st.row_gap) - label_h } else { st.row_height };
     let track_row = if stacked { st.row_min } else { room.clamp(st.row_min, st.row_max) };
     let full = widget_core::list::whole(label_h + track_row);
     let section = widget_core::list::whole(st.section_height);
     let spans: Vec<(f32, f32)> = (0..model.lanes.len())
         .scan(0.0, |y, i| {
-            let (h, gap) = if facts::is_section(model, i) { (section, 0.0) } else { (full, st.row_gap) };
+            let (h, gap) = if facts::is_section(model, i) { (section, 0.0) } else { (full, widget_core::list::whole(st.row_gap)) };
             let span = (*y, h);
             *y += h + gap;
             Some(span)
         })
         .collect();
-    let extent = |row: f32, section: f32| fits(lanes as f32 * (row + st.row_gap) + sections as f32 * section - st.row_gap);
+    let extent = |row: f32, section: f32| fits(lanes as f32 * (row + widget_core::list::whole(st.row_gap)) + sections as f32 * section - widget_core::list::whole(st.row_gap));
     let trim = widget_core::list::spans(&spans, extent(full, section), viewport).tighten(0.0, cx.styles.frame.row_tighten);
     let (row_h, section_h) = (full - trim, section - trim);
     let lanes_extent = extent(row_h, section_h);
-    let whole = lanes_extent + st.row_gap + st.add_height;
-    let natural = widget_core::natural::Natural::tall(rows_top - body.y0 + extent(label_h + st.row_min, st.section_height) + st.row_gap + st.add_height + st.axis_height + body.y1 - plot_area.y1);
+    let whole = lanes_extent + widget_core::list::whole(st.row_gap) + st.add_height;
+    let natural = widget_core::natural::Natural::tall(rows_top - body.y0 + fits(lanes as f32 * (label_h + st.row_min + st.row_gap) + sections as f32 * st.section_height - st.row_gap) + st.row_gap + st.add_height + st.axis_height + body.y1 - plot_area.y1);
     let (axis_y0, viewport) = if whole < viewport && !drilled { ((rows_top + whole).ceil(), whole) } else { (axis_y0, viewport) };
     let axis_y1 = (axis_y0 + st.axis_height).min(plot_area.y1);
     let flags = model.lanes.column(col::ART).is_some_and(|a| model.lanes.rows().iter().any(|r| r.cells[a].art().is_some()));
@@ -510,7 +510,7 @@ fn tops_of(model: &LanesModel, order: &[usize], geo: &Geo, cx: &Ctx<'_>) -> Vec<
         let section = facts::is_section(model, i);
         let h = if section { geo.section_h } else { geo.row_h };
         tops[i] = (y, h);
-        y += h + if section { 0.0 } else { st.row_gap };
+        y += h + if section { 0.0 } else { widget_core::list::whole(st.row_gap) };
     }
     tops
 }
@@ -788,7 +788,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
     let drilled = model.spec.0.drilled();
     let mut geo = geometry(model, body, &legend, &saids, drilled, cx);
     geo.start = axis_start(model, &census);
-    let detail_area = drilled.then(|| Rect::new(geo.body.x0, geo.rows_top + geo.lanes_extent + st.row_gap, geo.body.x1, geo.axis.y0));
+    let detail_area = drilled.then(|| Rect::new(geo.body.x0, geo.rows_top + geo.lanes_extent + widget_core::list::whole(st.row_gap), geo.body.x1, geo.axis.y0));
     if drilled {
         geo.viewport = geo.viewport.min(geo.lanes_extent);
         geo.extent = geo.lanes_extent;
@@ -797,12 +797,12 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
     let mut order = display_order(model, state);
     let resting = tops_of(model, &order, &geo, cx);
     let (scroll, whole) = {
-        let add = if drilled { f32::INFINITY } else { geo.lanes_extent + st.row_gap };
+        let add = if drilled { f32::INFINITY } else { geo.lanes_extent + widget_core::list::whole(st.row_gap) };
         let track = widget_core::Track::new(geo.extent, geo.viewport, |y| lane_band(&order, &resting, add, geo.extent, y));
         let scroll = track.clamp(state.list.scroll.at());
         (scroll, track.window(scroll))
     };
-    let lifted = dragged(&mut order, model, state, geo.row_h + st.row_gap, geo.rows_top, scroll);
+    let lifted = dragged(&mut order, model, state, geo.row_h + widget_core::list::whole(st.row_gap), geo.rows_top, scroll);
     let tops = if lifted.is_some() { tops_of(model, &order, &geo, cx) } else { resting };
     let hour_x = |m: &LanesModel| geo.x(m.hour + 1);
     let playhead = Tween::new(hour_x(model), next.map_or(hour_x(model), hour_x));
@@ -875,7 +875,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         visible.push(placed);
     }
     let gap_bridges = gap_bridges(model, &geo, cx);
-    let add = (!drilled).then(|| (geo.lanes_extent + st.row_gap, cx.shape(&format!("+ {ADD}"), TypeRole::Body, None)));
+    let add = (!drilled).then(|| (geo.lanes_extent + widget_core::list::whole(st.row_gap), cx.shape(&format!("+ {ADD}"), TypeRole::Body, None)));
     let next_scores = next.map(|n| Index::of_scores(n, None));
     let detail = detail_area.zip(model.lanes.rows().first()).and_then(|(area, lane)| crate::lanes::scores::place(model, next, &scores, next_scores.as_ref(), &lane.key, &geo, area, cx));
     let clip = Rect::new(geo.body.x0, geo.rows_top, geo.body.x1, geo.axis.y0);
