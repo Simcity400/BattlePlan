@@ -174,6 +174,8 @@ impl Default for Raids {
 impl Stream for Raids {
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
+        let (version, refused) = (self.holding.version(), self.holding.refused().is_some());
+        self.holding.update(&at.input(1), &at.input(2));
         let rows = at.input(0);
         if !rows.complete() {
             let why = rows.refusal(TableId::Raids);
@@ -203,9 +205,7 @@ impl Stream for Raids {
             let reading = self.reading(count);
             self.out.set(key, reading);
         }
-        let version = self.holding.version();
-        self.holding.update(&at.input(1), &at.input(2));
-        if relist || version != self.holding.version() {
+        if relist || refused || version != self.holding.version() {
             self.place_zeros();
         }
     }
@@ -241,7 +241,9 @@ impl Stream for Raids {
         self.told.import();
         self.out.import(handover::SERIES, records)?;
         self.episodes.import(EPISODES, records, episode_of)?;
-        self.counts.import(COUNTS, records, count_of)
+        self.counts.import(COUNTS, records, count_of)?;
+        self.zeros = self.out.keys().filter(|key| self.counts.get(key).is_none()).collect();
+        Ok(())
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
