@@ -28,6 +28,8 @@ pub const UNIT: &str = "Unit";
 pub const COUNTRY: &str = "Country";
 pub const CHOOSE_COUNTRY: &str = "Choose A Country";
 pub const CHOOSE_UNIT: &str = "Choose A Unit";
+pub const NO_COUNTRY_TO_FOLLOW: &str = "No Country To Follow";
+pub const NO_UNIT_TO_FOLLOW: &str = "No Unit To Follow";
 pub const FIND_COUNTRY: &str = "Find A Country";
 pub const FIND_UNIT: &str = "Find A Unit";
 pub const FRAME_THIS_DATE: &str = "Frame This Date";
@@ -81,6 +83,25 @@ fn chip(m: &mut Menu<'_>, id: Id, text: &str, spoken: &str, warn: Option<&str>, 
     if out.closed {
         kit_ui::popover_close(&ctx, id, true);
     }
+}
+
+pub(super) struct Needed {
+    pub title: &'static str,
+    pub action: &'static str,
+    chip: &'static str,
+}
+
+pub(super) fn needed(camera: &CameraSpec) -> Option<Needed> {
+    camera.refusal()?;
+    Some(match camera.follow {
+        FollowTarget::Unit if camera.unit.is_none() => Needed { title: NO_UNIT_TO_FOLLOW, action: CHOOSE_UNIT, chip: "export unit" },
+        _ => Needed { title: NO_COUNTRY_TO_FOLLOW, action: CHOOSE_COUNTRY, chip: "export country" },
+    })
+}
+
+pub(super) fn open_selector(ctx: &egui::Context, needed: &Needed) {
+    let id = Id::new(needed.chip);
+    kit_ui::popover_open(ctx, id, Some(id.with("trigger")));
 }
 
 pub fn chip_open(ctx: &egui::Context) -> bool {
@@ -892,7 +913,9 @@ pub(super) fn timeline(m: &mut Menu<'_>, f: &Form<'_>, width: f32, ready: bool, 
         } else {
             m.ctx().data_mut(|data| data.remove::<f64>(playing_key));
         }
-        m.text(&widget_core::date::format_date_time(at.round() as i32), TypeRole::LabelFigure, c.overlay_ink);
+        let widest = m.width(&format!("{} · 00:00", widget_core::date::WIDEST_DAY), TypeRole::LabelFigure);
+        m.boxed(Style { size: Size { width: length(widest), height: auto() }, flex_shrink: 0.0, ..build::row(0.0) }, |m| m.text(&widget_core::date::format_date_time(at.round() as i32), TypeRole::LabelFigure, c.overlay_ink));
+        m.add(Style { size: Size { width: length(c.control_stroke), height: length(c.menu_icon_size) }, flex_shrink: 0.0, ..Default::default() }, Kind::Rule);
         m.text(&year(from), TypeRole::Label, c.overlay_quiet_ink);
         let no_text = |_: f64| String::new();
         let steps = build::Steps { low: f64::from(from), high: f64::from(to), step: 1.0, text: &no_text };

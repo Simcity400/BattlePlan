@@ -21,12 +21,33 @@ pub const NOT_MOVED: &str = "Couldn’t move the pop-out map";
 pub const POPOUT_TITLE: &str = "BattlePlan Map";
 pub const STOPPED: &str = "The map stopped";
 pub const COULD_NOT_OPEN: &str = "Map Couldn’t Open";
+pub const OPEN_FOLDER_SETTINGS: &str = "Open Folder Settings";
 pub const BATTLE_MAP_FAILED: &str = "The campaign map couldn’t open, so the battle window can’t show the game";
 pub const DEVICE_LOST: &str = "The graphics device was lost, so the map was closed. Try again to reopen it.";
 pub const NO_MAP_OPEN: &str = "No map is open to export";
 pub const NO_SELECTION: &str = "The map wasn’t given this campaign’s chosen history, so it shows none rather than another";
 
 const LOADING_PARTS_SHOWN: usize = 6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recovery {
+    Folders,
+    Retry,
+}
+
+impl Recovery {
+    pub fn label(self) -> &'static str {
+        match self {
+            Recovery::Folders => OPEN_FOLDER_SETTINGS,
+            Recovery::Retry => crate::chrome_host::TRY_AGAIN,
+        }
+    }
+}
+
+pub fn recovery(game_set: bool, why: &str) -> Recovery {
+    use dashboard_core::config::{MISSING_GAME, MISSING_USER};
+    if !game_set || why.contains(MISSING_GAME) || why.contains(MISSING_USER) { Recovery::Folders } else { Recovery::Retry }
+}
 
 pub fn loading_parts(parts: &[&str]) -> String {
     let title = |part: &str| part.split(' ').map(|word| {

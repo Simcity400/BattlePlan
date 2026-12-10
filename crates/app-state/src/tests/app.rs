@@ -179,7 +179,7 @@ fn a_reopening_that_cannot_show_the_same_history_ends_in_the_named_failure_and_r
         app.step(AppEvent::Playback(PlaybackEvent::Seek(130)));
         let (held, token) = followed(&mut app, role);
         let reply = match newest {
-            None => CampaignEvent::NotOpened { token, why: "The recording isn’t there any more.".into() },
+            None => CampaignEvent::NotOpened { token, why: "The recording isn’t there any more.".into(), gone: true },
             Some(kept) => {
                 let mut newest = held.clone();
                 newest.revision = "the newest revision".into();
@@ -1913,7 +1913,7 @@ fn a_last_campaign_that_cannot_be_opened_is_named_and_its_place_is_kept() {
     let last = Last { path: gone.clone(), recording: crate::session::RecordingId("gone".into()), location: Location::Map };
     let (mut app, effects) = start_with(CampaignNotes { last: Some(last.clone()), ..CampaignNotes::default() });
     let (role, token) = opening(&effects);
-    app.step(AppEvent::Campaign(role, CampaignEvent::NotOpened { token, why: format!("The recording {} isn’t there any more.", gone.display()) }));
+    app.step(AppEvent::Campaign(role, CampaignEvent::NotOpened { token, why: format!("The recording {} isn’t there any more.", gone.display()), gone: true }));
     assert!(matches!(app.campaigns().slot(role).map(crate::session::Slot::state), Some(Campaign::Failed { why, .. }) if why.contains("gone.battleplan")), "the failure names the file");
     let left = app.step(AppEvent::Leave(Leave::Close)).effects();
     assert_eq!(notes_written(&left).map_or_else(|| app.notes().value().last.clone(), |notes| notes.last), Some(last), "the saved place is kept for when the file comes back");

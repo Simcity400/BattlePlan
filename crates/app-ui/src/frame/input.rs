@@ -172,14 +172,16 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
         Ctl::Line(at) => match side.and_then(|side| side.library.get(at)) {
             Some(LibLine::Row(row)) => Named::button(row.spoken.clone()).with(|n| n.selected = Some(row.current)),
             Some(LibLine::Action(label, _)) => Named::button(label.clone()),
-            Some(LibLine::Note(text)) => Named::button(text.clone()).with(|n| n.role = Role::Label),
+            Some(LibLine::Note(text, reason)) => Named::button(text.clone()).with(|n| {
+                n.role = Role::Label;
+                n.description.clone_from(reason);
+            }),
             None => Named::button(String::new()),
         },
         Ctl::Close(at) => match side.and_then(|side| side.library.get(at)) {
             Some(LibLine::Row(row)) => Named::button(row.close.as_ref().map(|(_, name)| name.clone()).unwrap_or_default()),
             _ => Named::button(String::new()),
         },
-        Ctl::Retry(_) => Named::button(crate::chrome::TRY_AGAIN),
         Ctl::Settings => Named::button(crate::chrome::SETTINGS).with(|n| n.selected = side.map(|side| side.settings_current)),
         Ctl::Update => Named::button(String::new()),
         Ctl::Rail => Named::button(crate::chrome::RESIZE_SIDEBAR).with(|n| {
@@ -327,7 +329,7 @@ impl Playhead {
 }
 
 fn tooltip(ctl: Ctl) -> bool {
-    matches!(ctl, Ctl::Collapse | Ctl::AddPage | Ctl::AddRecording | Ctl::Close(_) | Ctl::Retry(_) | Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout | Ctl::More | Ctl::Notices | Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Tool(_) | Ctl::Minimise | Ctl::Maximise | Ctl::CloseWindow | Ctl::Play | Ctl::Speed)
+    matches!(ctl, Ctl::Collapse | Ctl::AddPage | Ctl::AddRecording | Ctl::Close(_) | Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout | Ctl::More | Ctl::Notices | Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Tool(_) | Ctl::Minimise | Ctl::Maximise | Ctl::CloseWindow | Ctl::Play | Ctl::Speed)
 }
 
 fn sense(model: &Model, ctl: Ctl) -> egui::Sense {
@@ -566,12 +568,12 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
             (Some(tip), None) if !tip.is_empty() && enabled(model, ctl) => kit_ui::on_hover_tooltip(response, kit, &tip, true),
             _ => response,
         };
-        if matches!(ctl, Ctl::Close(_) | Ctl::Retry(_)) && response.hovered() {
+        if matches!(ctl, Ctl::Close(_)) && response.hovered() {
             hover_owner = Some(ctl);
         }
         act(ui, frame, &laid, model, shown, kit, ctl, &response, acts, &mut look);
     }
-    if let Some(Ctl::Close(at) | Ctl::Retry(at)) = hover_owner {
+    if let Some(Ctl::Close(at)) = hover_owner {
         look.hovered = Some(Ctl::Line(at));
     }
     if kit_ui::popover_is_open(&ctx, page_menu_id())
@@ -587,7 +589,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         None => slots(ui, &laid, model, shown, kit, acts, &mut look),
     }
     map_settings(&ctx, kit, shown, acts);
-    crate::chrome::failed_saves_over(&ctx, kit, shown.app, egui_rect(laid.main), acts);
+    crate::chrome::failed_saves_over(&ctx, kit, shown.app, acts);
     scroll(ui, frame, &laid);
     let rate = if kit.reduced { 1.0 } else { (ctx.input(|input| input.stable_dt) / std::time::Duration::from_millis(u64::from(c.side_glow_ms)).as_secs_f32().max(f32::EPSILON)).max(0.0) };
     if look.step_glow(&glowing, rate) {
@@ -809,13 +811,6 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
                 && let Some((role, _)) = &row.close
             {
                 app(acts, AppEvent::Campaign(*role, CampaignEvent::Close));
-            }
-        }
-        Ctl::Retry(at) if clicked => {
-            if let Some(LibLine::Row(row)) = model.side.as_ref().and_then(|side| side.library.get(at))
-                && let Some(role) = row.retry
-            {
-                app(acts, AppEvent::Campaign(role, CampaignEvent::Retry));
             }
         }
         Ctl::Settings if clicked => app(acts, AppEvent::Go(Location::Settings(Section::Folders))),
@@ -1129,8 +1124,8 @@ fn library_line(ui: &mut egui::Ui, model: &Model, at: usize, response: &egui::Re
             &row.enter
         }
         LibLine::Action(_, enter) => enter,
-        LibLine::Note(text) => {
-            let _ = response.clone().on_hover_text(text.as_str());
+        LibLine::Note(text, reason) => {
+            let _ = response.clone().on_hover_text(reason.as_deref().unwrap_or(text));
             return;
         }
     };
@@ -1146,6 +1141,7 @@ fn library_line(ui: &mut egui::Ui, model: &Model, at: usize, response: &egui::Re
         Enter::Setup => app(acts, AppEvent::Go(Location::Settings(Section::Folders))),
         Enter::EditsRetry => app(acts, AppEvent::Edits(app_state::library::EditsEvent::Retry)),
         Enter::EditsDismiss => app(acts, AppEvent::Edits(app_state::library::EditsEvent::Dismiss)),
+        Enter::Campaign(role, event) => app(acts, AppEvent::Campaign(*role, event.clone())),
         Enter::Detail(detail) => acts.push(Act::ShowDetail((**detail).clone())),
         Enter::More => ui.ctx().data_mut(|data| {
             let shelf = data.get_temp::<usize>(crate::chrome::shelf_id()).unwrap_or(app_state::library::FIRST_SHELF);

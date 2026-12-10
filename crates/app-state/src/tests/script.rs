@@ -80,7 +80,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             CampaignEvent::ChooseBranch(1),
             CampaignEvent::Moved(vec![PathBuf::from("/moved/one.battleplan")]),
             CampaignEvent::Opened { token: token(1), recording },
-            CampaignEvent::NotOpened { token: token(1), why: "Not a recording.".into() },
+            CampaignEvent::NotOpened { token: token(1), why: "Not a recording.".into(), gone: false },
             CampaignEvent::Repointed { token: token(1), to: PathBuf::from("/moved/one.battleplan") },
             CampaignEvent::NotRepointed { token: token(1), why: "Another revision.".into() },
         ]

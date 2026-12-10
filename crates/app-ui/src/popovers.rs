@@ -153,7 +153,7 @@ pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, titl
         let field_id = id.with("custom");
         let held = field_id.with("text");
         let mut text = if m.scope.just_opened { custom_text(current) } else { m.ctx().data(|data| data.get_temp::<String>(held)).unwrap_or_else(|| custom_text(current)) };
-        let (field, applied) = custom_speed_field(m, field_id, &mut text, !current.is_preset());
+        let (field, applied) = custom_speed_field(m, field_id, &mut text, current);
         rows.push(field.id);
         m.ctx().data_mut(|data| data.insert_temp(held, text));
         match applied {
@@ -183,7 +183,8 @@ enum Typed {
     Escape,
 }
 
-fn custom_speed_field(m: &mut crate::menu::Menu<'_>, id: Id, text: &mut String, applied: bool) -> (egui::Response, Option<Typed>) {
+fn custom_speed_field(m: &mut crate::menu::Menu<'_>, id: Id, text: &mut String, current: Speed) -> (egui::Response, Option<Typed>) {
+    let applied = !current.is_preset();
     let c = m.kit.c;
     let typed = text.trim().to_owned();
     let refusal = (!typed.is_empty()).then(|| Speed::custom(typed.parse::<f64>().unwrap_or(f64::NAN)).err()).flatten();
@@ -204,7 +205,7 @@ fn custom_speed_field(m: &mut crate::menu::Menu<'_>, id: Id, text: &mut String, 
     let typed = if escape && (field.has_focus() || field.lost_focus()) {
         Some(Typed::Escape)
     } else if enter && field.lost_focus() {
-        custom_speed(text).map(Typed::Apply)
+        custom_speed(text, current).map(Typed::Apply)
     } else {
         None
     };
@@ -223,10 +224,13 @@ pub const CUSTOM: &str = "Custom";
 pub const CUSTOM_SPEED_FIELD: &str = "Custom speed in game hours per second";
 
 fn custom_text(current: Speed) -> String {
-    if current.is_preset() { String::new() } else { current.hours_per_second().to_string() }
+    if current.is_preset() { String::new() } else { current.hours_figure() }
 }
 
-fn custom_speed(text: &str) -> Option<Speed> {
+fn custom_speed(text: &str, current: Speed) -> Option<Speed> {
+    if !current.is_preset() && text.trim() == current.hours_figure() {
+        return Some(current);
+    }
     text.trim().parse::<f64>().ok().and_then(|hours| Speed::custom(hours).ok())
 }
 
@@ -2087,6 +2091,10 @@ pub(crate) mod tests {
         assert!(!kit_ui::popover_is_open(&ctx, id), "and close the menu");
         assert_eq!(custom_text(Speed::custom(2.5).expect("in range")), "2.5", "the field opens on a custom speed in use");
         assert_eq!(custom_text(current), "", "and empty on a preset, showing its placeholder");
+        let level = Speed::custom(100.0 / 19.0).expect("a map level's speed");
+        assert_eq!(format!("{} {SPEED_UNIT}", custom_text(level)), level.label(), "the field shows a custom speed as the chip does");
+        assert_eq!(custom_speed(&custom_text(level), level), Some(level), "so Enter on the untouched field keeps the exact speed");
+        assert_eq!(custom_speed("5.5", level), Speed::custom(5.5).ok(), "and a typed speed still applies");
     }
 
     #[test]

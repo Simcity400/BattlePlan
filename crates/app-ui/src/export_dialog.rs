@@ -629,6 +629,13 @@ fn preview_pane(m: &mut Menu<'_>, f: &Form<'_>, preview: Option<&Preview>, room:
             (Target::Page(_), _) => format!(" · {VIEWPORT}"),
             _ => String::new(),
         };
+        if let Some(needed) = creator::needed(&job.framed.camera).filter(|_| map) {
+            let shown = crate::components::Status::new(crate::components::StatusTone::Warning, needed.title).action(needed.action);
+            if m.status(Id::new("export needs"), &shown) == Some(crate::components::Press::Action) {
+                creator::open_selector(&m.ctx(), &needed);
+            }
+            return;
+        }
         if let Some(Preview::Failed(why)) = preview {
             let shown = chrome_controls::status::failure(PREVIEW_UNAVAILABLE, RETRY, why);
             let press = m.status(Id::new("export preview failed"), &shown);
@@ -700,6 +707,9 @@ fn foot(m: &mut Menu<'_>, app: &App, shown: &Shown<'_>, held: Option<String>, ac
         Exporting::Idle => {}
         Exporting::Configuring { job, picking, .. } => {
             m.label(&summary(job, shown), TypeRole::Label, c.overlay_quiet_ink, false);
+            if let Some(needed) = creator::needed(&job.framed.camera).filter(|_| matches!(job.target, Target::Map)) {
+                m.label(needed.title, TypeRole::Label, c.warning_ink, false);
+            }
             if m.button_as(Id::new("export cancel"), ButtonKind::Secondary, ButtonSize::Regular, None, CANCEL, true).clicked() {
                 acts.push(export(ExportEvent::Dismiss));
             }

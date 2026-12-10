@@ -180,7 +180,7 @@ fn choosing_a_library_recording_opens_it_without_showing_it_and_assigns_the_widg
     let other = app.pages().placements()[0].id;
     let failing = PathBuf::from("campaign-2.battleplan");
     let (c, token) = token_of(&app.step(AppEvent::Assign(other, failing)).effects()).unwrap();
-    app.step(AppEvent::Campaign(c, CampaignEvent::NotOpened { token, why: "broken".into() }));
+    app.step(AppEvent::Campaign(c, CampaignEvent::NotOpened { token, why: "broken".into(), gone: false }));
     assert_eq!(app.pages().placements()[0].reads, Reads::Shown, "a recording that did not open assigns nothing");
     assert!(app.step(AppEvent::Assign(other, path)).applied(), "a loaded recording is assigned at once");
     assert_eq!(app.pages().placements()[0].reads, Reads::Role(b));

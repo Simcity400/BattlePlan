@@ -83,8 +83,12 @@ impl Speed {
         } else if hours >= 24.0 && hours % 24.0 == 0.0 {
             unit(hours / 24.0, "day")
         } else {
-            format!("{} h/s", (hours * 100.0).round() / 100.0)
+            format!("{} h/s", self.hours_figure())
         }
+    }
+
+    pub fn hours_figure(self) -> String {
+        ((self.0 * 100.0).round() / 100.0).to_string()
     }
 
     fn of(clock: &Clock) -> Speed {

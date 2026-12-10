@@ -315,8 +315,17 @@ impl Doc {
     }
 }
 
+pub struct Unopened {
+    why: String,
+    gone: bool,
+}
+
+fn unopened(path: &Path) -> impl FnOnce(String) -> Unopened + '_ {
+    move |why| Unopened { why, gone: !path.exists() }
+}
+
 pub enum Done {
-    Opened { role: Role, token: Token, result: Result<Box<(Recording, Reader)>, String> },
+    Opened { role: Role, token: Token, result: Result<Box<(Recording, Reader)>, Unopened> },
     Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<Vec<Entry>, String> },
     Edited { token: Token, result: Result<app_state::library::Finished, String> },
     Flags(Result<app_state::library::Flags, String>),
@@ -1024,9 +1033,9 @@ impl Shell {
                                 Some(revision) if opened.0.revision != revision => Err(format!("{} {}", crate::revision::ANOTHER_REVISION, path.display())),
                                 _ => Ok(opened),
                             });
-                            Done::Opened { role, token, result: result.map(Box::new) }
+                            Done::Opened { role, token, result: result.map(Box::new).map_err(unopened(&path)) }
                         },
-                        move |why| Done::Opened { role, token, result: Err(why) },
+                        move |why| Done::Opened { role, token, result: Err(Unopened { why, gone: false }) },
                     );
                 }
                 other => remaining_effects.push(other),
@@ -3686,7 +3695,7 @@ impl Shell {
 
     fn follow_map_tiles(&mut self) {
         for tile in self.dashboard.map_tiles() {
-            let body = crate::popout::tile_body(self.app.map_shows(MapSurface::Widget(tile)), self.app.map().state(), self.app.map().closed());
+            let body = crate::popout::tile_body(self.app.map_shows(MapSurface::Widget(tile)), self.app.map().state(), self.app.map().closed(), self.app.folders().game.is_some());
             self.dashboard.set_map_body(tile, body);
         }
     }
@@ -6721,12 +6730,12 @@ impl Shell {
                         Some(revision) if opened.0.revision != revision => Err(format!("{} {}", crate::revision::ANOTHER_REVISION, path.display())),
                         _ => Ok(opened),
                     });
-                    Done::Opened { role, token, result: result.map(Box::new) }
-                }, move |why| Done::Opened { role, token, result: Err(why) });
+                    Done::Opened { role, token, result: result.map(Box::new).map_err(unopened(&path)) }
+                }, move |why| Done::Opened { role, token, result: Err(Unopened { why, gone: false }) });
             }
             AppEffect::Campaign(role, CampaignEffect::Follow { token, path, joins }) => {
                 let control = self.begin_opening(role, token);
-                self.pool.run(move || Done::Opened { role, token, result: io::reopen_with(&path, &joins, &control).map(Box::new) }, move |why| Done::Opened { role, token, result: Err(why) });
+                self.pool.run(move || Done::Opened { role, token, result: io::reopen_with(&path, &joins, &control).map(Box::new).map_err(unopened(&path)) }, move |why| Done::Opened { role, token, result: Err(Unopened { why, gone: false }) });
             }
             AppEffect::Campaign(role, CampaignEffect::Release { recording }) => {
                 if let Some(entry) = self.opening.remove(&role) {
@@ -6978,11 +6987,11 @@ impl Shell {
                     }
                 }
             }
-            Done::Opened { role, token, result: Err(why) } => {
+            Done::Opened { role, token, result: Err(Unopened { why, gone }) } => {
                 if self.opening.get(&role).is_some_and(|entry| entry.token == token) {
                     self.opening.remove(&role);
                 }
-                self.step(AppEvent::Campaign(role, CampaignEvent::NotOpened { token, why }), &mut queue);
+                self.step(AppEvent::Campaign(role, CampaignEvent::NotOpened { token, why, gone }), &mut queue);
             }
             Done::Listed { token, born, result } => {
                 dashboard_base::stamps::first("library: ready");

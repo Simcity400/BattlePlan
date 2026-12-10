@@ -241,7 +241,7 @@ impl Painter<'_> {
         let Some(at) = placed.owner else { return false };
         let Kind::Hidden(ctl) = self.laid.items[at].kind else { return false };
         let row = match ctl {
-            Ctl::Close(row) | Ctl::Retry(row) => Some(Ctl::Line(row)),
+            Ctl::Close(row) => Some(Ctl::Line(row)),
             _ => None,
         };
         let shown = [Some(ctl), row].into_iter().flatten().any(|lit| self.look.hovered == Some(lit) || self.look.focused == Some(lit));

@@ -371,9 +371,6 @@ impl Builder<'_> {
             ghost
         };
         let mut trailing = Vec::new();
-        if entry.retry.is_some() {
-            trailing.push(action(Ctl::Retry(at), Icon::Refresh));
-        }
         if entry.close.is_some() {
             trailing.push(action(Ctl::Close(at), Icon::Close));
         }
@@ -388,7 +385,7 @@ impl Builder<'_> {
         let c = self.c;
         match line {
             LibLine::Row(row) => self.library_row(at, row),
-            LibLine::Note(text) => el(
+            LibLine::Note(text, _) => el(
                 Style { size: tall(c.lib_row_height), padding: pad(c.lib_row_pad_left, c.lib_row_pad_right, 0.0, 0.0), ..row(0.0) },
                 Kind::Control(Ctl::Line(at), Skin::plain(Hover::None, c.lib_row_radius)),
                 vec![self.fill_text(text, c.side_caption_font, Ink::Faint)],
@@ -396,8 +393,8 @@ impl Builder<'_> {
             LibLine::Action(label, enter) => {
                 let icon = match enter {
                     Enter::PickFolder | Enter::Setup => Icon::Folder,
-                    Enter::Retry | Enter::Refresh | Enter::EditsRetry => Icon::Refresh,
-                    Enter::EditsDismiss => Icon::Close,
+                    Enter::Retry | Enter::Refresh | Enter::EditsRetry | Enter::Campaign(_, app_state::session::CampaignEvent::Retry) => Icon::Refresh,
+                    Enter::EditsDismiss | Enter::Campaign(..) => Icon::Close,
                     Enter::More => Icon::ChevronDown,
                     Enter::Show(_) | Enter::Open(_) => Icon::File,
                     Enter::Detail(_) => Icon::Info,
@@ -556,8 +553,10 @@ impl Builder<'_> {
         let collapse = self.ghost(Ctl::Collapse, c.bar_ghost_size, false, Icon::Sidebar, c.bar_ghost_glyph_size);
         let mut left = vec![collapse];
         if let Some((first, last)) = &bar.breadcrumb {
-            left.push(self.text(first, c.bar_chip_font, Ink::Quiet));
-            left.push(self.chevron(true));
+            if !first.is_empty() && !model.narrow {
+                left.push(self.text(first, c.bar_chip_font, Ink::Quiet));
+                left.push(self.chevron(true));
+            }
             left.push(self.text(last, c.bar_chip_font, Ink::Text));
         }
         if let Some(chip) = &bar.country {
@@ -1002,7 +1001,6 @@ mod tests {
             current,
             enter: Enter::Open(format!("c{at}.battleplan").into()),
             close: current.then(|| (app_state::session::Role(0), "Close".to_owned())),
-            retry: None,
             edit: None,
             renaming: false,
         }))
