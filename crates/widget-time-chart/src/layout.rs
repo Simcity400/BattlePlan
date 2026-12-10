@@ -840,7 +840,10 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         };
         let most = widget_core::paint::legend_lines(placed, fold_h, cx);
         let short = (spec.months.is_some() && narrow).then(|| usize::try_from(st.month_legend_narrow_count).unwrap_or(usize::MAX).max(1));
-        let entries = widget_core::paint::legend_fold(entries, fold_w, widget_core::paint::Fold { lines: most, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, short, None, placed, cx);
+        let mut entries = widget_core::paint::legend_fold(entries, fold_w, widget_core::paint::Fold { lines: most, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, short, None, placed, cx);
+        for entry in &mut entries {
+            entry.size = None;
+        }
         let folds = entries.last().is_some_and(|e| e.id.as_deref().is_some_and(widget_core::legend_toggle::is_more));
         let shown = if folds { entries.len() - 1 } else { n };
         let hidden = (shown < n).then(|| Shown::of(crate::facts::hidden(n - shown).look));
@@ -857,7 +860,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let legend_inputs = |s: &ChartState| (s.focus.clone(), s.line.clone(), s.legend_open);
     let carried = prior
         .as_mut()
-        .filter(|p| shows_legend && p.extends && p.layout.body == body && legend_inputs(p.state) == legend_inputs(state) && p.layout.legend.as_ref().is_some_and(|(_, e, _)| e.iter().any(months::is_unread_entry) == unread_key))
+        .filter(|p| shows_legend && p.extends && p.layout.body == body && legend_inputs(p.state) == legend_inputs(state) && p.layout.legend.as_ref().is_some_and(|(_, e, _)| e.iter().any(months::is_unread_entry) == unread_key && !e.iter().any(|e| e.id.as_deref().is_some_and(widget_core::legend_toggle::is_more))))
         .and_then(|p| Some((p.layout.legend.take()?, p.layout.legend_hidden)));
     let (legend_keys, entries, legend_h, legend_hidden, mut carried) = match carried {
         Some(((rect, entries, hits), hidden)) => (Vec::new(), entries, rect.height(), hidden, Some(hits)),
