@@ -416,8 +416,8 @@ fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_sca
             let h = l.head.unwrap();
             for (i, head) in l.heads.iter().enumerate() {
                 let pane = &l.panes[i / l.fit.cols.len()];
-                let lead = if head.sorted.is_some() { arrow } else { 0.0 };
-                let drawn = Rect::new((head.x - lead).max(pane.x), h.y0, (head.x + head.text.width).min(pane.x + l.fit.room), h.y1);
+                let start = if head.sorted.is_some() { head.arrow_x - arrow / 2.0 } else { head.x };
+                let drawn = Rect::new(start.max(pane.x), h.y0, (head.x + head.text.width).min(pane.x + l.fit.room), h.y1);
                 assert!(drawn.x1 <= drawn.x0 || !meets(drawn), "at {scale}x and {w} px head {i} drawn over {drawn:?} meets the chip at {:?}", more.rect);
             }
             let titled = l.panes.iter().filter_map(|p| p.title.as_ref().map(|t| (p, t))).collect::<Vec<_>>();

@@ -310,6 +310,7 @@ pub struct Head {
     pub text: ShapedText,
     pub x: f32,
     pub unit: Option<(f32, ShapedText)>,
+    pub arrow_x: f32,
     pub ink: Color,
     pub sorted: Option<Direction>,
     pub sortable: bool,
@@ -1117,15 +1118,17 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
             widget_core::missing::met_as(&part.label, reason.as_str(), reason.cause(), Some(model.hour));
         }
     }
-    let room = (x1 - x0 - if sorted.is_some() { arrow } else { 0.0 }).max(0.0);
+    let lead = if sorted.is_some() { arrow } else { 0.0 };
+    let room = (x1 - x0 - lead).max(0.0);
     let text = cx.fit_whole(crate::fit::head_label(model, c.column, room, cx), st.head_font, room);
     let ink = if sorted.is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.tertiary_ink) };
-    let lead = if sorted.is_some() { arrow } else { 0.0 };
     let x = if c.end { x1 - text.width } else { x0 + lead };
-    let unit = head_unit(&col.label, look.unit.as_deref()).and_then(|u| cx.fit_entire(u, TypeRole::Label, (x1 - x0).max(0.0))).map(|t| {
+    let unit = head_unit(&col.label, look.unit.as_deref()).and_then(|u| cx.fit_entire(u, TypeRole::Label, room)).map(|t| {
         let ux = if c.end { x1 - t.width } else { x0 + lead };
         (ux.round(), t)
     });
+    let block = unit.as_ref().map_or(text.width, |(_, t)| t.width.max(text.width));
+    let arrow_x = (if c.end { x1 - block } else { x0 + lead } - f32::midpoint(arrow, 0.0)).round();
     let mut parts = Vec::new();
     if let Some(group) = &look.head {
         let labels: Vec<String> = match group {
@@ -1145,7 +1148,7 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
         }
     }
     let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
-    Head { column: c.column, rect, text, x: x.round(), unit, ink, sorted, sortable, parts, scrolled: !c.pinned }
+    Head { column: c.column, rect, text, x: x.round(), unit, arrow_x, ink, sorted, sortable, parts, scrolled: !c.pinned }
 }
 
 pub const FRESH: &str = "New Events";

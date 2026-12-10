@@ -259,7 +259,7 @@ fn least_head(model: &TableModel, column: usize, sorted: Option<usize>, cx: &Ctx
     let named = cx.text.width(label, &font).min(least(look.short.as_deref().unwrap_or(label), &font));
     let arrow = if sorted == Some(column) { st.sort_arrow_width } else { 0.0 };
     let unit = crate::layout::head_unit(label, look.unit.as_deref()).map_or(0.0, |u| cx.text.width(u, &cx.ty(TypeRole::Label)));
-    ((named + arrow).max(unit) + st.cell_pad_x + st.cell_pad_x).ceil()
+    (named.max(unit) + arrow + st.cell_pad_x + st.cell_pad_x).ceil()
 }
 
 fn compact_width(model: &TableModel, column: usize, sorted: Option<usize>, placed: &[usize], measure: Measure, cx: &Ctx<'_>) -> f32 {

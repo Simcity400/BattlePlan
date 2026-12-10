@@ -638,6 +638,24 @@ fn column_headers_never_repeat_unit_and_stack_distinct_unit_on_subline() {
     assert_eq!(fac_node.name, "Factories");
     let spent_node = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Spent")).expect("spent header");
     assert!(spent_node.name.contains("PP"), "distinct unit is kept in header semantics: {}", spent_node.name);
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let cost = t.figure("k", "Cost", Format::Integer).unit("Industrial Capacity").id();
+    t.sort(cost, Direction::Descending);
+    t.row("a").who(who, Who::named("Kandor")).value(cost, known(10));
+    let m = t.build().unwrap().into_model();
+    let arrow = kit.styles.table.sort_arrow_width;
+    for w in [900.0, 260.0, 200.0] {
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 300.0));
+        let head = d.layout.heads.iter().find(|h| h.column == cost.index()).expect("header");
+        let (x0, x1) = (head.rect.x0, head.rect.x1);
+        let glyph = (head.arrow_x - arrow / 2.0, head.arrow_x + arrow / 2.0);
+        assert!(glyph.0 >= x0 - 0.5, "at {w} px the sort arrow {glyph:?} starts outside its column {x0}");
+        for (x, t) in [(head.x, &head.text)].into_iter().chain(head.unit.as_ref().map(|(x, t)| (*x, t))) {
+            assert!(x >= glyph.1 - 0.5 && x + t.width <= x1 + 0.5, "at {w} px {:?} at {x} meets the sort arrow {glyph:?} or leaves its column ending {x1}", glyphs(t));
+        }
+    }
 }
 
 #[test]

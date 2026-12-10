@@ -260,8 +260,7 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
                 out.b.text(key, Point::new(head.x, baseline(h.y0, h.height(), &head.text)), &head.text, head.ink);
             }
             if let Some(d) = head.sorted {
-                let ax = (head.x - f32::midpoint(st.sort_arrow_width, 0.0)).round();
-                widget_core::paint::sort_arrow(out, key, Point::new(ax, f32::midpoint(h.y0, h.y1)), d == widget_core::value::Direction::Descending, cx);
+                widget_core::paint::sort_arrow(out, key, Point::new(head.arrow_x, f32::midpoint(h.y0, h.y1)), d == widget_core::value::Direction::Descending, cx);
             }
             for (k, (x, t)) in head.parts.iter().enumerate() {
                 let y = parts_y.map_or(h.y1 - t.descent - cx.hairline(), |top| baseline(top, parts_h, t));
