@@ -215,7 +215,7 @@ impl Ink {
 
 pub fn resolve(c: Colour, cx: &Ctx<'_>) -> Color {
     match c {
-        Colour::Recorded(col) => col,
+        Colour::Recorded(col) => widget_core::model::Paint::Recorded(col).resolve(cx.tokens),
         Colour::Slot(s) => widget_core::model::Paint::Series(s).resolve(cx.tokens),
         Colour::Other => cx.ink(cx.styles.breakdown.other_mark),
         Colour::Hatch => cx.ink(cx.styles.missing.hatch_ground),

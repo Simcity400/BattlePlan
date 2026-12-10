@@ -389,3 +389,20 @@ fn a_decoded_table_or_log_holding_one_key_twice_is_refused_by_name() {
     log.append(k("K2"), vec![Cell::Int(2); WIDTH]).unwrap();
     assert_eq!(Log::<Cell>::from_bytes(&twice(log.to_bytes())), Err(want));
 }
+
+#[test]
+fn a_recorded_colour_resolves_through_the_mark_floor_of_its_scheme() {
+    use scene_style::{Mode, Scale, Srgb8, Theme, Tokens};
+    let grey = scene_marks::Color::rgba(0x3d, 0x3f, 0x40, 0xff);
+    let pale = scene_marks::Color::rgba(0xf4, 0xe8, 0x9a, 0xff);
+    for mode in [Mode::Dark, Mode::Light] {
+        let tokens = Tokens::resolve(Theme::built_in(mode), Scale::ONE);
+        for c in [grey, pale] {
+            let drawn = Paint::Recorded(c).resolve(&tokens);
+            let at = tokens.marks.contrast(Srgb8::new(drawn.r(), drawn.g(), drawn.b()));
+            assert!(at >= scene_style::mark_floor(), "{mode:?}: {c:?} drawn as {drawn:?} clears only {at:.2}");
+        }
+    }
+    let dark = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+    assert_eq!(Paint::Recorded(pale).resolve(&dark), pale, "a colour already legible on its surface is drawn as recorded");
+}

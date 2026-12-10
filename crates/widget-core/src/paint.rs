@@ -381,17 +381,8 @@ pub fn strike<T: Hash + Clone>(out: &mut Out<T>, key: Key, (x0, x1): (f32, f32),
     out.b.line(key, (Point::new(x0.round(), y), Point::new(x1.round(), y)), cx.hairline(), ink);
 }
 
-pub fn lifted(paint: crate::model::Paint, cx: &Ctx<'_>) -> Color {
-    let colour = paint.resolve(cx.tokens);
-    if cx.tokens.mode == scene_style::Mode::Dark && matches!(paint, crate::model::Paint::Recorded(_)) {
-        crate::ctx::mix(colour, cx.ink(ColourRole::FillTint), cx.styles.time_chart.dark_lift_ratio)
-    } else {
-        colour
-    }
-}
-
 pub fn softened(paint: crate::model::Paint, soft: bool, cx: &Ctx<'_>) -> Color {
-    let colour = lifted(paint, cx);
+    let colour = paint.resolve(cx.tokens);
     if soft && matches!(paint, crate::model::Paint::Recorded(_)) {
         let st = &cx.styles.time_chart;
         crate::ctx::mix(colour, cx.ink(st.soft_tint), st.soft_ratio)

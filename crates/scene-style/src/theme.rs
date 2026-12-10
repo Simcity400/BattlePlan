@@ -665,7 +665,17 @@ pub(crate) fn solve_lightness(start: Srgb8, alpha: f32, against: Against, ratio:
     solve_by(start, |c: Srgb8| against.worst(Colour::new(c, alpha)), ratio, lighter)
 }
 
+pub(crate) const MARK_STEPS: u32 = 12;
+
+pub(crate) fn solve_mark(start: Srgb8, against: Against, ratio: f64, lighter: bool) -> Option<Srgb8> {
+    solve_in(start, |c: Srgb8| against.worst(Colour::opaque(c)), ratio, lighter, MARK_STEPS)
+}
+
 fn solve_by(start: Srgb8, worst: impl Fn(Srgb8) -> f64, ratio: f64, lighter: bool) -> Option<Srgb8> {
+    solve_in(start, worst, ratio, lighter, 48)
+}
+
+fn solve_in(start: Srgb8, worst: impl Fn(Srgb8) -> f64, ratio: f64, lighter: bool, steps: u32) -> Option<Srgb8> {
     if worst(start) >= ratio {
         return Some(start);
     }
@@ -676,7 +686,7 @@ fn solve_by(start: Srgb8, worst: impl Fn(Srgb8) -> f64, ratio: f64, lighter: boo
         if worst(at(pass)) < ratio {
             return None;
         }
-        for _ in 0..48 {
+        for _ in 0..steps {
             let mid = (fail + pass) / 2.0;
             if worst(at(mid)) >= ratio {
                 pass = mid;
