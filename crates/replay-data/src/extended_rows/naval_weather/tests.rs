@@ -463,7 +463,7 @@ fn a_province_static_modifier_list_keeps_order_days_and_refusal() {
         row.encode_fields(&mut fields).unwrap();
         let decoded =
             WeatherProvinceRow::decode_fields(row.key(), &mut Decoder::new(&fields)).unwrap();
-        assert_eq!(decoded.static_modifiers, Recorded::Value(value.clone()));
+        assert_eq!(decoded.static_modifiers, Recorded::Value(value));
         let delta = row.delta(None).unwrap().unwrap();
         assert_eq!(delta.apply::<WeatherProvinceRow>(None).unwrap(), decoded);
     }

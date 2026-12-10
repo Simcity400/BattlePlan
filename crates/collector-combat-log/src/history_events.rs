@@ -88,7 +88,7 @@ impl Writers {
     fn fail(&self, reason: Loss) {
         let _ = self
             .lost
-            .fetch_update(SeqCst, SeqCst, |n| Some(n.saturating_add(1)));
+            .try_update(SeqCst, SeqCst, |n| Some(n.saturating_add(1)));
         let _ = self
             .first_loss
             .compare_exchange(0, reason as usize, SeqCst, SeqCst);
@@ -101,7 +101,7 @@ impl Writers {
     fn changed(&self) {
         if self
             .revision
-            .fetch_update(SeqCst, SeqCst, |n| n.checked_add(1))
+            .try_update(SeqCst, SeqCst, |n| n.checked_add(1))
             .is_err()
         {
             self.exhausted.store(true, SeqCst);
@@ -200,7 +200,7 @@ fn observing() -> bool {
     WRITERS.enabled.load(SeqCst) && !WRITERS.exhausted.load(SeqCst)
 }
 fn advance(counter: &AtomicU64) -> u64 {
-    match counter.fetch_update(SeqCst, SeqCst, |n| {
+    match counter.try_update(SeqCst, SeqCst, |n| {
         n.checked_add(1).filter(|next| *next < (1 << 61))
     }) {
         Ok(n) => n,

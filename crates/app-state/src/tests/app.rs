@@ -193,7 +193,7 @@ fn a_reopening_that_cannot_show_the_same_history_ends_in_the_named_failure_and_r
         assert!(effects.iter().any(|effect| matches!(effect, AppEffect::Campaign(r, CampaignEffect::Release { recording }) if *r == role && *recording == held.id)), "{newest:?}: {effects:?}");
         let Some(Campaign::Failed { why, path, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!("{newest:?}: not failed") };
         let expected = if newest.is_none() { "The recording isn’t there any more." } else { crate::session::NOT_IN_NEWEST };
-        assert_eq!((why.as_str(), path), (expected, held.path.clone()), "{newest:?}: refused by name, never a guessed history or hour");
+        assert_eq!((why.as_str(), path), (expected, held.path), "{newest:?}: refused by name, never a guessed history or hour");
     }
 }
 

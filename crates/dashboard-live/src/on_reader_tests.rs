@@ -736,8 +736,8 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, holders_at_openin
                 let scope = if logged(registration) { page_scope() } else { chart_scopes()[0].clone() };
                 match ask_window(new_live, instance, &scope, first) {
                     Err(Refusal::Refused { .. } | Refusal::Gap(_) | Refusal::Outside { .. } | Refusal::Beyond { .. }) => {}
-                    Ok(_) => out.push((name.clone(), first, "a window this package does not put on the reader answered with a reading".to_owned())),
-                    Err(other) => out.push((name.clone(), first, format!("refused without a name: {other:?}"))),
+                    Ok(_) => out.push((name, first, "a window this package does not put on the reader answered with a reading".to_owned())),
+                    Err(other) => out.push((name, first, format!("refused without a name: {other:?}"))),
                 }
             }
         }

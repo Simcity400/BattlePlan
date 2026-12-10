@@ -9,7 +9,7 @@ static NEXT_BASELINE: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn next_baseline() -> Option<u64> {
     NEXT_BASELINE
-        .fetch_update(Relaxed, Relaxed, |next| next.checked_add(1))
+        .try_update(Relaxed, Relaxed, |next| next.checked_add(1))
         .ok()
 }
 

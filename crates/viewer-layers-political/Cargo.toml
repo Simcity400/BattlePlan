@@ -87,7 +87,6 @@ engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 map-content = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
-replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
@@ -98,7 +97,6 @@ unify-wgpu = { workspace = true }
 unify-windows = { workspace = true }
 viewer-scene-base = { workspace = true, features = ["test-support"] }
 viewer-unit-history = { workspace = true, features = ["test-support"] }
-widget-models = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 content-reader-abilities = { workspace = true, features = ["test-support"] }
@@ -115,7 +113,6 @@ engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 map-content = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
-replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
@@ -127,4 +124,3 @@ unify-wgpu = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }
 viewer-scene-base = { workspace = true, features = ["test-support"] }
 viewer-unit-history = { workspace = true, features = ["test-support"] }
-widget-models = { workspace = true, features = ["test-support"] }

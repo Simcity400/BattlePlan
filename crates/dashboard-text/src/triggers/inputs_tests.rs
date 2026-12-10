@@ -420,7 +420,7 @@ fn ruling_party_invalidates_only_when_its_canonical_slots_answer_changes() {
             inputs.keys().collect::<Vec<_>>(),
             [&Key::World(Query::RulingParty(1))]
         );
-        let mut second = first.clone();
+        let mut second = first;
         second.hour += 1;
         set::<tables::Politics>(
             &mut second,

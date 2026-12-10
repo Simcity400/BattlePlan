@@ -2290,7 +2290,7 @@ fn direct_delta_application_rejects_narrow_key_overflow_and_nonzero_singleton_ke
                 assert_eq!(actual.tables[other.index()], expected.tables[other.index()]);
             }
             let later = FrameEncoder::new()
-                .encode(source(1, 2).clone(), false)
+                .encode(source(1, 2), false)
                 .unwrap();
             assert_eq!(decoder.apply(&later).unwrap(), source(1, 2));
         }

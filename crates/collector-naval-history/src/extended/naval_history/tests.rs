@@ -23,7 +23,7 @@ fn growing_naval_history_raw_jobs_decode_full_first_and_later_mod_populations() 
             &mut supremacy,
         );
         assert!(report.raw_ok);
-        captured.supremacy.rows.truncate(0);
+        captured.supremacy.rows.clear();
         captured.decode_supremacy_payload(supremacy_test_kit::BASE, &supremacy, &mut [0]);
         assert_eq!(captured.supremacy.outcome, Outcome::Rows { len: count });
 
@@ -39,8 +39,8 @@ fn growing_naval_history_raw_jobs_decode_full_first_and_later_mod_populations() 
             &mut sunk,
         );
         assert!(report.raw_ok);
-        captured.sunk.rows.truncate(0);
-        captured.sunk_names.first.truncate(0);
+        captured.sunk.rows.clear();
+        captured.sunk_names.first.clear();
         captured.decode_sunk_payload(sunk_test_kit::BASE, &sunk, &mut [0]);
         assert_eq!(captured.sunk.outcome, Outcome::Rows { len: count });
         assert_eq!(captured.sunk_names.len, captured.sunk_names.required);

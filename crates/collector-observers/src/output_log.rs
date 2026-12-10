@@ -219,7 +219,7 @@ impl Log {
         let lost = || {
             let _ = self
                 .lost
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |lost| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |lost| {
                     (lost < cursor).then_some(u64::MAX)
                 });
             counters.overflow.fetch_add(1, Ordering::Relaxed);

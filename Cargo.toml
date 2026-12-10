@@ -14,7 +14,7 @@ separate = ["recorder-app"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.100"
 publish = false
 license = "MIT"
 
@@ -43,9 +43,6 @@ unimplemented = "warn"
 # Begin generated declarations (tools/check-feature-unification.py --fix; do not edit).
 test-unify = { path = "crates/test-unify" }
 unify-ahash = { package = "ahash", version = "0.8.12", default-features = false, features = ["default", "getrandom", "no-rng", "runtime-rng", "std"] }
-unify-crossbeam-utils = { package = "crossbeam-utils", version = "0.8.23", default-features = false, features = ["default", "std"] }
-unify-egui-wgpu = { package = "egui-wgpu", version = "0.36.2", default-features = false, features = ["capture", "default", "fragile-send-sync-non-atomic-wasm", "macos-window-resize-jitter-fix", "winit"] }
-unify-egui-wgpu-linux = { package = "egui-wgpu", version = "0.36.2", default-features = false, features = ["capture", "default", "fragile-send-sync-non-atomic-wasm", "macos-window-resize-jitter-fix", "wayland", "winit", "x11"] }
 unify-egui-winit = { package = "egui-winit", version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
 unify-either = { package = "either", version = "1.18.0", default-features = false, features = ["default", "std", "use_std"] }
 unify-getrandom = { package = "getrandom", version = "0.4.3", default-features = false, features = ["std", "sys_rng"] }
@@ -66,7 +63,6 @@ unify-uuid-linux = { package = "uuid", version = "1.26.0", default-features = fa
 unify-wgpu = { package = "wgpu", version = "30.0.1", default-features = false, features = ["default", "dx12", "fragile-send-sync-non-atomic-wasm", "gles", "metal", "parking_lot", "std", "vulkan", "web", "webgl", "webgpu", "wgpu-core", "wgsl"] }
 unify-windows = { package = "windows", version = "0.62.2", default-features = false, features = ["Win32", "Win32_Devices", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Display", "Win32_Devices_Properties", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Direct3D_Dxc", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Graphics_OpenGL", "Win32_Media", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Media_MediaFoundation", "Win32_Media_Multimedia", "Win32_Security", "Win32_System", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Performance", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging", "default", "std"] }
 unify-windows-core = { package = "windows-core", version = "0.62.2", default-features = false, features = ["default", "std"] }
-unify-windows-sys-0-52 = { package = "windows-sys", version = "0.52.0", default-features = false, features = ["Win32", "Win32_Devices", "Win32_Devices_HumanInterfaceDevice", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media", "Win32_Security", "Win32_System", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_Input_Touch", "Win32_UI_Shell", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging", "default"] }
 unify-windows-sys-0-61 = { package = "windows-sys", version = "0.61.2", default-features = false, features = ["Wdk", "Wdk_System", "Wdk_System_SystemInformation", "Wdk_System_Threading", "Win32", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Com", "Win32_System_Console", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "default"] }
 unify-winit = { package = "winit", version = "0.30.13", default-features = false, features = ["ahash", "bytemuck", "memmap2", "percent-encoding", "rwh_06", "sctk", "sctk-adwaita", "wayland", "wayland-backend", "wayland-client", "wayland-csd-adwaita-notitle", "wayland-dlopen", "wayland-protocols", "wayland-protocols-plasma", "x11", "x11-dl", "x11rb"] }
 unify-x11rb = { package = "x11rb", version = "0.13.2", default-features = false, features = ["allow-unsafe-code", "as-raw-xcb-connection", "dl-libxcb", "libc", "libloading", "once_cell", "randr", "render", "resource_manager", "shape", "xfixes", "xinput", "xkb", "xtest"] }
@@ -80,7 +76,6 @@ app-details = { path = "crates/app-details" }
 app-details-ui = { path = "crates/app-details-ui" }
 app-runtime = { path = "crates/app-runtime" }
 app-ui = { path = "crates/app-ui" }
-app-shell = { path = "crates/app-shell" }
 app-capture = { path = "crates/app-capture" }
 chrome-controls = { path = "crates/chrome-controls" }
 video-export = { path = "crates/video-export" }

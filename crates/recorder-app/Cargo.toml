@@ -67,6 +67,7 @@ content-reader-events = { workspace = true, features = ["test-support"] }
 content-reader-focus = { workspace = true, features = ["test-support"] }
 content-reader-gfx = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
+content-reader-key-names = { workspace = true, features = ["test-support"] }
 content-reader-localisation = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
@@ -74,11 +75,9 @@ content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-raids = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
 content-reader-scripted-localisation = { workspace = true, features = ["test-support"] }
-content-reader-settings = { workspace = true, features = ["test-support"] }
 content-reader-states = { workspace = true, features = ["test-support"] }
 content-reader-wargoals = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
-dashboard-core = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 egui-wgpu = { version = "0.36.2", default-features = false, features = ["capture", "default", "fragile-send-sync-non-atomic-wasm", "macos-window-resize-jitter-fix", "winit"] }
 egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
@@ -91,10 +90,10 @@ replay = { workspace = true, features = ["default", "recorded", "recording", "te
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-getrandom = { workspace = true }
 unify-naga = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-slotmap = { workspace = true }
+unify-uuid = { workspace = true }
 unify-windows = { workspace = true }
 unify-windows-sys = { package = "windows-sys", version = "0.52.0", default-features = false, features = ["Win32", "Win32_Devices", "Win32_Devices_HumanInterfaceDevice", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media", "Win32_Security", "Win32_System", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_Input_Touch", "Win32_UI_Shell", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging", "default"] }
 widget-models = { workspace = true, features = ["test-support"] }
@@ -106,6 +105,7 @@ content-reader-events = { workspace = true, features = ["test-support"] }
 content-reader-focus = { workspace = true, features = ["test-support"] }
 content-reader-gfx = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
+content-reader-key-names = { workspace = true, features = ["test-support"] }
 content-reader-localisation = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
@@ -113,11 +113,9 @@ content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-raids = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
 content-reader-scripted-localisation = { workspace = true, features = ["test-support"] }
-content-reader-settings = { workspace = true, features = ["test-support"] }
 content-reader-states = { workspace = true, features = ["test-support"] }
 content-reader-wargoals = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
-dashboard-core = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 egui-wgpu = { version = "0.36.2", default-features = false, features = ["capture", "default", "fragile-send-sync-non-atomic-wasm", "macos-window-resize-jitter-fix", "wayland", "winit", "x11"] }
 egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
@@ -130,8 +128,8 @@ replay = { workspace = true, features = ["default", "recorded", "recording", "te
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-getrandom = { workspace = true }
 unify-naga = { workspace = true }
 unify-slotmap = { workspace = true }
+unify-uuid = { package = "uuid", version = "1.26.0", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
 unify-x11rb = { workspace = true }
 widget-models = { workspace = true, features = ["test-support"] }

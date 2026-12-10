@@ -223,7 +223,7 @@ fn partial_capture_control_roundtrips_and_prevents_later_frames() {
         let mut input = Decoder::new(&encoded[RECORD_HEADER_BYTES..]);
         assert_eq!(
             Record::decode(&mut input).unwrap(),
-            Record::Control(partial.clone())
+            Record::Control(partial)
         );
         input.finish().unwrap();
         let mut segment = valid_segment();

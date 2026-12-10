@@ -1157,7 +1157,7 @@ pub fn encode_snapshot(kind: ColumnKind, numbers: &[i64], states: &[u8], values:
                     .map(|at| if states[at] == VALUE { values[at].len() as i64 } else { numbers[at] })
                     .collect();
                 part.pack_signed(&lengths);
-                for at in range.clone() {
+                for at in range {
                     if states[at] == VALUE {
                         part.raw(&values[at]);
                     }

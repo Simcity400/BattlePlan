@@ -284,7 +284,7 @@ impl FramePool {
         max_bytes: u64,
     ) -> Option<GrowthClaim<'_>> {
         self.claims
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |claims| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |claims| {
                 let bytes_ok = claims < STEADY || self.live_bytes() < max_bytes;
                 (claims < max_frames && bytes_ok).then(|| claims + 1)
             })
@@ -321,7 +321,7 @@ impl FramePool {
     pub unsafe fn pop(&self) -> Option<usize> {
         let previous = self
             .free
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |free| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |free| {
                 free.checked_sub(1)
             })
             .ok()?;
@@ -361,7 +361,7 @@ impl FramePool {
         }
         if self
             .free
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |free| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |free| {
                 (free > keep).then(|| free - 1)
             })
             .is_err()

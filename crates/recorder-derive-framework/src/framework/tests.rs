@@ -1134,7 +1134,7 @@ impl Writer for Toy {
                 },
             ]
             .map(|cell| format!("{cell:?}"));
-            let cells = vec![Value::U64(seed), text, out.opaque(opaque.clone()), optional];
+            let cells = vec![Value::U64(seed), text, out.opaque(opaque), optional];
             let key = u128::from(at as u32) << 32 | u128::from(index as u32);
             let ordinal = out.append(TOY, key, cells).expect("the toy's append");
             toyed.appended.push((at, ordinal, key, shown.to_vec()));

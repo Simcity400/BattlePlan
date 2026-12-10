@@ -10,7 +10,7 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["collector-extended-support/test-support"]
+test-support = []
 
 [dependencies]
 engine-native-intelligence.workspace = true
@@ -22,7 +22,6 @@ replay-data.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
 serde = { workspace = true, features = ["derive"] }
 collector-certificates.workspace = true
-collector-extended-support.workspace = true
 collector-memory.workspace = true
 collector-primitives.workspace = true
 collector-projection.workspace = true
@@ -32,7 +31,6 @@ collector-status.workspace = true
 engine-native = { workspace = true, features = ["batch-fallback-test-counts"] }
 collector-test-support.workspace = true
 serde_json.workspace = true
-collector-extended-support = { workspace = true, features = ["test-support"] }
 collector-certificates = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }

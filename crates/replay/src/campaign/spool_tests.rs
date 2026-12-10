@@ -29,7 +29,7 @@ fn two_loads_during_disk_outage_preserve_fresh_and_resumed_branch_gaps() {
         let backend = MemoryBackend::default();
         let shared = backend.0.clone();
         let mut spool = SegmentedSpool::new(backend);
-        let context = [session.clone(), branch()];
+        let context = [session, branch()];
         let failed_hour = if resumed {
             spool.start_segment(&context, &frame(10, true)).unwrap();
             let length = shared.borrow().files[&0].len();

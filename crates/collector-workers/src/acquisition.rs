@@ -211,7 +211,7 @@ struct HelpAttemptGate {
 }
 
 fn add(counter: &AtomicU64, amount: u64) {
-    let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+    let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
         Some(value.saturating_add(amount))
     });
 }
@@ -858,7 +858,7 @@ impl<J, R, O: Observer> Shared<J, R, O> {
             let ticks = runner_end_qpc.saturating_sub(runner_begin_qpc).max(1) as u64;
             if let Some(class) = claim.class {
                 let _ =
-                    self.means[class].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+                    self.means[class].try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
                         Some(if old == 0 {
                             ticks
                         } else if ticks >= old {
@@ -868,7 +868,7 @@ impl<J, R, O: Observer> Shared<J, R, O> {
                         })
                     });
                 let _ =
-                    self.maxima[class].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+                    self.maxima[class].try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
                         Some(ticks.max(old - old / 16))
                     });
             }
@@ -1100,7 +1100,7 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
             return Err("acquisition pool requires an admitted worker count and nonzero capacity");
         }
         let id = NEXT_POOL_ID
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| "acquisition pool identity exhausted")?;
         let state = State::new(capacity)?;
         let mut cells = Vec::new();
@@ -1420,7 +1420,7 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
             let _ =
                 self.shared
                     .burst_peers
-                    .fetch_update(Ordering::Release, Ordering::Relaxed, |old| {
+                    .try_update(Ordering::Release, Ordering::Relaxed, |old| {
                         Some(old.saturating_add(peers).min(limit))
                     });
         }
@@ -2116,7 +2116,7 @@ fn worker_loop<J: Send + 'static, R: Copy + Send + 'static, O: Observer>(
             } else {
                 shared
                     .burst_peers
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |peers| {
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |peers| {
                         peers.checked_sub(1)
                     })
                     .is_ok()

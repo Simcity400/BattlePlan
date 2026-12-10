@@ -689,7 +689,7 @@ fn place_columns(model: &MatrixModel, geo: &Geo, slots: &[(usize, f32)], cx: &Ct
             let ink = if h.name.look.is_missing() { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
             ((x + f32::midpoint(geo.cw, -t.width)).round(), t, ink)
         });
-        out.push(PlacedColumn { key: h.key.0.clone(), x, art, code, name: h.name.spoken.clone() });
+        out.push(PlacedColumn { key: h.key.0.clone(), x, art, code, name: h.name.spoken });
     }
     out
 }

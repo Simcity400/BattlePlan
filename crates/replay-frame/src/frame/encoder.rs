@@ -255,7 +255,7 @@ impl Default for FrameEncoder {
             revision: 0,
             deleted: Vec::new(),
             identity: NEXT_ID
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                 .expect("encoder identity space exhausted"),
         }
     }

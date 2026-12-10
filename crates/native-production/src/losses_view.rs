@@ -134,7 +134,7 @@ pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result
             [cause, ty, design] => {
                 let ty_name = names.get(format!("{owner}/{cause}/{ty}").as_str()).cloned().unwrap_or_else(|| (*ty).to_owned());
                 let type_key = format!("{owner}/{cause}/{ty}");
-                let category = cat_of(category_of(&cats, &[format!("{type_key}/{design}"), type_key.clone()]));
+                let category = cat_of(category_of(&cats, &[format!("{type_key}/{design}"), type_key]));
                 let branch = branch_of(&category.1);
                 let named = t.cell(i, name_col.unwrap_or(0)).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NONE)));
                 let who = match art_col.map(|c| t.cell(i, c)) {

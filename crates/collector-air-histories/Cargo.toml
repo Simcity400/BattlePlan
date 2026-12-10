@@ -10,7 +10,7 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["collector-certificates/test-support", "collector-extended-support/test-support", "collector-hooks/test-support", "collector-memory/test-support", "collector-primitives/test-support", "collector-timing/test-support"]
+test-support = ["collector-certificates/test-support", "collector-hooks/test-support", "collector-memory/test-support", "collector-primitives/test-support", "collector-timing/test-support"]
 default = ["history_changes"]
 history_changes = []
 
@@ -24,7 +24,6 @@ replay-data.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
 serde = { workspace = true, features = ["derive"] }
 collector-certificates.workspace = true
-collector-extended-support.workspace = true
 collector-hooks.workspace = true
 collector-memory.workspace = true
 collector-primitives.workspace = true
@@ -37,7 +36,6 @@ engine-native-air = { workspace = true, features = ["test-support"] }
 engine-native = { workspace = true, features = ["batch-fallback-test-counts"] }
 collector-test-support.workspace = true
 serde_json.workspace = true
-collector-extended-support = { workspace = true, features = ["test-support"] }
 collector-certificates = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }
@@ -53,7 +51,6 @@ workspace = true
 [target.'cfg(all(windows))'.dev-dependencies]
 collector-air-histories = { workspace = true, features = ["default", "history_changes", "test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
-engine-native-land = { workspace = true, features = ["test-support"] }
 replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
@@ -62,7 +59,6 @@ unify-windows-sys = { package = "windows-sys", version = "0.52.0", default-featu
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 collector-air-histories = { workspace = true, features = ["default", "history_changes", "test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
-engine-native-land = { workspace = true, features = ["test-support"] }
 replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }

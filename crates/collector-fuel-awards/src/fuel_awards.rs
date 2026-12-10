@@ -499,7 +499,7 @@ fn publishing(mut buffer: &Buffer) -> Option<Publishing<'_>> {
     loop {
         match buffer
             .publishers
-            .fetch_update(Ordering::Acquire, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Acquire, Ordering::Relaxed, |n| {
                 n.checked_add(1).filter(|&n| n != usize::MAX)
             }) {
             Ok(_) => return Some(Publishing(buffer)),
@@ -2306,7 +2306,7 @@ fn handover_buffers(
     if spill.lost.load(Ordering::Acquire) < cursor {
         let _ = spill
             .lost
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |lost| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |lost| {
                 (lost < cursor).then_some(u64::MAX)
             });
         COUNTERS[10].fetch_add(1, Ordering::Relaxed);
@@ -2496,7 +2496,7 @@ fn handover_compact(
     if spill.lost.load(Ordering::Acquire) < cursor {
         let _ = spill
             .lost
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |lost| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |lost| {
                 (lost < cursor).then_some(u64::MAX)
             });
         COUNTERS[10].fetch_add(1, Ordering::Relaxed);

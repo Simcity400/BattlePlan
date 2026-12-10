@@ -210,7 +210,7 @@ fn every_missing_state_a_tile_can_report_draws_a_different_scene_and_a_partial_o
         assert_eq!(other, exact, "{v:?} draws as an exact 40");
     }
     for (v, want) in [(unread(), Shown::Missing), (Value::NotApplicable(reason("No convoys")), Shown::Exact)] {
-        let (other, sh) = scene(&one(v.clone()));
+        let (other, sh) = scene(&one(v));
         assert_eq!(sh, Some(want));
         assert_ne!(other, exact, "{want:?} draws the same scene as an exact 40");
     }

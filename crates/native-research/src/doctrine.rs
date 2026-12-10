@@ -425,7 +425,7 @@ impl Doctrine {
                         Cell::Empty,
                         Cell::Empty,
                         Cell::Empty,
-                        completed_cell.clone(),
+                        completed_cell,
                     ],
                 );
                 keys.push(id);

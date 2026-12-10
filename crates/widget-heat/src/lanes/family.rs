@@ -174,7 +174,7 @@ impl Family for HeatLanes {
                 out.push(Drawn { subject: subject.clone(), fact, shown: t.shown });
             }
             if let Some(r) = &p.readout {
-                out.push(Drawn { subject: subject.clone(), fact: "readout".into(), shown: r.shown });
+                out.push(Drawn { subject: subject, fact: "readout".into(), shown: r.shown });
             }
         }
         if let Some(d) = &layout.detail {

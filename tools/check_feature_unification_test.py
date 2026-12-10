@@ -47,6 +47,7 @@ class UnifyManifest(unittest.TestCase):
             LINUX: ({('libc', '0.2.0', 'target'): ['std'], ('log', '0.3.0', 'target'): []}, {}),
         })
         self.assertNotIn('dependencies', manifest)
+        self.assertEqual(manifest['lints'], {'cargo': {'unused_dependencies': 'allow'}})
         windows, linux = manifest['target'][WINDOWS]['dependencies'], manifest['target'][LINUX]['dependencies']
         self.assertIn('windows-sys', windows)
         self.assertNotIn('windows-sys', linux)
@@ -101,6 +102,29 @@ class MemberTables(unittest.TestCase):
         self.assertEqual(keys[LINUX, node], 'unify-log-linux')
         linux.declared[node] = {'std'}
         self.assertEqual(fu.declaration_keys({WINDOWS: windows, LINUX: linux})[LINUX, node], 'unify-log')
+
+    def test_a_narrow_crate_only_members_name_themselves_is_not_declared_in_the_workspace(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / 'Cargo.toml').write_text(HAND['ws/Cargo.toml'], encoding='utf-8')
+        manifests = {}
+        for name in ('own', 'shared'):
+            (root / name).mkdir()
+            manifests[name] = root / name / 'Cargo.toml'
+            manifests[name].write_text(PACKAGE.format(name), encoding='utf-8')
+        kept = fu.ROOT, fu.UNIFY_DIR
+        fu.ROOT, fu.UNIFY_DIR = root, root / fu.UNIFY
+        self.addCleanup(lambda: setattr(fu, 'ROOT', kept[0]) or setattr(fu, 'UNIFY_DIR', kept[1]))
+        windows, linux = fu.Platform(), fu.Platform()
+        named, unnamed = ('windows-sys', '0.52.0', 'target'), ('log', '0.4.0', 'target')
+        windows.declared = {named: {'Win32'}, unnamed: {'std'}}
+        windows.narrow = {'own': {named}, 'shared': {unnamed}}
+        members = {'own': {'direct': {named[:2]: 'windows-sys'}, 'version': '1.0.0', 'manifest_path': str(manifests['own'])},
+                   'shared': {'direct': {}, 'version': '1.0.0', 'manifest_path': str(manifests['shared'])}}
+        fu.write_all({WINDOWS: windows, LINUX: linux}, members, {})
+        declared = tomllib.loads((root / 'Cargo.toml').read_text(encoding='utf-8'))['workspace']['dependencies']
+        self.assertEqual(set(declared), {fu.UNIFY, 'unify-log'})
+        own = tomllib.loads(manifests['own'].read_text(encoding='utf-8'))['target'][WINDOWS]['dev-dependencies']
+        self.assertEqual(own['windows-sys']['version'], '0.52.0')
 
 
 LIBS = {
@@ -265,6 +289,9 @@ y = { version = "1.0.0", default-features = false, features = ["p", "q"] }
 
 [target.'cfg(all(target_os = "linux"))'.dependencies]
 y = { version = "1.0.0", default-features = false, features = ["p", "q"] }
+
+[lints.cargo]
+unused_dependencies = "allow"
 ''',
     'ws/crates/test-unify/src/lib.rs': '//! Dev-only feature union; see tools/check-feature-unification.py. It has no code.\n',
     'ws/crates/test-unify/host-windows/Cargo.toml': HOST.format('windows', 'cfg(all(windows))'),

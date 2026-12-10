@@ -227,7 +227,7 @@ impl Pipeline {
     pub fn claim(&self) {
         let _ = self
             .available
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |free| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |free| {
                 free.checked_sub(1)
             });
         self.refresh();

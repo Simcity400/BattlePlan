@@ -1037,7 +1037,7 @@ fn lay_size(
                                 let (val_text, why, missing) = format_value(&part.value, &Format::Integer);
                                 let figure = match part.share_permille {
                                     Some(pm) => format!("{val_text} ({})", format_share(pm)),
-                                    None => val_text.clone(),
+                                    None => val_text,
                                 };
                                 let shaped_fig = text.shape(&figure, &fig_style, None);
                                 let fig_x = (w - pad - shaped_fig.width).max(pad + swatch + gap);

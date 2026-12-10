@@ -10225,7 +10225,7 @@ mod tests {
             let mut hourly = staggered_frame(branch, hour, false);
             *hourly.tables[DAILY.index()] = TableView::Complete(daily_rows(hour as u8));
             let hourly_frame = hourly_encoder.encode(hourly.clone(), false).unwrap();
-            let hourly_decoded = hourly_decoder.apply(&hourly_frame).unwrap().clone();
+            let hourly_decoded = hourly_decoder.apply(&hourly_frame).unwrap();
             let mut staggered = hourly;
             for table in TableId::ALL {
                 let index = table.index();
@@ -10240,7 +10240,7 @@ mod tests {
             }
             campaign.apply_staggered_cache(&mut staggered);
             let staggered_frame = staggered_encoder.encode(staggered.clone(), false).unwrap();
-            let staggered_decoded = staggered_decoder.apply(&staggered_frame).unwrap().clone();
+            let staggered_decoded = staggered_decoder.apply(&staggered_frame).unwrap();
             for table in TableId::ALL {
                 let index = table.index();
                 assert_eq!(

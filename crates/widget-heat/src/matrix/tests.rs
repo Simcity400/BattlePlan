@@ -595,7 +595,7 @@ proptest! {
                 None => HeatMatrix::layout(&m, n.as_deref(), &state, body, &cx),
             };
             prop_assert_eq!(&l.census, &crate::matrix::facts::census(&m));
-            prop_assert_eq!(l.next_census.clone(), n.as_deref().map(crate::matrix::facts::census));
+            prop_assert_eq!(&l.next_census, &n.as_deref().map(crate::matrix::facts::census));
             held = Some((m, n, l));
         }
     }

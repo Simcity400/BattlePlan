@@ -1746,7 +1746,7 @@ mod tests {
                     let decoded = Decoded::read(sections.next(entry.bytes)?, &kinds[entry.table], false)?;
                     rows.push((entry.table, format!("{:?} {:?}", decoded.keys, decoded.inserts)));
                 }
-                hours.push((rows, manifest.statuses.clone()));
+                hours.push((rows, manifest.statuses));
             }
             source.advance();
         }

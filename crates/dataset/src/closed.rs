@@ -815,11 +815,11 @@ impl ClosedChunk {
                     let sum = sum.then(Sum::held(&end_state)).vary(varied);
                     if !shown_only || has_content(&sum) {
                         if key == RECORDED {
-                            push_recorded(&mut recorded, local, local + 1, Bucket { sum, end: end_state.clone(), reason, dark });
+                            push_recorded(&mut recorded, local, local + 1, Bucket { sum, end: end_state, reason, dark });
                         } else {
                             push_run(by_key.entry(key).or_default(), &mut full_sums, local, local + 1, sum);
                             if needs_extra(&sum, &end_state, &reason, &dark) {
-                                push_extra(&mut extras, key, local, local + 1, end_state.clone(), reason, dark);
+                                push_extra(&mut extras, key, local, local + 1, end_state, reason, dark);
                             }
                         }
                     }

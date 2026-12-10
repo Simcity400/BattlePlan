@@ -118,7 +118,7 @@ fn keyframes_seeks_and_refusals_prove_freshness_from_the_frame_alone() {
                 frame(
                     frames.last().unwrap().hour + 1,
                     table,
-                    TableView::Complete(rows.clone()),
+                    TableView::Complete(rows),
                 ),
                 false,
             )

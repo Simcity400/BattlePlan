@@ -591,7 +591,7 @@ mod tests {
             assert_eq!(slot.as_ref(), Some(&strange), "a non-Unicode path is kept unit for unit");
         }
         for path in paths {
-            assert_eq!(parse([path.clone().into_os_string()]), Ok(Asked::Run(Box::new(Args { recording: Some(path.clone()), ..Args::default() }))), "one positional argument is the recording, as a file manager passes it");
+            assert_eq!(parse([path.clone().into_os_string()]), Ok(Asked::Run(Box::new(Args { recording: Some(path), ..Args::default() }))), "one positional argument is the recording, as a file manager passes it");
         }
         let two = parse([recording.clone().into_os_string(), strange.into_os_string()]).expect_err("a second positional recording is refused");
         assert!(two.contains("only one recording"), "{two}");

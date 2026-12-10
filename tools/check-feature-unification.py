@@ -23,9 +23,10 @@ table a manifest writes by hand, and a platform's tests never build another plat
   host, so a `build-dependencies` table under a platform's `cfg` would reach that platform's own
   builds but never this check, which resolves every platform from one host; a proc-macro reached
   through the target's `cfg` builds its dependencies for whichever host builds that target.
-  The workspace excludes these packages, or `--workspace` would select every platform's;
-- `[workspace.dependencies]` declares `test-unify` and each narrow third-party crate once per
-  distinct feature set.
+  The workspace excludes these packages, or `--workspace` would select every platform's. No code
+  uses its dependencies, so it allows Cargo's `unused_dependencies` lint;
+- `[workspace.dependencies]` declares `test-unify` and, once per distinct feature set, each narrow
+  third-party crate a member table names through the workspace.
 
 This tool owns all three: `--fix` removes and regenerates them, so do not edit them by hand.
 `--fix` must rewrite the manifests between rounds, because each round's `cargo metadata` reads
@@ -584,6 +585,7 @@ def write_unify(platforms):
         entries += [f'{name} = {{ path = "{folder}" }}'] if host else []
         if entries:
             manifest += ["", table(cfg, "dependencies"), *entries]
+    manifest += ["", "[lints.cargo]", 'unused_dependencies = "allow"']
     write_package(UNIFY_DIR, manifest,
                   "//! Dev-only feature union; see tools/check-feature-unification.py. It has no code.\n")
     remove(UNIFY_DIR / "build.rs")
@@ -652,25 +654,34 @@ def declaration_keys(platforms):
 
 def write_all(platforms, members, shared):
     keys = declaration_keys(platforms)
+    tables = {member: member_tables(platforms, members, shared, keys, member) for member in members}
+    referenced = {key for by_cfg in tables.values() for entries in by_cfg.values()
+                  for key, spec in entries.items() if spec == "{ workspace = true }"}
     write_workspace({UNIFY: f'{{ path = "crates/{UNIFY}" }}'} |
                     {keys[cfg, n]: third_party_spec(n[0], n[1], f)
-                     for cfg, state in platforms.items() for n, f in state.declared.items()})
+                     for cfg, state in platforms.items() for n, f in state.declared.items() if keys[cfg, n] in referenced})
     write_unify({cfg: (state.unify_target, state.unify_host) for cfg, state in platforms.items()})
-    for member in members:
-        tables = {}
-        for cfg, state in platforms.items():
-            generated = {members[member]["direct"].get((name, members[name]["version"]), name):
-                         member_spec(members, shared, member, name, f) for name, f in state.crates.get(member, {}).items()}
-            for node in state.narrow.get(member, ()):
-                key = members[member]["direct"].get(node[:2])
-                key = None if key == keys[cfg, node] else key
-                generated[key or keys[cfg, node]] = (
-                    third_party_spec(node[0] if key != node[0] else "", node[1], state.declared[node]) if key
-                    else "{ workspace = true }")
-            if member in state.generated:
-                generated[UNIFY] = "{ workspace = true }"
-            tables[cfg] = generated
-        write_member(Path(members[member]["manifest_path"]), tables)
+    for member, by_cfg in tables.items():
+        write_member(Path(members[member]["manifest_path"]), by_cfg)
+
+
+def member_tables(platforms, members, shared, keys, member):
+    """{cfg: {key: spec}}: the dev-dependencies `member`'s test build needs per platform. A narrow crate
+    the member already names takes the member's own key with its spec inline."""
+    tables = {}
+    for cfg, state in platforms.items():
+        generated = {members[member]["direct"].get((name, members[name]["version"]), name):
+                     member_spec(members, shared, member, name, f) for name, f in state.crates.get(member, {}).items()}
+        for node in state.narrow.get(member, ()):
+            key = members[member]["direct"].get(node[:2])
+            key = None if key == keys[cfg, node] else key
+            generated[key or keys[cfg, node]] = (
+                third_party_spec(node[0] if key != node[0] else "", node[1], state.declared[node]) if key
+                else "{ workspace = true }")
+        if member in state.generated:
+            generated[UNIFY] = "{ workspace = true }"
+        tables[cfg] = generated
+    return tables
 
 
 def fix(oracle=False):

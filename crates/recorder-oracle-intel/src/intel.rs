@@ -979,7 +979,7 @@ fn compare_operative_missions(
     let mut matched = 0;
     for ((id, owner), entries) in saved_active {
         let label = format!("{}.operative.{id}", text(&owner));
-        let Some(actual) = recorded.remove(&(id, owner.clone())) else {
+        let Some(actual) = recorded.remove(&(id, owner)) else {
             report.difference(&label, "absent", "active roster entry");
             continue;
         };

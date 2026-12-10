@@ -1074,7 +1074,7 @@ fn unchanged_opaque_cells_of_a_dense_table_are_kept_with_the_complete_bytes() {
                 6 => 2..=count,
                 _ => 1..=count,
             };
-            let full_rows: Vec<_> = range.clone().map(|p| make_row(p, hour)).collect();
+            let full_rows: Vec<_> = range.map(|p| make_row(p, hour)).collect();
             let ref_input = frame_of(
                 hour,
                 TableInput::SharedComplete(Arc::new(TableRows::RailCooldowns(full_rows.clone()))),

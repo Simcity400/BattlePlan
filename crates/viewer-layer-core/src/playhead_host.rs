@@ -1966,7 +1966,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             let part = &mut frame.layers[at];
             let timed = layer.timed();
             let started = Instant::now();
-            let unparked: Vec<Arc<Step>> = self.unparked[at].drain(..).collect();
+            let unparked: Vec<Arc<Step>> = std::mem::take(&mut self.unparked[at]);
             if !skipped_apply[at] {
                 for step in unparked.iter().chain(applied.iter()) {
                     layer.apply_with(step, mirrors, &upstream);
