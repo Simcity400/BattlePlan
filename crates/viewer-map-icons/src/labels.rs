@@ -475,22 +475,19 @@ fn uncrowded(boxes: &[Option<[f32; 4]>], dots: &[Option<[f32; 4]>], order: &[usi
             })
         })
     };
-    let mut marks = Cells::new();
-    for (at, dot) in dots.iter().enumerate() {
-        if let Some(dot) = *dot {
-            put(&mut marks, at, dot);
-        }
-    }
-    let mut names = Cells::new();
+    let mut taken = Cells::new();
     let mut shown = vec![true; boxes.len()];
     for &at in order {
-        let Some([x0, y0, x1, y1]) = boxes[at] else { continue };
-        let gap = if shown_before(at) { -CROWDING_GAP } else { CROWDING_GAP };
-        let grown = [x0 - gap, y0 - gap, x1 + gap, y1 + gap];
-        if hits(&names, at, grown) || hits(&marks, at, grown) {
-            shown[at] = false;
-        } else {
-            put(&mut names, at, [x0, y0, x1, y1]);
+        if let Some([x0, y0, x1, y1]) = boxes[at] {
+            let gap = if shown_before(at) { -CROWDING_GAP } else { CROWDING_GAP };
+            if hits(&taken, at, [x0 - gap, y0 - gap, x1 + gap, y1 + gap]) {
+                shown[at] = false;
+            } else {
+                put(&mut taken, at, [x0, y0, x1, y1]);
+            }
+        }
+        if let Some(dot) = dots[at] {
+            put(&mut taken, at, dot);
         }
     }
     shown
@@ -558,7 +555,7 @@ impl PreparedLabels {
         let mut order: Vec<usize> = (0..self.placed.len()).collect();
         order.sort_by_key(|&at| {
             let label = &self.placed[at];
-            (Some(label.province) != pointed, std::cmp::Reverse(label.priority), label.frame / FRAMES_PER_SHAPE as i32, label.province)
+            (Some(label.province) != pointed, std::cmp::Reverse(label.priority), (label.frame - 1).div_euclid(FRAMES_PER_SHAPE as i32), label.province)
         });
         let shown = uncrowded(&boxes, &dots, &order, &|at| view.named.contains(&self.placed[at].province));
         self.placed.iter().zip(shown).map(|(label, shown)| label.text.clone().filter(|_| shown)).collect()
@@ -813,8 +810,10 @@ pub(crate) mod tests {
         let no_dots = [None; 4];
         assert_eq!(uncrowded(&boxes, &no_dots, &[0, 1, 2, 3], &|_| false), [true, false, true, true], "the later of two overlapping names is not drawn");
         assert_eq!(uncrowded(&boxes, &no_dots, &[1, 0, 2, 3], &|_| false), [false, true, true, true], "the order decides, not the position");
-        let dots = [Some([-30.0, 0.0, -4.0, 20.0]), Some([40.0, 0.0, 66.0, 20.0]), Some([174.0, 0.0, 201.0, 20.0]), None];
-        assert_eq!(uncrowded(&boxes, &dots, &[2, 0, 1, 3], &|_| false), [false, true, true, true], "a name under another label's dot is not drawn, whatever its order; its own dot never hides it");
+        let names = [Some([0.0, 0.0, 30.0, 20.0]), Some([50.0, 0.0, 110.0, 20.0])];
+        let dots = [Some([-26.0, 0.0, -2.0, 20.0]), Some([20.0, 0.0, 46.0, 20.0])];
+        assert_eq!(uncrowded(&names, &dots, &[1, 0], &|_| false), [false, true], "a name under the dot of a place taken before it is not drawn, and its own dot never hides it");
+        assert_eq!(uncrowded(&names, &dots, &[0, 1], &|_| false), [true, true], "a place taken later never hides an earlier name");
         let touching = [Some([0.0, 0.0, 60.0, 20.0]), Some([61.0, 0.0, 120.0, 20.0])];
         assert_eq!(uncrowded(&touching, &[None; 2], &[0, 1], &|_| false), [true, false], "a hidden name needs clear room before it comes back");
         assert_eq!(uncrowded(&touching, &[None; 2], &[0, 1], &|at| at == 1), [true, true], "a shown name stays while the two only touch");
