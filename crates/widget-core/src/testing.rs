@@ -740,6 +740,7 @@ mod tests {
     thread_local! {
         static LAID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         static DRIFT: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+        static WRAP: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
     }
 
     struct Sized;
@@ -760,7 +761,8 @@ mod tests {
 
         fn natural(_: &(), scale: &f32, rows: &u32) -> Option<crate::natural::Natural> {
             let drift = DRIFT.with(std::cell::Cell::get) * (scale - 1.0);
-            (*rows > 0).then(|| crate::natural::Natural::size(300.0 * scale - drift, 20.0 * *rows as f32 * scale))
+            let wrapped = WRAP.with(std::cell::Cell::get).filter(|(above, _)| *scale > *above).map_or(0.0, |(_, line)| line);
+            (*rows > 0).then(|| crate::natural::Natural::size(300.0 * scale - drift, (20.0 * *rows as f32 + wrapped) * scale))
         }
 
         fn reduce(_: &(), _: &f32, state: &u32, _: &Input<u8>, _: &Ctx<'_>) -> (u32, Vec<Intent>) {
@@ -808,12 +810,15 @@ mod tests {
         assert_eq!(panel.solves(), solves, "unchanged frames solve nothing and resolve no styles");
         assert_eq!(laid() - before, 30, "each unchanged frame lays the body out once");
 
-        let before = laid();
+        let (before, mut moved) = (laid(), 0);
         for step in 1..=12 {
+            let was = panel.fit();
             panel.resize((520.0 + 20.0 * step as f32, 300.0 + 10.0 * step as f32));
             panel.rebuild(&cx, scene_marks::Fades::NONE);
+            moved += u32::from(panel.fit() != was);
         }
-        assert_eq!(laid() - before, 12, "a resize eases the factor from the natural size it holds, without a second layout");
+        assert!(moved > 0);
+        assert_eq!(laid() - before, 12 + moved, "a resize eases the factor from the natural size it holds and lays the content once, and the drawn content once more at a moved factor as its motion's origin");
         assert!(panel.fit() > fit, "a larger frame scales the content up: {} after {fit}", panel.fit());
 
         let solves = panel.solves();
@@ -854,5 +859,20 @@ mod tests {
             panel.rebuild(&cx, scene_marks::Fades::NONE);
         }
         assert_eq!((panel.fit(), panel.solves(), laid() - before), (settled, solves, 5), "content whose natural size rounds a pixel apart at a scale settles in the frame that changed, so the next unchanged frame re-lays nothing");
+
+        DRIFT.with(|drift| drift.set(0.0));
+        WRAP.with(|wrap| wrap.set(Some((1.6, 100.0))));
+        let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (520.0, 300.0));
+        panel.set_body(Body::Picture);
+        panel.set_state(5);
+        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        let (settled, solves, before) = (panel.fit(), panel.solves(), laid());
+        assert!(settled > 1.0 && settled * 200.0 <= 300.0, "content whose title wraps above a scale settles where it fits, not where it wraps and overflows: {settled}");
+        for _ in 0..5 {
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+        }
+        assert_eq!((panel.fit(), panel.solves(), laid() - before), (settled, solves, 5), "a factor that wraps the content and overflows is never grown back to, so the next unchanged frame re-lays nothing");
     }
 }

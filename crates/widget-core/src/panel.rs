@@ -67,6 +67,7 @@ pub struct Measure<F: Family> {
     zoom: f32,
     fit: f32,
     natural: Option<crate::natural::Natural>,
+    rest: Option<crate::natural::Rest>,
 }
 
 impl<F: Family> Measure<F> {
@@ -80,13 +81,13 @@ impl<F: Family> Measure<F> {
         let measured = frame::foot_height(&content, cx);
         let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - measured.min(full.height()));
         let rules = fit_rules(cx);
-        let room = (body.width(), body.height());
-        let mut fit = self.natural.map_or(self.fit, |natural| rules.next(self.fit, rules.ideal(natural, room)));
+        let mut solve = crate::natural::Solve::new(rules, (body.width(), body.height()), self.rest);
+        let mut fit = self.natural.map_or(self.fit, |natural| solve.next(self.fit, natural));
         let mut zoomed = at(fit);
         let mut layout = F::layout(model, None, &self.state, body, &within(&zoomed, cx));
         for _ in 0..rules.kept {
             let natural = F::natural(model, &layout, &self.state).filter(|_| !F::empty(model, &layout)).map(|natural| natural.at(1.0 / fit));
-            let solved = natural.map_or(1.0, |natural| rules.next(fit, rules.ideal(natural, room)));
+            let solved = natural.map_or(1.0, |natural| solve.next(fit, natural));
             if solved == fit {
                 break;
             }
@@ -163,6 +164,7 @@ pub struct Panel<F: Family> {
     zoom: f32,
     fit: f32,
     natural: Option<crate::natural::Natural>,
+    rest: Option<crate::natural::Rest>,
     zoomed: Vec<Zoomed>,
     kept: usize,
     solves: u64,
@@ -222,6 +224,7 @@ impl<F: Family> Panel<F> {
             zoom: 1.0,
             fit: 1.0,
             natural: None,
+            rest: None,
             zoomed: Vec::new(),
             kept: 1,
             solves: 0,
@@ -325,6 +328,7 @@ impl<F: Family> Panel<F> {
         let zoom = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
         if self.zoom != zoom {
             self.natural = self.natural.map(|n| n.at(zoom / self.zoom));
+            self.rest = None;
             self.zoom = zoom;
             self.relaid();
             self.dirty = true;
@@ -488,7 +492,7 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn measuring(&self) -> Measure<F> {
-        Measure { frame: backed(std::borrow::Cow::Borrowed(&self.frame), self.drill()).into_owned(), size: self.size, state: self.state.clone(), zoom: self.zoom, fit: self.fit, natural: self.natural }
+        Measure { frame: backed(std::borrow::Cow::Borrowed(&self.frame), self.drill()).into_owned(), size: self.size, state: self.state.clone(), zoom: self.zoom, fit: self.fit, natural: self.natural, rest: self.rest }
     }
 
     pub fn state(&self) -> &F::State {
@@ -678,10 +682,10 @@ impl<F: Family> Panel<F> {
     fn fitted(&mut self, shows: bool, body: Rect, cx: &Ctx<'_>) -> Option<F::Layout> {
         let rules = fit_rules(cx);
         self.kept = rules.kept;
-        let room = (body.width(), body.height());
+        let mut solve = crate::natural::Solve::new(rules, (body.width(), body.height()), self.rest);
         let fitting = shows && self.model.is_some();
         let eased = match self.natural.filter(|_| fitting) {
-            Some(natural) => rules.next(self.fit, rules.ideal(natural, room)),
+            Some(natural) => solve.next(self.fit, natural),
             None if fitting => self.fit,
             None => 1.0,
         };
@@ -691,16 +695,14 @@ impl<F: Family> Panel<F> {
         let mut laid = self.lay(shows, body, cx, origin.as_mut());
         self.natural = self.natural_of(laid.as_ref());
         for _ in 0..rules.kept {
-            let solved = match self.natural {
-                Some(natural) => rules.next(self.fit, rules.ideal(natural, room)),
-                None => 1.0,
-            };
+            let solved = self.natural.map_or(1.0, |natural| solve.next(self.fit, natural));
             if laid.is_none() || !self.refit(solved, cx) {
                 break;
             }
             laid = self.lay(shows, body, cx, origin.as_mut());
             self.natural = self.natural_of(laid.as_ref());
         }
+        self.rest = solve.rest(self.natural);
         if let Some(origin) = origin {
             self.retire(origin.inputs);
         }
