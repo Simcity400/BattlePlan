@@ -1385,6 +1385,12 @@ impl Decoded {
         Ok(Some(Event { title_key, description_key, picture, option_keys, hidden: found.hidden }))
     }
 
+    pub fn event_hidden(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
+        let events = from.events()?;
+        let found = scripted(from, || events.get(token.as_bytes()))??;
+        Ok(found.refused.is_none() && found.hidden)
+    }
+
     pub fn medal(&self, from: &dyn Holder, ordinal: i32, token: &str) -> Result<Option<Medal>, String> {
         let medals = self.medals(from)?;
         if let Some(why) = medals.refusals.first() {
@@ -1784,6 +1790,10 @@ mod source {
 
         fn event(&self, token: &str) -> Result<Option<Event>, String> {
             self.decoded.event(&*self.content, token)
+        }
+
+        fn event_hidden(&self, token: &str) -> Result<bool, String> {
+            self.decoded.event_hidden(&*self.content, token)
         }
 
         fn decision_icon(&self, token: &str) -> Result<Option<String>, String> {

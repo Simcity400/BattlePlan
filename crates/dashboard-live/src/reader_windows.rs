@@ -755,11 +755,12 @@ impl Buckets for FromReader<'_> {
 }
 
 pub fn log(on: &OnReader, decl: &'static Decl, registration: Registration, instance: &Instance, scope: &Scope, hour: i32, generation: &Generation, span: Span, prev: Option<&forms::LogCursor>) -> Result<(Charted, forms::LogCursor), Refusal> {
-    let Some(ask) = scope.log.as_ref().map(views::LogAsk::ask) else {
+    let Some(log_ask) = scope.log.as_ref() else {
         return Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page")));
     };
+    let ask = log_ask.ask();
     let form = forms::log_form(on.reader(), decl, registration, instance, on.facts()).map_err(refusal)?;
-    let cursor = forms::page_with_cursor(on.reader(), on.line(), generation, &form, hour, &ask, prev).map_err(refusal)?;
+    let cursor = forms::page_with_cursor_shallow(on.reader(), on.line(), generation, &form, hour, &ask, prev, !log_ask.shallow).map_err(refusal)?;
     on.counted(4, 0, 0);
     let first = span.first();
     let window = Window::new(Base::Log(Box::new(cursor.page.clone())), first, hour, Vec::new());

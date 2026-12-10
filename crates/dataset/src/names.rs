@@ -13,6 +13,12 @@ pub enum Arg<'a> {
     Fixed5(i64),
 }
 
+pub enum Looked {
+    Plain(Option<String>),
+    Scripted(String),
+    Failed(String),
+}
+
 pub trait NameSource: Send + Sync {
     fn lookup(&self, key: &str) -> Result<Option<String>, String>;
 
@@ -29,6 +35,16 @@ pub trait NameSource: Send + Sync {
 
     fn scripted(&self, _key: &str, _args: &[(&str, Arg<'_>)]) -> Option<String> {
         None
+    }
+
+    fn look_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Looked {
+        if let Some(text) = self.scripted(key, args) {
+            return Looked::Scripted(text);
+        }
+        match self.format(key, args) {
+            Ok(plain) => Looked::Plain(plain),
+            Err(why) => Looked::Failed(why),
+        }
     }
 
     fn digest(&self, hash: &mut blake3::Hasher);
@@ -278,8 +294,44 @@ impl Names {
     }
 
     pub fn text_with_in(&self, key: &str, args: &[(&str, Arg<'_>)], scripted: &Scripted, scope: Scope<'_>, hour: i32) -> TextValue {
-        let Some(text) = self.scripted(key, args) else { return self.text_with(key, args) };
-        match scripted.expand(scope, hour, key, &text) {
+        let Backing::Source(source) = &self.held().backing else { return self.text_with(key, args) };
+        match source.look_with(key, args) {
+            Looked::Plain(Some(name)) => {
+                let Ok(raw) = Text::new(key) else { return missing(NO_KEY) };
+                Text::new(name.as_str()).map_or(TextValue::Known(raw), TextValue::Known)
+            }
+            Looked::Plain(None) => Text::new(key).map_or_else(|_| missing(NO_KEY), TextValue::Known),
+            Looked::Failed(why) => {
+                let Ok(raw) = Text::new(key) else { return missing(NO_KEY) };
+                let reason = Reason::new(why.as_str()).unwrap_or_else(|_| Reason::new("not recorded").expect("fixed reason"));
+                TextValue::Partial { text: self.elided(key, args).unwrap_or(raw), reason, bound: Bound::Partial }
+            }
+            Looked::Scripted(text) => self.expand_scripted(key, args, &text, scripted, scope, hour),
+        }
+    }
+
+    pub fn text_in_occurrence(&self, key: &str, scripted: &Scripted, hour: i32, occurrence: impl FnOnce() -> Option<Occurrence>) -> TextValue {
+        let Backing::Source(source) = &self.held().backing else { return self.text(key) };
+        match source.look_with(key, &[]) {
+            Looked::Plain(Some(name)) => {
+                let Ok(raw) = Text::new(key) else { return missing(NO_KEY) };
+                Text::new(name.as_str()).map_or(TextValue::Known(raw), TextValue::Known)
+            }
+            Looked::Plain(None) => Text::new(key).map_or_else(|_| missing(NO_KEY), TextValue::Known),
+            Looked::Failed(why) => {
+                let Ok(raw) = Text::new(key) else { return missing(NO_KEY) };
+                let reason = Reason::new(why.as_str()).unwrap_or_else(|_| Reason::new("not recorded").expect("fixed reason"));
+                TextValue::Partial { text: self.elided(key, &[]).unwrap_or(raw), reason, bound: Bound::Partial }
+            }
+            Looked::Scripted(text) => match occurrence() {
+                Some(occurrence) => self.expand_scripted(key, &[], &text, scripted, Scope::Occurrence(&occurrence), hour),
+                None => self.text(key),
+            },
+        }
+    }
+
+    fn expand_scripted(&self, key: &str, args: &[(&str, Arg<'_>)], text: &str, scripted: &Scripted, scope: Scope<'_>, hour: i32) -> TextValue {
+        match scripted.expand(scope, hour, key, text) {
             Ok(shown) => match Text::new(shown.trim()) {
                 Ok(shown) => TextValue::Known(shown),
                 Err(_) => self.text_with(key, args),

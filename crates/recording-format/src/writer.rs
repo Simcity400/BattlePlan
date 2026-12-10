@@ -2232,6 +2232,7 @@ fn compress_pool() -> &'static CompressPool {
                 .spawn(move || {
                     let pool = worker_pool;
                     let mut last = 0u64;
+                    let mut idle_released = true;
                     loop {
                         let job = {
                             let mut guard = pool.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2241,9 +2242,25 @@ fn compress_pool() -> &'static CompressPool {
                                 {
                                     break std::sync::Arc::clone(job);
                                 }
-                                guard = pool.work_ready.wait(guard).unwrap_or_else(std::sync::PoisonError::into_inner);
+                                if idle_released {
+                                    guard = pool.work_ready.wait(guard).unwrap_or_else(std::sync::PoisonError::into_inner);
+                                } else {
+                                    let (next, waited) = pool
+                                        .work_ready
+                                        .wait_timeout(guard, std::time::Duration::from_secs(1))
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                    guard = next;
+                                    if waited.timed_out() && guard.job.as_ref().is_none_or(|job| job.generation == last) {
+                                        drop(guard);
+                                        crate::codec::release_encoder();
+                                        engine_allocation::collect();
+                                        idle_released = true;
+                                        guard = pool.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                    }
+                                }
                             }
                         };
+                        idle_released = false;
                         last = job.generation;
                         run_compress_job(&job);
                         drop(job);

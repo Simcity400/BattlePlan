@@ -622,6 +622,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn event_hidden(&self, token: &str) -> Result<bool, String> {
+        Ok(matches!(self.event(token)?, Some(event) if event.hidden))
+    }
+
     fn decision_icon(&self, _token: &str) -> Result<Option<String>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -994,6 +998,10 @@ impl Definitions {
 
     pub fn event(&self, token: &str) -> Result<Option<Event>, String> {
         self.source()?.event(token)
+    }
+
+    pub fn event_hidden(&self, token: &str) -> bool {
+        self.source().and_then(|source| source.event_hidden(token)).unwrap_or(false)
     }
 
     pub fn decision_icon(&self, token: &str) -> Result<Option<String>, String> {

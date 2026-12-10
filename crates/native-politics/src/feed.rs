@@ -489,24 +489,18 @@ impl Context<'_> {
             return Some((TextValue::decode(&mut Reader::new(bytes)).ok()?, Cell::Empty));
         }
         let (names, definitions) = (self.names, self.definitions);
-        let (said, fired) = match key.list() {
-            [NameKey::Code(code @ (words::EVENT | words::DECISION | words::OPTION | words::DESCRIPTION | words::CATEGORY)), said, fired] => (vec![NameKey::Code(*code), said.clone()], occurrence::fired(fired)?),
-            other => (other.to_vec(), None),
+        let (list, fired) = match key.list() {
+            [NameKey::Code(words::EVENT | words::DECISION | words::OPTION | words::DESCRIPTION | words::CATEGORY), _, fired] => (&key.list()[..2], occurrence::fired_ref(fired)?),
+            other => (other, None),
         };
-        let naming = Naming::fired(names, self.scripted, fired.as_ref());
-        Some(match said.as_slice() {
+        let naming = Naming::fired(names, self.scripted, fired);
+        Some(match list {
             [NameKey::Code(words::NO_ITEM)] => (TextValue::NotApplicable(reason(NO_ITEM)), Cell::Empty),
             [NameKey::Code(words::EVENT), token] => match optional_of(token)? {
-                Some(token) => {
-                    let resolved = feed_logs::resolve_event(definitions, naming, token);
-                    (resolved.title, resolved.art)
-                }
+                Some(token) => feed_logs::resolve_event_title_art(definitions, naming, token),
                 None => (TextValue::NotRecorded(reason(NO_TOKEN)), Cell::Empty),
             },
-            [NameKey::Code(words::DECISION), decision] => {
-                let (name, _, art) = feed_logs::decision_cells(definitions, naming, naming, decision)?;
-                (name, art)
-            }
+            [NameKey::Code(words::DECISION), decision] => feed_logs::decision_name_and_art(definitions, naming, decision)?,
             [NameKey::Code(words::WINDOW), title, picture] => {
                 let (title, _) = self.words(title)?;
                 let art = match optional_of(picture)? {
@@ -532,15 +526,10 @@ impl Context<'_> {
                 _ => return None,
             },
             [NameKey::Code(words::DESCRIPTION), NameKey::Spelling(token)] => {
-                (feed_logs::resolve_event(definitions, naming, token).description.unwrap_or_else(|| TextValue::NotApplicable(reason(NO_DESCRIPTION))), Cell::Empty)
+                (feed_logs::resolve_event_description(definitions, naming, token).unwrap_or_else(|| TextValue::NotApplicable(reason(NO_DESCRIPTION))), Cell::Empty)
             }
             [NameKey::Code(words::NOT_OFFERED), NameKey::Spelling(token), NameKey::Id(ordinal), NameKey::Id(count)] => {
-                let shown = match feed_logs::resolve_event(definitions, naming, token).options {
-                    Ok(authored) if authored.len() as u64 == *count => authored.into_iter().nth(usize::try_from(*ordinal).ok()?)?,
-                    Ok(authored) => TextValue::NotRecorded(reason(&format!("The recording's content gives this event {} options where its window was built with {count}", authored.len()))),
-                    Err(why) => TextValue::NotRecorded(reason(&why)),
-                };
-                (shown, Cell::Empty)
+                (feed_logs::resolve_event_option_at(definitions, naming, token, *ordinal, *count)?, Cell::Empty)
             }
             [NameKey::Code(words::PROVINCE), NameKey::Id(province), state, tag] => (self.province(u32::try_from(*province).ok()?, slot_of(state)?, tag)?, Cell::Empty),
             [NameKey::Code(words::GUARANTEE), rest @ ..] => (self.guaranteed(rest)?.1, Cell::Empty),
@@ -564,6 +553,16 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Na
     let context = Context { names: &facts.names, scripted: &facts.scripted, definitions: &facts.definitions, tenures: &facts.tenures };
     let (text, art) = context.words(said)?;
     Some(Named::Cells(vec![Cell::Int(i64::from(context.date(date)?)), Cell::Text(text), art]))
+}
+
+pub fn named_shallow(facts: &Facts, cells: &[Cell], key: Option<&NameKey>) -> Option<Vec<Cell>> {
+    let is_news = matches!(cells.get(column::KIND), Some(Cell::Text(text)) if text.text().map(Text::as_str) == Some("News event"));
+    if is_news {
+        return None;
+    }
+    let [date, _] = key?.list() else { return None };
+    let context = Context { names: &facts.names, scripted: &facts.scripted, definitions: &facts.definitions, tenures: &facts.tenures };
+    Some(vec![Cell::Int(i64::from(context.date(date)?)), Cell::Empty, Cell::Empty])
 }
 
 pub const CHILD_NAMED: &[&str] = &["event"];

@@ -685,26 +685,31 @@ fn refresh_for_open(path: &Path, control: &OpenControl) -> io::Result<RefreshOut
     let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let stem = path.file_name().and_then(|name| name.to_str()).unwrap_or("recording");
     let beside = path.with_file_name(format!(".{stem}.{}.{seq}.refresh.tmp", std::process::id()));
-    let (tmp, in_place) = match rebuild_opened(&src, &beside, &options) {
-        Ok(_) => (beside, true),
+    let result = match rebuild_opened(&src, &beside, &options) {
+        Ok(_) => Ok((beside, true)),
         Err(error) if is_cancelled(&error) => {
             let _ = std::fs::remove_file(&beside);
-            return Err(error);
+            Err(error)
         }
         Err(error) if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => {
             let _ = std::fs::remove_file(&beside);
             let fallback = std::env::temp_dir().join(format!("battleplan-refresh-{stem}-{}-{seq}.battleplan", std::process::id()));
-            if let Err(err) = rebuild_opened(&src, &fallback, &options) {
-                let _ = std::fs::remove_file(&fallback);
-                return Err(err);
+            match rebuild_opened(&src, &fallback, &options) {
+                Ok(_) => Ok((fallback, false)),
+                Err(err) => {
+                    let _ = std::fs::remove_file(&fallback);
+                    Err(err)
+                }
             }
-            (fallback, false)
         }
         Err(error) => {
             let _ = std::fs::remove_file(&beside);
-            return Err(error);
+            Err(error)
         }
     };
+    recording_format::codec::release_encoder();
+    engine_allocation::collect();
+    let (tmp, in_place) = result?;
     if let Err(error) = check_cancelled(control.cancel.as_deref()) {
         drop(src);
         let _ = std::fs::remove_file(&tmp);

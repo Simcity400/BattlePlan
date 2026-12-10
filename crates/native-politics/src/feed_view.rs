@@ -474,6 +474,59 @@ type Counts = Arc<[(Arc<str>, u64)]>;
 
 static COUNTED: Mutex<Option<((usize, i32, u64), Counts)>> = Mutex::new(None);
 
+fn tally_kinds<'p>(page: &'p Page) -> HashMap<&'p str, u64> {
+    let mut tally: HashMap<&'p str, u64> = HashMap::new();
+    let mut news: std::collections::HashSet<(i32, &'p str)> = std::collections::HashSet::new();
+    let mut war_index: HashMap<(i32, &'p str, Option<u64>), usize> = HashMap::new();
+    let mut wars: Vec<(i32, &'p str, Option<u64>, Vec<u64>)> = Vec::new();
+    for o in page.rows.iter().map(|row| &row.occurrence) {
+        let Some(kind) = words(&o.cells[column::KIND]) else { continue };
+        if matches!(kind, OPTION_CHOSEN | EVENT_WINDOW) {
+            continue;
+        }
+        let Some(kind) = KINDS.iter().map(|(_, k)| *k).find(|k| *k == kind) else { continue };
+        match class_of(kind) {
+            Class::Country => *tally.entry(kind).or_default() += 1,
+            Class::News => {
+                let hour = hour_of(&o.cells[column::DATE], o.born);
+                let named = words(&o.cells[column::EVENT]).unwrap_or_default();
+                if news.insert((hour, named)) {
+                    *tally.entry(kind).or_default() += 1;
+                }
+            }
+            Class::War => {
+                let hour = hour_of(&o.cells[column::DATE], o.born);
+                let (actor, target) = (slot(&o.cells[column::ACTOR]), slot(&o.cells[column::TARGET]));
+                match war_index.get(&(hour, kind, actor)) {
+                    Some(&at) => push(&mut wars[at].3, target),
+                    None => {
+                        let mut others = Vec::new();
+                        push(&mut others, target);
+                        war_index.insert((hour, kind, actor), wars.len());
+                        wars.push((hour, kind, actor, others));
+                    }
+                }
+            }
+        }
+    }
+    let starts: Vec<(i32, Option<u64>, &[u64])> = wars.iter().filter(|(_, kind, ..)| *kind == WAR_DECLARED || *kind == WAR_STARTED).map(|(hour, _, side, others)| (*hour, *side, others.as_slice())).collect();
+    let declared: std::collections::HashSet<(i32, Option<u64>)> = wars.iter().filter(|(_, kind, ..)| *kind == WAR_DECLARED).map(|(hour, _, side, _)| (*hour, *side)).collect();
+    for (hour, kind, side, others) in &wars {
+        let keep = match *kind {
+            WAR_STARTED => !declared.contains(&(*hour, *side)),
+            JOINED => !starts.iter().any(|(start_hour, start_side, start_others)| {
+                let at_war = |s: &u64| Some(*s) == *start_side || start_others.contains(s);
+                *start_hour == *hour && side.as_ref().is_some_and(at_war) && others.iter().all(at_war)
+            }),
+            _ => true,
+        };
+        if keep {
+            *tally.entry(*kind).or_default() += 1;
+        }
+    }
+    tally
+}
+
 fn counts(beside: &Beside<'_>) -> Option<Counts> {
     let Some(WindowSide::Read(slice)) = beside.window(&FEED_LOG) else { return None };
     let Base::Log(base) = &slice.window.base else { return None };
@@ -484,10 +537,7 @@ fn counts(beside: &Beside<'_>) -> Option<Counts> {
         return Some(Arc::clone(counted));
     }
     let page = views::log::page(slice, slice.through).ok()?;
-    let mut tally: HashMap<&str, u64> = HashMap::new();
-    for m in moments(&page) {
-        *tally.entry(m.kind).or_default() += 1;
-    }
+    let tally = tally_kinds(&page);
     let counted: Counts = KINDS.iter().map(|(spec, kind)| (Arc::from(spec.name), tally.get(kind).copied().unwrap_or(0))).collect();
     if let Ok(mut held) = COUNTED.lock() {
         *held = Some((id, Arc::clone(&counted)));
@@ -588,3 +638,57 @@ pub static CARDS: View = View {
     choose: None,
     program: Program::Stamped(views::Stamped::Log(LogProgram { project: feed_cards, filter })),
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dataset::keyed::NameKey;
+    use dataset::log::Occurrence;
+    use dataset::log_read::{Ask, Cost, Row};
+
+    fn row(id: u64, born: i32, kind: &str, event: &str, actor: Option<i64>, target: Option<i64>) -> Row {
+        let mut cells = vec![Cell::Empty; 9];
+        cells[column::DATE] = Cell::Int(i64::from(born));
+        cells[column::KIND] = Cell::Text(known(kind));
+        cells[column::EVENT] = if event.is_empty() { Cell::Empty } else { Cell::Text(known(event)) };
+        if let Some(actor) = actor {
+            cells[column::ACTOR] = Cell::Int(actor);
+        }
+        if let Some(target) = target {
+            cells[column::TARGET] = Cell::Int(target);
+        }
+        Row { position: id, occurrence: Occurrence { born, id, index: Vec::new(), cells, children: Vec::new(), amended: None } }
+    }
+
+    #[test]
+    fn tally_kinds_matches_moments_and_shallow_naming_skips_non_news() {
+        let rows = vec![
+            row(1, 10, COUNTRY_EVENT, "Event A", Some(1), None),
+            row(2, 10, COUNTRY_EVENT, "Event B", Some(2), None),
+            row(3, 12, NEWS_EVENT, "World News", Some(1), None),
+            row(4, 12, NEWS_EVENT, "World News", Some(2), None),
+            row(5, 12, NEWS_EVENT, "Other News", Some(1), None),
+            row(6, 15, OPTION_CHOSEN, "Event A", Some(1), None),
+            row(7, 15, EVENT_WINDOW, "Event A", Some(1), None),
+            row(8, 15, "Decision selected", "Build Roads", Some(1), None),
+            row(9, 20, WAR_DECLARED, "", Some(1), Some(2)),
+            row(10, 20, WAR_STARTED, "", Some(1), Some(2)),
+            row(11, 20, JOINED, "", Some(1), Some(2)),
+            row(12, 22, JOINED, "", Some(3), Some(2)),
+        ];
+        let page = Page { hour: 25, ask: Ask { offset: 0, limit: 100, filter: None }, total: rows.len() as u64, bounded: false, rows, gaps: Vec::new(), light: None, cost: Cost::default() };
+        let tallied = tally_kinds(&page);
+        let mut expected: HashMap<&str, u64> = HashMap::new();
+        for moment in moments(&page) {
+            *expected.entry(moment.kind).or_default() += 1;
+        }
+        assert_eq!(tallied, expected, "shallow kind tally matches full moment grouping across events, news and wars");
+
+        let facts = dataset::Facts::default();
+        let key = NameKey::List(vec![NameKey::List(vec![NameKey::Hour(12)]), NameKey::Code(0)]);
+        let country_cells = &page.rows[0].occurrence.cells;
+        assert_eq!(crate::feed::named_shallow(&facts, country_cells, Some(&key)), Some(vec![Cell::Int(12), Cell::Empty, Cell::Empty]));
+        let news_cells = &page.rows[2].occurrence.cells;
+        assert!(crate::feed::named_shallow(&facts, news_cells, Some(&key)).is_none(), "news events fall through to full naming for title deduplication");
+    }
+}

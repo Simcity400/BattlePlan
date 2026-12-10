@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use content_reader_localisation::localisation::{self, Argument, Localisation, View};
-use dataset::{Arg, NameSource, Names};
+use dataset::{Arg, Looked, NameSource, Names};
 
 struct Recorded(Arc<Localisation>);
 
@@ -42,6 +42,23 @@ impl NameSource for Recorded {
         self.0.get(key)?;
         let text = self.0.localise_with_fallbacks(key.as_bytes(), &arguments(args)).0.ok()?;
         localisation::scripted(&text, View::Scripted, false).is_err().then_some(text)
+    }
+
+    fn look_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Looked {
+        if self.0.get(key).is_none() {
+            return Looked::Plain(None);
+        }
+        let text = match self.0.localise_with_fallbacks(key.as_bytes(), &arguments(args)).0 {
+            Ok(text) => text,
+            Err(why) => return Looked::Failed(why.to_string()),
+        };
+        match localisation::scripted(&text, View::Scripted, false) {
+            Ok((shown, _)) => match localisation::plain_text(&shown) {
+                Ok(plain) => Looked::Plain(Some(plain)),
+                Err(why) => Looked::Failed(format!("localisation {key} holds {why}")),
+            },
+            Err(_) => Looked::Scripted(text),
+        }
     }
 
     fn digest(&self, hash: &mut blake3::Hasher) {

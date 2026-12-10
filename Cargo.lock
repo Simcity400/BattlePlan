@@ -11984,7 +11984,6 @@ dependencies = [
  "replay-data",
  "replay-identity",
  "test-unify",
- "zstd",
 ]
 
 [[package]]
