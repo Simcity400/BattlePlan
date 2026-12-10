@@ -38,7 +38,7 @@ impl Family for Bars {
 
     fn reduce(model: &BarsModel, layout: &BarsLayout, state: &BarsState, input: &Input<BarTarget>, cx: &Ctx<'_>) -> (BarsState, Vec<Intent>) {
         let (mut list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
-        if matches!(list.focus, Some(BarTarget::Head(_) | BarTarget::Legend(_))) {
+        if matches!(list.focus, Some(BarTarget::Head(_) | BarTarget::Legend(_) | BarTarget::Caption)) {
             list.focus.clone_from(&state.list.focus);
         }
         let mut sort = state.sort;
@@ -159,6 +159,12 @@ fn drill_of<'m>(model: &'m BarsModel, part: &str) -> Option<&'m widget_core::dri
 pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {
     if let BarTarget::Head(which) = target {
         return l.heads.iter().find(|h| h.head == Some(*which) && !h.whole).map(|h| Tooltip::new(h.name.clone(), None, Vec::new(), h.rect));
+    }
+    if *target == BarTarget::Caption {
+        let spec = &model.spec.0;
+        let (rect, _) = l.caption.zip(l.caption_text.as_ref().filter(|c| c.cut))?;
+        let title = spec.caption.as_ref().map(|c| name_of(c).drawn).unwrap_or_default();
+        return Some(Tooltip::new(title, Some(model.hour), Vec::new(), rect).note(spec.caption_right.as_deref().map(str::to_owned)));
     }
     let t = &model.rows;
     let c = &l.cols;

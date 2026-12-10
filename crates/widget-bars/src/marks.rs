@@ -1,6 +1,5 @@
 use scene_marks::{ClipId, Key, Node, Point, Reach, Rect, RectStyle, Role, Tween};
 use widget_core::out::{TickLabel, Ticks};
-use scene_style::TypeRole;
 use widget_core::art::flag;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Axis, AxisKey, Eased, Moving, Out, Phases, Ranked};
@@ -71,7 +70,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     }
     out.clock(model.hour);
     let mut node = Node::new(list_key(), Role::List, Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom)).clocked();
-    let named: Vec<String> = spec.caption.iter().map(|c| crate::layout::name_of(c).spoken).collect();
+    let named: Vec<String> = spec.caption.iter().map(|c| crate::layout::name_of(c).spoken).chain(spec.caption_right.iter().map(|r| r.to_string())).collect();
     if !named.is_empty() {
         node = node.name(named.join(", "));
     }
@@ -166,17 +165,21 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
                     .collect();
                 legend(out, Key::of(("bars", "pair-legend")), Rect::new(l.geo.name_x, c.y0, c.x1, c.y1), &entries, None, cx);
             }
-            _ => {
-                if let Some(text) = &spec.caption {
-                    let f = crate::layout::name_of(text);
-                    let t = cx.shape(&f.drawn, TypeRole::Data, Some(c.width()));
-                    out.b.text(Key::of(("bars", "caption")), Point::new(c.x0, baseline(row.0, row.1, &t)), &t, if f.look.is_missing() { muted } else { ink });
+            _ if let Some(laid) = &l.caption_text => {
+                let line = if laid.stacked { st.caption_height } else { row.1 };
+                if let (Some(text), Some(t)) = (&spec.caption, &laid.left) {
+                    let missing = crate::layout::name_of(text).look.is_missing();
+                    out.b.text(Key::of(("bars", "caption")), Point::new(c.x0, baseline(row.0, line, t)), t, if missing { muted } else { ink });
                 }
-                if let Some(text) = &spec.caption_right {
-                    let t = cx.shape(text, TypeRole::Label, None);
-                    out.b.text(Key::of(("bars", "caption-right")), Point::new((c.x1 - t.width).round(), baseline(row.0, row.1, &t)), &t, muted);
+                if let Some(t) = &laid.right {
+                    let at = if laid.stacked { Point::new(c.x0, baseline(row.0 + line, line, t)) } else { Point::new((c.x1 - t.width).round(), baseline(row.0, line, t)) };
+                    out.b.text(Key::of(("bars", "caption-right")), at, t, muted);
+                }
+                if laid.cut {
+                    out.area(BarTarget::Caption, c);
                 }
             }
+            _ => {}
         }
     }
 

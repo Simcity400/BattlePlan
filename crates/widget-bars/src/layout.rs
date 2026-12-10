@@ -36,15 +36,51 @@ pub enum BarTarget {
     Opponent(RowKey, Option<RowKey>),
     Head(Head),
     Legend(Arc<str>),
+    Caption,
 }
 
 impl BarTarget {
     pub fn row(&self) -> Option<&RowKey> {
         match self {
             BarTarget::Row(k) | BarTarget::Side(k, _) | BarTarget::Part(k, _) | BarTarget::Opponent(k, _) => Some(k),
-            BarTarget::Head(_) | BarTarget::Legend(_) => None,
+            BarTarget::Head(_) | BarTarget::Legend(_) | BarTarget::Caption => None,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptionText {
+    pub left: Option<ShapedText>,
+    pub right: Option<ShapedText>,
+    pub stacked: bool,
+    pub cut: bool,
+}
+
+impl CaptionText {
+    pub fn lines(&self) -> usize {
+        if self.stacked { 2 } else { 1 }
+    }
+}
+
+fn fitted(text: &str, role: TypeRole, width: f32, cx: &Ctx<'_>) -> ShapedText {
+    cx.fit_words(text, role, width).unwrap_or_else(|| cx.fit_label(text, role, width))
+}
+
+pub fn caption_text(spec: &BarsSpec, width: f32, cx: &Ctx<'_>) -> CaptionText {
+    let left = spec.caption.as_ref().map(|c| name_of(c).drawn).filter(|s| !s.is_empty());
+    let right = spec.caption_right.as_deref().filter(|s| !s.is_empty());
+    let whole = |text: &str, role| cx.shape(text, role, None);
+    let (lw, rw) = (left.as_deref().map(|s| whole(s, TypeRole::Data)), right.map(|s| whole(s, TypeRole::Label)));
+    let gap = cx.styles.bars.value_gap;
+    let one_line = lw.as_ref().map_or(0.0, |t| t.width) + rw.as_ref().map_or(0.0, |t| t.width) + if lw.is_some() && rw.is_some() { gap } else { 0.0 };
+    if one_line <= width {
+        return CaptionText { left: lw, right: rw, stacked: false, cut: false };
+    }
+    let left = left.as_deref().map(|s| fitted(s, TypeRole::Data, width, cx));
+    let right = right.map(|s| fitted(s, TypeRole::Label, width, cx));
+    let shortened = |fit: &Option<ShapedText>, whole: &Option<ShapedText>| fit.as_ref().zip(whole.as_ref()).is_some_and(|(fit, whole)| fit.width < whole.width);
+    let cut = shortened(&left, &lw) || shortened(&right, &rw);
+    CaptionText { stacked: left.is_some() && right.is_some(), left, right, cut }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -488,6 +524,7 @@ pub struct BarsLayout {
     pub axes: Vec<AxisPlace>,
     pub ticks: Option<AxisTicks>,
     pub caption: Option<Rect>,
+    pub caption_text: Option<CaptionText>,
     pub legend: Option<(Rect, Vec<LegendEntry>)>,
     pub legend_at: LegendAt,
     pub legend_note: Option<Rect>,
@@ -560,6 +597,9 @@ impl Rows<BarTarget> for RowsOf<'_> {
         if let BarTarget::Legend(id) = target {
             return self.layout.legend.as_ref().is_some_and(|(_, entries)| entries.iter().any(|e| e.id.as_ref() == Some(id))).then_some(0);
         }
+        if *target == BarTarget::Caption {
+            return self.layout.caption_text.as_ref().is_some_and(|c| c.cut).then_some(0);
+        }
         let slot = self.layout.index_of(self.model, target.row()?)?;
         let i = self.layout.model_row(slot);
         let (t, c, form) = (&self.model.rows, &self.layout.cols, self.layout.form);
@@ -575,7 +615,7 @@ impl Rows<BarTarget> for RowsOf<'_> {
                 }
                 BarTarget::Side(..) => form == Form::Paired,
                 BarTarget::Opponent(_, opp) => form == Form::Split && held(c.opp_value) && cell(t, i, c.opp).key() == opp.as_ref(),
-                BarTarget::Head(_) | BarTarget::Legend(_) => false,
+                BarTarget::Head(_) | BarTarget::Legend(_) | BarTarget::Caption => false,
             };
         valid.then_some(slot)
     }
@@ -674,6 +714,7 @@ struct Prior<'a> {
     axes: Vec<AxisPlace>,
     ticks: Option<AxisTicks>,
     caption: Option<Rect>,
+    caption_text: Option<CaptionText>,
     legend: Option<(Rect, Vec<LegendEntry>)>,
     info: Option<(Rect, ShapedText)>,
     heads: Vec<HeadPlace>,
@@ -857,7 +898,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let frame = |n: Option<&BarsModel>| n.map(|n| (n.spec.clone(), n.rows.columns().to_vec()));
     let (mut tops, mut visible, mut prior) = match previous {
         Some(Previous { model: pm, next: pn, state: ps, body: pb, layout: pl }) => {
-            let BarsLayout { mut tops, visible: mut old, spare: mut fresh, geo, axes, ticks, caption, legend, info, heads, chrome, row_height, bar_height, cols, rows_top, viewport, window, extent, shown, name_widths, .. } = pl;
+            let BarsLayout { mut tops, visible: mut old, spare: mut fresh, geo, axes, ticks, caption, caption_text, legend, info, heads, chrome, row_height, bar_height, cols, rows_top, viewport, window, extent, shown, name_widths, .. } = pl;
             tops.clear();
             fresh.clear();
             old.reverse();
@@ -869,6 +910,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
                 axes,
                 ticks,
                 caption,
+                caption_text,
                 legend,
                 info,
                 heads,
@@ -937,7 +979,10 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         _ => false,
     };
     let has_caption = !headed && (spec.caption.is_some() || form == Form::StackedPair);
-    let caption_h = if headed { st.head_height } else if has_caption { st.caption_height } else { 0.0 };
+    let caption_width = plot_body.width() - inset(plot_body, cx) - inset(plot_body, cx);
+    let caption_text = (has_caption && form != Form::StackedPair).then(|| prior.as_mut().and_then(|p| p.caption_text.take()).unwrap_or_else(|| caption_text(spec, caption_width, cx)));
+    let caption_lines = caption_text.as_ref().map_or(1, CaptionText::lines) as f32;
+    let caption_h = if headed { st.head_height } else if has_caption { st.caption_height * caption_lines } else { 0.0 };
     let legend_entries: Vec<LegendEntry> = if keyed {
         let other = cols.other_paint.filter(|_| !cols.other.is_empty()).map(|p| LegendEntry::new(crate::facts::OTHER, p.resolve(cx.tokens)).toggles(Arc::from(widget_core::legend_toggle::OTHER_ID), &spec.hidden));
         cols.parts
@@ -954,7 +999,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     };
     let note = spec.readout_header.as_deref().filter(|_| keyed_race && w >= st.readout_narrow_below);
     let fold_lines = widget_core::paint::legend_lines(if side { LegendAt::Side } else { LegendAt::Top }, if side { h - st.pad_top - st.pad_bottom } else { h }, cx);
-    let band_w = plot_body.width() - inset(plot_body, cx) - inset(plot_body, cx);
+    let band_w = caption_width;
     let legend_entries = widget_core::paint::legend_fit(legend_entries, if side { cx.styles.legend.side_width } else { band_w }, (fold_lines, state.legend_open), if side { None } else { note }, legend_at, cx);
     let band: &[LegendEntry] = if side { &[] } else { &legend_entries };
     let legend_h = if band.is_empty() && note.is_none() || !keyed {
@@ -1155,6 +1200,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         .filter(|p| {
             same_info
                 && p.caption == caption
+                && p.caption_text == caption_text
                 && p.legend == legend
                 && p.heads == heads
                 && p.geo == geo
@@ -1222,6 +1268,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         axes,
         ticks,
         caption,
+        caption_text,
         legend,
         legend_at,
         legend_note,
