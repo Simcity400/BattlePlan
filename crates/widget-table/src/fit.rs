@@ -436,21 +436,24 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
         let sum: f32 = sized.iter().map(|&(c, w)| weight(c, w)).sum();
         if sum <= 0.0 {
             if let Some(last) = sized.last_mut() {
-                last.1 += spare;
+                last.1 += spare.min(st.grow_max_width);
             }
         } else {
             let mut given = 0.0;
             let mut last = None;
+            let mut capped = false;
             for (i, (c, w)) in sized.iter_mut().enumerate() {
                 let wt = weight(*c, *w);
                 if wt > 0.0 {
-                    let add = (spare * wt / sum).floor();
+                    let share = (spare * wt / sum).floor();
+                    let add = share.min(st.grow_max_width);
+                    capped |= add < share;
                     *w += add;
                     given += add;
                     last = Some(i);
                 }
             }
-            if let Some(i) = last {
+            if let (Some(i), false) = (last, capped) {
                 sized[i].1 += spare - given;
             }
         }

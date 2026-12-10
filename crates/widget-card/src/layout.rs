@@ -150,7 +150,7 @@ impl Geo {
         let st = &cx.styles.card;
         let size = Size::of(body, cx);
         let x0 = (body.x0 + st.pad_x).min(body.x1);
-        let x1 = (body.x1 - st.pad_x).max(x0);
+        let x1 = (body.x1 - st.pad_x).max(x0).min(x0 + st.row_max_width);
         let total = (x1 - x0).max(0.0);
         let item_height = match spec.art {
             Some(ArtShape::Icon) => st.item_short_height,
@@ -177,7 +177,8 @@ impl Geo {
         let meter_w = if has.1 && !stacked { take(true, st.item_meter_width + st.gap + figures.1) } else { 0.0 };
         let gutter = (x0, if spec.gutter { (x0 + st.gutter_width).min(x1) } else { x0 });
         let span = (if spec.gutter { (x0 + st.gutter_width + st.gutter_gap).min(x1) } else { x0 }, x1);
-        let meter_room = if spec.gutter { (body.width() - st.gutter_width - st.gutter_gap).max(0.0) } else { body.width() };
+        let lane_w = body.width().min(total + st.pad_x + st.pad_x);
+        let meter_room = if spec.gutter { (lane_w - st.gutter_width - st.gutter_gap).max(0.0) } else { lane_w };
         Geo {
             size,
             x0,
@@ -561,7 +562,7 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
     let st = &cx.styles.card;
     let size = Size::of(body, cx);
     let left = (body.x0 + st.pad_x).min(body.x1);
-    let right = (body.x1 - st.pad_x).max(left);
+    let right = (body.x1 - st.pad_x).max(left).min(left + st.row_max_width);
     let profiled = profile_of(&model.head);
     let has_meter = profiled.as_ref().is_some_and(|p| p.meter.is_some());
     let heroes = &model.spec.0.heroes;
@@ -641,7 +642,7 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
     let st = &cx.styles.card;
     let spec = &model.spec.0;
     let left = (body.x0 + st.pad_x).min(body.x1);
-    let right = (body.x1 - st.pad_x).max(left);
+    let right = (body.x1 - st.pad_x).max(left).min(left + st.row_max_width);
     let profiled = profile_of(&model.head);
     let before = prior.map(|p| &p.head);
     let parts = if profiled.is_some() {

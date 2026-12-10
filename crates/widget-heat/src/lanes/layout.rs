@@ -412,7 +412,7 @@ struct Frame<'a> {
     census: &'a Census,
 }
 
-fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2], cx: &Ctx<'_>) -> Geo {
+fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2], drilled: bool, cx: &Ctx<'_>) -> Geo {
     let st = &cx.styles.heat_lanes;
     let spec = &model.spec.0;
     let size = Size::of(body, cx);
@@ -466,13 +466,16 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let trim = widget_core::list::spans(&spans, extent(full, st.section_height), viewport).tighten(0.0, cx.styles.frame.row_tighten);
     let (row_h, section_h) = (full - trim, st.section_height - trim);
     let lanes_extent = extent(row_h, section_h);
+    let whole = lanes_extent + st.row_gap + st.add_height;
+    let (axis_y0, viewport) = if whole < viewport && !drilled { ((rows_top + whole).ceil(), whole) } else { (axis_y0, viewport) };
+    let axis_y1 = (axis_y0 + st.axis_height).min(plot_area.y1);
     let flags = model.lanes.column(col::ART).is_some_and(|a| model.lanes.rows().iter().any(|r| r.cells[a].art().is_some()));
     Geo {
         body,
         legend: legend_rect,
         rows_top,
         viewport,
-        axis: Rect::new(plot_x0, axis_y0, plot_x1, plot_area.y1),
+        axis: Rect::new(plot_x0, axis_y0, plot_x1, axis_y1),
         name_x1,
         plot: Rect::new(plot_x0, rows_top, plot_x1, axis_y0),
         value,
@@ -480,7 +483,7 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
         row_h,
         section_h,
         lanes_extent,
-        extent: lanes_extent + st.row_gap + st.add_height,
+        extent: whole,
         start: spec.start,
         end: spec.end,
         flags,
@@ -778,9 +781,9 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         })
         .collect();
     let legend = Legend { open: state.legend_open, ..legend_of(model, &census, cx) };
-    let mut geo = geometry(model, body, &legend, &saids, cx);
-    geo.start = axis_start(model, &census);
     let drilled = model.spec.0.drilled();
+    let mut geo = geometry(model, body, &legend, &saids, drilled, cx);
+    geo.start = axis_start(model, &census);
     let detail_area = drilled.then(|| Rect::new(geo.body.x0, geo.rows_top + geo.lanes_extent + st.row_gap, geo.body.x1, geo.axis.y0));
     if drilled {
         geo.viewport = geo.viewport.min(geo.lanes_extent);

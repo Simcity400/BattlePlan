@@ -485,6 +485,17 @@ fn geometry_for(full: Rect, compact: bool, any_outcome: bool, (legend_entries, p
     Geometry { compact, label: (body.x0, body.x0 + label_w), plot: (plot0, plot1), outcome, legend, placed, top: y, axis, rows_top, viewport }
 }
 
+impl Geometry {
+    fn fitted(self, extent: f32, cx: &Ctx<'_>) -> Self {
+        if extent >= self.viewport {
+            return self;
+        }
+        let y0 = (self.rows_top + extent).ceil();
+        let axis = Rect::new(self.axis.x0, y0, self.axis.x1, y0 + cx.styles.timeline.axis_height.min(self.axis.height()));
+        Geometry { axis, viewport: extent.max(0.0), ..self }
+    }
+}
+
 fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, compact: bool, cx: &Ctx<'_>) -> Option<f32> {
     let st = &cx.styles.timeline;
     let t = &model.lanes;
@@ -635,6 +646,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         }
         extent - shrunk
     };
+    let geo = geo.fitted(extent, cx);
     let mut prior = previous.filter(|p| p.body == body && p.layout.geo == geo).map(|p| Prior { model: p.model, layout: p.layout });
     let window = shown(model, state.zoom.as_ref());
     let next_window = next.map(|n| shown(n, state.zoom.as_ref()));

@@ -147,8 +147,14 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
             (d, Rect::new(upper.x0, d.y1 + st.bar_gap, upper.x1, upper.y1))
         } else {
             let size = dial_size(c, upper);
-            let d = Rect::from_size(upper.x0, (upper.y0 + f32::midpoint(upper.height() - size, 0.0)).round().max(upper.y0), size, size);
-            (d, Rect::new(d.x1 + st.ring_list_gap, upper.y0, upper.x1, upper.y1))
+            let list_w = (upper.width() - size - st.ring_list_gap).clamp(0.0, st.ring_list_max_width);
+            let list_h = layout::list_rows(c).iter().map(|r| if r.sub { st.sub_row_height } else { st.row_height }).sum::<f32>().min(upper.height());
+            let (group_w, group_h) = (size + st.ring_list_gap + list_w, size.max(list_h));
+            let x0 = (upper.x0 + f32::midpoint(upper.width() - group_w, 0.0)).round().max(upper.x0);
+            let y0 = (upper.y0 + f32::midpoint(upper.height() - group_h, 0.0)).round().max(upper.y0);
+            let d = Rect::from_size(x0, (y0 + f32::midpoint(group_h - size, 0.0)).round(), size, size);
+            let top = (y0 + f32::midpoint(group_h - list_h, 0.0)).round();
+            (d, Rect::new(d.x1 + st.ring_list_gap, top, d.x1 + st.ring_list_gap + list_w, top + list_h))
         };
         dial(c, dial_rect.centre(), dial_rect.width(), &mut marks, &mut anchors);
         let (list, entries) = layout::list(c, list_rect, &cols);

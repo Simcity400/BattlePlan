@@ -226,12 +226,13 @@ pub struct Sizes {
     pub gap: f32,
     pub label: f32,
     pub top: f32,
+    pub node_max: f32,
 }
 
 impl Sizes {
     pub fn of(cx: &Ctx<'_>, centred: bool) -> Self {
         let st = &cx.styles.flow;
-        Sizes { min: st.ribbon_min, missing: st.missing_ribbon_height, gap: st.node_gap, label: st.label_min, top: if centred { st.centre_label_height } else { 0.0 } }
+        Sizes { min: st.ribbon_min, missing: st.missing_ribbon_height, gap: st.node_gap, label: st.label_min, top: if centred { st.centre_label_height } else { 0.0 }, node_max: st.node_max_height }
     }
 }
 
@@ -306,6 +307,11 @@ fn heights(plan: &Plan, r: &Reading, scale: f64, s: &Sizes) -> Heights {
     Heights { nodes, links }
 }
 
+fn busiest_side(plan: &Plan) -> usize {
+    let on = |side: Side| plan.entries.iter().filter(|e| e.side == side).count();
+    on(Side::Left).max(on(Side::Right)).max(1)
+}
+
 fn extent(plan: &Plan, h: &Heights, s: &Sizes) -> f32 {
     let mut left = 0.0f32;
     let mut right = 0.0f32;
@@ -345,7 +351,9 @@ pub fn most(plan: &Plan, r: &Reading) -> f64 {
 
 pub fn geometry(plan: &Plan, r: &Reading, viewport: f32, s: &Sizes) -> Geo {
     let floor = extent(plan, &heights(plan, r, 0.0, s), s);
-    let available = if floor > viewport { floor + viewport } else { viewport };
+    let n = busiest_side(plan);
+    let sparse = n as f32 * s.node_max + (n - 1) as f32 * s.gap;
+    let available = if floor > viewport { floor + viewport } else { viewport.min(sparse).max(floor) };
     let most = most(plan, r);
     let mut scale = 0.0f64;
     if most > 0.0 {

@@ -22,17 +22,17 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
     }
     let st = &cx.styles.meter;
     let bottom = l.rows_top + l.window;
-    let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, bottom.ceil()));
+    let clip = out.b.clip(Rect::new(l.lane.x0, l.rows_top, l.lane.x1, bottom.ceil()));
     out.b.set_clip(clip);
     out.clock(model.hour);
     if l.folding {
         out.glide(cx.tokens.motion.get(st.fold_motion).seconds());
     }
-    out.node(Node::new(list_key(), Role::List, Rect::new(l.body.x0, l.rows_top, l.body.x1, bottom)).clocked());
+    out.node(Node::new(list_key(), Role::List, Rect::new(l.lane.x0, l.rows_top, l.lane.x1, bottom)).clocked());
     let offset = l.rows_top - l.scroll;
     let inset = cx.hairline();
-    let x0 = (l.body.x0 + st.pad_x).min(l.body.x1);
-    let x1 = (l.body.x1 - st.pad_x).max(x0);
+    let x0 = (l.lane.x0 + st.pad_x).min(l.lane.x1);
+    let x1 = (l.lane.x1 - st.pad_x).max(x0);
     let divide = model.spec.0.height != Height::Compact;    out.members(model.rows.rows().iter().map(|r| Ids::of(&r.key).slot));
     for p in &l.visible {
         let enter = l.arrived.contains(&p.ids.slot).then(|| (Point::new(0.0, p.top - p.height), UNSCALED));
@@ -40,7 +40,7 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
         let slot = out.slide(Slide { key: p.ids.slot, at: Point::new(0.0, p.top), offset: Point::new(0.0, offset), enter, leave, opacity: 1.0 });
         out.b.set_slot(slot);
         out.group(p.ids.group, p.stamp, |out| {
-            let row = p.target(l.body);
+            let row = p.target(l.lane);
             if !p.heading && p.hovered && !p.focused {
                 let fill = if p.height > inset + inset { Rect::new(row.x0, inset, row.x1, p.height - inset) } else { row };
                 band(out, p.ids.marks.child("hover"), fill, st.hover_band, cx);
