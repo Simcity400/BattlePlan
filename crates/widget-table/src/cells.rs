@@ -148,7 +148,12 @@ impl CellCx<'_, '_> {
             _ => self.shape(&f.drawn, st.figure_font, None).width,
         };
         if right - left < need {
-            return self.missing_in_cell(f);
+            let beside = end && right < self.x1 - 0.5;
+            if f.look == Look::Pending || !beside {
+                return self.missing_in_cell(f);
+            }
+            let ink = self.ink(st.tertiary_ink);
+            return self.right_text(right, &f.drawn, st.figure_font, ink, (right - self.cell_x0).max(0.0));
         }
         if f.look == Look::Pending {
             let fr = &self.cx.styles.frame;

@@ -328,7 +328,7 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
     let content = match look.kind {
         Kind::Figure => widest(&sample),
         Kind::OutOf => {
-            let w = widest(&sample);
+            let w = widest(&sample).max(cx.text.width(crate::facts::inapplicable(look), &figure));
             w + w + cx.text.width(" / ", &figure)
         }
         Kind::Track => widest(&sample) + st.track_width + st.bar_gap,

@@ -157,6 +157,20 @@ fn each_operand_of_a_compound_cell_keeps_its_own_state() {
     assert_eq!((shown(&m, &d, "b", "of"), shown(&m, &d, "b", "of of")), (Some(Shown::Missing), Some(Shown::Exact)));
     let c = cell_of(placed(&d, "c"), of.index());
     assert_eq!(c.spoken, "None", "a fraction with no recorded whole is not spoken as one, and the part says its own state in its column's words: {c:?}");
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let of = t.figure_as("of", "Delivered", Format::Integer, Kind::OutOf).id();
+    t.row("d").who(who, Who::named("D")).figure(of, Figure::of(Value::NotApplicable(reason("Nothing delivered"))).out_of(known(180)));
+    let m = t.build().unwrap().into_model();
+    for width in [90.0, 120.0, 160.0, 400.0] {
+        let d = draw(&kit, &m, None, &TableState::default(), body(width, 200.0));
+        let mut spans: Vec<(f32, f32)> = placed(&d, "d").all_marks().filter(|(tag, _)| usize::from(*tag) == of.index()).filter_map(|(_, m)| match m {
+            Mark::Text { origin, text, .. } if !text.glyphs.is_empty() => Some((origin.x, origin.x + text.width)),
+            _ => None,
+        }).collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0 + 0.5), "at {width}, a worded part never overprints the whole beside it: {spans:?}");
+    }
 }
 
 #[test]
