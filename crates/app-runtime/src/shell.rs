@@ -757,8 +757,8 @@ fn restored<T: Document>(path: &Path) -> Restored<T> {
     }
 }
 
-pub fn zoom(settings: &app_state::settings::Settings) -> f32 {
-    f32::from(settings.map.interface_scale) / 100.0
+fn zoom(app: &App) -> f32 {
+    f32::from(app.interface_scale()) / 100.0
 }
 
 pub fn map_zoom(settings: &app_state::settings::Settings, matched: f32) -> f32 {
@@ -987,8 +987,8 @@ impl Shell {
         dashboard_base::stamps::ended("startup: settings & pages", settings_began);
         let settings = app.settings().value();
         let system_reduced = crate::style::system_reduced_motion();
-        let look = crate::style::Look::of(settings, (true, system_reduced), pixels_per_point);
-        let ppp = pixels_per_point * zoom(settings);
+        let ppp = pixels_per_point * zoom(&app);
+        let look = crate::style::Look::of(settings, (true, system_reduced), ppp);
         let mut refused = None;
         let theme = crate::style::theme(settings, look.mode).unwrap_or_else(|why| {
             refused = Some(why);
@@ -1118,8 +1118,8 @@ impl Shell {
         } = prepared;
         if (pixels_per_point - window_ppp).abs() > f32::EPSILON {
             let settings = app.settings().value();
-            look = crate::style::Look::of(settings, (true, system_reduced), pixels_per_point);
-            ppp = pixels_per_point * zoom(settings);
+            ppp = pixels_per_point * zoom(&app);
+            look = crate::style::Look::of(settings, (true, system_reduced), ppp);
             refused = None;
             let theme = crate::style::theme(settings, look.mode).unwrap_or_else(|why| {
                 refused = Some(why);
@@ -1945,14 +1945,14 @@ impl Shell {
         }
     }
 
-    fn restyle(&mut self, window_ppp: f32) {
-        let key = (self.app.changes(), self.system_dark, self.system_reduced, window_ppp.to_bits(), self.dev_theme_rev);
+    fn restyle(&mut self) {
+        let key = (self.app.changes(), self.system_dark, self.system_reduced, self.pixels_per_point.to_bits(), self.dev_theme_rev);
         if self.restyle_key == Some(key) {
             return;
         }
         self.restyle_key = Some(key);
         let settings = self.previewed();
-        let look = crate::style::Look::of(&settings, (self.system_dark, self.system_reduced), window_ppp);
+        let look = crate::style::Look::of(&settings, (self.system_dark, self.system_reduced), self.pixels_per_point);
         if self.look == look {
             return;
         }
@@ -2015,10 +2015,12 @@ impl Shell {
         self.redraw = false;
         self.deadline = f64::INFINITY;
         self.window_ppp = input.pixels_per_point;
-        self.pixels_per_point = input.pixels_per_point * zoom(self.app.settings().value());
+        let room = self.size.map(|side| (side as f32 / input.pixels_per_point).floor() as u32);
+        self.drain([AppEvent::Room(room)].into());
+        self.pixels_per_point = input.pixels_per_point * zoom(&self.app);
         self.art.rescale(self.pixels_per_point);
         self.follow_dev_styles();
-        self.restyle(input.pixels_per_point);
+        self.restyle();
         if !self.visible {
             self.visible = true;
             self.drain([AppEvent::Visible(true)].into());
@@ -2134,7 +2136,7 @@ impl Shell {
             let map_clip = self.map_clip();
             dashboard_base::stamps::first_span("first paint: draw", || self.draw(target, map_clip, analytics));
         }
-        self.restyle(input.pixels_per_point);
+        self.restyle();
         self.passes.end(Pass::Draw);
         let frame_cpu_ns = self.passes.frame_ns();
         dashboard_base::stamps::first("first frame drawn");
@@ -2325,7 +2327,7 @@ impl Shell {
             full_screen: self.full_screen == Some(FullScreen::Main),
             agent: self.agent.as_deref(),
         };
-        let zoom = zoom(self.app.settings().value());
+        let zoom = zoom(&self.app);
         self.drawn_zoom = zoom;
         let out = self.chrome.run(&shown, events, self.size, self.window_ppp, zoom, dt, focused);
         self.central = out.central;
@@ -3734,7 +3736,7 @@ impl Shell {
     fn draw_overlay(&mut self, size: [u32; 2]) {
         use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget, Layer, PixelClip};
         let scale = self.pixels_per_point;
-        let map_scale = scale * map_zoom(self.app.settings().value(), self.game_settings.map_scale);
+        let map_scale = self.window_ppp * map_zoom(self.app.settings().value(), self.game_settings.map_scale);
         let apart = self.map.apart_bounds().map(|rect| scene_marks::Rect::new(rect.left(), rect.top(), rect.right(), rect.bottom()));
         let bounds = PixelClip::union(self.chrome.drawn_bounds().and_then(|rect| PixelClip::from_points(rect, scale).intersect_target(size)), apart.and_then(|rect| PixelClip::from_points(rect, map_scale).intersect_target(size)));
         let held = self.overlaying.as_ref().and_then(|held| held.drawn);
@@ -4022,6 +4024,9 @@ impl Shell {
         }
         let _in = InFrame::enter();
         let zoom = map_zoom(self.app.settings().value(), self.game_settings.map_scale);
+        let interface = self.interface_zoom();
+        let chrome_ppp = frame.pixels_per_point * interface;
+        let events: Vec<egui::Event> = frame.events.into_iter().map(|event| in_map_points(event, 1.0 / interface)).collect();
         let open = self.map.is_open();
         let full_screen = self.full_screen == Some(FullScreen::PopOut);
         let tokens = self.chrome.tokens();
@@ -4035,16 +4040,16 @@ impl Shell {
         let ours = chrome.drawn_bounds();
         let over_ours = |at: egui::Pos2| ours.is_some_and(|rect| at.x >= rect.x0 && at.x <= rect.x1 && at.y >= rect.y0 && at.y <= rect.y1);
         let full_screen_keys = self.app.keymap().chords(Shortcut::FullScreen).to_vec();
-        for event in &frame.events {
+        for event in &events {
             let pointer = match event {
                 egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } => Some(*at),
                 _ => None,
             };
             if open && !pointer.is_some_and(over_ours) && !crate::input::names_key(event, &full_screen_keys) {
-                self.map.input(in_map_points(event.clone(), 1.0 / zoom));
+                self.map.input(in_map_points(event.clone(), interface / zoom));
             }
         }
-        let bar = (self.popout_central.top() * frame.pixels_per_point).round().max(0.0) as u32;
+        let bar = (self.popout_central.top() * chrome_ppp).round().max(0.0) as u32;
         let bar = if full_screen { 0 } else { bar.min(frame.size[1].saturating_sub(1)) };
         let area = embed::Area { x: 0, y: bar, width: frame.size[0], height: frame.size[1] - bar };
         self.map_pass(self.app.sample(), frame.focused, MapAt::PopOut { area, pixels_per_point: frame.pixels_per_point, focused: frame.focused });
@@ -4056,14 +4061,14 @@ impl Shell {
             app: &self.app,
             map: (!self.app.map().closed()).then(|| self.app.map().state()),
             loading: (crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::PopOut)).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
-            access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / frame.pixels_per_point }),
+            access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / chrome_ppp }),
             map_inputs: crate::map_gear::Inputs { game, countries, mods: &self.visual_mods },
             flag,
             full_screen,
             maximised: frame.maximised,
         };
         let Some(chrome) = self.popout_chrome.as_mut() else { return crate::popout::PopOutOutput::default() };
-        let out = chrome.run_popout(&plate, frame.events, frame.size, frame.pixels_per_point, frame.focused);
+        let out = chrome.run_popout(&plate, events, frame.size, (frame.pixels_per_point, interface), frame.focused);
         self.popout_central = out.central;
         for act in out.acts {
             match act {
@@ -4073,7 +4078,7 @@ impl Shell {
                 _ => {}
             }
         }
-        self.paint_popout_menus(frame.size, frame.pixels_per_point);
+        self.paint_popout_menus(frame.size, chrome_ppp);
         let mut output = crate::popout::PopOutOutput { platform: Some(out.platform), drawn: false };
         let apart = full_screen && crate::overlay_window::NATIVE;
         let menus = self.popout_menu_scene.as_ref().map(|(id, _)| *id);
@@ -4094,14 +4099,14 @@ impl Shell {
             }
             let renderers = if !apart && menus.is_some() { vec![&mut self.renderer] } else { Vec::new() };
             let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(scene_style::ColourRole::SurfaceCanvas)), renderers, layers };
-            let drawn = DrawLayout::screen(frame.size, frame.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture, layout, frame: app_capture::capture::FrameKey::screen(self.counts.frames) }, passes));
+            let drawn = DrawLayout::screen(frame.size, chrome_ppp).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture, layout, frame: app_capture::capture::FrameKey::screen(self.counts.frames) }, passes));
             match drawn {
                 Ok(_) => output.drawn = true,
                 Err(why) => self.post(About::Fact(FRAME.into()), undrawn("The pop-out map", &why), Dismissal::ByUser),
             }
         }
         if apart {
-            self.draw_popout_overlay(frame.size, frame.pixels_per_point, menus);
+            self.draw_popout_overlay(frame.size, (chrome_ppp, frame.pixels_per_point), menus);
         }
         output
     }
@@ -4132,9 +4137,9 @@ impl Shell {
         self.frame_wants.extend(wants);
     }
 
-    fn draw_popout_overlay(&mut self, size: [u32; 2], scale: f32, menus: Option<scene_render::WidgetId>) {
+    fn draw_popout_overlay(&mut self, size: [u32; 2], (scale, window): (f32, f32), menus: Option<scene_render::WidgetId>) {
         use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget, Layer, PixelClip};
-        let map_scale = scale * map_zoom(self.app.settings().value(), self.game_settings.map_scale);
+        let map_scale = window * map_zoom(self.app.settings().value(), self.game_settings.map_scale);
         let apart = self.map.apart_bounds().map(|rect| scene_marks::Rect::new(rect.left(), rect.top(), rect.right(), rect.bottom())).and_then(|rect| PixelClip::from_points(rect, map_scale).intersect_target(size));
         let Some(chrome) = self.popout_chrome.as_mut() else { return };
         let bounds = PixelClip::union(chrome.drawn_bounds().and_then(|rect| PixelClip::from_points(rect, scale).intersect_target(size)), apart);
@@ -6483,7 +6488,7 @@ impl Shell {
     }
 
     pub fn interface_zoom(&self) -> f32 {
-        zoom(self.app.settings().value())
+        zoom(&self.app)
     }
 
     pub fn drawn_zoom(&self) -> f32 {

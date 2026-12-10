@@ -901,10 +901,10 @@ fn a_loading_pop_out_shows_its_loading_state_centred_in_its_map_area_and_nothing
     };
     let mut chrome = offscreen_chrome();
     let in_bar = |chrome: &Chrome| chrome.menus().iter().flat_map(|sheet| sheet.laid.items.iter()).any(|placed| matches!(&placed.kind, Kind::Text { text, .. } if text == app_shell::map::LOADING_MAP));
-    let mut out = chrome.run_popout(&shown(Some("Rivers, Trees".into())), Vec::new(), [1280, 800], 1.0, true);
+    let mut out = chrome.run_popout(&shown(Some("Rivers, Trees".into())), Vec::new(), [1280, 800], (1.0, 1.0), true);
     let mut plate = None;
     for _ in 0..40 {
-        out = chrome.run_popout(&shown(Some("Rivers, Trees".into())), Vec::new(), [1280, 800], 1.0, true);
+        out = chrome.run_popout(&shown(Some("Rivers, Trees".into())), Vec::new(), [1280, 800], (1.0, 1.0), true);
         if let Some(update) = out.platform.accesskit_update.as_ref() {
             plate = update.nodes.iter().find(|(_, node)| node.role() == egui::accesskit::Role::ProgressIndicator && node.label().as_deref() == Some(app_shell::map::LOADING_MAP)).and_then(|(_, node)| node.bounds()).or(plate);
         }
@@ -938,13 +938,13 @@ fn the_pop_out_s_full_screen_plate_brings_the_map_back() {
     let find = |out: &app_shell::chrome::Out| {
         out.platform.accesskit_update.as_ref().and_then(|update| update.nodes.iter().find(|(_, node)| node.role() == egui::accesskit::Role::Button && node.label().as_deref() == Some(app_shell::map::BRING_BACK)).map(|(id, _)| *id))
     };
-    chrome.run_popout(&shown, Vec::new(), [1280, 800], 1.0, true);
+    chrome.run_popout(&shown, Vec::new(), [1280, 800], (1.0, 1.0), true);
     let mut back = None;
     for events in [vec![egui::Event::PointerMoved(egui::pos2(640.0, 1.0))], Vec::new(), Vec::new(), Vec::new()] {
-        back = find(&chrome.run_popout(&shown, events, [1280, 800], 1.0, true)).or(back);
+        back = find(&chrome.run_popout(&shown, events, [1280, 800], (1.0, 1.0), true)).or(back);
     }
     let back = back.expect("the pop-out's full-screen plate holds Bring Map Back");
     let click = egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: back, data: None });
-    let acts = chrome.run_popout(&shown, vec![click], [1280, 800], 1.0, true).acts;
+    let acts = chrome.run_popout(&shown, vec![click], [1280, 800], (1.0, 1.0), true).acts;
     assert!(acts.iter().any(|act| matches!(act, Act::App(event) if matches!(&**event, AppEvent::PopOut(PopOutEvent::Close)))), "Bring Map Back on the plate closes the pop-out and brings the map back: {acts:?}");
 }

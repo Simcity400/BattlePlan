@@ -136,6 +136,7 @@ pub enum AppEvent {
     MapBorrowed(bool),
     Visible(bool),
     Width(u32),
+    Room([u32; 2]),
     #[serde(skip)]
     TimelineSpan(Option<playback_clock::Extent>),
     Tick(f64),
@@ -164,7 +165,7 @@ impl AppEvent {
     pub fn while_leaving(&self) -> bool {
         use crate::machine::Event;
         match self {
-            AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::RecordingKey(_) | AppEvent::GameKeys(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::TimelineSpan(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
+            AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::RecordingKey(_) | AppEvent::GameKeys(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::Room(_) | AppEvent::TimelineSpan(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
             AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) => true,
             AppEvent::Campaign(_, event) => event.reply().is_some(),
             AppEvent::Header(_, event) => event.reply().is_some(),
@@ -204,6 +205,7 @@ impl AppEvent {
             AppEvent::Details(_) | AppEvent::MapBorrowed(_) => "details",
             AppEvent::Visible(_) => "visibility",
             AppEvent::Width(_) => "width",
+            AppEvent::Room(_) => "window",
             AppEvent::TimelineSpan(_) => "timeline-span",
             AppEvent::Tick(_) => "tick",
         }
@@ -246,6 +248,7 @@ pub struct App {
     keys_from: crate::keys::Overrides,
     details: Details,
     width: u32,
+    room: [u32; 2],
     timeline_span: Option<playback_clock::Extent>,
     headers: BTreeMap<Role, (Option<RecordingId>, Header)>,
     map: Map,
@@ -328,6 +331,7 @@ impl App {
             keys_from: crate::keys::Overrides::new(),
             details: Details::default(),
             width: crate::layout::BREAKPOINTS[0].0,
+            room: [0, 0],
             timeline_span: None,
             headers: BTreeMap::new(),
             map: Map::default(),
@@ -691,6 +695,20 @@ impl App {
 
     pub fn narrow(&self) -> bool {
         crate::layout::narrow(self.width)
+    }
+
+    pub fn room(&self) -> [u32; 2] {
+        self.room
+    }
+
+    pub fn interface_scale(&self) -> u16 {
+        crate::settings::fitted_scale(self.settings.value().appearance.interface_scale, self.room)
+    }
+
+    fn interface_step(&self, larger: bool) -> Option<u16> {
+        let applied = self.interface_scale();
+        let mut steps = crate::settings::INTERFACE_SCALES.into_iter().filter(|step| crate::settings::interface_fits(*step, self.room));
+        if larger { steps.find(|step| *step > applied) } else { steps.filter(|step| *step < applied).last() }
     }
 
     pub fn unsaved(&self) -> Unsaved {
@@ -1363,6 +1381,13 @@ impl App {
                 self.width = width;
                 Outcome::none()
             }
+            AppEvent::Room(room) => {
+                if self.room == room {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.room = room;
+                Outcome::none()
+            }
             AppEvent::TimelineSpan(span) => {
                 if self.timeline_span == span {
                     return Outcome::Ignored(Ignored::Unchanged);
@@ -1642,6 +1667,11 @@ impl App {
             }
             Action::Sidebar => next.sidebar.shown = !next.sidebar.shown,
             Action::Diagnostics => next.map.diagnostics = !next.map.diagnostics,
+            Action::InterfaceLarger | Action::InterfaceSmaller => match self.interface_step(shortcut == Action::InterfaceLarger) {
+                Some(step) => next.appearance.interface_scale = step,
+                None => return Vec::new(),
+            },
+            Action::InterfaceReset => next.appearance.interface_scale = 100,
             _ => return Vec::new(),
         }
         self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings).collect()

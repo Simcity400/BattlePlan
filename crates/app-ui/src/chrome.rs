@@ -733,8 +733,11 @@ impl Chrome {
         Out { acts, scroll, central, typing, speed_keys, repaint, platform: output.platform_output }
     }
 
-    pub fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: crate::shell::Pixels, pixels_per_point: f32, focused: bool) -> Out {
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32) / pixels_per_point);
+    pub fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: crate::shell::Pixels, (pixels_per_point, zoom): (f32, f32), focused: bool) -> Out {
+        if self.ctx.zoom_factor() != zoom {
+            self.ctx.set_zoom_factor(zoom);
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32) / (pixels_per_point * zoom));
         let mut raw = egui::RawInput { screen_rect: Some(screen), focused, events, ..Default::default() };
         let viewport = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
         viewport.native_pixels_per_point = Some(pixels_per_point);
@@ -948,8 +951,8 @@ impl app_base::chrome_host::ChromeHost for Chrome {
         Chrome::run(self, shown, events, size, pixels_per_point, zoom, dt, focused)
     }
 
-    fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: crate::shell::Pixels, pixels_per_point: f32, focused: bool) -> Out {
-        Chrome::run_popout(self, shown, events, size, pixels_per_point, focused)
+    fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: crate::shell::Pixels, scale: (f32, f32), focused: bool) -> Out {
+        Chrome::run_popout(self, shown, events, size, scale, focused)
     }
 
     fn main_rect(&self) -> Option<scene_marks::Rect> {

@@ -19,6 +19,9 @@ fn the_default_keymap_holds_the_keys_battleplan_handled_before_it() {
         (Action::Search, "/"),
         (Action::FullScreen, "F11"),
         (Action::Expand, "Ctrl+Enter"),
+        (Action::InterfaceLarger, "Ctrl++, Ctrl+Num +"),
+        (Action::InterfaceSmaller, "Ctrl+-, Ctrl+Num -"),
+        (Action::InterfaceReset, "Ctrl+0"),
         (Action::Play, "Space"),
         (Action::SpeedUp, "+, Num +"),
         (Action::SpeedDown, "-, Num -"),
@@ -39,7 +42,7 @@ fn the_default_keymap_holds_the_keys_battleplan_handled_before_it() {
     for (action, text) in today {
         assert_eq!(shown(action), text, "{}", action.label());
     }
-    assert_eq!(ACTIONS.len(), 57);
+    assert_eq!(ACTIONS.len(), 60);
     assert!(ACTIONS.iter().all(|action| Action::from_id(action.id()) == Some(*action)), "every id names its action");
     assert_eq!(keymap.bound(Action::PanUp), &Bound::NotRead(keys::NO_GAME_KEYS.into()), "the game's own keys are never guessed");
     assert!(keymap.conflicts().is_empty(), "{:?}", keymap.conflicts());

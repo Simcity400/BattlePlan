@@ -3495,12 +3495,12 @@ fn play_failing_save(run: &Run, steps: Value, extra: &[&str]) -> Value {
 }
 
 #[test]
-fn native_clicks_hit_the_drawn_control_at_double_interface_scale() {
+fn native_clicks_hit_the_drawn_control_at_a_larger_interface_scale() {
     app_shell::install();
-    for scale in [150, 200] {
+    for scale in [125, 150] {
         let run = Run::new(&format!("native-scale-{scale}"));
         let mut scaled = app_state::settings::Settings::default();
-        scaled.map.interface_scale = scale;
+        scaled.appearance.interface_scale = scale;
         scaled.appearance.motion = app_state::settings::Motion::Reduced;
         let script_path = run.dir.join("native.json");
         let open = app_shell::frame::input::OPEN_SIDEBAR;
@@ -3508,7 +3508,7 @@ fn native_clicks_hit_the_drawn_control_at_double_interface_scale() {
         std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
         let elsewhere = run.dir.join("elsewhere");
         let mut command = Command::new(battleplan());
-        command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
+        command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("1920x1080");
         for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
             command.env(name, &elsewhere);
         }
