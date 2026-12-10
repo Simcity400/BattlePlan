@@ -213,6 +213,9 @@ fn lend_lease_balance_view_sets_received_against_sent_for_the_chosen_measure() {
     assert_eq!((spec.foot.as_deref(), spec.unit.as_deref()), (Some("Top 10 By Industry Received"), Some("Industry")));
     assert_eq!(side(&industry, "KRR#0", bars_col::RIGHT), value(600_000, 5), "industry is the default measure, sent on the right");
     assert_eq!(side(&industry, "PQQ#2", bars_col::LEFT), value(100_000, 5), "received on the left");
+    let format = &industry.rows.columns()[industry.rows.column(bars_col::RIGHT).unwrap()].format;
+    let shown = |raw: i128| widget_data::format::format_shown(widget_data::Fixed::new(raw, 5).unwrap(), format).unwrap();
+    assert_eq!([shown(800_000_000), shown(157_009_000), shown(2_465_960_000)], ["8,000.00", "1,570.09", "24,659.60"], "one quantity shows one precision at every magnitude; the hover keeps every recorded digit");
 
     let fuel = project(&BALANCE_VIEW.options([("measure".to_owned(), OptionValue::Choice(Arc::from("fuel")))]).unwrap());
     assert_eq!(side(&fuel, "KRR#0", bars_col::RIGHT), value(3_000_000, 5));
