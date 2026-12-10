@@ -99,7 +99,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     let cols = layout::columns(c.size, c.model.spec.0.form);
     let (list_nat_w, list_nat_h) = if has_bar { layout::list_natural(c, &cols) } else { (0.0, 0.0) };
     if has_bar {
-        l.natural = widget_core::natural::Natural::size(list_nat_w, top - body.y0 + list_nat_h + detail_h + body.height() - content.height());
+        l.natural = widget_core::natural::Natural::size(list_nat_w.max(layout::wide_floor(cx)), top - body.y0 + list_nat_h + detail_h + body.height() - content.height());
     }
     let list_rect = Rect::new(content.x0, top, content.x1.min(content.x0 + list_nat_w), (content.y1 - detail_h).max(top));
     if !details.is_empty() {

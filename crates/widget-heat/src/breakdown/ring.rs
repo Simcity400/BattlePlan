@@ -169,7 +169,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         let dial_nat = natural_dial(c);
         l.natural = match c.size {
             Size::Tiny => widget_core::natural::Natural::size(list_nat_w.max(dial_nat), dial_nat + st.bar_gap + list_nat_h + others),
-            _ => widget_core::natural::Natural::size(dial_nat + st.ring_list_gap + list_nat_w, list_nat_h.max(dial_nat) + others),
+            _ => widget_core::natural::Natural::size((dial_nat + st.ring_list_gap + list_nat_w).max(layout::wide_floor(cx)), list_nat_h.max(dial_nat) + others),
         };
         let (dial_rect, list_rect) = if c.size == Size::Tiny {
             let size = dial_size(c, upper);

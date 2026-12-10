@@ -534,6 +534,10 @@ pub fn art_of_row(model: &BreakdownModel, s: &Shown) -> Option<(Art, bool)> {
     Some((art, level::is_country(t, i)))
 }
 
+pub fn wide_floor(cx: &Ctx<'_>) -> f32 {
+    cx.styles.breakdown.wide_min - cx.styles.frame.body_pad_x - cx.styles.frame.body_pad_x
+}
+
 pub fn list_natural(c: &Cx<'_, '_>, cols: &Columns) -> (f32, f32) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
