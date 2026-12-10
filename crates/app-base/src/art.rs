@@ -276,7 +276,7 @@ pub struct Art {
     set: Option<Set>,
     loader: Option<Arc<dyn Loader>>,
     reading: bool,
-    unread: Option<String>,
+    refused: Option<(ArtId, String)>,
     sprites: HashMap<Arc<str>, Vec<Held>>,
     missing: HashMap<Arc<str>, ArtId>,
     crowded: HashMap<Arc<str>, Vec<Crowded>>,
@@ -307,7 +307,7 @@ impl ArtAtlas for Art {
             return Some(id);
         }
         let held = self.sprites.get(handle).and_then(|list| list.iter().find(|held| held.size == size).or_else(|| list.iter().max_by_key(|held| (held.scale, held.pass))));
-        held.map(|held| held.id)
+        held.map(|held| held.id).or(self.refused.as_ref().map(|(id, _)| *id))
     }
 
     fn shown(&self, handle: &str) -> bool {
@@ -319,7 +319,7 @@ impl ArtAtlas for Art {
     }
 
     fn placeholder(&self, sprite: ArtId) -> bool {
-        self.missing.values().any(|id| *id == sprite)
+        self.refused.as_ref().is_some_and(|(id, _)| *id == sprite) || self.missing.values().any(|id| *id == sprite)
     }
 
     fn look(&self, sprite: ArtId) -> Option<ArtLook> {
@@ -432,6 +432,9 @@ impl Art {
         self.retired.clear();
         self.unregistered.clear();
         self.revision += 1;
+        if let Some((_, why)) = self.refused.take() {
+            self.refuse(why);
+        }
     }
 
     pub fn show(&mut self, set: Option<Set>) -> Option<Set> {
@@ -441,13 +444,15 @@ impl Art {
         self.token += 1;
         self.set = set.clone();
         self.loader = None;
-        self.unread = None;
         self.retire_all();
-        let missing: Vec<ArtId> = self.missing.drain().map(|(_, id)| id).collect();
+        let missing: Vec<ArtId> = self.missing.drain().map(|(_, id)| id).chain(self.refused.take().map(|(id, _)| id)).collect();
         for id in missing {
             self.retire_blank(id);
         }
         self.reading = set.as_ref().is_some_and(|set| set.game.is_some() && set.user.is_some());
+        if self.without_folders() {
+            self.refuse(NO_GAME_FOLDER.to_owned());
+        }
         set.filter(|_| self.reading)
     }
 
@@ -476,8 +481,7 @@ impl Art {
         if fresh.is_empty() {
             return fresh;
         }
-        let refused = if self.without_folders() { Some(NO_GAME_FOLDER.to_owned()) } else { self.unread.clone() };
-        if let Some(why) = refused {
+        if let Some((_, why)) = self.refused.clone() {
             for (handle, _) in fresh {
                 self.withhold(handle, why.clone());
             }
@@ -510,6 +514,11 @@ impl Art {
         *self.reasons.entry(reason).or_default() += 1;
         self.revision += 1;
         id
+    }
+
+    fn refuse(&mut self, why: String) {
+        let id = self.blank(why.clone());
+        self.refused = Some((id, why));
     }
 
     fn withhold(&mut self, handle: Arc<str>, reason: String) {
@@ -618,22 +627,26 @@ impl Art {
         }
     }
 
+    fn read(&mut self, result: Result<Arc<dyn Loader>, String>) -> Option<String> {
+        self.reading = false;
+        match result {
+            Ok(loader) => {
+                self.loader = Some(loader);
+                self.revision += 1;
+                None
+            }
+            Err(why) => {
+                self.refuse(why.clone());
+                Some(why)
+            }
+        }
+    }
+
     pub fn reply(&mut self, done: Done, renderer: &mut scene_render::Renderer, queue: &wgpu::Queue) -> Option<String> {
         let named = match done {
             Done::Read { token, result, cpu_ns } if token == self.token => {
                 self.cpu_ns += cpu_ns;
-                self.reading = false;
-                match result {
-                    Ok(loader) => {
-                        self.loader = Some(loader);
-                        self.revision += 1;
-                        None
-                    }
-                    Err(why) => {
-                        self.unread = Some(why.clone());
-                        Some(why)
-                    }
-                }
+                self.read(result)
             }
             Done::Loaded { token, handle, size, result, cpu_ns } if token == self.token => {
                 self.cpu_ns += cpu_ns;
@@ -890,6 +903,26 @@ mod tests {
         arrive(&mut art, &flag, [40, 26], Ok(ArtId(92)));
         assert_eq!(art.sprite(&flag, [40, 26]), Some(ArtId(92)));
         assert!(art.retired.contains(&ArtId(91)), "the old size is released once the new one is drawn");
+    }
+
+    #[test]
+    fn an_atlas_that_can_draw_no_art_gives_every_picture_its_named_placeholder_before_it_is_asked_for() {
+        let flag = dataset::art::flag(["ZZA"], "ZZA").handle;
+        let recording = PathBuf::from("zz.battleplan");
+        let mut art = Art::default();
+        assert_eq!(art.show(Some(Set { recording: recording.clone(), game: None, user: None })), None, "nothing is read without a game folder");
+        let shown = art.sprite(&flag, SIZE).expect("a flag never asked for is already known to be missing, so no frame draws it blank");
+        assert!(art.placeholder(shown) && !art.shown(&flag) && art.reasons.contains_key(NO_GAME_FOLDER));
+        assert_eq!(art.sprite(&dataset::art::sprite("GFX_zz_medal", "medal").handle, [60, 44]), Some(shown), "every kind of picture, at every size");
+        assert!(art.wanted(vec![(Arc::clone(&flag), SIZE)]).is_empty());
+
+        let folders = Set { recording, game: Some(PathBuf::from("game")), user: Some(PathBuf::from("user")) };
+        assert!(art.show(Some(folders)).is_some());
+        assert_eq!(art.sprite(&flag, SIZE), None, "while the installation is read a picture is loading, not missing");
+        assert!(art.retired.contains(&shown), "the old placeholder is released");
+        assert_eq!(art.read(Err("zz installation unreadable".to_owned())).as_deref(), Some("zz installation unreadable"));
+        let unread = art.sprite(&flag, SIZE).expect("an unreadable installation draws no art, so every picture is missing at once");
+        assert!(art.placeholder(unread) && art.reasons.contains_key("zz installation unreadable"));
     }
 
     #[test]
