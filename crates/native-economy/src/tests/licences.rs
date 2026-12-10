@@ -149,3 +149,34 @@ fn licensed_production_flows_from_licensor_to_licensee_striped_by_design_with_un
     assert_eq!(edge(&counted, "l:0", "r:1", flow_col::AMOUNT), Value::known(Fixed::from(2_i64)), "two licences, one per design");
     assert_eq!(counted.spec.0.unit.as_deref(), Some("Licences"));
 }
+
+#[test]
+fn licence_totals_updates_design_name_key_when_only_lexical_tokens_recover() {
+    use crate::licences::TOTALS_DATASET;
+    let rec = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &tag_names());
+        snapshot(synthetic, TableId::TagHolders, &holders(0));
+        snapshot(synthetic, TableId::CountryLinks, &links());
+        if hour > 0 {
+            snapshot(synthetic, TableId::LexicalTokens, &lexical());
+        }
+        snapshot(synthetic, TableId::CountryAppearance, &appearance());
+        snapshot(synthetic, TableId::VariantDefinitions, &[replay_data::rows::VariantDefinitionRow { id: OWN_NAME, equipment_token: 7, creator_link: KRR, display_name: b"Lancer".to_vec(), icon_active: 1, icon_kind: 0, icon: b"GFX_zq_rifle".to_vec(), ..Default::default() }]);
+        snapshot(synthetic, TableId::CountryProductionModifiers, &[production_modifiers(MNN, 50_000, 0)]);
+        snapshot(synthetic, TableId::ProductionLicenseRecords, &[licence(MNN, 0, KRR, OWN_NAME, &[], (2, 1))]);
+        snapshot(synthetic, TableId::ProductionLines, &[line(1, MNN, OWN_NAME, 700_000)]);
+        snapshot(synthetic, TableId::ProductionLineModifiers, &[licensed(1, MNN, OWN_NAME, true)]);
+    });
+    let facts = dataset::Facts::default();
+    let instance = TOTALS_DATASET.descriptor.instance(TOTALS_DATASET.descriptor.defaults());
+    let mut fold = (TOTALS_DATASET.open)(&instance, &facts);
+    let mut cursor = rec.cursor(0, TOTALS_DATASET.inputs);
+    let row = widget_data::model::RowKey::from("0>1>1002");
+    fold.hour(&cursor.at(0, true));
+    let _ = fold.settle();
+    let key_h0 = fold.keys().and_then(|k| k.get(&row)).cloned().expect("key at hour 0");
+    fold.hour(&cursor.at(1, false));
+    let _ = fold.settle();
+    let key_h1 = fold.keys().and_then(|k| k.get(&row)).cloned().expect("key at hour 1");
+    assert_ne!(key_h0, key_h1, "licence totals refreshes its design NameKey when lexical tokens become available even when displayed cells stay unchanged");
+}

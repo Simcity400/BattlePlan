@@ -144,7 +144,7 @@ pub(crate) fn took<'r>(answers: &mut Answers<'r>, asks: Vec<TableAsk<'r>>) -> Re
 }
 
 pub fn columns_of(registrations: &[Registration]) -> Vec<ColumnId> {
-    let mut columns: Vec<ColumnId> = Driver::new(registrations, &Facts::default())
+    let mut columns: Vec<ColumnId> = Driver::new_serial(registrations, &Facts::default())
         .tables()
         .iter()
         .flat_map(|(table, fields, _)| {
@@ -1903,7 +1903,7 @@ impl Replayer {
 
     fn replay_span(&self, facts: &Facts, generation: &Generation, through: i32, jobs: Vec<ReplayJob<'_>>, bytes: &mut Vec<u8>) -> Result<(), String> {
         let all_regs: Vec<Registration> = jobs.iter().map(|job| job.registration).collect();
-        let all_driver = Driver::new(&all_regs, facts);
+        let all_driver = Driver::new_serial(&all_regs, facts);
         let tables = all_driver.tables().to_vec();
         let min_from = jobs.iter().map(|job| job.from).min().unwrap_or(through);
         let mut by_from: BTreeMap<i32, Vec<ReplayJob<'_>>> = BTreeMap::new();
