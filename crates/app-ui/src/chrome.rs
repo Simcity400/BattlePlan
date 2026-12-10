@@ -2136,7 +2136,7 @@ pub(crate) fn failed_saves_over(ctx: &egui::Context, kit: &Kit, app: &App, area:
         .constrain(false)
         .interactable(true)
         .show(ctx, |ui| {
-            kit_ui::panel_plate(kit).inner_margin(Kit::margin(c.notice_pad_x, kit.menu.compact_pad)).show(ui, |ui| {
+            kit_ui::floating_plate(kit).inner_margin(Kit::margin(c.notice_pad_x, kit.menu.compact_pad)).show(ui, |ui| {
                 ui.set_max_width(c.modal_width);
                 for (title, why, retry) in failed {
                     let shown = chrome_controls::status::failure(title, TRY_AGAIN, why);
