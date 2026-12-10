@@ -26,7 +26,7 @@ pub const COVERAGE: ColumnSpec = ColumnSpec::new("coverage", CellKind::Text, "Wh
 
 pub static CLOCK: Descriptor = Descriptor {
     name: "players.clock",
-    version: 3,
+    version: 4,
     title: "Campaign clock",
     shape: Shape::Table,
     key: "The stretch's first recorded hour; one row holding the running totals since that hour",
@@ -74,7 +74,7 @@ struct Stretch {
 impl Stretch {
     fn new(first_hour: i32) -> Self {
         let label = match widget_data::date::clock(first_hour) {
-            Some(d) => format!("{:04}-{:02}-{:02} {:02}:00", d.year, d.month, d.day, d.hour),
+            Some(_) => widget_data::date::format_date_time(first_hour),
             None => format!("Hour {first_hour}"),
         };
         Self {
@@ -436,5 +436,15 @@ impl Fold for ClockFold {
         let (_, own) = handover::of(records, handover::OWN).next().ok_or_else(|| "the handed-over campaign clock holds no stretch".to_owned())?;
         self.stretch = handover::read("campaign clock", own, |r| r.opt(take_stretch))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_stretch_is_named_in_the_apps_date_and_hour_form() {
+        let hour = widget_data::date::HOUR_EPOCH + 24 * (365 * 1940 + 288) + 6;
+        assert_eq!(super::Stretch::new(hour).label.as_str(), widget_data::date::format_date_time(hour));
+        assert!(!super::Stretch::new(hour).label.as_str().contains('-'), "never the ISO form");
     }
 }

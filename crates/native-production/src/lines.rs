@@ -31,7 +31,7 @@ const COLUMNS: [ColumnSpec; 17] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, categorie
 
 pub static LINES: Descriptor = Descriptor {
     name: "production.lines",
-    version: 4,
+    version: 5,
     title: "Production lines",
     shape: Shape::Table,
     key: "Owner tag, holder slot and line handle (TAG#slot/handle); one row for every production line running for a country at the hour",
@@ -129,7 +129,7 @@ fn table_columns() -> Vec<Column> {
 
 fn format_since(hour: i32) -> String {
     match game_model::calendar::game_date(hour) {
-        Some(date) => format!("Counted since {:04}-{:02}-{:02}; earlier output was not recorded", date.year, date.month, date.day),
+        Some(_) => format!("Counted since {}; earlier output was not recorded", widget_data::date::format_day(hour)),
         None => format!("Counted since hour {hour}; earlier output was not recorded"),
     }
 }
