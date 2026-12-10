@@ -321,7 +321,7 @@ pub fn fit(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorted
         let look = model.look(c.column);
         let was = base.cols.iter().find(|b| b.column == c.column).map_or(0.0, inner);
         let want = (desired_content(model, c.column, cx) + pad2).ceil();
-        look.kind.text_like() && inner(c) + 0.5 < want.min(was)
+        look.kind.text_like() && (want.min(was) - inner(c)).round() > 0.0
     });
     if named.hidden.len() == base.hidden.len() && (base.squeezed || !named.squeezed) && !starved {
         return named;

@@ -454,7 +454,7 @@ fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], ch
             now
         }
     });
-    let left = f64::from(kit.c.toast_ms) / 1000.0 - (now - since);
+    let left = std::time::Duration::from_millis(u64::from(kit.c.toast_ms)).as_secs_f64() - (now - since);
     if left <= 0.0 {
         return;
     }
