@@ -797,6 +797,38 @@ fn a_cut_ranked_table_says_which_of_its_rows_are_in_view_and_keeps_the_followed_
     end.list.scroll = widget_core::Scroll::new(1_000_000.0);
     let last = draw(&kit, &all, None, &end, body(500.0, three));
     assert_eq!(seen(&all, &last, &end).as_deref(), Some("1,500 Countries \u{b7} 1,499\u{2013}1,500 Shown"), "the followed row above the window takes its first place");
+
+    let cx = kit.cx();
+    let rules = widget_core::natural::Rules::of(&kit.styles.frame);
+    let shown_in = |m: TableModel, size: (f32, f32)| {
+        let mut p = table_panel();
+        p.resize(size);
+        p.set_model(widget_core::model::Valid::new(m).unwrap(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.patch();
+        p
+    };
+    let words = |p: &widget_core::Panel<TableFamily>| p.semantics().into_iter().map(|n| n.name).find(|n| n.contains("Shown"));
+    let roomy = shown_in(build(Some(10)), (1600.0, 860.0));
+    let l = roomy.layout().unwrap();
+    assert!(roomy.fit() > 1.0 && l.extent <= l.viewport, "ten rows and the followed one grow to the frame and all show: {} at {}", l.extent, roomy.fit());
+    assert_eq!(words(&roomy), None, "a scaled table showing every row says nothing of rows in view");
+    let cut = shown_in(build(None), (1600.0, 860.0));
+    let l = cut.layout().unwrap();
+    assert!(cut.fit() > 1.0 && cut.fit() <= rules.chart_max, "a cut list grows by the chart curve: {}", cut.fit());
+    let geo = &l.panes[0].geo;
+    let rows = (0..geo.count).filter(|&i| geo.top(i) >= l.scroll && geo.top(i) + geo.height(i) <= l.scroll + l.whole).count();
+    let followed = usize::from(l.kept[0].is_some());
+    let named = TableFamily::in_view(cut.model().unwrap(), cut.state(), l).and_then(|f| f.scope).map(|s| s.text);
+    assert_eq!(named, Some(format!("1,500 Countries \u{b7} 1\u{2013}{} Shown", group(rows - followed))), "the foot counts the rows the scaled frame shows whole");
+    assert!(words(&cut).is_some_and(|w| w.contains(&format!("1\u{2013}{} Shown", group(rows - followed)))), "the panel's foot says so: {:?}", words(&cut));
+    let (track, thumb) = widget_core::list::rail(Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_top + l.viewport), (l.scroll, l.whole, l.extent), &cx.styles.frame).expect("a cut list shows its rail");
+    assert!((track.height() - l.whole).abs() < 0.5 && thumb.height() < track.height(), "the rail's window is the rows the foot names");
+}
+
+fn group(n: usize) -> String {
+    let s = n.to_string();
+    s.as_bytes().rchunks(3).rev().map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(",")
 }
 
 #[test]
