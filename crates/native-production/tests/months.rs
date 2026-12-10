@@ -384,6 +384,20 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
     assert_eq!(model.keys().map(RowKey::as_str).collect::<Vec<_>>(), ["new"]);
     assert_eq!(bar(&model, "new", FEB_LAST), Some(1_344_000));
 
+    let why = "The recording did not read this month's spending";
+    let mut unread = Table::new(month_totals::MONTH_TOTALS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let whole = |n: i64| Cell::Value(widget_data::Value::known(widget_data::Fixed::from(n)));
+    let cells: Vec<Cell> = month_totals::MONTH_TOTALS.columns.iter().map(|c| match c.key {
+        views::months::SLOT => whole(0),
+        views::months::MONTH => whole(i64::from(feb)),
+        views::months::AMOUNT => Cell::Value(widget_data::Value::NotRecorded(Reason::new(why).unwrap())),
+        _ => Cell::Empty,
+    }).collect();
+    unread.push(RowKey::from("unread"), cells).unwrap();
+    let unread_sides = [holders.clone(), Side::Read(Arc::new(State::new(unread)))];
+    let model = (factory.project)(&options(&FACTORY_MONTHS, vec![("country", OptionValue::Country(Some(Arc::from("KRR")))), ("equipment", OptionValue::Choice(Arc::from("air")))]), &slice, &Beside::new(FACTORY_MONTHS.beside(), &unread_sides), hour).unwrap();
+    assert_eq!(model.spec().empty.as_ref().map(|e| (e.label(), e.why())), Some((widget_data::body::STATE_NOT_RECORDED, Some(why))), "a country whose only months were not read says Not Recorded with the month's own reason");
+
     let without = [holders, Side::Without(Arc::from("production.spending-month-totals is not in this recording"))];
     let beside = Beside::new(FACTORY_MONTHS.beside(), &without);
     assert_eq!((factory.project)(&options(&FACTORY_MONTHS, air), &slice, &beside, hour).err().as_deref(), Some("production.spending-month-totals is not in this recording"), "a recording made before the month totals refuses the chart by name");
