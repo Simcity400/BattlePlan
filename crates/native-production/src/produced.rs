@@ -6,6 +6,8 @@ use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
+use dataset::categories::{Category, Factory};
+use dataset::definitions::Definitions;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Shape};
 use replay_data::rows::{ProducedValueRow, TableId};
 use widget_data::model::{CodecError, Reader, Writer};
@@ -17,6 +19,21 @@ pub const MISSED_AT_LOAD: &str = "Production in hours the recording missed at a 
 const BANKED_UNKNOWN: &str = "Production before a load was not recorded";
 
 pub const WHOLE: u32 = ProducedValueRow::WHOLE;
+pub const MILITARY_TOTAL: u32 = u32::MAX - 3;
+pub const DOCKYARD_TOTAL: u32 = u32::MAX - 2;
+const FACTORY_TOTALS: [(u32, Factory); 2] = [(MILITARY_TOTAL, Factory::Military), (DOCKYARD_TOTAL, Factory::Dockyards)];
+pub const UNPLACED_TYPE: &str = "The recording does not say which factories build an equipment type produced here, so this is the sum of the types it places";
+
+pub const fn factory_total(factory: Factory) -> u32 {
+    match factory {
+        Factory::Military => MILITARY_TOTAL,
+        Factory::Dockyards => DOCKYARD_TOTAL,
+    }
+}
+
+fn is_total(token: u32) -> bool {
+    FACTORY_TOTALS.iter().any(|&(total, _)| total == token)
+}
 pub const UNIT_SCALE: i64 = 100_000;
 
 pub const COUNT: ParamSpec = ParamSpec {
@@ -50,10 +67,10 @@ pub const AMOUNT: ColumnSpec = ColumnSpec::new(
 
 pub static PRODUCED: Descriptor = Descriptor {
     name: "production.produced",
-    version: 1,
+    version: 2,
     title: "Equipment produced by country",
     shape: Shape::Series,
-    key: "(slot << 32) | equipment type: the slot holding the country's id (matching #slot in world.holders and world.countries) and the recorded token of the equipment type's name, or 4294967295 for every type together; a country whose id no slot holds is not shown",
+    key: "(slot << 32) | equipment type: the slot holding the country's id (matching #slot in world.holders and world.countries) and the recorded token of the equipment type's name, or 4294967295 for every type together; counting factory IC, 4294967292 for every type military factories build and 4294967293 for every type dockyards build, each the sum of those types' amounts, at least that when a produced type's factories are not known; a country whose id no slot holds is not shown",
     columns: &[AMOUNT],
     cadence: Cadence::Hourly,
     content: false,
@@ -74,10 +91,11 @@ const FIELDS: [&str; 10] = [
     "as_of",
 ];
 
-const INPUTS: [Input; 3] = [
+const INPUTS: [Input; 4] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     Input { table: TableId::ProducedValues, columns: &FIELDS, keyed: false },
+    Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
 ];
 
 pub static DATASET: StreamDataset = StreamDataset {
@@ -85,7 +103,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     inputs: &INPUTS,
     kind: Kind::Series,
     seed: Seed::BranchStart,
-    open: |instance, _| Box::new(Produced::new(instance)),
+    open: |instance, facts| Box::new(Produced::new(instance, Arc::clone(&facts.definitions))),
 };
 
 fn unknown_reason(code: u8) -> &'static str {
@@ -249,6 +267,9 @@ fn holder_of(r: &mut Reader<'_>) -> Result<(i32, Vec<u32>), CodecError> {
 pub struct Produced {
     measure: Measure,
     units: bool,
+    definitions: Arc<Definitions>,
+    literal_col: usize,
+    factories: BTreeMap<u32, Option<Factory>>,
     out: SeriesOut,
     holding: Holding,
     value_col: usize,
@@ -270,7 +291,7 @@ pub struct Produced {
 }
 
 impl Produced {
-    fn new(instance: &Instance) -> Self {
+    fn new(instance: &Instance, definitions: Arc<Definitions>) -> Self {
         let units = instance.params.get(COUNT.name) != Some("ic");
         let refits = instance.params.get(REFITS.name) == Some("with");
         let (value, reason) = match (units, refits) {
@@ -282,6 +303,9 @@ impl Produced {
         Self {
             measure: Measure::of(instance.params.get(MEASURE.name).unwrap_or(MEASURE.default)),
             units,
+            definitions,
+            literal_col: fold::column(TableId::LexicalTokens, "literal"),
+            factories: BTreeMap::new(),
             out: SeriesOut::new(ABSENT),
             holding: Holding::default(),
             value_col: fold::column(TableId::ProducedValues, value),
@@ -390,6 +414,43 @@ impl Produced {
         match sum {
             None => Point::Absent,
             Some(total) => Point::Held(i64::try_from(total).map_or_else(|_| Reading::Missing(Arc::from(unknown_reason(ProducedValueRow::OUT_OF_RANGE))), Reading::Value)),
+        }
+    }
+
+    fn factory_of(&mut self, lexical: &In<'_>, token: u32) -> Result<Option<Factory>, String> {
+        if let Some(known) = self.factories.get(&token) {
+            return Ok(*known);
+        }
+        let spelled = crate::organisations::spell_token(lexical, self.literal_col, token)?.ok_or_else(|| UNPLACED_TYPE.to_owned())?;
+        let category = self.definitions.equipment_category(&spelled).and_then(|category| Category::of_type(category.as_deref(), false))?;
+        let factory = category.map(Category::factory);
+        self.factories.insert(token, factory);
+        Ok(factory)
+    }
+
+    fn factory_held(&mut self, slot: u32, factory: Factory, lexical: &In<'_>) -> Point {
+        let (mut sum, mut any, mut lower): (i128, bool, Option<Arc<str>>) = (0, false, None);
+        for token in self.tokens_of(slot).into_iter().filter(|&token| token != WHOLE) {
+            let placed = self.factory_of(lexical, token);
+            match (placed, self.held(slot, token)) {
+                (_, Point::Absent) | (Ok(None), _) => {}
+                (Ok(Some(of)), _) if of != factory => {}
+                (Err(_), Point::Held(_)) => {
+                    lower.get_or_insert_with(|| Arc::from(UNPLACED_TYPE));
+                }
+                (Ok(Some(_)), Point::Held(Reading::Value(value))) => (sum, any) = (sum + i128::from(value), true),
+                (Ok(Some(_)), Point::Held(Reading::AtLeast(value, why))) => {
+                    (sum, any) = (sum + i128::from(value), true);
+                    lower.get_or_insert(why);
+                }
+                (Ok(Some(_)), Point::Held(missing @ Reading::Missing(_))) => return Point::Held(missing),
+            }
+        }
+        let Ok(total) = i64::try_from(sum) else { return Point::Held(Reading::Missing(Arc::from(unknown_reason(ProducedValueRow::OUT_OF_RANGE)))) };
+        match lower {
+            Some(why) => Point::Held(Reading::AtLeast(total, why)),
+            None if any => Point::Held(Reading::Value(total)),
+            None => Point::Absent,
         }
     }
 
@@ -508,6 +569,7 @@ impl Stream for Produced {
         self.out.begin(at.hour);
         let rekeyed = self.holding.update(&at.input(0), &at.input(1));
         let rows = at.input(2);
+        let lexical = at.input(3);
         if !rows.complete() {
             self.bank.stale();
             self.out.dark(Dark::Blind(Arc::from(rows.refusal(TableId::ProducedValues))));
@@ -562,8 +624,14 @@ impl Stream for Produced {
         let mut current: BTreeMap<u64, Point> = BTreeMap::new();
         for &slot in &changed {
             let tokens: BTreeSet<u32> = self.tokens_of(slot).into_iter().chain(self.out.keys_range(key_of(slot, 0)..=key_of(slot, u32::MAX)).map(|key| key as u32)).collect();
-            for token in tokens {
+            for token in tokens.into_iter().filter(|&token| !is_total(token)) {
                 current.insert(key_of(slot, token), if self.holding.held(slot) { self.held(slot, token) } else { Point::Absent });
+            }
+            if !self.units {
+                for (token, factory) in FACTORY_TOTALS {
+                    let point = if self.holding.held(slot) { self.factory_held(slot, factory, &lexical) } else { Point::Absent };
+                    current.insert(key_of(slot, token), point);
+                }
             }
         }
         if listing {

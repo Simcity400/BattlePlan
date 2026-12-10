@@ -486,6 +486,62 @@ fn a_country_held_from_the_run_s_start_whose_output_is_first_read_later_has_its_
 }
 
 #[test]
+fn each_country_s_factory_ic_is_the_sum_of_the_types_each_kind_of_factory_builds_and_at_least_that_when_a_type_is_unplaced() {
+    let tags = [TagNameRow { number: 0, tag: b"KQA".to_vec() }, TagNameRow { number: 1, tag: b"KQB".to_vec() }];
+    let lexical = [
+        LexicalTokenRow { token: 41, literal: b"zq_carbine_arch".to_vec() },
+        LexicalTokenRow { token: 43, literal: b"zq_skiff_arch".to_vec() },
+        LexicalTokenRow { token: 44, literal: b"zq_glider_arch".to_vec() },
+    ];
+    let recording = recording(1, |synthetic, h| {
+        let read = i32::try_from(h).unwrap();
+        snapshot(synthetic, TableId::TagNames, &tags);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KQA", 0, 0, KQA), holder("KQB", 1, 1, KQB)]);
+        snapshot(synthetic, TableId::LexicalTokens, &lexical);
+        let ic = |per_hour: i64| Recorded::Value(per_hour * i64::from(read));
+        let typed = |country: u32, archetype: u32, per_hour: i64| ProducedValueRow { country, archetype, units: Recorded::Value(1), units_without_refits: Recorded::Value(1), ic: ic(per_hour), ic_without_refits: ic(per_hour), ..Default::default() };
+        let rows = [
+            ProducedValueRow { country: ProducedValueRow::CLOCK, archetype: 0, since: Some(0), as_of: Some(read), ..Default::default() },
+            ProducedValueRow { country: KQA, archetype: ProducedValueRow::WHOLE, ic: ic(1_300), ic_without_refits: ic(1_300), ..Default::default() },
+            typed(KQA, 44, 1_000),
+            typed(KQA, 43, 300),
+            ProducedValueRow { country: KQB, archetype: ProducedValueRow::WHOLE, ic: ic(700), ic_without_refits: ic(700), ..Default::default() },
+            typed(KQB, 44, 500),
+            typed(KQB, 41, 200),
+        ];
+        snapshot(synthetic, TableId::ProducedValues, &rows);
+    });
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true }))), ..Facts::default() };
+    let campaign = Campaign { recording, stretches: vec![(0, 0, 10)], span: Span::new(0, 10).unwrap(), facts, witnessed: BTreeMap::new() };
+    let reg = Registration::Stream(&produced::DATASET);
+    let total = dataset_fixtures::series(&campaign, reg, &produced_instance("ic", "with", "total"));
+    let (military, dockyards) = (|slot: u32| produced::key_of(slot, produced::MILITARY_TOTAL), |slot: u32| produced::key_of(slot, produced::DOCKYARD_TOTAL));
+    assert_eq!(total.at(10, military(0)), Held::Value(10_000), "military factories' IC is the sum of the types they build (air)");
+    assert_eq!(total.at(10, dockyards(0)), Held::Value(3_000), "and dockyards' the sum of theirs (other ships)");
+    assert_eq!(total.at(10, military(1)), Held::AtLeast(5_000, Arc::from(produced::UNPLACED_TYPE)), "a produced type whose factories the recording does not say makes each total at least the types it places");
+    assert_eq!(total.at(10, dockyards(1)), Held::AtLeast(0, Arc::from(produced::UNPLACED_TYPE)), "including a factory that built nothing placed");
+    let units = dataset_fixtures::series(&campaign, reg, &produced_instance("units", "with", "total"));
+    assert_eq!(units.at(10, military(0)), Held::Absent, "units of different types are not added together");
+
+    let view = &produced_view::LINES;
+    let Program::TimeChart(stepping) = view.program else { panic!("the Lines view is a time chart") };
+    let mut src = series_source(0, 3, |h, out| {
+        out.set(produced::key_of(0, produced::MILITARY_TOTAL), Reading::Value(1_000 * i64::from(h)));
+        out.set(produced::key_of(1, produced::MILITARY_TOTAL), Reading::Value(500 * i64::from(h)));
+        out.set(produced::key_of(0, 44), Reading::Value(1_000 * i64::from(h)));
+    });
+    let sl = slice(&mut src, 0, 3);
+    let sides = [Side::Read(Arc::new(holders_table(&[("KQA", 0, 0, None), ("KQB", 1, 0, None)])))];
+    let beside = Beside::new(view.beside(), &sides);
+    let root = (stepping.project)(&view.options(Vec::new()).unwrap(), &sl, &beside, 3).unwrap();
+    assert_eq!(root.keys().len(), 2, "at the root the Lines view draws each country's military factory IC, one line each");
+    assert_ne!(root.spec().empty.as_ref().map(|e| e.label()), Some(produced_view::ONE_TYPE), "and never asks for one type");
+    let counted = view.options([("count".to_owned(), OptionValue::Choice(Arc::from("units")))]).unwrap();
+    let units_root = (stepping.project)(&counted, &sl, &beside, 3).unwrap();
+    assert_eq!((units_root.keys().len(), units_root.spec().empty.as_ref().map(|e| e.label())), (0, Some(produced_view::ONE_TYPE)), "units of different types are never added, so units still ask for one type");
+}
+
+#[test]
 fn equipment_produced_series_lines_and_race_match_recorded_totals_and_follow_holders() {
     let campaign = output_campaign();
     let reg = Registration::Stream(&produced::DATASET);
@@ -597,10 +653,10 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
         ["Zeqq Gear", "Zeqq Treads: Heavy Tread", "Zeqq Treads: Light Tread"],
         "Zeqq Treads is 210 of 240 IC, past two thirds, so it opens into its types; the dockyard's capital ship is not here"
     );
-    assert_eq!(total(&top), "Total \u{2265} 240 IC", "the foot adds every country, at least where a load missed hours");
+    assert_eq!(total(&top), "Total \u{2265} 240 IC \u{b7} Part Not Recorded", "the foot adds every country, at least where a load missed hours, and says so beside the bound");
     let gear = top.rows.columns().iter().find(|c| &*c.label == "Zeqq Gear").map(|c| Arc::clone(&c.key)).unwrap();
     let without = project_at(&race.options([("hidden".to_owned(), O::Rows(vec![gear]))]).unwrap()).unwrap();
-    assert_eq!(total(&without), "Total 210 IC", "a hidden part leaves the foot: the 30 IC of Zeqq Gear");
+    assert_eq!(total(&without), "Total 210 IC \u{b7} Part Not Recorded", "a hidden part leaves the foot: the 30 IC of Zeqq Gear");
     assert!(matches!(without.spec.0.total.as_ref().unwrap().value, Value::Partial { .. }), "a lower bound less a lower bound is still partial, with no direction to mark");
     let drill = top.spec.0.drill.as_ref().unwrap();
     let into = drill.part(&format!("part:{armor}/t:heavy_tread")).map(|i| (i.ids.iter().map(ToString::to_string).collect::<Vec<_>>(), i.title.to_string()));
@@ -610,7 +666,7 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     let m = project_at(&heavy).unwrap();
     assert_eq!(m.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["KQA#0", "KQB#1"]);
     assert_eq!(m.rows.cell(0, m.rows.column("value").unwrap()).value().and_then(Value::measured), Some(Fixed::integer(10)), "units count new production only");
-    assert_eq!(total(&m), "Total \u{2265} 14 Units");
+    assert_eq!(total(&m), "Total \u{2265} 14 Units \u{b7} Part Not Recorded");
     let trail: Vec<String> = m.spec.0.drill.as_ref().unwrap().trail.iter().map(|s| s.title.to_string()).collect();
     assert_eq!(trail, ["Zeqq Treads Produced", "Heavy Tread Produced"]);
     assert_eq!(m.spec.0.drill.as_ref().unwrap().share.as_deref(), None, "the share is said only when counting IC");
@@ -627,7 +683,7 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     let converted = at(&[&armor, "t:heavy_tread", "p:conversions"], 0, &[("count", O::Choice(Arc::from("units")))]);
     assert_eq!(total(&project_at(&converted).unwrap()), "Total 20 IC", "under Conversions units mean nothing, so the widget counts IC");
     let lean = at(&[&armor, "t:heavy_tread"], 0, &[("conversions", O::Toggle(false))]);
-    assert_eq!(total(&project_at(&lean).unwrap()), "Total \u{2265} 140 IC", "Count Conversions off leaves conversions out");
+    assert_eq!(total(&project_at(&lean).unwrap()), "Total \u{2265} 140 IC \u{b7} Part Not Recorded", "Count Conversions off leaves conversions out");
     let ic = project_at(&at(&[&armor], 0, &[])).unwrap();
     assert_eq!(ic.spec.0.drill.as_ref().unwrap().share.as_deref(), Some("88%"), "a drilled part says its share of the widget's whole");
 

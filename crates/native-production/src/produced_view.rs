@@ -572,6 +572,9 @@ fn lines_of(w: &Widget, options: &Options, beside: &Beside<'_>) -> Result<Lines,
     let path = options.drill().map(|d| d.path.as_slice()).unwrap_or_default();
     let category = path.iter().find_map(|id| id.strip_prefix(produced_tree::CATEGORY)).and_then(|key| Category::of_token(key).ok());
     let token = match path.last().map(|id| &**id) {
+        None if options.choice("count") == UNITS => return held(w.one_type),
+        None if !options.toggle_or(w.purpose.name, true) => return held(w.series_only),
+        None => Some(crate::produced::factory_total(w.factory)),
         Some(id) if id.starts_with(produced_tree::PURPOSE) => return held(ALWAYS_BY_DESIGN),
         Some(id) if (id.starts_with(produced_tree::TYPE) || id.starts_with(produced_tree::TOKEN)) && (options.choice("count") == UNITS || !options.toggle_or(w.purpose.name, true)) => return held(w.series_only),
         Some(id) if id.starts_with(produced_tree::TOKEN) => id.strip_prefix(produced_tree::TOKEN).and_then(|t| t.parse().ok()),
