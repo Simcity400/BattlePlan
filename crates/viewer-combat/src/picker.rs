@@ -156,11 +156,18 @@ impl Placed {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct PickerDrawn {
     pub drawn: Drawn,
     pub controls: Vec<Placed>,
     pub clicked: Vec<(Control, usize)>,
+    popup: Popup,
+}
+
+#[derive(Clone, Default)]
+struct Popup {
+    drawn: Drawn,
+    controls: Vec<Placed>,
 }
 
 impl PickerDrawn {
@@ -169,7 +176,26 @@ impl PickerDrawn {
             drawn: self.drawn.again(),
             controls: self.controls.clone(),
             clicked: Vec::new(),
+            popup: Popup {
+                drawn: self.popup.drawn.again(),
+                controls: self.popup.controls.clone(),
+            },
         }
+    }
+
+    pub fn every_control(&self) -> impl Iterator<Item = &Placed> {
+        self.controls.iter().chain(&self.popup.controls)
+    }
+
+    pub fn lift_popup(&mut self) {
+        let Popup { drawn, controls } = std::mem::take(&mut self.popup);
+        let first = self.drawn.batch.quads.len();
+        self.drawn.batch.append(&drawn.batch);
+        for (index, quad) in self.drawn.batch.quads.iter_mut().enumerate().skip(first) {
+            quad.layer = super::window_layer(index);
+        }
+        self.drawn.tooltips.extend(drawn.tooltips);
+        self.controls.extend(controls);
     }
 
     pub fn control_at(&self, point: [f32; 2]) -> Option<&Control> {
@@ -189,6 +215,7 @@ pub struct Picker {
     )>,
     root: Option<Retained>,
     list: Option<Retained>,
+    list_root: Option<GrownList>,
     slots: Option<Retained>,
     generation: u64,
     last: Option<u64>,
@@ -198,6 +225,12 @@ pub struct Picker {
     above: Vec<[f32; 4]>,
     owners: Vec<(Part, Placed)>,
     held: Option<(Shown, PickerDrawn)>,
+}
+
+struct GrownList {
+    name: &'static str,
+    rows: usize,
+    root: Box<content_reader_gui::gui::native::Element>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -260,7 +293,7 @@ impl Picker {
             .any(Retained::pointing)
     }
 
-    fn animating(&self) -> bool {
+    pub fn animating(&self) -> bool {
         [&self.root, &self.list, &self.slots]
             .into_iter()
             .flatten()
@@ -339,11 +372,7 @@ impl Picker {
             &inventory,
         );
         let tick = lifecycle::Tick { time, dt: 0.0 };
-        let mut out = PickerDrawn {
-            drawn: Drawn::default(),
-            controls: Vec::new(),
-            clicked: Vec::new(),
-        };
+        let mut out = PickerDrawn::default();
         let root = gui::template(&windows, PICKER_WINDOW).map_err(super::invalid)?;
         self.refresh_values(state, root);
         let holder = [
@@ -435,6 +464,7 @@ impl Picker {
         }
         let root_controls = out.controls.len();
         let mut slot_controls = root_controls;
+        let mut popup = PickerDrawn::default();
         match state.open {
             Open::None => {
                 self.list = None;
@@ -444,6 +474,7 @@ impl Picker {
                 self.slots = None;
                 draw_list(
                     &mut self.list,
+                    &mut self.list_root,
                     ALL_MODES_WINDOW,
                     state,
                     None,
@@ -455,7 +486,7 @@ impl Picker {
                     advance,
                     hovers,
                     shared(Part::List),
-                    &mut out,
+                    &mut popup,
                 )?;
             }
             Open::Assign(slot) => {
@@ -471,11 +502,12 @@ impl Picker {
                     advance,
                     hovers,
                     shared(Part::Slots),
-                    &mut out,
+                    &mut popup,
                 )?;
-                slot_controls = out.controls.len();
+                slot_controls = root_controls + popup.controls.len();
                 draw_list(
                     &mut self.list,
+                    &mut self.list_root,
                     ASSIGN_WINDOW,
                     state,
                     Some(slot),
@@ -487,13 +519,21 @@ impl Picker {
                     advance,
                     hovers,
                     shared(Part::List),
-                    &mut out,
+                    &mut popup,
                 )?;
             }
         }
+        out.clicked.append(&mut popup.clicked);
+        out.drawn.sounds.append(&mut popup.drawn.sounds);
+        for (reason, count) in std::mem::take(&mut popup.drawn.refused) {
+            *out.drawn.refused.entry(reason).or_default() += count;
+        }
+        out.popup = Popup {
+            drawn: popup.drawn,
+            controls: popup.controls,
+        };
         self.owners = out
-            .controls
-            .iter()
+            .every_control()
             .enumerate()
             .map(|(at, placed)| {
                 let part = if at < root_controls {
@@ -507,8 +547,7 @@ impl Picker {
             })
             .collect();
         self.above = out
-            .controls
-            .iter()
+            .every_control()
             .filter(|placed| placed.control == Control::Window)
             .map(|placed| placed.rect)
             .collect();
@@ -767,7 +806,8 @@ fn entry_values(mode: &ModeButton, selected: bool, shortcut: Option<&str>) -> Va
 #[expect(clippy::too_many_arguments, reason = "the retained list, its state and assignment, the window's resources, and the frame's clock and input")]
 fn draw_list(
     kept: &mut Option<Retained>,
-    name: &str,
+    grown_root: &mut Option<GrownList>,
+    name: &'static str,
     state: &State<'_>,
     assigning: Option<usize>,
     windows: &viewer_native_gui::native_windows::NativeWindows,
@@ -785,11 +825,17 @@ fn draw_list(
         .iter()
         .filter(|mode| mode.frame.is_none())
         .count();
-    let root = &grown(
-        gui::template(windows, name).map_err(super::invalid)?,
-        scripted,
-    )
-    .map_err(super::invalid)?;
+    if grown_root
+        .as_ref()
+        .is_none_or(|grown| grown.name != name || grown.rows != scripted)
+    {
+        let root = grown(gui::template(windows, name).map_err(super::invalid)?, scripted)
+            .map_err(super::invalid)?;
+        *grown_root = Some(GrownList { name, rows: scripted, root: Box::new(root) });
+        *kept = None;
+    }
+    let root: &content_reader_gui::gui::native::Element =
+        &grown_root.as_ref().expect("grown above").root;
     let retained = gui::ensure(kept, name, root, viewport, resources).map_err(super::invalid)?;
     let selected = |mode: &ModeButton| match assigning {
         Some(slot) => state
@@ -1075,6 +1121,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_list_of_every_mode_draws_each_row_on_every_frame_it_is_open() {
+        let (folder, assets, _) = crate::assets::tests::synthetic_assets("all_modes_list", "", |_| {});
+        let windows = viewer_native_gui::native_windows::NativeWindows::read(
+            br#"guiTypes = {
+                containerWindowType = { name = unit_counter_navy }
+                containerWindowType = { name = naval_combat_mapicon }
+                containerWindowType = { name = MapmodesInterface_Ingame }
+                containerWindowType = { name = ConfigurableMapMode size = { width = 160 height = 20 }
+                    instantTextBoxType = { name = name font = "fixture_font" maxWidth = 140 maxHeight = 19 }
+                    instantTextBoxType = { name = shortcut font = "fixture_font" maxWidth = 140 maxHeight = 19 } }
+                containerWindowType = { name = WindowWithAllMapModes_Standalone position = { x = -255 y = -292 }
+                    size = { width = 180 height = 296 } Orientation = lower_RIGHT
+                    gridboxtype = { name = slots position = { x = 2 y = 5 } size = { width = 160 height = 284 }
+                        slotsize = { width = 160 height = 22 } max_slots_horizontal = 1 } } }"#,
+            [1920, 1080],
+        )
+        .unwrap();
+        let inventory = gui_resources::GuiAssets::new(&assets, &Bindings::default());
+        let localisation = Default::default();
+        let flags = crate::assets::tests::synthetic_flags(&assets);
+        let resources = gui_resources::GuiResources::new(&assets, &windows, &localisation, flags, flags, &inventory);
+        let mode = |token: &str| ModeButton {
+            token: token.to_owned(),
+            frame: Some(0),
+            sprite_name: None,
+            unavailable: None,
+            name: token.to_owned(),
+            tooltip: String::new(),
+            description: String::new(),
+        };
+        let modes = [mode("states"), mode("diplomacy"), mode("ideology")];
+        let state = State {
+            four_buttons: true,
+            slots: &[],
+            configurable_from: 4,
+            modes: &modes,
+            selected: "default",
+            toggles: Toggles::default(),
+            open: Open::All,
+            click_info: "",
+            click_info_assign: "",
+            all_tooltip: "",
+            default_tooltip: "",
+            shortcuts: &[],
+        };
+        let (mut kept, mut grown) = (None, None);
+        for frame in 0..3 {
+            let mut out = PickerDrawn::default();
+            draw_list(&mut kept, &mut grown, ALL_MODES_WINDOW, &state, None, &windows, &resources, [1920, 1080], lifecycle::Tick { time: frame as f32 / 60.0, dt: 1.0 / 60.0 }, 1, true, false, None, &mut out)
+                .unwrap();
+            let lost: Vec<_> = out.drawn.refused.keys().filter(|why| why.contains("is not an element") || why.contains("is not drawn")).collect();
+            assert!(lost.is_empty(), "frame {frame}: {lost:?}");
+            let rows: Vec<_> = out.controls.iter().filter_map(|placed| match &placed.control {
+                Control::Entry(token) => Some(token.as_str()),
+                _ => None,
+            }).collect();
+            assert_eq!(rows, ["states", "diplomacy", "ideology"], "frame {frame}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn slots_take_the_large_buttons_then_the_small_ones() {
         assert_eq!(button_of_slot(0, false), Some(0));
         assert_eq!(button_of_slot(3, true), Some(3));
@@ -1086,12 +1194,11 @@ mod tests {
     #[test]
     fn the_topmost_control_under_the_pointer_takes_the_click() {
         let drawn = PickerDrawn {
-            drawn: Drawn::default(),
             controls: vec![
                 Placed::new([0.0, 0.0, 100.0, 50.0], Control::Window),
                 Placed::new([10.0, 10.0, 20.0, 20.0], Control::Slot(1)),
             ],
-            clicked: Vec::new(),
+            ..PickerDrawn::default()
         };
         assert_eq!(drawn.control_at([15.0, 15.0]), Some(&Control::Slot(1)));
         assert_eq!(drawn.control_at([60.0, 15.0]), Some(&Control::Window));

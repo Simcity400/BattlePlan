@@ -189,7 +189,7 @@ pub(crate) fn dump(
     document: &Document,
     options: &crate::Options,
 ) -> Result<picker::PickerDrawn, String> {
-    PickerState::default().draw(
+    let mut drawn = PickerState::default().draw(
         document,
         &options.map_mode,
         dump_toggles(document, options),
@@ -199,7 +199,9 @@ pub(crate) fn dump(
         true,
         None,
         four_buttons(document),
-    )
+    )?;
+    drawn.lift_popup();
+    Ok(drawn)
 }
 
 struct PickerLabels {
@@ -679,6 +681,7 @@ impl Viewer {
             && !self.picker.find.open
             && !self.picker.holding()
             && !self.picker.pointing()
+            && !self.picker.picker.animating()
             && !self.options.window_dump;
         let cache_key = cacheable.then(|| {
             let slide = document
@@ -720,6 +723,7 @@ impl Viewer {
         );
         Some(drawn.map(|mut drawn| {
             self.draw_map_windows(document, extent, hovers, time, advance, input, &mut drawn);
+            drawn.lift_popup();
             if let Some(key) = cache_key {
                 self.picker.cached = Some(PickerCache { key, drawn: drawn.clone() });
             } else {
