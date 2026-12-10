@@ -299,6 +299,9 @@ pub enum Action {
     FullScreen,
     Expand,
     Diagnostics,
+    InterfaceLarger,
+    InterfaceSmaller,
+    InterfaceReset,
     Play,
     SpeedUp,
     SpeedDown,
@@ -345,12 +348,15 @@ const fn c(ch: char) -> Chord {
     Chord::key(Key::Char(ch))
 }
 
-pub const ACTIONS: [Action; 57] = [
+pub const ACTIONS: [Action; 60] = [
     Action::Sidebar,
     Action::Search,
     Action::FullScreen,
     Action::Expand,
     Action::Diagnostics,
+    Action::InterfaceLarger,
+    Action::InterfaceSmaller,
+    Action::InterfaceReset,
     Action::Play,
     Action::SpeedUp,
     Action::SpeedDown,
@@ -419,6 +425,9 @@ impl Action {
             Action::FullScreen => "app.full-screen",
             Action::Expand => "widget.expand",
             Action::Diagnostics => "app.diagnostics",
+            Action::InterfaceLarger => "app.interface-larger",
+            Action::InterfaceSmaller => "app.interface-smaller",
+            Action::InterfaceReset => "app.interface-reset",
             Action::Play => "playback.play",
             Action::SpeedUp => "playback.up",
             Action::SpeedDown => "playback.down",
@@ -471,6 +480,9 @@ impl Action {
             Action::FullScreen => "Full Screen",
             Action::Expand => "Expand Widget",
             Action::Diagnostics => "Diagnostics",
+            Action::InterfaceLarger => "Larger Interface",
+            Action::InterfaceSmaller => "Smaller Interface",
+            Action::InterfaceReset => "Reset Interface Scale",
             Action::Play => "Play Or Pause",
             Action::SpeedUp => "Speed Up",
             Action::SpeedDown => "Speed Down",
@@ -514,7 +526,7 @@ impl Action {
 
     pub fn section(self) -> Section {
         match self {
-            Action::Sidebar | Action::Search | Action::FullScreen | Action::Expand | Action::Diagnostics => Section::App,
+            Action::Sidebar | Action::Search | Action::FullScreen | Action::Expand | Action::Diagnostics | Action::InterfaceLarger | Action::InterfaceSmaller | Action::InterfaceReset => Section::App,
             Action::Play | Action::SpeedUp | Action::SpeedDown | Action::Speed(_) => Section::Playback,
             Action::Slot(_) => Section::MapModes,
             Action::CameraNext | Action::WalkForward | Action::WalkBack | Action::WalkLeft | Action::WalkRight | Action::WalkJump | Action::WalkGrow | Action::WalkShrink | Action::WalkResetSize | Action::WalkPerson => Section::Walk,
@@ -544,6 +556,9 @@ impl Action {
         const PLUS: [Chord; 2] = [c('+'), Chord::key(Key::NumPlus)];
         const MINUS: [Chord; 2] = [c('-'), Chord::key(Key::NumMinus)];
         const F12: [Chord; 1] = [Chord::key(Key::F(12))];
+        const CTRL_PLUS: [Chord; 2] = [Chord::ctrl(Key::Char('+')), Chord::ctrl(Key::NumPlus)];
+        const CTRL_MINUS: [Chord; 2] = [Chord::ctrl(Key::Char('-')), Chord::ctrl(Key::NumMinus)];
+        const CTRL_ZERO: [Chord; 1] = [Chord::ctrl(Key::Char('0'))];
         const W: [Chord; 1] = [c('w')];
         const S: [Chord; 1] = [c('s')];
         const A: [Chord; 1] = [c('a')];
@@ -563,6 +578,9 @@ impl Action {
             Action::FullScreen => Source::Ours(&F11),
             Action::Expand => Source::Ours(&CTRL_ENTER),
             Action::Diagnostics => Source::Ours(&CTRL_F3),
+            Action::InterfaceLarger => Source::Ours(&CTRL_PLUS),
+            Action::InterfaceSmaller => Source::Ours(&CTRL_MINUS),
+            Action::InterfaceReset => Source::Ours(&CTRL_ZERO),
             Action::Play | Action::WalkJump => Source::Ours(&SPACE),
             Action::SpeedUp => Source::Ours(&PLUS),
             Action::SpeedDown => Source::Ours(&MINUS),

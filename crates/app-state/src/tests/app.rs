@@ -752,6 +752,30 @@ fn shortcuts_change_settings_and_never_fire_while_typing() {
 }
 
 #[test]
+fn interface_scale_keys_step_through_what_the_window_fits_and_the_window_holds_a_larger_choice() {
+    let mut app = start();
+    let ctrl = Mods { ctrl: true, ..Mods::default() };
+    let press = |app: &mut App, code: u32, key: Key| {
+        app.step(AppEvent::Input(InputEvent::KeyDown { code, key, mods: ctrl, repeat: false }));
+        app.step(AppEvent::Input(InputEvent::KeyUp { code }));
+        (app.settings().value().appearance.interface_scale, app.interface_scale())
+    };
+    app.step(AppEvent::Room([1280, 800]));
+    assert_eq!(press(&mut app, 13, Key::Char('+')), (110, 110));
+    assert_eq!(press(&mut app, 13, Key::Char('+')), (125, 125));
+    assert_eq!(press(&mut app, 13, Key::NumPlus), (125, 125), "150% would leave 853 × 533 points, below the smallest layout, so it is not offered");
+    assert_eq!(press(&mut app, 12, Key::Char('-')), (110, 110));
+    assert_eq!(press(&mut app, 11, Key::Char('0')), (100, 100));
+    let mut chosen = app.settings().value().clone();
+    chosen.appearance.interface_scale = 150;
+    app.step(AppEvent::Settings(chosen));
+    assert_eq!(app.interface_scale(), 125, "a choice larger than the window fits is held at the largest step that fits");
+    app.step(AppEvent::Room([1920, 1080]));
+    assert_eq!(app.interface_scale(), 150, "and returns when the window grows");
+    assert_eq!(press(&mut app, 12, Key::NumMinus), (125, 125));
+}
+
+#[test]
 fn choosing_a_recordings_folder_reads_it_and_a_channel_change_checks_again() {
     let mut app = start();
     let mut next = app.settings().value().clone();

@@ -20,7 +20,6 @@ pub const MAP_VIEW: &str = "Map View";
 pub const MUTE: &str = "Mute Map Audio";
 pub const TECHNICAL_OVERLAY: &str = "Technical Overlay";
 pub const VERTICAL_SYNC: &str = "Vertical Sync";
-pub const INTERFACE_SCALE: &str = "Interface Scale";
 pub const MAP_SCALE: &str = "Map Interface Scale";
 pub const PARTS: &str = "Parts";
 
@@ -108,12 +107,7 @@ fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: 
         });
     });
     section(m, SCALE, None, |_| {}, |m| {
-        lined(m, "map.interface_scale", true, Height::Row, INTERFACE_SCALE, |m| {
-            if let Some(picked) = page::slider(m, egui::Id::new(("settings scale", "map.interface_scale")), INTERFACE_SCALE, map.interface_scale, app_state::settings::INTERFACE_SCALE) {
-                out.push(edited(settings, |s| s.map.interface_scale = picked));
-            }
-        });
-        lined(m, "map.map_scale", false, Height::Row, MAP_SCALE, |m| match map.map_scale {
+        lined(m, "map.map_scale", true, Height::Row, MAP_SCALE, |m| match map.map_scale {
             Some(scale) => {
                 if let Some(picked) = page::slider(m, egui::Id::new(("settings scale", "map.map_scale")), MAP_SCALE, scale, app_state::settings::MAP_SCALE) {
                     out.push(edited(settings, |s| s.map.map_scale = Some(picked)));

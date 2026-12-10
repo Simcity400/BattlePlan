@@ -56,7 +56,11 @@ pub const CANCEL: &str = "Cancel";
 pub const UNCAPPED: &str = "Uncapped";
 pub const FONT_SIZE: &str = "Font Size";
 pub const WORD_WRAP: &str = "Word Wrapping";
-pub const MAP_TEXT: &str = "The map’s own controls keep their size: set it with Map Interface Scale, under Map › Graphics.";
+pub const LARGER_TEXT: &str = "For text larger than 20 px, raise Interface Scale.";
+pub const INTERFACE_SCALE: &str = "Interface Scale";
+pub const INTERFACE_NOTE: &str = "Enlarges the whole app. The map’s own controls keep their size: set it with Map Interface Scale, under Map › Graphics.";
+pub const NEEDS_LARGER_WINDOW: &str = "Needs a larger window";
+
 pub const SHOW_HIDDEN: &str = "Show Hidden Game Content";
 pub const FRAME_LIMIT: &str = "Frame Rate Limit";
 pub const NO_LIMIT: &str = "No Limit";
@@ -66,6 +70,10 @@ pub const HISTORY_SHOWN: &str = "History Shown";
 pub const AUTOMATIC: &str = "Automatic";
 pub const MEDIA_FOUNDATION: &str = "Windows Media Foundation";
 pub const FFMPEG: &str = "FFmpeg";
+
+pub fn interface_held(applied: u16) -> String {
+    format!("Held at {applied}% until the window is larger.")
+}
 
 pub use app_base::ui_types::Folder;
 
@@ -126,6 +134,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "appearance.chart_motion", section: Section::Appearance, title: "Chart Motion", keywords: "snappy smooth cinematic animation" },
     SettingEntry { id: "appearance.frame_rate", section: Section::Appearance, title: "Playback Frame Rate", keywords: "fps 30 60 120 uncapped refresh" },
     SettingEntry { id: "appearance.font_size", section: Section::Appearance, title: FONT_SIZE, keywords: "text typography size larger smaller" },
+    SettingEntry { id: "appearance.interface_scale", section: Section::Appearance, title: INTERFACE_SCALE, keywords: "zoom ui size dpi larger bigger text" },
     SettingEntry { id: "appearance.word_wrap", section: Section::Appearance, title: WORD_WRAP, keywords: "tables text lines wrap" },
     SettingEntry { id: "map.game", section: GRAPHICS, title: MATCH_GAME, keywords: "revert defaults graphics game follow" },
     SettingEntry { id: "map.anti_aliasing", section: GRAPHICS, title: "Anti-Aliasing", keywords: "msaa samples smooth edges" },
@@ -133,7 +142,6 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "map.vsync", section: GRAPHICS, title: "Vertical Sync", keywords: "vsync tear frame rate display" },
     SettingEntry { id: "map.frame_limit", section: GRAPHICS, title: FRAME_LIMIT, keywords: "fps cap battery limit maps" },
     SettingEntry { id: "map.diagnostics", section: GRAPHICS, title: "Technical Overlay", keywords: "fps debug stats overlay diagnostics technical ctrl f3 problems" },
-    SettingEntry { id: "map.interface_scale", section: GRAPHICS, title: "Interface Scale", keywords: "zoom ui size dpi" },
     SettingEntry { id: "map.map_scale", section: GRAPHICS, title: "Map Interface Scale", keywords: "map zoom ui size match game" },
     SettingEntry { id: "map.quality", section: GRAPHICS, title: "Quality", keywords: "resolution shaders reflections shadows day night cycle" },
     SettingEntry { id: "map.world", section: LAYERS, title: "World", keywords: "map layers water borders rivers trees railways buildings weather sky" },
@@ -766,11 +774,27 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, (room, compact):
     });
     section(m, "Text", None, |_| {}, |m| {
         settings_row(m, "appearance.font_size", true, Height::Row, |m| {
-            m.labelled_noted(FONT_SIZE, MAP_TEXT, |m| {
+            m.labelled_noted(FONT_SIZE, LARGER_TEXT, |m| {
                 let range = app_state::settings::TEXT_SIZE;
                 let sizes: Vec<(u8, String)> = ((range.start().round() as u8)..=(range.end().round() as u8)).map(|size| (size, format!("{size} px"))).collect();
                 if let Some(size) = select(m, egui::Id::new("settings font size"), FONT_SIZE, &settings.typography.size, &sizes) {
                     out.push(with(&|s| s.typography.size = size));
+                }
+            });
+        });
+        settings_row(m, "appearance.interface_scale", false, Height::Row, |m| {
+            let (chosen, applied, room) = (look.interface_scale, app.interface_scale(), app.room());
+            let note = if applied < chosen { format!("{} {INTERFACE_NOTE}", interface_held(applied)) } else { INTERFACE_NOTE.to_owned() };
+            m.labelled_noted(INTERFACE_SCALE, &note, |m| {
+                let steps = app_state::settings::INTERFACE_SCALES;
+                let labels = steps.map(|step| format!("{step}%"));
+                let labels = labels.each_ref().map(String::as_str);
+                let held: Vec<usize> = steps.iter().enumerate().filter(|(_, step)| !app_state::settings::interface_fits(**step, room)).map(|(at, _)| at).collect();
+                let tips = steps.map(|step| if app_state::settings::interface_fits(step, room) { "" } else { NEEDS_LARGER_WINDOW });
+                if let Some(at) = m.segments(egui::Id::new("settings interface scale"), &Segments::new(INTERFACE_SCALE, &labels, steps.iter().position(|step| *step == applied)).tips(&tips).held(&held))
+                    && let Some(step) = steps.get(at).copied().filter(|step| *step != chosen)
+                {
+                    out.push(with(&|s| s.appearance.interface_scale = step));
                 }
             });
         });
@@ -1397,8 +1421,10 @@ mod tests {
         let scale = named(&shown, &|label| label == crate::settings_map::MAP_SCALE);
         assert!(scale.disabled, "Match The Game holds the map scale, so its slider reports disabled");
         assert!(!scale.steps && !scale.clicks, "a held slider offers no step or click");
-        let interface = named(&shown, &|label| label == crate::settings_map::INTERFACE_SCALE);
-        assert!(!interface.disabled && interface.steps && interface.ranged, "an editable slider offers Increment and Decrement over its range");
+        app.step(AppEvent::Settings(Settings { map: app_state::settings::MapSettings { map_scale: Some(125), ..Settings::default().map }, ..Settings::default() }));
+        let shown = settle(&ctx, &kit, &app, &mut time, Vec::new());
+        let scale = named(&shown, &|label| label == crate::settings_map::MAP_SCALE);
+        assert!(!scale.disabled && scale.steps && scale.ranged, "an editable slider offers Increment and Decrement over its range");
     }
 
     #[test]

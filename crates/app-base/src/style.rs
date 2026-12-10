@@ -261,7 +261,6 @@ pub struct Look {
     pub appearance: app_state::settings::Appearance,
     pub theme: app_state::settings::Theme,
     pub scale: u32,
-    pub interface: u16,
     pub reduced: bool,
     pub families: scene_text::Families,
     pub typography: scene_style::Typography,
@@ -279,7 +278,6 @@ impl Look {
             families,
             theme,
             scale: pixels_per_point.to_bits(),
-            interface: settings.map.interface_scale,
             reduced: reduced(settings, system_reduced),
             design: scene_style::live::generation(),
         }
