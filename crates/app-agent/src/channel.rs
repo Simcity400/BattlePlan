@@ -51,11 +51,11 @@ mod pipe {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::time::{Duration, Instant};
 
-    use windows_sys::Win32::Foundation::{ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::Foundation::{ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
     use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
     use windows_sys::Win32::Security::{GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
     use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT};
-    use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW};
+    use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW};
     use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, OpenProcessToken};
 
@@ -156,11 +156,20 @@ mod pipe {
                 Some(handle) => handle,
                 None => create(&self.name, false)?,
             };
-            // SAFETY: the handle is a pipe instance this server owns; a synchronous connect waits for a client.
-            let connected = unsafe { ConnectNamedPipe(handle.as_raw_handle(), std::ptr::null_mut()) } != 0;
-            // SAFETY: GetLastError reads this thread's last error, set by the call above.
-            if !connected && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {
-                return Err(io::Error::last_os_error());
+            loop {
+                // SAFETY: the handle is a pipe instance this server owns; a synchronous connect waits for a client.
+                if unsafe { ConnectNamedPipe(handle.as_raw_handle(), std::ptr::null_mut()) } != 0 {
+                    break;
+                }
+                // SAFETY: GetLastError reads this thread's last error, set by the call above.
+                match unsafe { GetLastError() } {
+                    ERROR_PIPE_CONNECTED => break,
+                    // SAFETY: a client opened this instance and closed it before the connect; disconnecting frees the instance for the next client.
+                    ERROR_NO_DATA => unsafe {
+                        DisconnectNamedPipe(handle.as_raw_handle());
+                    },
+                    error => return Err(io::Error::from_raw_os_error(error as i32)),
+                }
             }
             self.next = create(&self.name, false).ok();
             Ok(std::fs::File::from(handle))
@@ -283,10 +292,11 @@ mod tests {
     }
 
     #[test]
-    fn a_listener_answers_frames_and_a_second_bind_is_refused() {
+    fn a_listener_answers_frames_past_a_client_that_left_early_and_a_second_bind_is_refused() {
         let name = endpoint("test", &[format!("frames-{}", std::process::id()).as_bytes()]).unwrap();
         let mut listener = Listener::bind(&name).unwrap();
         assert_eq!(Listener::bind(&name).err().map(|error| error.kind()), Some(io::ErrorKind::AddrInUse), "one server per endpoint");
+        drop(connect(&name, Duration::ZERO).expect("a readiness probe connects"));
         let served = std::thread::spawn(move || {
             let (mut stream, asked) = loop {
                 let mut stream = listener.accept().unwrap();
