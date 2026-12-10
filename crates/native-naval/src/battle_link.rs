@@ -1196,6 +1196,7 @@ pub fn resolve_battle_key_with(
                 start_hour: first_hour,
                 end_hour: merged.result_ref.map(|r| r.result_hour).or(merged.end_hour),
                 end_seen: merged.end_seen || merged.result_ref.is_some(),
+                within_hour: false,
             }))
         }
         NavalBattleKey::Result { id: result_id } => {
@@ -1253,6 +1254,7 @@ pub fn resolve_battle_key_with(
                 start_hour: linked_combat.map_or(res.result_hour, |(_, fh)| fh),
                 end_hour: Some(res.result_hour),
                 end_seen: true,
+                within_hour: false,
             }))
         }
     }
@@ -1455,6 +1457,7 @@ pub fn resolve_sinking_occurrence_with(
                 start_hour,
                 end_hour,
                 end_seen,
+                within_hour: false,
             }))
         }
     }

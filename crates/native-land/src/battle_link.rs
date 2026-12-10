@@ -712,6 +712,10 @@ pub fn resolve_key_with(
         });
     }
 
+    let within_hour = key.result_only_hour.is_some()
+        && raw_spans.is_empty()
+        && end_hour == Some(key.start_hour)
+        && !dark_runs.iter().any(|run| run.contains(key.start_hour.saturating_sub(1)));
     Ok(LinkResolution::Linked(BattleLink {
         scope: scope.clone(),
         occurrence,
@@ -726,6 +730,7 @@ pub fn resolve_key_with(
         start_hour: key.start_hour,
         end_hour,
         end_seen,
+        within_hour,
     }))
 }
 
@@ -884,6 +889,19 @@ mod tests {
                     ..Default::default()
                 });
             }
+            if h == 4 {
+                ends.push(LandBattleEndRow {
+                    combat: 9,
+                    start_hour: 4,
+                    result_only: true,
+                    kind: LandBattleEndRow::RESULT_ONLY,
+                    end_hour: 4,
+                    province: 20,
+                    result_read: true,
+                    winners: Recorded::Value(2),
+                    ..Default::default()
+                });
+            }
             if h == 12 {
                 ends.push(LandBattleEndRow {
                     combat: 7,
@@ -943,6 +961,7 @@ mod tests {
         let occ_res_8 = find_occ(LandBattleKey { combat: 7, start_hour: 8, result_only_hour: Some(8) });
         let occ_res_12 = find_occ(LandBattleKey { combat: 7, start_hour: 8, result_only_hour: Some(12) });
         let occ_cross_gap = find_occ(LandBattleKey { combat: 5, start_hour: 14, result_only_hour: None });
+        let occ_after_dark = find_occ(LandBattleKey { combat: 9, start_hour: 4, result_only_hour: Some(4) });
 
         let LinkResolution::Linked(link_b1) = resolve_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_b1, 24).unwrap() else {
             panic!("b1 should link");
@@ -984,9 +1003,17 @@ mod tests {
         assert_eq!(sel_res_8.end_hour, Some(8));
         assert_eq!(sel_res_8.map_tab_refusal(), None);
         assert_eq!(sel_res_8.selection_at(8), Err(BATTLE_NOT_RECORDED_AT_HOUR));
+        assert!(sel_res_8.within_hour, "a result with no live reading, its hour before read, began and ended within its hour");
+        assert!(!sel_b1.within_hour && !sel_reused.within_hour);
+        let sel_after_dark = select_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_after_dark, 24, branch_span).unwrap().unwrap();
+        assert!(!sel_after_dark.within_hour, "the hour before was not read, so the battle may have run through it");
+        let opening = HourSpan { first: 8, last: 24 };
+        let sel_opening = select_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_res_8, 24, opening).unwrap().unwrap();
+        assert!(!sel_opening.within_hour, "a result in a history's first hour follows no hour of that history");
 
         let sel_res_12 = select_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_res_12, 24, branch_span).unwrap().unwrap();
         assert_eq!(sel_res_12.end_hour, Some(12));
+        assert!(!sel_res_12.within_hour, "a result whose end is not its start hour did not begin and end within one hour");
 
         let LinkResolution::Unlinked { reason, .. } = resolve_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &scope, occ_res_12, 10).unwrap() else {
             panic!("result-only written at 12 must not resolve at as_of_hour 10");

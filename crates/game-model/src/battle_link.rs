@@ -448,6 +448,7 @@ pub struct BattleLink {
     pub start_hour: i32,
     pub end_hour: Option<i32>,
     pub end_seen: bool,
+    pub within_hour: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -468,6 +469,7 @@ pub struct BattleSelection {
     pub as_of_hour: i32,
     pub playback_span: Option<HourSpan>,
     pub initial_hour: i32,
+    pub within_hour: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -587,6 +589,7 @@ impl BattleLink {
             as_of_hour,
             playback_span,
             initial_hour,
+            within_hour: self.within_hour && self.start_hour > branch_span.first,
         })
     }
 }
@@ -811,6 +814,7 @@ mod tests {
             start_hour: 100,
             end_hour: Some(106),
             end_seen: true,
+            within_hour: false,
         };
         assert_eq!(link.for_scope(&Scope::new("rev-1", 2)), Err(SCOPE_MISMATCH));
         assert_eq!(link.for_scope(&Scope::new("rev-2", 1)), Err(SCOPE_MISMATCH));
