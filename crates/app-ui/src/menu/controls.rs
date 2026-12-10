@@ -323,7 +323,7 @@ impl Menu<'_> {
         let c = self.kit.c;
         let button = self.kit.button(ButtonSize::Small);
         let glyph = self.kit.icon_button().glyph;
-        let style = Style { size: Size { width: width.map_or(auto(), length), height: length(button.height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(button.pad_x, 0.0), flex_shrink: 1.0, ..row(c.edit_button_gap) };
+        let style = Style { size: Size { width: auto(), height: length(button.height) }, min_size: Size { width: length(width.unwrap_or(0.0)), height: auto() }, padding: pad(button.pad_x, 0.0), flex_shrink: 1.0, ..row(c.edit_button_gap) };
         let (trigger, ()) = self.hit(id, Look::Button(ButtonKind::Secondary), Sense::click(), style, |m, _| {
             m.label(shown, c.button_font, c.button_ink, false);
             if warn.is_some() {
@@ -531,11 +531,26 @@ impl Menu<'_> {
     }
 
     fn labelled_as<R>(&mut self, label: &str, role: TypeRole, ink: ColourRole, control: impl FnOnce(&mut Self) -> R) -> R {
+        self.labelled_lines(label, role, ink, None, control)
+    }
+
+    pub fn labelled_noted<R>(&mut self, label: &str, note: &str, control: impl FnOnce(&mut Self) -> R) -> R {
+        let (role, ink) = (self.kit.row().label, self.kit.c.overlay_ink);
+        self.labelled_lines(label, role, ink, Some(note), control)
+    }
+
+    fn labelled_lines<R>(&mut self, label: &str, role: TypeRole, ink: ColourRole, sub: Option<&str>, control: impl FnOnce(&mut Self) -> R) -> R {
         let c = self.kit.c;
         let gap = self.kit.row().gap;
-        self.row(gap, |m| {
-            m.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..grow(row(0.0)) }, |m| m.label(label, role, ink, false));
-            m.boxed(Style { justify_content: JustifyContent::FLEX_END, flex_shrink: 0.0, ..row(c.button_gap) }, control)
+        let lines = Style { flex_wrap: FlexWrap::Wrap, gap: Size { width: length(gap), height: length(self.kit.menu.compact_pad) }, ..row(gap) };
+        self.boxed(lines, |m| {
+            m.boxed(Style { flex_grow: 1.0, flex_shrink: 1.0, ..column(c.menu_item_gap) }, |m| {
+                m.wrapped(label, role, ink);
+                if let Some(sub) = sub {
+                    m.wrapped(sub, TypeRole::Label, c.overlay_quiet_ink);
+                }
+            });
+            m.boxed(Style { flex_grow: 1.0, flex_shrink: 1.0, justify_content: JustifyContent::FLEX_END, ..row(c.button_gap) }, control)
         })
     }
 
@@ -611,21 +626,10 @@ impl Menu<'_> {
     }
 
     pub fn setting_row_sub<R>(&mut self, label: &str, sub: Option<&str>, height: Height, control: impl FnOnce(&mut Self) -> R) -> R {
-        let c = self.kit.c;
+        let ink = self.kit.c.overlay_ink;
         let style = self.row_style(height);
         let role = if height == Height::Form { TypeRole::Body } else { self.kit.row().label };
-        let gap = self.kit.row().gap;
-        self.boxed(style, |m| {
-            m.row(gap, |m| {
-                m.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..grow(column(c.menu_item_gap)) }, |m| {
-                    m.label(label, role, c.overlay_ink, false);
-                    if let Some(sub) = sub {
-                        m.label(sub, TypeRole::Label, c.overlay_quiet_ink, false);
-                    }
-                });
-                m.boxed(Style { justify_content: JustifyContent::FLEX_END, flex_shrink: 0.0, ..row(c.button_gap) }, control)
-            })
-        })
+        self.boxed(style, |m| m.labelled_lines(label, role, ink, sub, control))
     }
 
     pub fn setting_row_with<L, R>(&mut self, id: Id, label: &str, part: bool, lead: impl FnOnce(&mut Self) -> L, control: impl FnOnce(&mut Self) -> R) -> (L, R) {
