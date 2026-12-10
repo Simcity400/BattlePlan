@@ -124,7 +124,7 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
         if let Some(text) = layout::share_drawn(h) {
             centred(text, &h.name);
         }
-    } else if hover.is_none() && size > st.ring_wide
+    } else if hover.is_none() && size >= st.ring_wide
         && let Some(figure) = hole_total(c).filter(|f| cx.text.width(f, &cx.ty(st.hole_figure_font)) <= hole)
     {
         centred(figure, facts::TOTAL);
