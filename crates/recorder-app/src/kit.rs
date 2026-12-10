@@ -191,6 +191,10 @@ pub fn button(ui: &mut Ui, kit: &Kit, kind: Kind, label: &str, enabled: bool) ->
     chrome_controls::press(ui, &kit.c, &kit.tokens, chrome_controls::Density::Regular, &button)
 }
 
+pub fn button_height(kit: &Kit) -> f32 {
+    chrome_controls::metrics::button(&kit.c, chrome_controls::Density::Regular, chrome_controls::Size::Small).height
+}
+
 pub fn group(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
     ui.label(kit.text(text, kit.c.group_font, kit.c.group_ink))
 }

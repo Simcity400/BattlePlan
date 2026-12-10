@@ -11,7 +11,7 @@ use crate::{
 use chrome_controls::status::{self, Hooks, Layout, Press, Status};
 use egui::{Color32, Response, Sense, TextureHandle, Ui, Vec2};
 use replay_settings::recorder_settings::NextLoad;
-use scene_style::{ColourRole, TypeRole};
+use scene_style::{ColourRole, SpaceRole, TypeRole};
 use std::collections::HashMap;
 
 const LIST_HEIGHT: f32 = 380.0;
@@ -25,7 +25,7 @@ const ROW_HEIGHT: f32 = 36.0;
 const DIMMED: f32 = 0.45;
 const CARD_GAP: f32 = 10.0;
 const CARD_LINE_GAP: f32 = 2.0;
-const STRONG_FIT: f32 = 0.9;
+const DOT: f32 = 10.0;
 
 const KEPT_FRAMES: u64 = 60;
 
@@ -93,6 +93,10 @@ struct Draw<'a> {
 
 fn text_width(ui: &Ui, font: &egui::FontId, text: &str) -> f32 {
     ui.ctx().fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x)
+}
+
+fn drawn_width(ui: &Ui, text: egui::RichText) -> f32 {
+    egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x
 }
 
 fn short(ui: &Ui, kit: &Kit, text: &str, width: f32) -> String {
@@ -347,11 +351,10 @@ impl Draw<'_> {
     }
 
     fn card_name(&mut self, ui: &mut Ui, name: &str, temporary: bool, width: f32) {
-        let font = self.kit.font(TypeRole::Body);
-        let strong = width * STRONG_FIT;
-        let shown = words::fitted_name(name, |text| text_width(ui, &font, text) <= strong);
+        let strong = |text: &str| self.kit.strong(text, TypeRole::Body, self.kit.c.overlay_ink);
+        let shown = words::fitted_name(name, |text| drawn_width(ui, strong(text)) <= width);
         let cut = shown != name;
-        let label = ui.add(egui::Label::new(self.kit.strong(shown, TypeRole::Body, self.kit.c.overlay_ink)).truncate());
+        let label = ui.add(egui::Label::new(strong(&shown)).truncate());
         let hover = match (temporary, cut) {
             (true, true) => Some(format!("{name}\n{}", words::NAMED_ON_SAVE)),
             (true, false) => Some(words::NAMED_ON_SAVE.to_owned()),
@@ -422,14 +425,24 @@ impl Draw<'_> {
         text_ui.spacing_mut().item_spacing.y = CARD_LINE_GAP;
         let room = text_rect.width();
         self.card_name(&mut text_ui, &card.name, card.temporary, room);
+        let state = self.kit.strong(card.state, TypeRole::Label, ColourRole::TextPrimary);
+        let beside = card.when.as_ref().map(|when| self.kit.text(format!("\u{b7} {when}"), TypeRole::Label, ColourRole::TextSecondary));
+        let below = beside.as_ref().filter(|beside| {
+            let gap = CARD_LINE_GAP * 2.0;
+            DOT + gap + drawn_width(&text_ui, state.clone()) + gap + drawn_width(&text_ui, (*beside).clone()) > room
+        });
+        let below = below.and(card.when.as_ref()).map(|when| self.kit.text(when, TypeRole::Label, ColourRole::TextSecondary));
         text_ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = CARD_LINE_GAP * 2.0;
             self.dot(ui, card.dot);
-            ui.label(self.kit.strong(card.state, TypeRole::Label, ColourRole::TextPrimary));
-            if let Some(when) = &card.when {
-                ui.label(self.kit.text(format!("\u{b7} {when}"), TypeRole::Label, ColourRole::TextSecondary));
+            ui.label(state);
+            if let Some(beside) = beside.filter(|_| below.is_none()) {
+                ui.label(beside);
             }
         });
+        if let Some(below) = below {
+            text_ui.label(below);
+        }
         if let Some(bytes) = card.size {
             text_ui.label(self.kit.text(format!("On Disk {}", words::size(bytes)), TypeRole::Label, ColourRole::TextSecondary)).on_hover_text(words::SIZE_ON_DISK);
         }
@@ -874,30 +887,52 @@ impl Draw<'_> {
         }
         let failure = words::update_failure(state);
         let row = words::version(state, model.update_pending);
-        self.group(ui, Some("Version"), |draw, ui| {
-            draw.row(ui, &title, None, |draw, ui| {
-                if failure.is_some() {
-                    return;
-                }
-                if let Some(label) = row.button {
-                    let kind = if label.starts_with("Restart") { Kind::Primary } else { Kind::Secondary };
-                    let press = kit::button(ui, draw.kit, kind, label, row.enabled);
-                    draw.focus(&press, Focus::UpdateSettings);
-                    if press.clicked() {
-                        draw.act(Act::UpdatePress);
-                    }
-                }
-                if let Some(quantity) = &row.quantity {
-                    ui.label(draw.kit.text(quantity, TypeRole::Label, ColourRole::TextSecondary));
-                }
-                ui.label(draw.kit.text(&row.status, TypeRole::Label, ColourRole::TextSecondary));
-                if row.busy {
-                    draw.dot(ui, Dot::Spin);
-                }
-            });
-        });
+        self.group(ui, Some("Version"), |draw, ui| draw.version_row(ui, &title, failure.is_none().then_some(&row)));
         if let Some(failure) = failure {
             self.status(ui, "update failure", &failure, Some(Act::UpdatePress), !model.update_pending);
+        }
+    }
+
+    fn version_row(&mut self, ui: &mut Ui, title: &str, row: Option<&words::Version>) {
+        let kit = self.kit;
+        let pad = kit.tokens.space.get(SpaceRole::Sm);
+        let block = ui.id().with("version text block");
+        let text_height: f32 = ui.ctx().data(|data| data.get_temp(block)).unwrap_or(0.0);
+        let height = (text_height.max(kit::button_height(kit)) + 2.0 * pad).max(ROW_HEIGHT);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+        let mut right = rect.right();
+        if let Some((label, enabled)) = row.and_then(|row| row.button.map(|label| (label, row.enabled))) {
+            let mut action_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            let kind = if label.starts_with("Restart") { Kind::Primary } else { Kind::Secondary };
+            let press = kit::button(&mut action_ui, kit, kind, label, enabled);
+            self.focus(&press, Focus::UpdateSettings);
+            if press.clicked() {
+                self.act(Act::UpdatePress);
+            }
+            right = press.rect.left() - CARD_GAP;
+        }
+        let top = rect.center().y - text_height / 2.0;
+        let text_rect = egui::Rect::from_min_max(egui::pos2(rect.left(), top), egui::pos2(right.max(rect.left()), rect.bottom()));
+        let mut text_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(egui::Layout::top_down(egui::Align::Min)));
+        text_ui.spacing_mut().item_spacing.y = CARD_LINE_GAP;
+        text_ui.add(egui::Label::new(kit.text(title, TypeRole::Body, kit.c.overlay_ink)).wrap());
+        if let Some(row) = row {
+            text_ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = CARD_LINE_GAP * 2.0;
+                if row.busy {
+                    self.dot(ui, Dot::Spin);
+                }
+                let status = row.quantity.as_ref().map_or_else(|| row.status.clone(), |quantity| format!("{} \u{b7} {quantity}", row.status));
+                ui.add(egui::Label::new(kit.text(status, TypeRole::Label, ColourRole::TextSecondary)).wrap());
+            });
+            if let Some(blocked) = &row.blocked {
+                text_ui.add(egui::Label::new(kit.text(blocked, TypeRole::Label, kit.c.notice_ink)).wrap());
+            }
+        }
+        let measured = text_ui.min_rect().height().ceil();
+        if (measured - text_height).abs() >= 0.5 {
+            ui.ctx().data_mut(|data| data.insert_temp(block, measured));
+            ui.ctx().request_repaint();
         }
     }
 }

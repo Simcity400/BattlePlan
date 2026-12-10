@@ -863,6 +863,11 @@ mod tests {
         assert_eq!((failure.notice.title.as_str(), failure.notice.fix), ("Recording Not Saved", Some(Fix::Again)), "the failed operation and its recovery lead");
         assert_eq!(failure.notice.reason.as_deref(), Some("BattlePlan Recorder had already begun saving this session, so nothing was changed."), "the recorder’s own sentence is the reason, on hover");
         assert!(!model.offers(&Act::Stop(false)) && model.offers(&Act::Stop(true)), "Try Again is the one way to repeat the save; Discard stays");
+        assert_eq!(work(&model.act(Act::Retry(failure.retry), 1)), [Work::Stop { discard: false, session_key: 3 }], "Try Again repeats the save");
+        assert_eq!(model.prompt_failure, None, "the failure and its Try Again leave while the save is out");
+        assert!(model.act(Act::Retry(failure.retry), 1).is_empty(), "a second Try Again while the first is out sends nothing");
+        model.reply(Reply::Prompt { result: Err("the drive is busy".to_owned().into()), retry: failure.retry });
+        assert!(model.prompt_failure.is_some() && !model.prompt_busy, "a failed retry offers Try Again once more");
         let waiting = Act::Waiting { session: "s".into(), campaign: "c".into(), discard: false };
         model.reply(Reply::Waiting { result: Err("the drive is busy".to_owned().into()), session: "s".into(), campaign: "c".into(), discard: false });
         assert!(!model.offers(&waiting) && model.offers(&Act::Waiting { session: "t".into(), campaign: "c".into(), discard: false }), "a waiting row whose save failed offers Try Again alone; other rows keep Save");

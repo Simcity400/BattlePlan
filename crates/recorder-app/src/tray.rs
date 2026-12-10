@@ -485,10 +485,12 @@ const BADGE_INK: [u8; 3] = [0x1b, 0x1b, 0x1b];
 const WHITE: [u8; 3] = [0xff, 0xff, 0xff];
 const BADGE: (f64, f64, f64) = (12.0, 12.0, 4.1);
 const KNOCKOUT: f64 = 5.4;
+const RING: f64 = 6.4;
+const RING_HALF: f64 = 0.75;
 
 fn on_ring(x: f64, y: f64) -> bool {
     let distance = (x - 8.0).hypot(y - 8.0);
-    (6.4 - 0.75..=6.4 + 0.75).contains(&distance)
+    (RING - RING_HALF..=RING + RING_HALF).contains(&distance)
 }
 
 fn on_arc(x: f64, y: f64) -> bool {
@@ -537,7 +539,7 @@ fn base(light: Light, ink: [u8; 3], x: f64, y: f64) -> Option<([u8; 3], f64)> {
     if on_ring(x, y) {
         found = Some((ink, 1.0));
     }
-    if in_disc(x, y, (8.0, 8.0, if live { 3.3 } else { 2.6 })) {
+    if in_disc(x, y, (8.0, 8.0, if live { RING - RING_HALF } else { 2.6 })) {
         found = Some((if live { RED } else { ink }, 1.0));
     }
     found
