@@ -65,6 +65,7 @@ pub struct Bind {
     pub kept: Option<widget_data::drill::Kept>,
     pub summed: bool,
     pub part_art: Vec<(Arc<str>, widget_data::Art)>,
+    pub absent: Option<&'static str>,
 }
 
 impl Bind {
@@ -105,6 +106,7 @@ impl Bind {
             kept: None,
             summed: false,
             part_art: Vec::new(),
+            absent: None,
         }
     }
 
@@ -173,8 +175,8 @@ impl std::error::Error for BindError {}
 const NOT_A_VALUE: &str = "The dataset holds no value for this row.";
 const NO_ROW: &str = "The recording holds no reading for this country at this hour.";
 
-fn no_row() -> Value {
-    Value::NotRecorded(Reason::new(NO_ROW).expect("fixed reason"))
+fn no_row(bind: &Bind) -> Value {
+    Value::NotRecorded(Reason::new(bind.absent.unwrap_or(NO_ROW)).expect("fixed reason"))
 }
 
 fn absent_who(bind: &Bind, key: &RowKey) -> Who {
@@ -234,7 +236,7 @@ fn choose(bind: &Bind, table: &Table) -> Chosen {
                 table.rows()[*one].key.clone()
             }
             [] => {
-                missing.push(Pick::Missing { key: key.clone(), value: no_row() });
+                missing.push(Pick::Missing { key: key.clone(), value: no_row(bind) });
                 key.clone()
             }
             many => {

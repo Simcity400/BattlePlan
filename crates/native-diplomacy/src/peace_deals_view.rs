@@ -47,7 +47,7 @@ pub fn peace_table(_: &Options, page: &Page, _: &Beside<'_>, hour: i32) -> Resul
     let terms = t.text("terms", "Terms").id();
     t.title(PEACE_LOG.title);
     for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
+        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
     }
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;

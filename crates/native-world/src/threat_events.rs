@@ -502,7 +502,7 @@ pub fn events_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) ->
     let until = t.text("until", "Listed Until").id();
     t.title(THREAT_EVENTS.title);
     for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
+        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
     }
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;

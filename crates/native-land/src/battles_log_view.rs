@@ -141,7 +141,7 @@ pub fn battles_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, h
     let result = t.status("result", "Result").id();
     t.title(BATTLES_LOG.title);
     for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
+        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
     }
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;

@@ -1,13 +1,11 @@
 use views::common::COUNTRY;
-use std::sync::Arc;
 
-use dataset::State;
-use views::series::{self, Fact, HOLDERS, LABELS, Lines, Look, MixForm, MixLook, Names, OPTIONS, PART, Parts, mix};
+use views::series::{self, Fact, HOLDERS, LABELS, Lines, Look, MixForm, MixLook, Names, OPTIONS, Parts, mix};
 use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Slice, Stepping, View};
 
 const BREAKDOWN_OPTIONS: &[OptionSpec] = &[COUNTRY, views::chart::FROM, views::chart::TO];
 use widget_data::Format;
-use widget_data::model::{Table, Valid};
+use widget_data::model::Valid;
 use widget_models::time_chart::{Form, TimeChartModel};
 
 use crate::occupation_reserve::{ABSENT, NEGATIVE, OCCUPATION_RESERVE, TOTAL};
@@ -26,7 +24,7 @@ fn held_slots(state: &dataset::State) -> std::collections::BTreeSet<u64> {
 }
 
 fn main_bars(options: &Options, state: &dataset::State, beside: &Beside<'_>, hour: i32) -> Result<Valid<widget_models::bars::BarsModel>, String> {
-    let model = mix(&MAIN_LOOK, options, &sources_only(state), beside, hour)?;
+    let model = mix(&MAIN_LOOK, options, state, beside, hour)?;
     let held = held_slots(state);
     widget_models::bars::linked(model, DETAIL, |key| holder_slot(key.as_str()).is_some_and(|slot| held.contains(&slot))).map_err(|refusal| refusal.to_string())
 }
@@ -71,20 +69,8 @@ const MAIN_LOOK: MixLook = MixLook {
     names: Names::Labels(&dataset::countries::COUNTRIES),
     absent: ABSENT,
     parts: &[],
+    presence: &[TOTAL, NEGATIVE],
 };
-
-fn sources_only(state: &State) -> State {
-    let table = &state.table;
-    let Some(part) = table.column(PART) else { return state.clone() };
-    let mut kept = Table::new(table.columns().to_vec());
-    for row in table.rows() {
-        if row.cells[part].int().is_some_and(|p| p == i64::from(TOTAL) || p == i64::from(NEGATIVE)) {
-            continue;
-        }
-        let _ = kept.push(row.key.clone(), row.cells.clone());
-    }
-    State { table: kept, missing: state.missing.as_ref().map(Arc::clone), population: state.population.clone() }
-}
 
 pub static MAIN: View = View {
     kind: "occupation-reserve-manpower",
@@ -200,6 +186,7 @@ mod tests {
         assert_eq!(read.at(75, part_key(1, TOTAL)), Held::Value(0), "a holder whose entries are all negative holds no reserve");
         assert!(matches!(read.at(22, part_key(1, TOTAL)), Held::Missing(ref why) if why.contains(&format!("country {UNLINKED}"))), "an unlinked source leaves the reserve held not recorded");
         assert_eq!(read.at(10, part_key(5, 2)), Held::Absent, "a country with zero owned states is excluded");
+        assert_eq!((read.at(10, part_key(2, TOTAL)), read.at(10, part_key(5, TOTAL))), (Held::Value(0), Held::Absent), "a holder that owns states and holds no entry holds no reserve: zero, while a holder of no state is still left out");
         assert!(matches!(read.at(22, part_key(1, UNLINKED_SOURCE)), Held::Missing(ref why) if why.contains(&format!("country {UNLINKED}"))), "an unlinked source marks a missing reading on the holder");
         assert_eq!(read.at(30, part_key(1, UNLINKED_SOURCE)), Held::Absent, "the missing source clears once absent");
         assert!(matches!(read.dark(42), Some(Dark::Gap(_))), "gap hours are dark");
@@ -272,6 +259,20 @@ mod tests {
         assert!(m10.rows.columns().iter().all(|c| !c.key.starts_with(&format!("{}{}", col::PART, TOTAL)) && !c.key.starts_with(&format!("{}{}", col::PART, NEGATIVE))), "the reserve held and the negative entries are never stacked as a source");
         let m75 = main_at_hour(75).unwrap();
         assert_eq!(m75.rows.position(&RowKey::from("R01#1")), None, "a holder whose only entry is negative has no source to stack");
+        let followed = {
+            let mut held = BTreeMap::new();
+            for k in [part_key(0, 2), part_key(0, 3), part_key(0, TOTAL), part_key(2, TOTAL)] {
+                held.insert(k, read.at(10, k));
+            }
+            let sides = [Side::Read(Arc::new(countries[&10].clone()))];
+            let beside = Beside::new(MAIN.beside(), &sides);
+            let labeled = label_state(&series_state(&OCCUPATION_RESERVE, &held), &beside);
+            let pop = dataset::rows::population(&labeled);
+            main_at(&MAIN.options(vec![("follow".into(), OptionValue::Country(Some(Arc::from("R02"))))]).unwrap(), &labeled, &pop, &beside, 10).unwrap()
+        };
+        let r2 = followed.rows.position(&RowKey::from("R02#2")).expect("the followed holder of no reserve has its bar");
+        assert_eq!(followed.rows.cell(r2, whole_col).value(), Some(&Value::known(Fixed::ZERO)), "a followed country that holds no reserve reads zero, never Not recorded");
+        assert_eq!(followed.rows.len(), 2, "other holders of no reserve stay off the chart");
         assert!(main_at_hour(81).is_err(), "blind hour refuses");
 
         let Program::TimeChart(stepping) = BREAKDOWN.program else { panic!("breakdown is TimeChart") };

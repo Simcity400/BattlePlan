@@ -230,8 +230,8 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, on
             b.category(category(code));
         }
     }
-    for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
-        b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
+    for (start, last, kind, why) in bands.iter().filter(|band| band.0 <= hour) {
+        b.gap(*start, last.map_or(hour, |l| l.min(hour)), *kind, reason(why));
     }
     let only = only.unwrap_or_default();
     let mut order: Vec<u64> = Vec::with_capacity(lanes.len().max(only.len()));
@@ -286,8 +286,8 @@ fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, 
             b.category(category(code));
         }
     }
-    for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
-        b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
+    for (start, last, kind, why) in bands.iter().filter(|band| band.0 <= hour) {
+        b.gap(*start, last.map_or(hour, |l| l.min(hour)), *kind, reason(why));
     }
     let mut runs: Vec<(i32, String, Option<i32>, Tile)> = Vec::new();
     for (_, id) in order {

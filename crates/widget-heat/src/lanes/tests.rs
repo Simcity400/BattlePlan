@@ -33,7 +33,7 @@ fn level(v: Value) -> Tile {
 fn convoy(hour: i32) -> Valid<LanesModel> {
     let s = jan_1936();
     let mut b = LanesBuilder::new(s + hour, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)).unit("%"));
-    b.gap(s + 48, s + 71, reason("The collector was paused."));
+    b.gap(s + 48, s + 71, widget_core::model::Darkness::Gap, reason("The collector was paused."));
     b.lane("10", LaneHead::named("English Channel"));
     b.lane("11", LaneHead::named("Northern France"));
     b.run("10", s, Some(s + 47), level(known(70)));
@@ -350,7 +350,7 @@ fn gap_hours_have_no_run_target() {
     let paused = "The collector was paused.";
     let at = |hour: i32| {
         let mut b = LanesBuilder::new(s + hour, (s, s + 9), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
-        b.gap(s + 4, s + 5, reason(paused));
+        b.gap(s + 4, s + 5, widget_core::model::Darkness::Gap, reason(paused));
         b.lane("a", LaneHead::named("A")).run("a", s, None, level(known(70)));
         b.build().unwrap()
     };
@@ -369,6 +369,15 @@ fn gap_hours_have_no_run_target() {
     let ro = crate::lanes::family::tooltip(&inside, &d.layout, &LaneTarget::Readout(RowKey::from("a"))).unwrap();
     assert_eq!(ro.rows[0].value, TipValue::NotRecorded(paused.into()), "the displayed hour inside a gap reads as the gap");
     assert_eq!(d.layout.visible[0].spoken.1, widget_core::missing::RECORDING_GAP);
+    let part = "Air superiority was read in part at a load.";
+    let mut b = LanesBuilder::new(s + 5, (s, s + 9), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+    b.gap(s + 4, s + 5, widget_core::model::Darkness::Blind, reason(part));
+    b.lane("a", LaneHead::named("A")).run("a", s, None, level(known(70)));
+    let m = b.build().unwrap();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 300.0));
+    let tip = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Hole(RowKey::from("a"), s + 4)).unwrap();
+    assert!(tip.rows[0].label == widget_core::missing::READ_IN_PART && matches!(&tip.rows[0].value, TipValue::Text(t) if t.ends_with(part)), "hours read in part are no gap and say why: {:?}", tip.rows[0]);
+    assert_eq!((d.layout.visible[0].spoken.1.as_str(), d.layout.visible[0].spoken.2.clone()), (widget_core::missing::READ_IN_PART, format!("{}. {part}", widget_core::missing::READ_IN_PART)));
 }
 
 #[test]
@@ -457,7 +466,7 @@ fn model_of(s: &Spec) -> Valid<LanesModel> {
         b.category(Category::new(k, &k.to_uppercase(), (i < 3).then_some(Paint::Series(i as u8))));
     }
     if s.gap {
-        b.gap(o + 100, o + 130, reason("The collector was paused."));
+        b.gap(o + 100, o + 130, widget_core::model::Darkness::Gap, reason("The collector was paused."));
     }
     if s.section {
         b.section("head", "Your regions");
@@ -894,7 +903,7 @@ fn walking_across_a_lane_at_sub_pixel_steps_always_picks_a_tile_under_the_pointe
     b.category(Category::new("dry", "Dry", Some(Paint::Series(0))))
         .category(Category::new("calm", "Calm", None))
         .category(Category::new("wind", "Wind", Some(Paint::Series(1))));
-    b.gap(s + 40, s + 59, reason("The collector was paused."));
+    b.gap(s + 40, s + 59, widget_core::model::Darkness::Gap, reason("The collector was paused."));
     b.lane("l", LaneHead::named("Sector Alpha"));
     let share = |n: i128| Value::known(Fixed::new(n, 2).unwrap());
     b.run("l", s, Some(s + 19), level(known(35)))
@@ -959,9 +968,9 @@ fn holes_and_gaps(n: i32) -> Valid<LanesModel> {
     let hour = s + 8 * n;
     let mut b = LanesBuilder::new(hour, (s, hour), Scale::sequential(Format::Integer));
     for i in 0..n {
-        b.gap(s + 4 * i + 2, s + 4 * i + 2, reason("The collector was paused."));
+        b.gap(s + 4 * i + 2, s + 4 * i + 2, widget_core::model::Darkness::Gap, reason("The collector was paused."));
         if i == n - 1 {
-            b.gap(s + 4 * i + 3, s + 4 * i + 3, reason("The game was saved."));
+            b.gap(s + 4 * i + 3, s + 4 * i + 3, widget_core::model::Darkness::Gap, reason("The game was saved."));
         }
     }
     b.lane("r", LaneHead::named("Region"));
@@ -1028,7 +1037,7 @@ fn playhead_and_hover_date_chips_clear_axis_ticks_and_parts_readout_splits_share
     let mut b = LanesBuilder::new(e, (s, e), Scale::sequential(Format::Integer));
     b.category(Category::new("blue", "Side A", Some(Paint::Series(0))))
         .category(Category::new("red", "Side B", Some(Paint::Series(1))));
-    b.gap(gap_a, gap_b, reason("Recording paused."));
+    b.gap(gap_a, gap_b, widget_core::model::Darkness::Gap, reason("Recording paused."));
     let share = |n: i128| Value::known(Fixed::new(n, 2).unwrap());
     let parts = || Tile::Parts(Arc::from([(Arc::from("blue"), share(78)), (Arc::from("red"), share(22))]));
     b.lane("n", LaneHead::named("Sector North")).lane("s", LaneHead::named("Sector South"));

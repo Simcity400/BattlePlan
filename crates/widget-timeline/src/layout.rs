@@ -561,8 +561,9 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
 pub fn legend_entries(model: &TimelineModel, cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let spec = &model.spec.0;
     let mut out = Vec::new();
-    if !spec.gaps.is_empty() {
-        out.push(LegendEntry { hatched: true, ..LegendEntry::new(widget_core::missing::RECORDING_GAP, Color::TRANSPARENT) });
+    let labels: std::collections::BTreeSet<&str> = spec.gaps.iter().map(|g| g.kind.label()).collect();
+    for label in labels {
+        out.push(LegendEntry { hatched: true, ..LegendEntry::new(label, Color::TRANSPARENT) });
     }
     for e in &spec.legend {
         let colour = e.paint.map_or_else(|| cx.ink(cx.styles.timeline.run_fill), |p| p.resolve(cx.tokens));

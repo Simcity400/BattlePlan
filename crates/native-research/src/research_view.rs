@@ -64,7 +64,7 @@ pub(crate) fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], af
             for event in replay.hour_matching(*hour, records, |key| slots.contains(&spot_holder_slot(key))) {
                 match event {
                     HistoryEvent::GapBegins { hour, dark } if gaps.last().is_none_or(|g| g.last.is_some()) => {
-                        gaps.push(Gap { first: hour, last: None, kind: Darkness::Gap, reason: safe_reason(dark.reason()) });
+                        gaps.push(Gap { first: hour, last: None, kind: dark.darkness(), reason: safe_reason(dark.reason()) });
                     }
                     HistoryEvent::GapEnds { last } => {
                         if let Some(g) = gaps.last_mut().filter(|g| g.last.is_none()) {
@@ -145,6 +145,39 @@ pub(crate) fn live_slots_for(beside: &Beside<'_>, tag: &str) -> (BTreeSet<u32>, 
         }
     }
     (open_slots, progress_by_slot)
+}
+
+pub(crate) fn across_loads(mut runs: Vec<Run>) -> Vec<Run> {
+    runs.sort_by_key(|run| (run.key, run.start));
+    let mut out: Vec<Run> = Vec::with_capacity(runs.len());
+    let mut kept_id: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
+    for run in runs {
+        if let Some(prev) = out.last_mut()
+            && prev.key == run.key
+            && run.held_before
+            && prev.end.is_some_and(|end| end.checked_add(1) == Some(run.start))
+            && match spot(run.key) {
+                Spot::Run { .. } => crate::history::run_tech_id(prev.id) == crate::history::run_tech_id(run.id),
+                Spot::Covered { .. } => true,
+                Spot::Read { .. } => prev.lane == run.lane,
+                Spot::Ended { .. } => false,
+            }
+        {
+            if matches!(spot(run.key), Spot::Run { .. }) {
+                kept_id.insert(run.id, prev.id);
+            }
+            prev.end = run.end;
+            prev.unseen = run.unseen;
+            continue;
+        }
+        out.push(run);
+    }
+    for run in out.iter_mut().filter(|run| matches!(spot(run.key), Spot::Ended { .. })) {
+        if let Some(&id) = kept_id.get(&run.id) {
+            run.id = id;
+        }
+    }
+    out
 }
 
 pub(crate) struct ClippedRun {
@@ -430,7 +463,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let mut replay = HistoryReplay::default();
     let mut gaps: Vec<Gap> = Vec::new();
     slice.window.gains(None, hour, |g| replay_gains(&mut replay, g, None, hour, &mut gaps, &stint_slots));
-    let shown = replay.shown(first).runs;
+    let shown = across_loads(replay.shown(first).runs);
 
     let mut journal = Journal::default();
     let mut assignments = Vec::new();
@@ -654,6 +687,31 @@ pub static DEFAULT: View = View {
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
     program: Program::Timeline(Stepping { project, step, trailing: views::chart::trailing }),
 };
+
+#[cfg(test)]
+mod across_load_tests {
+    use dataset::stream_replay::Run;
+
+    use crate::history::{pack_run_id, research_lane};
+
+    fn run(start: i32, end: Option<i32>, tech: u32, held_before: bool) -> Run {
+        let lane = research_lane(7, 0);
+        Run { key: lane, lane, start, id: pack_run_id(start, tech), held_before, end, unseen: false }
+    }
+
+    #[test]
+    fn research_that_carries_on_across_a_load_that_missed_no_hour_is_one_run() {
+        let joined = super::across_loads(vec![run(2, Some(9), 22, false), run(10, None, 22, true)]);
+        assert_eq!(joined.iter().map(|r| (r.id, r.start, r.end, r.held_before)).collect::<Vec<_>>(), [(pack_run_id(2, 22), 2, None, false)], "the recorder observes the assignment afresh after the load, but the game's research went on: one run, started when first seen, no outcome at the load");
+        assert_eq!(super::across_loads(vec![run(2, Some(9), 22, false), run(10, None, 23, true)]).len(), 2, "another technology in the slot is another run");
+        assert_eq!(super::across_loads(vec![run(2, Some(9), 22, false), run(12, None, 22, true)]).len(), 2, "across hours not recorded nothing is joined");
+        assert_eq!(super::across_loads(vec![run(2, Some(9), 22, false), run(10, None, 22, false)]).len(), 2, "a run the recorder saw begin is its own run");
+        let ended = crate::history::ended_key(7, 0, 0).unwrap();
+        let outcome = Run { key: ended, lane: 0, start: 14, id: pack_run_id(10, 22), held_before: false, end: None, unseen: false };
+        let joined = super::across_loads(vec![run(2, Some(9), 22, false), run(10, Some(13), 22, true), outcome]);
+        assert_eq!(joined.iter().find(|r| r.key == ended).map(|r| r.id), Some(pack_run_id(2, 22)), "the outcome the recorder wrote for the run it saw after the load ends the joined run");
+    }
+}
 
 #[cfg(test)]
 mod tests {

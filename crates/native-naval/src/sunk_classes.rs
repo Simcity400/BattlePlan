@@ -32,10 +32,10 @@ pub const CONVOYS_COL: ColumnSpec = ColumnSpec::new("convoys", CellKind::Value, 
 
 pub static SUNK_CLASSES: Descriptor = Descriptor {
     name: "naval.sunk-classes",
-    version: 1,
+    version: 2,
     title: "Naval losses by ship class",
     shape: Shape::Table,
-    key: "The holder's tag and recorded slot (TAG#slot); one row per country with recorded naval loss totals at the hour",
+    key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded naval loss totals",
     columns: &[
         NAME,
         PAINT,
@@ -53,7 +53,7 @@ pub static SUNK_CLASSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[ATTRIBUTION_PARAM, PERIOD_PARAM],
-    missing: "The hour is refused while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; a country whose ship-class breakdown from SunkShips is absent, unreadable, incomplete, missing its month opening, or does not reconcile with its ship total keeps its totals and holds why in its composition cell; a class token without a recorded spelling stays separate; sinkings the game may have forgotten or could not list make the count a lower bound (at least that many). The recorder counts each run from zero; a carried join hands this fold the branch's totals and class counts so far and the running count adds the new run's to them, at least when the join missed hours",
+    missing: "The hour is refused while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; a country whose ship-class breakdown from SunkShips is absent, unreadable, incomplete, missing its month opening, or does not reconcile with its ship total keeps its totals and holds why in its composition cell; a class token without a recorded spelling stays separate; a held country with no naval loss rows lost and sank nothing since the counting began, so each kind being counted is zero for it; sinkings the game may have forgotten or could not list make the count a lower bound (at least that many). The recorder counts each run from zero; a carried join hands this fold the branch's totals and class counts so far and the running count adds the new run's to them, at least when the join missed hours",
 };
 
 const TOTALS_AT: usize = 2;
@@ -693,7 +693,7 @@ impl SunkClasses {
     }
 
     fn emit(&mut self, holders: &Holders, tokens: &In<'_>, hour: i32) {
-        let slots: BTreeSet<u32> = self.tracker.slots().into_iter().chain(self.shown.ids()).collect();
+        let slots: BTreeSet<u32> = self.tracker.slots().into_iter().chain(self.shown.ids()).chain(holders.slots()).collect();
         let groups = self.parts.len();
         for slot in slots {
             let row = self.tracker.recorded(holders, slot).zip(holders.country(slot).cloned());

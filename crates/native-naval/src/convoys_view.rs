@@ -366,8 +366,8 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let (names, missing_name_why) = region_names(beside);
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), efficiency_scale());
     b.legend(views::chart::legend_at(options));
-    for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
-        b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
+    for (start, last, kind, why) in bands.iter().filter(|band| band.0 <= hour) {
+        b.gap(*start, last.map_or(hour, |l| l.min(hour)), *kind, reason(why));
     }
     let mut runs: Vec<(i32, u32, Option<i32>, Tile)> = Vec::new();
     for region in ordered {

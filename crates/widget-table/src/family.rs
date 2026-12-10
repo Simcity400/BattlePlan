@@ -435,7 +435,8 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let order::LineKind::Gap(g) = gl.kind else { return None };
         let gap = model.spec().gaps.get(usize::from(g))?;
         let span = format_hour_span(gap.first, gap.last.min(model.hour));
-        return Some(Tooltip::new(widget_core::missing::RECORDING_GAP, None, vec![TipRow::new("Span", TipValue::Text(span))], anchor));
+        let why = gap.kind.gives_reason().then(|| gap.reason.as_str().to_owned());
+        return Some(Tooltip::new(gap.kind.label(), None, vec![TipRow::new("Span", TipValue::Text(span))], anchor).note(why));
     }
     let key = target.row()?;
     let anchor = line_anchor(&order::LineId::Row(key.clone()));

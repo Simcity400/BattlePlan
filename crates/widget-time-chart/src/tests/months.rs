@@ -396,6 +396,10 @@ fn a_month_total_with_no_reading_shown_is_not_recorded_and_a_recorded_zero_stays
         b.line("F", who("Factories", 0)).readings([(at(1940, 1, 31, 24), known(0)), (at(1940, 2, 28, 24), known(0)), (at(1940, 3, 31, 24), known(0)), (at(1940, 4, 14, 9), known(0))]);
     });
     assert_eq!(said(&zero), (vec!["Total".to_owned(), "0".to_owned()], Value::known(Fixed::ZERO)), "months recorded as zero add up to a real zero");
+    let quiet = losses(origin, head, true, |b| {
+        b.quiet_months(game_base::calendar::month_index(origin), game_base::calendar::month_index(head));
+    });
+    assert_eq!(said(&quiet), (vec!["Total".to_owned(), "0".to_owned()], Value::known(Fixed::ZERO)), "a chart with no part because every month was read and held nothing totals a real zero");
 }
 
 #[test]

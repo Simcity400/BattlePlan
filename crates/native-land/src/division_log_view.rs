@@ -107,7 +107,7 @@ pub fn division_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, 
     let killer = t.flags("killer", "Removal").named().id();
     t.title(DIVISION_LOG.title);
     for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
+        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
     }
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;

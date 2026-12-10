@@ -110,7 +110,7 @@ pub fn raid_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour
     let state = t.status("status", "Status").id();
     t.title(RAID_LOG.title);
     for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
+        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
     }
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;

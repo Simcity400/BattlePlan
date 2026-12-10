@@ -411,8 +411,8 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     b.category(Category::on_ramp(CAT_FRIENDLY, FRIENDLY_CONTROL, Ramp::Diverging, Fixed::integer(1)).shortened(FRIENDLY))
         .category(Category::on_ramp(CAT_CONTESTED, CONTESTED_CONTROL, Ramp::Diverging, Fixed::from_i64(5, 1).unwrap_or(Fixed::ZERO)).shortened(CONTESTED))
         .category(Category::on_ramp(CAT_ENEMY, ENEMY_CONTROL, Ramp::Diverging, Fixed::ZERO).shortened(ENEMY));
-    for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
-        b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
+    for (start, last, kind, why) in bands.iter().filter(|band| band.0 <= hour) {
+        b.gap(*start, last.map_or(hour, |l| l.min(hour)), *kind, reason(why));
     }
     let mut runs: Vec<(i32, u32, Option<i32>, Tile)> = Vec::new();
     let mut pairs: Vec<(i32, String, Option<i32>, (Value, Value))> = Vec::new();

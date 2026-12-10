@@ -253,6 +253,7 @@ pub struct Pane {
 pub struct Gap {
     pub first: i32,
     pub last: i32,
+    pub kind: widget_data::model::Darkness,
     pub reason: Reason,
 }
 
@@ -1292,11 +1293,12 @@ impl Codec for Gap {
     fn encode(&self, w: &mut Writer) {
         put_i32(w, self.first);
         put_i32(w, self.last);
+        self.kind.encode(w);
         self.reason.encode(w);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Gap { first: i32_of(r)?, last: i32_of(r)?, reason: Reason::decode(r)? })
+        Ok(Gap { first: i32_of(r)?, last: i32_of(r)?, kind: widget_data::model::Darkness::decode(r)?, reason: Reason::decode(r)? })
     }
 }
 

@@ -546,29 +546,38 @@ fn groups_order_by_their_declared_order_then_label_with_a_header_line_each() {
 }
 
 #[test]
-fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_gaps() {
+fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_gaps_and_hours_read_in_part() {
     let kit = Kit::new();
     let day = cells::hours_per_day();
     let base = 60_759_360;
     let events = [("e1", base, "GER", "War declared", false), ("e2", base + 2, "ITA", "Joins", false), ("e3", base + day * 3, "FRA", "Falls", false), ("e4", base + day * 3 + 1, "GER", "Live", true)];
     let mut m = event_feed(base + day * 4, &events);
     let mut spec = m.spec().clone();
-    spec.gaps = vec![model::Gap { first: base + day, last: base + day + 5, reason: reason("Collector stopped") }].into();
+    let blind = "Division events were read in part at this hour";
+    spec.gaps = vec![
+        model::Gap { first: base + day, last: base + day + 5, kind: widget_core::model::Darkness::Gap, reason: reason("Collector stopped") },
+        model::Gap { first: base + day * 2, last: base + day * 2, kind: widget_core::model::Darkness::Blind, reason: reason(blind) },
+    ]
+    .into();
     m.spec.0 = spec;
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 600.0));
     let order: Vec<LineId> = d.layout.placed.iter().map(|p| p.id.clone()).collect();
     let row = |k: &str| LineId::Row(RowKey::from(k));
-    assert_eq!(order, [row("e4"), row("e3"), LineId::Gap { pane: 0, first: base + day }, row("e2"), row("e1")]);
+    assert_eq!(order, [row("e4"), row("e3"), LineId::Gap { pane: 0, first: base + day * 2 }, LineId::Gap { pane: 0, first: base + day }, row("e2"), row("e1")]);
     let date = |k: &str| d.layout.placed(&RowKey::from(k)).unwrap().cells().find(|c| c.column == 1).cloned().unwrap();
     let reading = TableFamily::drawn(&m, &d.layout);
     let drew_date = |k: &str| reading.iter().any(|x| &*x.subject == k && x.fact == "date");
     assert!(drew_date("e2") && !drew_date("e1"), "a repeated day prints once");
     assert_eq!(date("e1").printed, widget_core::date::format_day(base), "the cell prints the day");
     assert_eq!(date("e1").spoken, widget_core::date::format_date_time(base), "and speaks the day and hour");
-    let gap = &d.layout.placed[2];
+    let gap = &d.layout.placed[3];
     assert!(gap.name.starts_with("Recording Gap · ") && !gap.name.contains("Collector stopped"), "{}", gap.name);
     let tip = tooltip(&m, &d.layout, &TableTarget::Gap { pane: 0, first: base + day }).unwrap();
     assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Recording Gap", None));
+    let part = &d.layout.placed[2];
+    assert_eq!(part.name, format!("Read In Part · {}. {blind}", widget_core::date::format_date_range(base + day * 2, base + day * 2)), "an hour read in part is no gap: it says so and why");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Gap { pane: 0, first: base + day * 2 }).unwrap();
+    assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Read In Part", Some(blind)), "its hover gives the reason");
     let e4 = d.layout.placed(&RowKey::from("e4")).unwrap();
     assert!(e4.height > d.layout.panes[0].geo.base, "the live block ends with a gap");
 }
@@ -1817,7 +1826,7 @@ fn a_grouped_table_with_a_recording_gap_says_so_above_its_groups() {
     let g = t.group("war", TextValue::Known(Text::new("War").unwrap()), 0);
     t.row("e1").label(name, "First").hour(90).group(g);
     t.row("e2").label(name, "Second").hour(95);
-    t.gap(91, 93, reason("Collector stopped"));
+    t.gap(91, 93, widget_core::model::Darkness::Gap, reason("Collector stopped"));
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 400.0));
     assert!(!d.layout.placed.iter().any(|p| p.kind == PlacedKind::Gap), "groups are not one time order, so no gap line goes among them");
@@ -2120,7 +2129,7 @@ fn a_quiet_hour_retimes_a_plain_table_with_no_rebuild_and_its_tree_and_tooltip_r
         let mut t = TableBuilder::log(100, None);
         let n = t.text("n", "Event").id();
         t.row("e").label(n, "Plain").hour(97);
-        t.gap(90, last, reason("Collector stopped"));
+        t.gap(90, last, widget_core::model::Darkness::Gap, reason("Collector stopped"));
         shown(t.build().unwrap().into_model())
     };
     assert!(gapped(92).retime(124, None), "a gap that closed before both hours does not move with the hour");
@@ -2165,7 +2174,7 @@ fn rows_keyed_like_gaps_or_groups_are_their_own_lines() {
     t.row("gap:0").label(n, "Looks like a gap").hour(95).group(g);
     t.row("group:g").label(n, "Looks like a group").hour(96).group(g);
     t.row("e").label(n, "Plain").hour(97);
-    t.gap(90, 92, reason("Collector stopped"));
+    t.gap(90, 92, widget_core::model::Darkness::Gap, reason("Collector stopped"));
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 600.0));
     let lines = d.scene.semantics().into_iter().filter(|n| matches!(n.role, Role::Row | Role::Group | Role::Status)).count();
@@ -2393,7 +2402,7 @@ fn kept_model(s: &KSpec) -> TableModel {
     let mut starts = std::collections::HashSet::new();
     for &(first, last) in &s.gaps {
         if starts.insert(first) {
-            t.gap(first, last, reason("Collector stopped"));
+            t.gap(first, last, widget_core::model::Darkness::Gap, reason("Collector stopped"));
         }
     }
     let groups: Vec<GroupId> = if s.grouped { (0..3).map(|g| t.group(&format!("g{g}"), TextValue::Known(Text::new(format!("Group {g}")).unwrap()), g)).collect() } else { Vec::new() };
@@ -2953,7 +2962,7 @@ fn a_group_header_counts_its_own_members_and_speaks_its_label_plain() {
     let g = t.group("war", TextValue::Partial { text: Text::new("War").unwrap(), reason: reason("Fronts unread"), bound: Bound::Partial }, 0);
     t.row("e1").label(n, "First").hour(97).group(g);
     t.row("e2").label(n, "Second").hour(95).group(g);
-    t.gap(98, 99, reason("Collector stopped"));
+    t.gap(98, 99, widget_core::model::Darkness::Gap, reason("Collector stopped"));
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
     let head = d.layout.placed.iter().find(|p| p.kind == PlacedKind::Group).unwrap();
@@ -3256,7 +3265,7 @@ fn dated(hour: i32, rows: &[(&str, i32, i64)], panes: bool) -> TableModel {
             r.pane(*p);
         }
     }
-    t.gap(rows[0].1 + 1, rows[0].1 + 5, reason("Collector stopped"));
+    t.gap(rows[0].1 + 1, rows[0].1 + 5, widget_core::model::Darkness::Gap, reason("Collector stopped"));
     t.build().unwrap().into_model()
 }
 
@@ -3289,7 +3298,7 @@ fn gaps_stay_in_chronological_views_and_otherwise_become_a_table_notice() {
 
     let mut t = TableBuilder::log(100, None);
     t.text("n", "Event");
-    t.gap(150, 160, reason("Collector stopped"));
+    t.gap(150, 160, widget_core::model::Darkness::Gap, reason("Collector stopped"));
     assert!(matches!(t.build().unwrap().into_model().body(), Some(widget_core::Body::Empty { .. })), "a gap still to come is not shown at this hour");
 }
 

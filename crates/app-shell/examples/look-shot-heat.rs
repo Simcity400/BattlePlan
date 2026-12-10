@@ -374,7 +374,7 @@ fn build_lanes(spec: &Spec, l: &LanesSpecJson, missing: bool, empty: bool) -> Re
         if g.only_when_missing && !missing {
             continue;
         }
-        b.gap(g.first, g.last, reason(&g.reason));
+        b.gap(g.first, g.last, widget_core::model::Darkness::Gap, reason(&g.reason));
     }
     if empty {
         return b.build().map_err(|e| format!("{e:?}"));

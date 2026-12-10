@@ -417,7 +417,7 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
 
     let krr = || vec![("country", OptionValue::Country(Some(Arc::from("KRR"))))];
     let model = (stepping.project)(&options(&DOCKYARD_MONTHS, krr()), &slice, &beside, hour).unwrap();
-    assert_eq!((model.spec().form, model.spec().area, model.spec().months), (widget_models::time_chart::Form::Stacked, false, Some(widget_models::time_chart::Months { fold: true, yearly: true })), "spending is month columns, By Year by default, never an area");
+    assert_eq!((model.spec().form, model.spec().area, model.spec().months), (widget_models::time_chart::Form::Stacked, false, Some(widget_models::time_chart::Months { fold: true, yearly: true, quiet: None })), "spending is month columns, By Year by default, never an area");
     let keys: Vec<&str> = model.keys().map(RowKey::as_str).collect();
     assert_eq!(keys, ["new", "repair"], "the parts the country spent on, in the dataset's order");
     let named: Vec<Option<&str>> = model.keys().map(|k| model.name(k).and_then(TextValue::text).map(|t| t.as_str())).collect();
@@ -429,7 +429,7 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
     assert!(month_last_hour(jan) < month_last_hour(feb));
 
     let monthly = vec![("country", OptionValue::Country(Some(Arc::from("KRR")))), ("columns", OptionValue::Choice(Arc::from("month"))), ("time", OptionValue::Choice(Arc::from("true")))];
-    assert_eq!((stepping.project)(&options(&DOCKYARD_MONTHS, monthly), &slice, &beside, hour).unwrap().spec().months, Some(widget_models::time_chart::Months { fold: false, yearly: false }));
+    assert_eq!((stepping.project)(&options(&DOCKYARD_MONTHS, monthly), &slice, &beside, hour).unwrap().spec().months, Some(widget_models::time_chart::Months { fold: false, yearly: false, quiet: None }));
     let last_year = vec![("country", OptionValue::Country(Some(Arc::from("KRR")))), ("window", OptionValue::Choice(Arc::from("year")))];
     assert_eq!((stepping.trailing)(&options(&DOCKYARD_MONTHS, last_year)), Some(365 * 24), "the Lines time menu's windows reach the spending chart");
     let mut stepped = (stepping.project)(&options(&DOCKYARD_MONTHS, krr()), &slice, &beside, FEB_LAST).unwrap();
@@ -457,6 +457,20 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
     let unread_sides = [holders.clone(), Side::Read(Arc::new(State::new(unread)))];
     let model = (factory.project)(&options(&FACTORY_MONTHS, vec![("country", OptionValue::Country(Some(Arc::from("KRR")))), ("equipment", OptionValue::Choice(Arc::from("air")))]), &slice, &Beside::new(FACTORY_MONTHS.beside(), &unread_sides), hour).unwrap();
     assert_eq!(model.spec().empty.as_ref().map(|e| (e.label(), e.why())), Some((widget_data::body::STATE_NOT_RECORDED, Some(why))), "a country whose only months were not read says Not Recorded with the month's own reason");
+
+    let mut quiet = Table::new(month_totals::MONTH_TOTALS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    for month in [jan, feb] {
+        let cells: Vec<Cell> = month_totals::MONTH_TOTALS.columns.iter().map(|c| match c.key {
+            views::months::SLOT => whole(0),
+            views::months::MONTH => whole(i64::from(month)),
+            views::months::AMOUNT => whole(0),
+            _ => Cell::Empty,
+        }).collect();
+        quiet.push(RowKey::new(format!("zero/{month}")), cells).unwrap();
+    }
+    let quiet_sides = [holders.clone(), Side::Read(Arc::new(State::new(quiet)))];
+    let model = (factory.project)(&options(&FACTORY_MONTHS, air.clone()), &slice, &Beside::new(FACTORY_MONTHS.beside(), &quiet_sides), hour).unwrap();
+    assert_eq!((model.keys().count(), model.spec().months.and_then(|m| m.quiet)), (0, Some((jan, feb))), "a country whose every month was read as zero draws no part and tells the chart its months were read, so its Total is a real zero, never Not Recorded");
 
     let without = [holders, Side::Without(Arc::from("production.spending-month-totals is not in this recording"))];
     let beside = Beside::new(FACTORY_MONTHS.beside(), &without);

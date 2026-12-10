@@ -855,4 +855,19 @@ fn superiority_sides_timeline_shares_every_side_per_region_filters_sides_and_the
     let theatre_opts = SIDES_TIMELINE.options([("theatres".to_owned(), OptionValue::Rows(vec![Arc::from("1")]))]).unwrap();
     let theatre = superiority_sides_timeline::project(&theatre_opts, &played.slice(68), &theatre_beside, 68).unwrap();
     assert_eq!(theatre.lanes.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["8"], "only regions of the chosen air theatres");
+
+    let gone = |region: u32| series_key(region, KIND_FACTION, (1 << 32) | 88).unwrap();
+    let mut source = series_hours(0, 20, |_, out| {
+        out.lit();
+        out.set(gone(7), Reading::Value(500_000));
+        out.set(lone(7), Reading::Value(500_000));
+    });
+    let mut names = Table::new(vec![Column::new("name", "Name")]);
+    names.push(RowKey::from(format!("faction#{}", (1u64 << 32) | 88).as_str()), vec![Cell::Text(TextValue::Known(widget_data::Text::new("Old Entente").unwrap()))]).unwrap();
+    let empty = || Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Air Theatre")]))));
+    let named = vec![Side::Read(holders_table(&[])), Side::Read(Arc::clone(&table)), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))), empty(), empty(), Side::Read(Arc::new(State::new(names)))];
+    let played = Played::open(&mut source, 0, 20, 4);
+    let dissolved = superiority_sides_timeline::project(&opts, &played.slice(20), &Beside::new(SIDES_TIMELINE.beside(), &named), 20).unwrap();
+    let gone_side = superiority_sides::side_part(gone(0)).to_string();
+    assert!(dissolved.spec.0.categories.iter().any(|c| *c.key == *gone_side && &*c.label == "Old Entente"), "a faction no longer at the hour is named from its recorded name, never its handle: {:?}", dissolved.spec.0.categories);
 }

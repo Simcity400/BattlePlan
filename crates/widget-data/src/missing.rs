@@ -7,6 +7,7 @@ pub const DASH: &str = "\u{2014}";
 pub const BUSY: &str = "\u{2026}";
 pub const NOT_RECORDED: &str = "Not recorded";
 pub const RECORDING_GAP: &str = "Recording Gap";
+pub const READ_IN_PART: &str = "Read In Part";
 pub const NAME_NOT_RECORDED: &str = "Name Not Recorded";
 
 pub fn named(name: crate::format::Formatted) -> crate::format::Formatted {

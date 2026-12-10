@@ -399,8 +399,8 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
 
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), share_scale());
     b.legend(views::chart::legend_at(options)).ends(ENEMY, FRIENDLY).scored(AIR_SCORE);
-    for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
-        b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
+    for (start, last, kind, why) in bands.iter().filter(|band| band.0 <= hour) {
+        b.gap(*start, last.map_or(hour, |l| l.min(hour)), *kind, reason(why));
     }
     let mut runs: Vec<(i32, u32, Option<i32>, Tile)> = Vec::new();
     let mut pairs: Vec<(i32, String, Option<i32>, (Value, Value))> = Vec::new();

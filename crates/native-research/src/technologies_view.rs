@@ -55,7 +55,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     slice.window.gains(None, hour, |g| replay_gains(&mut replay, g, None, hour, &mut gaps, &stint_slots));
     let mut journal = Journal::default();
     let mut assignments = Vec::new();
-    for run in replay.shown(first).runs {
+    for run in crate::research_view::across_loads(replay.shown(first).runs) {
         journal.note(&run);
         if matches!(spot(run.key), Spot::Run { .. }) {
             assignments.push(run);

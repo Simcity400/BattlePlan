@@ -68,7 +68,7 @@ pub fn sinkings_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour
     t.title(SINKINGS_LOG.title);
 
     for gap in &page.gaps {
-        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
+        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
     }
 
     for row in page.rows.iter().rev() {

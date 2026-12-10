@@ -24,6 +24,7 @@ pub const READS: &[ViewRead] = &[
     ViewRead { dataset: &STRATEGIC_REGIONS, params: &[] },
     ViewRead { dataset: &THEATRES, params: &[] },
     ViewRead { dataset: &THEATRE_REGIONS, params: &[] },
+    ViewRead { dataset: &dataset::factions::FACTION_NAMES, params: &[] },
 ];
 
 const PARTIAL_BUCKET: &str = "Some readings in these hours are partial; a finer zoom shows each hour.";
@@ -151,6 +152,13 @@ fn sides_table<'s>(beside: &Beside<'s>) -> Option<&'s dataset::State> {
     }
 }
 
+fn recorded_faction_name(beside: &Beside<'_>, id: u64) -> Option<String> {
+    let Some(Side::Read(names)) = beside.of(&dataset::factions::FACTION_NAMES) else { return None };
+    let table = &names.table;
+    let row = table.position(&RowKey::from(format!("faction#{id}").as_str()))?;
+    table.cell(row, table.column(dataset::NAME.key)?).text().and_then(TextValue::text).map(|t| t.as_str().to_owned())
+}
+
 fn categories(sides: &BTreeSet<u64>, beside: &Beside<'_>, hour: i32) -> Vec<Category> {
     let mut named: HashMap<u64, (String, Option<Paint>)> = HashMap::new();
     let table = sides_table(beside).map(|state| &state.table);
@@ -172,7 +180,7 @@ fn categories(sides: &BTreeSet<u64>, beside: &Beside<'_>, hour: i32) -> Vec<Cate
                     let (name, paint, _) = labels.who_at(id, hour);
                     (name.text().map_or_else(|| UNNAMED.to_owned(), |t| t.as_str().to_owned()), paint.filter(|p| !matches!(p, Paint::Role(_))))
                 }
-                KIND_FACTION => (format!("Faction {id}"), None),
+                KIND_FACTION => (recorded_faction_name(beside, id).unwrap_or_else(|| UNNAMED.to_owned()), None),
                 _ => (UNNAMED.to_owned(), None),
             });
             Category::new(&category_key(side), &label, Some(paint.unwrap_or(Paint::Series((at % 256) as u8))))
@@ -290,8 +298,8 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     for category in categories(&shown_sides, beside, hour) {
         b.category(category);
     }
-    for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
-        b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
+    for (start, last, kind, why) in bands.iter().filter(|band| band.0 <= hour) {
+        b.gap(*start, last.map_or(hour, |l| l.min(hour)), *kind, reason(why));
     }
     let mut runs: Vec<(i32, u32, Option<i32>, Tile)> = Vec::new();
     for region in ordered {

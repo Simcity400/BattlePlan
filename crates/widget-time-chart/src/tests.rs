@@ -1246,6 +1246,14 @@ fn a_hovered_gap_band_says_recording_gap_and_never_a_neighbour_s_number() {
     let words = format!("{:?} {:?}", tip.rows, tip.note);
     assert!(tip.title.starts_with(widget_core::missing::RECORDING_GAP) && tip.rows.is_empty() && tip.note.is_none(), "{tip:?}");
     assert!(!words.contains("Game not running") && !words.contains("Exact"), "{words}");
+    let why = "Bombing events were read in part in the hour of a load";
+    let mut b = TimeChartBuilder::lines(H1936, end, "Factories", Format::Integer);
+    b.gap(H1936 + 5000, Some(H1936 + 5000), crate::Darkness::Blind, why);
+    b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 5001, known(6))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
+    let tip = TimeChart::tooltip(&m, &d.layout, &ChartTarget::Gap(d.layout.gaps[0].key.clone()), None).unwrap();
+    assert!(tip.title.starts_with(widget_core::missing::READ_IN_PART) && tip.note.as_deref() == Some(why), "its hover says what it is and why: {tip:?}");
 }
 
 #[test]
@@ -3254,7 +3262,9 @@ fn keyboard_inspection_announces_held_ranges_and_distinguishes_dark_kinds() {
     let gap = format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_hour_span(H1936 + 10, H1936 + 19));
     assert!(spoken(H1936 + 12).ends_with(&gap) && !spoken(H1936 + 12).contains(WHY), "a gap is said as Recording gap with its hours: {}", spoken(H1936 + 12));
     assert_eq!(row(H1936 + 12), TipValue::Text(gap), "and its hour row says the same");
-    assert!(spoken(H1936 + 22).ends_with(widget_core::missing::NOT_RECORDED) && !spoken(H1936 + 22).contains(WHY), "a blindness is missing data: {}", spoken(H1936 + 22));
+    let part = format!("{} \u{b7} {}", widget_core::missing::READ_IN_PART, widget_core::date::format_hour_span(H1936 + 20, H1936 + 29));
+    assert!(spoken(H1936 + 22).ends_with(&format!("{part}. {WHY}")), "an hour read in part is no gap: it is said so, with why: {}", spoken(H1936 + 22));
+    assert_eq!(row(H1936 + 22), TipValue::Text(format!("{part}. {WHY}")), "and its hour row says the same");
 }
 
 #[test]

@@ -5,8 +5,7 @@ use scene_marks::{Color, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::{ColourRole, Density, TableStyle, TypeRole};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::date::format_date_range;
-use widget_core::missing::RECORDING_GAP;
-use widget_core::model::RowKey;
+use widget_core::model::{Darkness, RowKey};
 use widget_core::natural::Natural;
 use widget_core::stamp;
 use widget_core::value::Direction;
@@ -17,7 +16,7 @@ use crate::choices::Choices;
 use crate::facts::Field;
 use crate::family::TableFamily;
 use crate::fit::{self, Col, Fit};
-use crate::model::{INFO, Kind, Store, TableModel};
+use crate::model::{Gap, INFO, Kind, Store, TableModel};
 use crate::order::{self, Line, LineId, LineKind, Ordered, Scale};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -653,9 +652,14 @@ fn geometry(model: &TableModel, o: &Ordered, range: std::ops::Range<usize>, pick
 
 fn notice(model: &TableModel, order: &Ordered) -> Option<String> {
     let gaps = &model.spec().gaps;
-    let spans = order.unplaced.iter().filter_map(|&g| gaps.get(usize::from(g))).map(|g| (g.first, g.last.min(model.hour)));
-    let (first, last) = spans.reduce(|(a, b), (x, y)| (a.min(x), b.max(y)))?;
-    Some(format!("{RECORDING_GAP} \u{b7} {}", format_date_range(first, last)))
+    let unplaced: Vec<&Gap> = order.unplaced.iter().filter_map(|&g| gaps.get(usize::from(g))).collect();
+    let (first, last) = unplaced.iter().map(|g| (g.first, g.last.min(model.hour))).reduce(|(a, b), (x, y)| (a.min(x), b.max(y)))?;
+    let kind = if unplaced.iter().all(|g| g.kind == Darkness::Blind) { Darkness::Blind } else { Darkness::Gap };
+    Some(format!("{} \u{b7} {}", kind.label(), format_date_range(first, last)))
+}
+
+pub(crate) fn gap_spoken(gap: &Gap, words: &str) -> String {
+    if gap.kind.gives_reason() { format!("{words}. {}", gap.reason.as_str()) } else { words.to_owned() }
 }
 
 pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>) -> TableLayout {
@@ -1350,10 +1354,10 @@ fn feed_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
     match l.kind {
         LineKind::Gap(gi) => {
             let gap = &model.spec().gaps[usize::from(gi)];
-            let words = format!("{RECORDING_GAP} \u{b7} {}", widget_core::date::format_hour_span(gap.first, gap.last.min(model.hour)));
+            let words = format!("{} \u{b7} {}", gap.kind.label(), widget_core::date::format_hour_span(gap.first, gap.last.min(model.hour)));
             crate::feed::gap_marks(&words, pane.x, pane.width, p.height, g.cx, &mut p.marks);
             p.areas.push((TableTarget::of_line(&l.id), Rect::new(pane.x, 0.0, pane.x + pane.width, p.height)));
-            p.name = words;
+            p.name = gap_spoken(gap, &words);
         }
         LineKind::Row => {
             let row = l.row as usize;
@@ -1401,14 +1405,14 @@ fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
         LineKind::Gap(gi) => {
             let gap = &model.spec().gaps[usize::from(gi)];
             let last = gap.last.min(model.hour);
-            let words = format!("{RECORDING_GAP} \u{b7} {}", format_date_range(gap.first, last));
+            let words = format!("{} \u{b7} {}", gap.kind.label(), format_date_range(gap.first, last));
             let inset = st.row_margin_x;
             let band = Rect::new(x0 + inset, cx.hairline(), x1 - inset, height - cx.hairline());
             p.marks.push((ROW, Mark::Hatch { rect: band }));
             let text = cx.fit_whole(&words, st.missing_font, (band.width() - st.cell_pad_x - st.cell_pad_x).max(0.0));
             p.marks.push((ROW, Mark::Text { origin: Point::new((band.x0 + st.cell_pad_x).round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.missing_ink) }));
             p.areas.push((TableTarget::of_line(&l.id), Rect::new(x0, 0.0, x1, height)));
-            p.name = words;
+            p.name = gap_spoken(gap, &words);
         }
         LineKind::Row => {}
     }

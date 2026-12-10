@@ -132,6 +132,9 @@ fn naval_losses_count_ships_and_convoys_lost_and_sunk_by_each_country_from_when_
     assert_eq!(cell(h1, "ZRR#2", "lost:ships"), &Cell::Value(Value::Zero), "a held country NavalLossTotals has no row for lost nothing while the kind is counted");
     assert_eq!(not_recorded(cell(h1, "ZRR#2", "lost:convoys")), Some(CONVOYS_NOT_COUNTING), "and is not recorded while it is not");
     assert_eq!(stream.at(1, key(2, LOST, SHIPS)), Held::Value(0));
+    let classes = states(&campaign, Registration::Chain(&sunk_classes::DATASET), &SUNK_CLASSES.instance(SUNK_CLASSES.defaults()));
+    let quiet = classes[&1].table.position(&RowKey::from("ZRR#2")).map(|row| classes[&1].table.cell(row, classes[&1].table.column(sunk_classes::SHIPS_COL.key).unwrap()).clone());
+    assert_eq!(quiet, Some(Cell::Value(Value::Zero)), "the sunk-class mix gives a held country that lost nothing a zero row too, never no row");
     assert!(matches!(stream.at(1, key(0, LOST, BOTH)), Held::Missing(why) if why.as_ref() == CONVOYS_NOT_COUNTING));
     assert_eq!(h1.population.unplaced, 1, "losses of a country with no holder are not placed");
 

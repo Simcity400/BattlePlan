@@ -90,10 +90,11 @@ pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option
             let why = Reason::new(format!("{} {} {}.", reason.as_str(), crate::family::LEFT_WITHIN, widget_core::date::format_date_range(a, z))).unwrap_or(reason);
             (a, None, value(&Value::NotApplicable(why)), None, false)
         }
-        Answer::Dark { first, last, kind: Darkness::Gap, reason } => {
+        Answer::Dark { first, last, kind: kind @ (Darkness::Gap | Darkness::Blind), reason } => {
             widget_core::missing::met_reason(&reason, Some(first));
-            let words = format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_hour_span(first, last));
-            let text = Formatted { look: widget_core::format::Look::NotRecorded, drawn: widget_core::missing::DASH.to_owned(), unabbreviated: widget_core::missing::DASH.to_owned(), exact: words.clone(), spoken: words, reason: Some(reason) };
+            let words = format!("{} \u{b7} {}", kind.label(), widget_core::date::format_hour_span(first, last));
+            let spoken = if kind.gives_reason() { format!("{words}. {}", reason.as_str()) } else { words.clone() };
+            let text = Formatted { look: widget_core::format::Look::NotRecorded, drawn: widget_core::missing::DASH.to_owned(), unabbreviated: widget_core::missing::DASH.to_owned(), exact: words, spoken, reason: Some(reason) };
             return Some(Said { name: name_of(model.name(key)), at: first, span: None, label: &spec.measure, text, measured: None, gap: true, range: false });
         }
         Answer::Dark { first, kind, reason, .. } => (first, None, value(&Value::NotRecorded(Reason::new(format!("{}. {}", kind.words(), reason.as_str())).unwrap_or(reason))), None, false),

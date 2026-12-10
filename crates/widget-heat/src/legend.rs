@@ -5,7 +5,7 @@ use scene_marks::{Color, Corners, GradientStyle, Hatch, Key, Point, Rect, RectSt
 use scene_style::{ColourRole, RampKind, StrokeRole};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::format::format_compact;
-use widget_core::missing::{NOT_RECORDED, RECORDING_GAP};
+use widget_core::missing::{NOT_RECORDED, READ_IN_PART, RECORDING_GAP};
 use widget_core::paint::{hatch, ramp_id, swatch};
 use widget_core::{Fact, Format, Look, Out, Shown, Value};
 
@@ -111,6 +111,9 @@ pub fn states(seen: &Seen, idle: bool) -> Vec<Entry> {
     }
     if seen.gap {
         entries.push(Entry::key(RECORDING_GAP, Sample::Hatch));
+    }
+    if seen.read_in_part {
+        entries.push(Entry::key(READ_IN_PART, Sample::Hatch));
     }
     entries
 }

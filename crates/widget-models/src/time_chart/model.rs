@@ -42,6 +42,7 @@ const ROLES: &[Role] = &[Role::Primary, Role::Comparison, Role::Ceiling, Role::T
 pub struct Months {
     pub fold: bool,
     pub yearly: bool,
+    pub quiet: Option<(i32, i32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -1447,10 +1448,17 @@ impl TimeChartBuilder {
     }
 
     pub fn months(&mut self, fold: bool) -> &mut Self {
-        self.spec.months = Some(Months { fold, yearly: false });
+        self.spec.months = Some(Months { fold, yearly: false, quiet: None });
         self.spec.interpolation = Interpolation::Step;
         self.spec.end_labels = false;
         self.spec.legend = true;
+        self
+    }
+
+    pub fn quiet_months(&mut self, first: i32, last: i32) -> &mut Self {
+        if let Some(m) = &mut self.spec.months {
+            m.quiet = (first <= last).then_some((first, last));
+        }
         self
     }
 
@@ -1947,6 +1955,10 @@ impl Codec for ChartSpec {
         w.opt(&self.months, |w, m| {
             w.bool(m.fold);
             w.bool(m.yearly);
+            w.opt(&m.quiet, |w, (a, z)| {
+                w.i64(i64::from(*a));
+                w.i64(i64::from(*z));
+            });
         });
         w.opt(&self.detail, |w, s| w.str(s));
         w.opt(&self.subject, |w, s| w.str(s));
@@ -1982,7 +1994,11 @@ impl Codec for ChartSpec {
         let bands = r.list(RangeBand::decode)?;
         let thresholds = r.list(Threshold::decode)?;
         let facts = r.list(|r| Ok(FactSpec { label: r.str()?, format: Format::decode(r)? }))?;
-        let months = r.opt(|r| Ok(Months { fold: r.bool()?, yearly: r.bool()? }))?;
+        let months = r.opt(|r| {
+            let (fold, yearly) = (r.bool()?, r.bool()?);
+            let quiet = r.opt(|r| Ok((i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?, i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?)))?;
+            Ok(Months { fold, yearly, quiet })
+        })?;
         let detail = r.opt(Reader::str)?;
         let subject = r.opt(Reader::str)?;
         let ruled = r.bool()?;
