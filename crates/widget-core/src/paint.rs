@@ -259,7 +259,7 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, na
         let mid = lo.midpoint(hi + 1);
         if fits(&with_more(mid)) { lo = mid } else { hi = mid - 1 }
     }
-    with_more(lo)
+    if fits(&with_more(lo)) { with_more(lo) } else { with_more(0) }
 }
 
 pub fn legend_rows(entries: &[LegendEntry], width: f32, note: Option<&str>, cx: &Ctx<'_>) -> Vec<std::ops::Range<usize>> {

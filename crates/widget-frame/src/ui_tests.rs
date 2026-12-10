@@ -281,6 +281,12 @@ fn time_chip_labels_name_the_hour_the_figures_belong_to() {
     assert!(TimeChip::Reading { hour, spinner: true }.label().starts_with("Reading · "));
     assert_eq!(TimeChip::Pinned { hour: None }.label(), "Pinned");
     assert_eq!(TimeChip::Range { span: None }.label(), "Date range");
+    let modes = [TimeChip::Live { playing: false }, TimeChip::Campaign, TimeChip::Pinned { hour: Some(hour) }, TimeChip::Range { span: Some((hour, hour + 24)) }, TimeChip::Held { hour }];
+    let folded: Vec<frame::Mark> = modes.iter().map(|t| t.mark_in(false, frame::Form::Icon)).chain([modes[0].mark_in(true, frame::Form::Icon)]).collect();
+    for (at, mark) in folded.iter().enumerate() {
+        assert!(*mark != frame::Mark::None, "a folded chip always draws its mode's symbol");
+        assert!(folded[at + 1..].iter().all(|other| other != mark), "live, whole campaign, pinned, range, held and loading each fold to their own symbol");
+    }
 }
 
 #[test]

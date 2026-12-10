@@ -1371,6 +1371,22 @@ fn legend_hit_rows_are_the_painted_rows_when_the_legend_wraps() {
 }
 
 #[test]
+fn a_folded_legend_keeps_to_its_one_line_band_even_when_its_first_name_is_long() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Political Power", Format::Integer);
+    b.legend(true);
+    b.line("L", who("Protektorat Böhmen-Mähren und Sudetenland", 0)).reading(H1936, known(10));
+    for e in 1..11 {
+        b.line(&format!("C{e}"), who(&format!("Country {e}"), e as u8)).reading(H1936, known(10));
+    }
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 260.0, 160.0);
+    let (rect, entries, _) = d.layout.legend.as_ref().unwrap();
+    let rows = widget_core::paint::legend_rows(entries, rect.width(), None, &cx);
+    assert_eq!(rows.len(), 1, "a short chart's legend has one line, so what it shows fits one line: {rows:?}");
+}
+
+#[test]
 fn a_reused_colour_is_told_apart_by_its_stroke_on_the_line_and_its_legend_key() {
     let kit = Kit::new();
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);

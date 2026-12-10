@@ -313,7 +313,7 @@ impl TimeChip {
 
     pub fn mark_in(&self, busy: bool, form: Form) -> TimeMark {
         match self.shown_mark(busy) {
-            TimeMark::None if form == Form::Icon => TimeMark::Clock,
+            TimeMark::None if form == Form::Icon => TimeMark::Glyph(crate::icons::Icon::Clock),
             mark => mark,
         }
     }
@@ -321,8 +321,10 @@ impl TimeChip {
     pub fn mark(&self) -> TimeMark {
         match self.unwrapped() {
             TimeChip::Live { .. } => TimeMark::Dot,
-            TimeChip::Pinned { .. } => TimeMark::Ring,
-            TimeChip::Campaign | TimeChip::Range { .. } | TimeChip::Held { .. } => TimeMark::Clock,
+            TimeChip::Pinned { .. } => TimeMark::Glyph(crate::icons::Icon::Pin),
+            TimeChip::Range { .. } => TimeMark::Glyph(crate::icons::Icon::Calendar),
+            TimeChip::Campaign => TimeMark::Glyph(crate::icons::Icon::History),
+            TimeChip::Held { .. } => TimeMark::Glyph(crate::icons::Icon::Clock),
             TimeChip::Reading { spinner: true, .. } => TimeMark::Spinner,
             TimeChip::Reading { spinner: false, .. } => TimeMark::None,
             TimeChip::Static(_) => unreachable!(),
@@ -341,8 +343,7 @@ pub enum Form {
 pub enum TimeMark {
     None,
     Dot,
-    Ring,
-    Clock,
+    Glyph(crate::icons::Icon),
     Spinner,
 }
 

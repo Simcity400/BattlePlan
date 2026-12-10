@@ -56,6 +56,7 @@ pub const CANCEL: &str = "Cancel";
 pub const UNCAPPED: &str = "Uncapped";
 pub const FONT_SIZE: &str = "Font Size";
 pub const WORD_WRAP: &str = "Word Wrapping";
+pub const MAP_TEXT: &str = "The map’s own controls keep their size: set it with Map Interface Scale, under Map › Graphics.";
 pub const SHOW_HIDDEN: &str = "Show Hidden Game Content";
 pub const FRAME_LIMIT: &str = "Frame Rate Limit";
 pub const NO_LIMIT: &str = "No Limit";
@@ -764,12 +765,14 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, (room, compact):
         });
     });
     section(m, "Text", None, |_| {}, |m| {
-        row(m, "appearance.font_size", true, FONT_SIZE, |m| {
-            let range = app_state::settings::TEXT_SIZE;
-            let sizes: Vec<(u8, String)> = ((range.start().round() as u8)..=(range.end().round() as u8)).map(|size| (size, format!("{size} px"))).collect();
-            if let Some(size) = select(m, egui::Id::new("settings font size"), FONT_SIZE, &settings.typography.size, &sizes) {
-                out.push(with(&|s| s.typography.size = size));
-            }
+        settings_row(m, "appearance.font_size", true, Height::Row, |m| {
+            m.labelled_noted(FONT_SIZE, MAP_TEXT, |m| {
+                let range = app_state::settings::TEXT_SIZE;
+                let sizes: Vec<(u8, String)> = ((range.start().round() as u8)..=(range.end().round() as u8)).map(|size| (size, format!("{size} px"))).collect();
+                if let Some(size) = select(m, egui::Id::new("settings font size"), FONT_SIZE, &settings.typography.size, &sizes) {
+                    out.push(with(&|s| s.typography.size = size));
+                }
+            });
         });
         row(m, "appearance.word_wrap", false, WORD_WRAP, |m| {
             if let Some(wrap) = switch(m, "word wrap", settings.typography.word_wrap, WORD_WRAP) {
