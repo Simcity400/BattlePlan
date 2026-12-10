@@ -2149,16 +2149,18 @@ pub(crate) fn failed_saves(app: &App) -> Vec<(&'static str, &str, AppEvent)> {
     .collect()
 }
 
-pub(crate) fn failed_saves_over(ctx: &egui::Context, kit: &Kit, app: &App, area: egui::Rect, acts: &mut Vec<Act>) {
+pub(crate) fn failed_saves_over(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     let failed = failed_saves(app);
     if failed.is_empty() || matches!(app.page(), Location::Settings(_)) {
+        crate::menu::toast::hold_lane(ctx, 0.0);
         return;
     }
     let c = &kit.c;
-    egui::Area::new(egui::Id::new("failed saves"))
+    let view = ctx.content_rect();
+    let card = egui::Area::new(egui::Id::new("failed saves"))
         .order(egui::Order::Middle)
         .pivot(egui::Align2::CENTER_BOTTOM)
-        .fixed_pos(egui::pos2(area.center().x, area.bottom() - c.toast_edge))
+        .fixed_pos(egui::pos2(view.center().x, view.bottom() - c.toast_edge))
         .constrain(false)
         .interactable(true)
         .show(ctx, |ui| {
@@ -2171,6 +2173,7 @@ pub(crate) fn failed_saves_over(ctx: &egui::Context, kit: &Kit, app: &App, area:
                 }
             });
         });
+    crate::menu::toast::hold_lane(ctx, card.response.rect.height() + c.notice_gap);
 }
 
 fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32, scroll_to: Option<f32>, expanded: bool) -> (egui::Rect, f32) {
