@@ -148,7 +148,7 @@ impl<B: Fn(f32) -> (f32, f32)> Track<B> {
         while let Some(next) = self.after(reach) {
             rows += 1;
             if above(next - from, room) {
-                let trim = (next - from - room) / rows as f32;
+                let trim = ((next - from - room) / rows as f32).ceil();
                 return if trim <= most { trim } else { 0.0 };
             }
             reach = next;
@@ -756,16 +756,17 @@ mod tests {
     fn rows_tighten_to_show_one_more_only_within_the_tolerance_and_never_stretch() {
         let tops = even(30);
         let just = spans(&tops, 600.0, 198.0);
-        assert_eq!(just.tighten(0.0, 1.0), 0.2, "ten rows overflow 2 px, a fifth of a pixel each");
+        assert_eq!(just.tighten(0.0, 1.0), 1.0, "ten rows overflow 2 px and each gives up a whole pixel, so rows placed on whole pixels never overlap");
         let short = spans(&tops, 600.0, 185.0);
         assert_eq!(short.tighten(0.0, 1.0), 0.0, "ten rows would need 1.5 px each, past the tolerance, so nine stay whole");
+        assert_eq!(short.tighten(0.0, 1.5), 0.0, "a share of 1.5 px rounds up to 2 px, past the tolerance");
         let roomy = spans(&tops, 600.0, 210.0);
-        assert_eq!(roomy.tighten(0.0, 1.0), 10.0 / 11.0, "an eleventh row fits by trimming each of eleven under a pixel");
+        assert_eq!(roomy.tighten(0.0, 1.0), 1.0, "an eleventh row fits by trimming each of eleven a whole pixel");
         assert_eq!((roomy.tighten(0.0, 0.5), roomy.window(0.0)), (0.0, 200.0), "past a smaller tolerance ten rows stay whole and the room is not stretched into");
         let fits = spans(&tops[..4], 80.0, 210.0);
         assert_eq!(fits.tighten(0.0, 1.0), 0.0, "a list that fits keeps its rows");
         let headed = spans(&tops, 600.0, 238.0);
-        assert_eq!(headed.tighten(40.0, 1.0), 0.2, "rows below a head count from where they start");
+        assert_eq!(headed.tighten(40.0, 1.0), 1.0, "rows below a head count from where they start");
         assert_eq!(just.tighten(0.0, 0.0), 0.0);
         let mut chips = vec![(0.0, 20.0), (0.0, 20.0), (20.0, 0.0), (20.0, 20.0), (40.0, 30.0)];
         assert_eq!(tightened(&mut chips, 0.5), 1.5);

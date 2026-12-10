@@ -2710,6 +2710,21 @@ fn a_wheel_up_and_across_keeps_the_room_across_it_started_with() {
     kept_case(spec, &changes, true, (306.58963, 438.46863), 6353418026581028934).unwrap();
 }
 
+#[test]
+fn a_rest_after_a_wheel_to_the_end_leaves_nothing_to_rebuild() {
+    let spec = KSpec { rows: vec![], hour: 1000, gaps: vec![], sorted: Some(false), grouped: false, ranks: 1, top: Some(8), shape: 5, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't', 'x', 'o', 'p', 'n'] };
+    let changes = vec![
+        (KStep::Cells(vec![(758, Value::Pending(reason("Reading")))]), vec![]),
+        (KStep::Name(4416187345313248568, "LTzvZdVa".into()), vec![]),
+        (KStep::Grow, vec![KPoke::Move(0.2487701, 0.72619164)]),
+        (KStep::Remove(9409280095849169429), vec![]),
+        (KStep::Track(14211353024129662335, Value::NotRecorded(reason("Not recorded here"))), vec![]),
+        (KStep::Track(7094344093897789662, Value::NotApplicable(reason("No navy"))), vec![]),
+        (KStep::Grow, vec![KPoke::Wheel(0.0, 1.0e6)]),
+    ];
+    kept_case(spec, &changes, false, (547.77527, 354.05402), 8461020793577417696).unwrap();
+}
+
 fn tv(s: &str) -> TextValue {
     TextValue::Known(Text::new(s).unwrap())
 }
