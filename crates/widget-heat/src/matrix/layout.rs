@@ -472,12 +472,13 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         _ => 0.0,
     };
     let grid_x0 = plot.x0 + gutter;
-    let grid_x1 = (plot.x1 - margin_w).max(grid_x0);
+    let room_x1 = (plot.x1 - margin_w).max(grid_x0);
     let grid_y0 = (plot.y0 + st.column_head_height).min(plot.y1);
     let grid_y1 = plot.y1.max(grid_y0);
     let cols = model.columns.len().max(1) as f32;
     let row_min = if tiny { st.row_min_tiny } else { st.row_min };
-    let cw = clamp((fits(grid_x1 - grid_x0) / cols).floor(), row_min_tiny(cx), st.cell_max);
+    let cw = clamp((fits(room_x1 - grid_x0) / cols).floor(), row_min_tiny(cx), st.cell_max);
+    let grid_x1 = (grid_x0 + model.columns.len() as f32 * cw).min(room_x1);
     let lines = model.rows.len() as f32 + 1.0;
     let fitted = (fits(grid_y1 - grid_y0) / lines).floor();
     let ch = clamp(cw.min(fitted), row_min, st.row_height.max(row_min));
@@ -496,7 +497,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         legend: legend_at,
         top: plot.y0,
         grid: Rect::new(grid_x0, grid_y0, grid_x1, grid_y1),
-        margin: (margin_w > 0.0).then(|| Rect::new(grid_x1, grid_y0, plot.x1, grid_y1)),
+        margin: (margin_w > 0.0).then(|| Rect::new(grid_x1, grid_y0, grid_x1 + margin_w, grid_y1)),
         margin_compact,
         cw,
         ch,
