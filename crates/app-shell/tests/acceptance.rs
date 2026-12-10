@@ -1071,6 +1071,9 @@ fn a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings() 
     second.layouts[0].placements = vec![shared.clone(), other, renamed];
     document.pages = vec![first, second];
     pages_file(&run, &document);
+    let mut moving = app_state::settings::Settings::default();
+    moving.appearance.motion = app_state::settings::Motion::Full;
+    std::fs::write(config(&run).join("settings.json"), serde_json::to_vec(&app_state::document::Stored(moving)).unwrap()).unwrap();
     let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("before.json") }), app(json!({ "Pages": { "Show": "second" } })), frames(2), json!({ "snapshot": run.path("turning.json") }), json!("settle"), frames(12)]]);
     let end = run.play(steps, &[]);
     let before = run.snapshot("before.json");
@@ -3495,10 +3498,12 @@ fn native_clicks_hit_the_drawn_control_at_double_interface_scale() {
     app_shell::install();
     for scale in [150, 200] {
         let run = Run::new(&format!("native-scale-{scale}"));
-        let mut scaled = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
-        scaled["map"]["interface_scale"] = json!(scale);
+        let mut scaled = app_state::settings::Settings::default();
+        scaled.map.interface_scale = scale;
+        scaled.appearance.motion = app_state::settings::Motion::Reduced;
         let script_path = run.dir.join("native.json");
-        let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() }), app(json!({ "Go": "Map" })), frames(2), app(json!({ "Settings": scaled })), frames(10), json!({ "os-click": "Settings" }), frames(10), json!({ "snapshot": run.path("clicked.json") }), app(json!({ "Leave": "Close" })), frames(2)]]);
+        let open = app_shell::frame::input::OPEN_SIDEBAR;
+        let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() }), app(json!({ "Go": "Map" })), frames(2), app(json!({ "Settings": scaled })), frames(10), json!({ "os-click": open }), frames(10), json!({ "os-click": "Settings" }), frames(10), json!({ "snapshot": run.path("clicked.json") }), app(json!({ "Leave": "Close" })), frames(2)]]);
         std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
         let elsewhere = run.dir.join("elsewhere");
         let mut command = Command::new(battleplan());

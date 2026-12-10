@@ -415,7 +415,8 @@ impl Scroll {
         let mut s = *self;
         match &mut s.drift {
             Drift::Rest => s.at = track.nearest(s.at),
-            Drift::Glide { to, .. } => {
+            Drift::Glide { from, to, .. } => {
+                *from = track.clamp(*from);
                 *to = track.nearest(*to);
                 s.at = track.clamp(s.at);
                 if same(s.at, *to) {
@@ -868,6 +869,11 @@ mod tests {
         assert_eq!((moved.at(), moved.target()), (0.0, 40.0));
         assert_eq!(moved.settled(&shrunk), moved);
         assert_eq!(s.settled(&t).settled(&t), s.settled(&t));
+        let mut past = s;
+        past.glide(20.0);
+        let mut held = past.settled(&shrunk);
+        assert!(!held.tick(0.0, settle(), 0.12, false), "a glide that began past a shrunk end starts from where it was settled");
+        assert_eq!((held.at(), held.settled(&shrunk)), (40.0, held));
     }
 
     struct Even(Vec<(f32, f32)>);
