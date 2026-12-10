@@ -1361,13 +1361,18 @@ fn custom_dark_canvas_sweep_preserves_legibility_and_refuses_only_genuinely_unre
             }
         }
     }
-    let refused = ["#0f172a", "#101820", "#18181b", "#1e1e2e", "#202020", "#303030", "#ffffff"];
+    for canvas in ["#0f172a", "#101820", "#18181b"] {
+        let theme = Theme::custom(ThemeInputs { canvas: hex(canvas), ..ThemeInputs::DARK }).unwrap_or_else(|e| panic!("{canvas} clears every floor at the default contrast: {e}"));
+        let report = theme.gate_report();
+        assert!(report.pending.is_empty() && f64::from(report.marks.worst) >= GATE.marks, "{canvas}: every mark clears its floor, none held as pending: {report:?}");
+        assert!(report.text.iter().all(|ink| f64::from(ink.worst) >= GATE.text), "{canvas}: every text clears its floor");
+    }
+    let refused = ["#1e1e2e", "#202020", "#303030", "#ffffff"];
     for canvas in refused {
         let inputs = ThemeInputs { canvas: hex(canvas), ..ThemeInputs::DARK };
         let err = Theme::custom(inputs).expect_err(&format!("{canvas} should be refused"));
         assert!(!matches!(err, ThemeError::TextBelowGate { .. }), "{canvas} must not fail on text legibility: {err}");
         match canvas {
-            "#0f172a" | "#101820" | "#18181b" => assert!(matches!(err, ThemeError::PendingBelowRecord { .. }), "{canvas}: {err}"),
             "#1e1e2e" | "#202020" | "#ffffff" => assert!(matches!(err, ThemeError::MarkBelowGate { .. }), "{canvas}: {err}"),
             "#303030" => assert!(matches!(err, ThemeError::FloorUnreachable { .. }), "{canvas}: {err}"),
             _ => unreachable!(),
