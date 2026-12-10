@@ -3,7 +3,7 @@ use std::sync::Arc;
 use scene_marks::{Color, Point, Rect, ShapedText};
 use scene_style::{Density, RadiusRole, TypeRole};
 use widget_core::ctx::{Ctx, baseline};
-use widget_core::date::{HOUR_EPOCH, HOURS_PER_DAY, clock, format_time, short_month};
+use widget_core::date::{HOUR_EPOCH, HOURS_PER_DAY, MONTH_NAMES, clock, format_time, short_month};
 use widget_core::icons::Icon;
 use widget_core::model::RowKey;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
@@ -142,6 +142,12 @@ fn year_of(hour: i32) -> Option<i32> {
 
 fn day_words(hour: i32, year: bool) -> String {
     clock(hour).map_or_else(String::new, |d| if year { format!("{} {} {}", d.day, short_month(d.month), d.year) } else { format!("{} {}", d.day, short_month(d.month)) })
+}
+
+fn day_width(cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.table;
+    let role = cx.ty(st.feed_day_font);
+    (1..=MONTH_NAMES.len()).filter_map(|month| u8::try_from(month).ok()).map(|month| cx.text.width(&format!("30 {}", short_month(month)), &role).ceil()).fold(st.feed_day_width, f32::max)
 }
 
 fn hour_words(hour: i32) -> String {
@@ -413,7 +419,7 @@ fn day_row(m: &Moment<'_>, band: Rect, first: bool, hovered: bool, pen: &mut Pen
     let size = size(band.width(), cx);
     let (top, h) = (band.y0, band.height());
     let mut x = band.x0;
-    let day_w = if size == Size::Tiny { cx.shape("30", st.feed_day_font, None).width } else { st.feed_day_width };
+    let day_w = if size == Size::Tiny { cx.shape("30", st.feed_day_font, None).width } else { day_width(cx) };
     if first {
         let words = if size == Size::Tiny { clock(m.hour).map_or_else(String::new, |d| d.day.to_string()) } else { day_words(m.hour, false) };
         let t = cx.fit_label(&words, st.feed_day_font, day_w);
@@ -556,7 +562,7 @@ fn card_row(m: &Moment<'_>, band: Rect, density: Density, pen: &mut Pen<'_, '_>)
 
 pub fn gap_marks(words: &str, x0: f32, width: f32, height: f32, cx: &Ctx<'_>, marks: &mut Vec<(u16, Mark)>) {
     let st = &cx.styles.table;
-    let x = x0 + st.feed_day_width + st.feed_part_gap;
+    let x = x0 + day_width(cx) + st.feed_part_gap;
     marks.push((ROW, Mark::Hatch { rect: Rect::from_size(x.round(), (f32::midpoint(height, -st.flag_h)).round(), st.flag_w, st.flag_h) }));
     let tx = x + st.flag_w + st.feed_part_gap;
     let t = cx.fit_label(words, st.name_font, (x0 + width - tx).max(0.0));

@@ -678,7 +678,14 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     if !spec.panes.is_empty() {
         y += st.pane_title_height;
     }
-    let head_height = if spec.looks.iter().any(|look| look.subject.is_some()) { st.subject_head_height } else { st.column_head_height };
+    let two_lines = model.columns().iter().enumerate().any(|(at, col)| head_unit(&col.label, model.look(at).unit.as_deref()).is_some() || model.look(at).head.is_some());
+    let head_height = if spec.looks.iter().any(|look| look.subject.is_some()) {
+        st.subject_head_height
+    } else if two_lines {
+        st.column_head_height.max((cx.ty(st.head_font).line_height + cx.ty(TypeRole::Label).line_height).ceil())
+    } else {
+        st.column_head_height
+    };
     let head = spec.head.then(|| {
         let r = Rect::new(body.x0, y, body.x1, y + head_height);
         y += head_height;
