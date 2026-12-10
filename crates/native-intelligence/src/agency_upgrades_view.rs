@@ -10,7 +10,7 @@ use widget_data::value::Reason;
 use widget_data::{Format, TextValue, Value};
 use widget_models::upgrades::{Branch, Figure, Held, Lead, Tree, Upgrade, UpgradesModel, Work};
 
-use crate::agencies::{AGENCIES, UPGRADE_BRANCH, UPGRADE_COST, UPGRADE_KEY, UPGRADE_LEVEL, UPGRADE_PROGRESS};
+use crate::agencies::{AGENCIES, UPGRADE_BRANCH, UPGRADE_COST, UPGRADE_DAYS_LEFT, UPGRADE_KEY, UPGRADE_LEVEL, UPGRADE_PROGRESS};
 use crate::agency_upgrade_definitions::{self as defs, AGENCY_UPGRADE_DEFINITIONS};
 use crate::agency_upgrades::{self as levels, AGENCY_UPGRADES};
 
@@ -203,7 +203,7 @@ fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
                 let started = starts.remove(&(b.to_owned(), u.to_owned())).filter(|(n, _)| Some(*n) == target).map_or_else(|| Value::NotRecorded(reason(NO_START)), |(_, started)| started);
                 let upgrade = defined.upgrade(b, u);
                 upgrade.levels = upgrade.levels.max(target.unwrap_or(0));
-                upgrade.work = Some(Work { level, done: value(t.cell(i, at(UPGRADE_PROGRESS)?)), cost: value(t.cell(i, at(UPGRADE_COST)?)), started, unit: Arc::from(DAYS) });
+                upgrade.work = Some(Work { level, done: value(t.cell(i, at(UPGRADE_PROGRESS)?)), cost: value(t.cell(i, at(UPGRADE_COST)?)), left: value(t.cell(i, at(UPGRADE_DAYS_LEFT)?)), started, unit: Arc::from(DAYS) });
             }
             Ok(defined.branches)
         }

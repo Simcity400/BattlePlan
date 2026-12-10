@@ -436,6 +436,12 @@ impl dataset::definitions::DefinitionSource for UpgradeDays {
             _ => Err(format!("Define {section}.{name} is absent from synthetic test definitions")),
         }
     }
+    fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
+        match (section, name) {
+            ("NFactions", "FACTION_INTELLIGENCE_SHARING_BONUS") => Ok(5_000),
+            _ => Err(format!("Define {section}.{name} is absent from synthetic test definitions")),
+        }
+    }
 
     fn digest(&self, hash: &mut dataset::definitions::Hasher) {
         hash.update(b"native-intelligence-agency-upgrade-days-v1");
@@ -458,7 +464,7 @@ impl NameSource for ModNames {
 fn the_upgrade_in_progress_reads_a_mod_key_level_progress_and_cost_and_names_every_absence() {
     use replay_data::rows::{LexicalTokenRow, Recorded};
     let recording = recording(1, |synthetic, _| {
-        let tags = ["KRR", "MNN", "PQQ", "VXX", "ZYY"];
+        let tags = ["KRR", "MNN", "PQQ", "VXX", "ZYY", "QRR"];
         let names: Vec<TagNameRow> = tags.iter().enumerate().map(|(at, tag)| TagNameRow { number: at as u32, tag: tag.as_bytes().to_vec() }).collect();
         snapshot(synthetic, TableId::TagNames, &names);
         let holders: Vec<TagHolderRow> = tags.iter().enumerate().map(|(at, tag)| holder(tag, at as u32, at as u32, 100 + at as u32)).collect();
@@ -489,17 +495,27 @@ fn the_upgrade_in_progress_reads_a_mod_key_level_progress_and_cost_and_names_eve
             upgrade_level: Recorded::NotRecorded,
             upgrade_identity_status: Recorded::NotRecorded,
             upgrade_time_modifier_raw: Recorded::NotRecorded,
+            upgrade_factory_use_raw: Recorded::NotRecorded,
+            upgrade_factories_available: Recorded::NotRecorded,
+            upgrade_shared_slots: Recorded::NotRecorded,
             ..agency(104, 0.into(), None, None, None)
+        };
+        let rate = |row: IntelligenceAgencyRow, factory_use: i64, available: i32, shared: i32| IntelligenceAgencyRow {
+            upgrade_factory_use_raw: Some(factory_use).into(),
+            upgrade_factories_available: Some(available).into(),
+            upgrade_shared_slots: Some(shared).into(),
+            ..row
         };
         snapshot(
             synthetic,
             TableId::IntelligenceAgencies,
             &[
-                agency(100, 0.into(), Some(900), Some(7), Some(-25_000)),
+                rate(agency(100, 0.into(), Some(900), Some(7), Some(-25_000)), 450_000, 3, 2),
                 agency(101, 1.into(), None, None, None),
                 agency(102, 6.into(), None, Some(1), Some(0)),
                 agency(103, 0.into(), Some(900), Some(2), None),
                 not_recorded,
+                rate(agency(105, 0.into(), Some(900), Some(1), Some(0)), 500_000, 0, 0),
             ],
         );
     });
@@ -525,6 +541,15 @@ fn the_upgrade_in_progress_reads_a_mod_key_level_progress_and_cost_and_names_eve
     assert!(matches!(cell(h0, "VXX#3", "upgrade-cost"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("agency_upgrade_time")));
     assert_eq!(cell(h0, "VXX#3", "upgrade-level"), &whole(2));
     assert!(matches!(cell(h0, "ZYY#4", "upgrade-level"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("predates")));
+    assert_eq!(
+        cell(h0, "KRR#0", "upgrade-days-left"),
+        &whole(31),
+        "4.5 factories round to 5, 3 of them make a 0.6 share, two sharing slots add 0.1: 20.5 days over 0.66 a day, truncated"
+    );
+    assert!(matches!(cell(h0, "QRR#5", "upgrade-days-left"), Cell::Value(Value::NotApplicable(why)) if why.as_str().contains("blocked")));
+    assert!(matches!(cell(h0, "MNN#1", "upgrade-days-left"), Cell::Value(Value::NotApplicable(_))));
+    assert!(matches!(cell(h0, "VXX#3", "upgrade-days-left"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("agency_upgrade_time")));
+    assert!(matches!(cell(h0, "ZYY#4", "upgrade-days-left"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("predates")));
 
     let mut undefined = campaign;
     undefined.facts.definitions = Arc::new(dataset::definitions::Definitions::default());
