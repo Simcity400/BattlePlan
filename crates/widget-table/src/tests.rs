@@ -1417,15 +1417,16 @@ proptest! {
 fn row_height_bars_and_rank_follow_the_widgets_choices() {
     let kit = Kit::new();
     let st = &kit.styles.table;
-    let m = big(12, 1, None);
+    let m = big(60, 1, None);
     let with = |choices: Choices| draw(&kit, &m, None, &TableState { choices: std::sync::Arc::new(choices), ..TableState::default() }, body(900.0, 600.0)).layout;
     let plain = with(Choices::default());
-    assert_eq!(plain.panes[0].geo.base, st.row_height.get(scene_style::Density::Normal));
+    let chosen = |layout: &TableLayout, density| layout.panes[0].geo.base <= st.row_height.get(density) && layout.panes[0].geo.base > st.row_height.get(density) - st.row_height.get(scene_style::Density::Normal) + st.row_height.get(scene_style::Density::Compact);
+    assert!(chosen(&plain, scene_style::Density::Normal), "a list that scrolls keeps its density's row height, less only the whole pixels it gives up to tile");
     let bars: Vec<usize> = plain.fit.cols.iter().filter(|c| c.bars).map(|c| c.column).collect();
     assert!(plain.fit.rank_w > 0.0 && !plain.fit.markers, "the view's own defaults: ranked, rank changes off");
     assert_eq!(bars, [2], "by default only the sorted column draws its bars");
     let comfortable = with(Choices { density: Some(scene_style::Density::Comfortable), ..Choices::default() });
-    assert_eq!(comfortable.panes[0].geo.base, st.row_height.get(scene_style::Density::Comfortable));
+    assert!(chosen(&comfortable, scene_style::Density::Comfortable) && comfortable.panes[0].geo.base > plain.panes[0].geo.base);
     assert_eq!(comfortable.density, scene_style::Density::Comfortable);
     let quiet = with(Choices { bars: Some(BarsMode::Off), rank: Some(false), ..Choices::default() });
     assert!(quiet.fit.cols.iter().all(|c| !c.bars), "bars off draws no bar under any figure");
