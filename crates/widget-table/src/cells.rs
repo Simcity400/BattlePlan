@@ -48,6 +48,7 @@ pub struct CellCx<'a, 'b> {
     pub cx: &'a Ctx<'b>,
     pub marks: Vec<Mark>,
     pub areas: Vec<(crate::layout::TableTarget, Rect)>,
+    pub partial: bool,
 }
 
 fn magnitude(kind: Kind, v: &Value) -> Option<f64> {
@@ -115,26 +116,33 @@ impl CellCx<'_, '_> {
             let fitting = if self.col.compact { forms.last() } else { forms.iter().find(|form| self.cx.text.width(form, &style) <= room).or(forms.last()) };
             fitting.cloned().unwrap_or_else(|| f.drawn.clone())
         };
+        self.partial |= shown != f.unabbreviated;
         let t = self.shape(&shown, role, None);
         let x = right - t.width;
         self.text_at(x, t, ink);
         x
     }
 
+    fn fits(&mut self, s: &str, role: TypeRole, room: f32) -> Option<ShapedText> {
+        self.partial |= self.cx.text.width(s, &self.cx.ty(role)) > room;
+        self.cx.fit_words(s, role, room)
+    }
+
     fn right_text(&mut self, right: f32, s: &str, role: TypeRole, ink: Color, room: f32) -> f32 {
-        let Some(t) = self.cx.fit_words(s, role, room) else { return right };
+        let Some(t) = self.fits(s, role, room) else { return right };
         let x = right - t.width;
         self.text_at(x, t, ink);
         x
     }
 
     fn left_text(&mut self, left: f32, s: &str, role: TypeRole, ink: Color, room: f32) -> f32 {
-        let Some(t) = self.cx.fit_words(s, role, room) else { return left };
+        let Some(t) = self.fits(s, role, room) else { return left };
         left + self.text_at(left, t, ink)
     }
 
     fn missing(&mut self, field: Field, f: &Formatted, end: bool, left: f32, right: f32) -> f32 {
         self.shown(field, facts::shown(f));
+        self.partial = true;
         let st = &self.cx.styles.table;
         let need = match f.look {
             Look::Pending => self.cx.styles.frame.skeleton_figure_width,
@@ -183,6 +191,7 @@ impl CellCx<'_, '_> {
 
     fn value_in(&mut self, field: Field, f: &Formatted, value: Option<&Value>, right: f32, room: f32, role: TypeRole, ink: Color) -> f32 {
         self.shown(field, facts::shown(f));
+        self.partial |= f.reason.is_some();
         self.whole_figure(right, f, value, role, ink, room)
     }
 
@@ -331,6 +340,8 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
             cc.text_at(right_edge, t, ink);
             cc.shown(Field::Note, Shown::Exact);
             tail = format!(" {}{tail}", note.text().drawn);
+        } else {
+            cc.partial = true;
         }
     }
     let measured = f.value.value().and_then(Value::measured);
@@ -441,6 +452,7 @@ fn banded(cc: &mut CellCx<'_, '_>, f: &Figured<'_>, band: Band) -> String {
     cc.marks.push(Mark::Patch { rect: Rect::new(cc.cell_x0 + inset, top, cc.cell_x1 - inset, bottom) });
     let v = f.value.text();
     cc.shown(Field::Value, facts::shown(v));
+    cc.partial = true;
     if band.label {
         let text = cc.cx.fit_whole(widget_core::missing::NOT_RECORDED, st.missing_font, (cc.cell_x1 - cc.cell_x0 - st.cell_pad_x - st.cell_pad_x).max(0.0));
         let x = f32::midpoint(cc.cell_x0 + cc.cell_x1, -text.width).round();
@@ -492,6 +504,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     };
     let role = if cc.strong && status.is_none() { TypeRole::BodyStrong } else { st.name_font };
     cc.shown(Field::Value, facts::shown(f));
+    cc.partial |= f.look.is_missing() || f.reason.is_some();
     let tag = country.filter(|_| !f.look.is_missing());
     let flag_only = tag.is_some() && !cc.col.names && who.is_some_and(|w| w.art.is_some());
     let sub = who.and_then(|w| w.sub.as_ref()).map(crate::facts::name_of).filter(|s| s.drawn != f.drawn);
@@ -499,16 +512,17 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     let name_h = cc.cx.ty(role).line_height;
     if let Some(sub) = sub.filter(|_| !flag_only && name_h + sub_style.line_height <= cc.height) {
         let top = (cc.mid() - f32::midpoint(name_h + sub_style.line_height, 0.0)).round();
-        if let Some(name) = cc.cx.fit_words(&f.drawn, role, (right - x).max(0.0)) {
+        if let Some(name) = cc.fits(&f.drawn, role, (right - x).max(0.0)) {
             cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top, name_h, &name)), text: name, ink });
         }
-        if let Some(under) = cc.cx.fit_words(&sub.drawn, st.sub_font, (right - x).max(0.0)) {
+        if let Some(under) = cc.fits(&sub.drawn, st.sub_font, (right - x).max(0.0)) {
             let sub_ink = cc.ink(st.tertiary_ink);
             cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top + name_h, sub_style.line_height, &under)), text: under, ink: sub_ink });
         }
         cc.shown(Field::Note, facts::shown(&sub));
         return format!("{}, {}", f.drawn, sub.drawn);
     }
+    cc.partial |= flag_only;
     let end = if flag_only { x } else { cc.left_text(x, &f.drawn, role, ink, right - x) };
     let mut printed = f.drawn.clone();
     if let Some(n) = note {
@@ -536,6 +550,7 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
     let mut x = left;
     let mut drawn = Vec::new();
     if l.icons {
+        cc.partial = true;
         for (k, (i, a)) in l.items.iter().zip(&l.arts).enumerate() {
             let Some(a) = a else { continue };
             if x + st.icon_size > right {
@@ -561,7 +576,7 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
         drawn.push(i.text().exact.clone());
     } else if l.items.len() == 1 && l.arts[0].is_none() {
         let i = &l.items[0];
-        if let Some(t) = cc.cx.fit_words(&i.text().drawn, TypeRole::Label, (right - left - st.action_pad_x - st.action_pad_x).max(0.0)) {
+        if let Some(t) = cc.fits(&i.text().drawn, TypeRole::Label, (right - left - st.action_pad_x - st.action_pad_x).max(0.0)) {
             let h = st.action_height.min(cc.height);
             let r = Rect::from_size(left, (cc.mid() - f32::midpoint(h, 0.0)).round(), t.width + st.action_pad_x + st.action_pad_x, h);
             cc.marks.push(Mark::Fill { rect: Tween::from(r), colour: cc.ink(st.control_band), radius: f32::midpoint(h, 0.0), eased: false });
@@ -571,6 +586,7 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
         cc.shown(i.field, i.shown());
         drawn.push(i.text().exact.clone());
     } else {
+        cc.partial = true;
         let step = st.flag_w + st.flags_gap;
         let n = l.items.len();
         let led = cc.model.look(cc.column).led && n > 1;
@@ -614,6 +630,7 @@ fn date(cc: &mut CellCx<'_, '_>, i: &Item<'_>, hour: &Value) -> String {
         return f.drawn.clone();
     }
     let day = day_of(hour).unwrap_or_else(|| f.drawn.clone());
+    cc.partial |= !cc.show_date;
     if cc.show_date {
         let ink = cc.secondary();
         cc.left_text(left, &day, st.figure_font, ink, right - left);

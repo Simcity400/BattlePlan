@@ -34,3 +34,7 @@ A ledger of resource amounts follows the rule the other tables use: decimals the
 ## A figure is shown whole or left to the hover
 
 A figure in a widget's body is never cut with an ellipsis. Where it does not fit it takes its compact form; where even that does not fit it is left out and the hover card gives it. A name may be cut after a whole word. A column head takes its declared short label before it is cut, and the unit line under it shows whole or not at all, since the head's hover names the unit. A meter's note is shown whole or left out, so it holds one figure; the autonomy meter's note is the score, and the tier's bounds are in its hover.
+
+## A table row's hover card adds to the row
+
+A row's hover card lists a column only when the row does not show it in full: the column is hidden, its text is cut, its figure is abbreviated (then the card gives the full figure), its value is missing or partial (then the card gives the reason), or it shows pictures whose names the card gives. A column the row shows whole contributes only its own extra lines. A row with nothing to add has no card, except a dated row, whose card gives the hour its date stands for. The card's heading is as wide as its date, so the date is never cut.

@@ -163,6 +163,7 @@ pub struct CellOut {
     pub areas: Vec<(TableTarget, Rect)>,
     pub spoken: Option<Spoken>,
     pub art: Vec<(Field, Arc<str>)>,
+    pub partial: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1475,6 +1476,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         cx,
         marks: Vec::new(),
         areas: Vec::new(),
+        partial: false,
     };
     if tree_cell {
         let lane = st.tree_indent;
@@ -1499,14 +1501,14 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     }
     let kind = model.look(c.column).kind;
     if info.band.is_some() && kind != Kind::Who {
-        return CellOut { column: c.column, pinned: c.pinned, marks: Vec::new(), areas: vec![(TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect)], spoken: None, art: Vec::new() };
+        return CellOut { column: c.column, pinned: c.pinned, marks: Vec::new(), areas: vec![(TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect)], spoken: None, art: Vec::new(), partial: true };
     }
     if kind == Kind::Who && (r.hovered || r.focused) {
         cc.x1 = (cc.x1 - actions_width(model, row, cx)).max(cc.x0);
     }
     let placed = cells::place(&mut cc);
-    let CellCx { marks, mut areas, .. } = cc;
+    let CellCx { marks, mut areas, partial, .. } = cc;
     areas.insert(0, (TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect));
     let spoken = placed.spoken.map(|s| Spoken { rect: cell_rect, ..s });
-    CellOut { column: c.column, pinned: c.pinned, marks, areas, spoken, art: placed.art }
+    CellOut { column: c.column, pinned: c.pinned, marks, areas, spoken, art: placed.art, partial }
 }
