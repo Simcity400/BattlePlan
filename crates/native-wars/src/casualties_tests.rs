@@ -450,7 +450,7 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     let r_opts = crate::casualties::RACE.options(Vec::new()).unwrap();
     let b_rank = butterfly(&b_opts, &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
     let r_rank = race(&r_opts, &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
-    assert_eq!(keys(&b_rank.rows), ["KAA#0", "KBB#1"], "butterfly ranks by dealt (9,000 > 100), and a top list leaves out KCC, which dealt none");
+    assert_eq!(keys(&b_rank.rows), ["KAA#0", "KBB#1", "KCC#2"], "butterfly ranks by dealt (9,000 > 100 > 0), and a top list keeps KCC, which dealt none but took 300: either side holding something keeps a row");
     let mut fresh_table = widget_data::model::Table::new(casualty_totals::table_columns());
     for key in ["KAA#0", "KBB#1"] {
         fresh_table.push(RowKey::from(key), vec![text(key), Cell::Empty, Cell::Empty, text(key), known(0), known(0), known(0), Cell::Empty]).unwrap();
@@ -462,7 +462,7 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     let unknown = |view: &'static View| view.options([("includeUnknown".to_owned(), OptionValue::Toggle(true))]).unwrap();
     let b_unknown = butterfly(&unknown(&crate::casualties::BUTTERFLY), &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
     let r_unknown = race(&unknown(&crate::casualties::RACE), &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
-    assert_eq!(keys(&b_unknown.rows), ["KAA#0", "KBB#1"], "unknown attackers add to casualties taken, so the butterfly still ranks by dealt");
+    assert_eq!(keys(&b_unknown.rows), ["KAA#0", "KBB#1", "KCC#2"], "unknown attackers add to casualties taken, so the butterfly still ranks by dealt");
     assert_eq!((b_unknown.spec.0.order, b_unknown.spec.0.foot.as_deref()), (Some(widget_models::bars::Head::Right), Some("Top 10 By Casualties Dealt")), "the footer and the arrow name the dealt head the rows are ranked by");
     assert_eq!(keys(&r_unknown.rows), ["KBB#1", "KCC#2", "KAA#0"], "with unknown attackers shown the race still ranks by attributed taken");
     let value = r_unknown.rows.column(widget_models::bars::col::VALUE).unwrap();

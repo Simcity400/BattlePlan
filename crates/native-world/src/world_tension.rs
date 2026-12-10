@@ -492,7 +492,7 @@ pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Besi
     let slots: Vec<u64> = if chosen.is_empty() {
         by_slot
             .iter()
-            .filter(|&(&slot, val)| !labels.vacant(slot) && !labels.shared(slot) && (Some(slot) == followed_slot || !matches!(val.measured(), Some(n) if n.is_zero())))
+            .filter(|&(&slot, val)| !labels.vacant(slot) && !labels.shared(slot) && (Some(slot) == followed_slot || !val.is_nothing()))
             .map(|(&slot, _)| slot)
             .collect()
     } else {
