@@ -500,7 +500,8 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         let cw = clamp(across(gutter, margin_w), row_min_tiny(cx).max(need), st.cell_max.max(need));
         (cw, widget_core::list::whole(clamp(cw.min(fitted), row_min, st.row_height.max(row_min))))
     };
-    let grid_x1 = (grid_x0 + model.columns.len() as f32 * cw).min(room_x1);
+    let whole_columns = if cw > 0.0 { ((room_x1 - grid_x0) / cw).floor().max(1.0) * cw } else { room_x1 - grid_x0 };
+    let grid_x1 = grid_x0 + (model.columns.len() as f32 * cw).min(whole_columns);
     let ch = ch - widget_core::list::pitch(ch, lines * ch, fits(grid_y1 - grid_y0)).tighten(0.0, cx.styles.frame.row_tighten);
     let shown = (fits(grid_y1 - grid_y0) / ch).floor();
     let grid_y1 = if shown < lines { (grid_y0 + shown * ch).min(grid_y1) } else { grid_y1 };

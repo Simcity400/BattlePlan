@@ -1368,6 +1368,8 @@ fn every_ramp_cell_drawn_carries_its_figure_however_narrow_the_matrix() {
         assert!(!cells.is_empty(), "at {w}: the matrix draws its cells");
         let bare: Vec<(&str, &str)> = cells.iter().filter(|c| c.label.is_none()).map(|c| (&*c.column, c.printed.as_str())).collect();
         assert!(bare.is_empty(), "at {w}: a cell shows its colour without its figure: {bare:?} cw {} ch {} rects {:?}", d.layout.geo.cw, d.layout.geo.ch, cells.iter().filter(|c| c.label.is_none()).map(|c| c.rect).collect::<Vec<_>>());
+        let cut: Vec<&str> = cells.iter().filter(|c| c.rect.x1 > d.layout.geo.grid.width() + 1.0).map(|c| &*c.column).collect();
+        assert!(cut.is_empty(), "at {w}: a column is cut at the grid's edge, so its figures read short: {cut:?}");
     }
 }
 
