@@ -158,7 +158,7 @@ const PLAYER_LOOK: TableLook = TableLook {
     missing: "The dataset holds no eAPM by player",
     empty: "No Player Commands",
     hints: PLAYER_HINTS,
-    noun: None,
+    noun: Some(("Player", "Players")),
 };
 
 const PLAYER_LOOK_PAUSED: TableLook = TableLook { hints: PLAYER_HINTS_PAUSED, ..PLAYER_LOOK };

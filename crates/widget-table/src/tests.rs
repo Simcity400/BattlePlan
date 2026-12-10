@@ -436,6 +436,23 @@ fn tree() -> TableModel {
 }
 
 #[test]
+fn a_crowded_tree_column_keeps_room_only_for_the_levels_it_places() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Template").pinned().id();
+    let n = t.figure("n", "Divisions", Format::Integer).id();
+    t.sort(n, Direction::Descending);
+    t.row("a").label(name, "Mountaineers").value(n, known(3));
+    t.row("a/b").label(name, "Mountaineers").value(n, known(2)).parent("a");
+    t.row("a/b/c").label(name, "Mountaineers").value(n, known(1)).parent("a/b");
+    let m = t.build().unwrap().into_model();
+    let width = |placed: &[usize]| crate::fit::fit(&m, 1.0, Some(2), placed, &crate::choices::Choices::default(), &cx).cols.iter().find(|c| c.column == 1).unwrap().width;
+    let lane = cx.styles.table.tree_indent;
+    assert_eq!(width(&[0, 1, 2]) - width(&[0]), lane + lane, "two collapsed levels below the only placed row hold no room in a crowded table");
+}
+
+#[test]
 fn tree_rows_follow_their_parent_open_by_toggle_and_keep_product_order() {
     let kit = Kit::new();
     let m = tree();
@@ -619,16 +636,31 @@ fn the_tooltip_and_the_mirror_share_one_date_presenter() {
 }
 
 #[test]
-fn a_narrow_table_shows_a_name_whole_or_cut_after_a_whole_word_and_never_inside_one() {
+fn a_narrow_table_cuts_names_after_a_whole_word_then_shows_flags_alone_and_keeps_its_figures_in_view() {
     let kit = Kit::new();
     let names = ["Federation of Northern Coastal Provinces", "Grand Duchy of the Western Marches", "Kingdom of the Upper Valleys"];
-    let m = scoreboard(1, &[("SOV", names[0], known(30), known(1)), ("GER", names[1], known(20), known(2)), ("YUG", names[2], known(10), known(3))]);
-    let mut cut = 0;
-    for w in [420.0, 300.0, 240.0, 200.0, 170.0] {
+    let rows = [("SOV", names[0], known(30_000_000), known(1)), ("GER", names[1], known(20_000_000), known(2)), ("YUG", names[2], known(10_000_000), known(3))];
+    let m = scoreboard(1, &rows);
+    let unplaced: Vec<String> = (0..20).map(|i| format!("R{i:02}")).collect();
+    let mut every = rows.to_vec();
+    every.extend(unplaced.iter().map(|tag| (tag.as_str(), "Reichskommissariatsverwaltungsgebiet Ost", known(1), known(1))));
+    let topped = scoreboard(1, &every);
+    let top = TableState { top: Some(3), ..TableState::default() };
+    let (mut cut, mut flags) = (0, 0);
+    for w in [420.0, 300.0, 240.0, 200.0] {
         let d = draw(&kit, &m, None, &TableState::default(), body(w, 220.0));
+        let country = d.layout.fit.cols.iter().find(|c| c.column == 1).unwrap();
+        let factories = d.layout.fit.cols.iter().find(|c| c.column == 2).unwrap();
+        assert!(factories.x + factories.width <= w + 0.5, "at {w} px the sorted figures run past the edge ({} + {}) while the names keep their room", factories.x, factories.width);
+        flags += usize::from(!country.names);
         for p in &d.layout.placed {
-            assert!(texts(p).iter().any(|t| t.chars().any(char::is_alphabetic)), "at {w} px a row draws its flag without its name: {:?}", texts(p));
-            for t in texts(p).into_iter().filter(|t| t.chars().any(char::is_alphabetic)) {
+            let named: Vec<String> = texts(p).into_iter().filter(|t| t.chars().any(char::is_lowercase)).collect();
+            if !country.names {
+                assert!(named.is_empty(), "at {w} px a flag-only row still draws a name: {named:?}");
+                continue;
+            }
+            assert!(!named.is_empty(), "at {w} px a row draws its flag without its name: {:?}", texts(p));
+            for t in named {
                 match t.strip_suffix('\u{2026}') {
                     Some(kept) => {
                         cut += 1;
@@ -638,8 +670,14 @@ fn a_narrow_table_shows_a_name_whole_or_cut_after_a_whole_word_and_never_inside_
                 }
             }
         }
+        let t = draw(&kit, &topped, None, &top, body(w, 220.0));
+        let named = t.layout.fit.cols.iter().find(|c| c.column == 1).unwrap().names;
+        let factories = t.layout.fit.cols.iter().find(|c| c.column == 2).unwrap();
+        assert_eq!(named, country.names, "at {w} px rows outside the top 3 change whether names are shown");
+        assert!(factories.x + factories.width <= w + 0.5, "at {w} px a long first word in a row outside the top 3 pushes the figures past the edge");
     }
     assert!(cut > 0, "some width is narrow enough to shorten a name");
+    assert!(flags > 0, "some width is too narrow for any whole word, so the names give way to the figures");
 }
 
 #[test]
