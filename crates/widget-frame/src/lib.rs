@@ -24,7 +24,7 @@ pub fn install() {
 fn art_tag(key: Key, rect: Rect, tag: &str, cx: &Ctx<'_>, out: &mut Out<()>) {
     let st = &cx.styles.missing;
     let text = cx.shape(tag, st.tag_font, None);
-    if text.width <= rect.width() {
+    if text.width <= rect.width() + st.gap {
         let x = (rect.x0 + f32::midpoint(rect.width(), -text.width)).round();
         out.b.text(key, Point::new(x, baseline(rect.y0, rect.height(), &text)), &text, cx.ink(st.tag_ink));
     }
