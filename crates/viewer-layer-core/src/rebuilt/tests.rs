@@ -477,14 +477,16 @@ fn a_compose_lets_the_product_built_before_it_go() {
     let mut side = window_side_with(record(), &gate, true);
     let _opens = Opens(Arc::clone(&gate));
     wait_probe_product(&mut side);
-    let hour = side.applied().expect("the head has reached an hour");
+    side.entry().playhead().pause();
+    let sought = side.applied().expect("the head has reached an hour") + 1;
+    assert!(sought < 40, "the recording holds hour {sought}");
     let before = probe_of(&side).product().map(|built| built.generation).unwrap();
-    side.entry().playhead().seek(hour);
+    side.entry().playhead().seek(sought);
     recorded::frames_until(&mut side, |side, frame| frame.swapped.is_some() && !side.composing());
     wait_probe_product(&mut side);
     let built = probe_of(&side).product().unwrap();
     assert!(built.generation > before, "rebuilt after compose: {}", window_state(&side, &gate));
-    assert_eq!(built.hour, hour, "built again at the hour sought: {}", window_state(&side, &gate));
+    assert_eq!(built.hour, sought, "built again at the hour sought: {}", window_state(&side, &gate));
 }
 
 #[test]
