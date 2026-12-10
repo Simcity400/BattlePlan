@@ -42,7 +42,7 @@ Use these words for these things.
 
 The most common defect here is a change that works on the tested path and is missing elsewhere. Before calling work done, walk this list and say which entries applied:
 
-- **Format ends.** A recording-format change touches the collector, the recorder (the `recorder` crate the tray app and the CLI share), the replay reader and writer, the query layer, the viewer, the dashboard and the UI together, in one PR. Older recording formats are refused by name. There is no upgrader.
+- **Format ends.** A recording-format change touches the collector, the recorder (the `recorder` crate the tray app and the CLI share), the replay reader and writer, the query layer, the viewer, the dashboard and the UI together, in one PR. Every released recording (format 1 onward) opens in every later BattlePlan, with its raw facts readable: raw facts only grow, and what an older file lacks reads as not recorded (ADR 1418). Only development-build and newer-format recordings are refused by name. There is no upgrader.
 - **Entry points.** A stat reachable from one dashboard widget is usually also wanted in the map viewer, other widgets, the tray app and `battleplan-cli`. Fixing one is not fixing the feature.
 - **Missing data.** Every reading has a "not recorded" state, never as zero, blank or a guess. Only a map visual may stand in, noted in debug output.
 - **Mods and versions.** Check vanilla against a mod stack and different DLC sets. Every new read has a named refusal for the unsupported content it cannot handle.
