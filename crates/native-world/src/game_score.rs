@@ -8,7 +8,7 @@ use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Population, P
 use widget_models::bars::{BarsModel, Bind, Parts, Population as BarsPopulation};
 use dataset::factions::{FACTION, FACTION_NAME, FACTIONS};
 use widget_data::model::{Cell, RowKey, Table, Valid};
-use widget_data::body::Empty;
+use widget_data::body::{Empty, Pick};
 use widget_data::{Direction, Fixed, Format, NumberFormat, TextValue, Value};
 use widget_models::table::{Col, GroupId, TableBuilder, TableModel, TipLine, Who, kind};
 use widget_models::time_chart::TimeChartModel;
@@ -17,19 +17,51 @@ use crate::score::{ABSENT, PART_AIR, PART_ARMY, PART_INDUSTRY, PART_LAND, PART_N
 use crate::score_multipliers::{self, SCORE_MULTIPLIERS};
 
 const MULTIPLIERS: Read = Read { dataset: &SCORE_MULTIPLIERS, params: &[] };
-pub const NO_SCORE: &str = "No Current Score";
+const EVERY_COUNTRY: &str = "Every Country Scores 0";
+const BY_PARTS: [&str; 3] = ["army", "navy", "air"];
 
-fn zeroed(beside: &Beside<'_>, by: &str) -> Option<Empty> {
+struct Measure {
+    key: &'static str,
+    label: &'static str,
+    zero: &'static str,
+    scored: &'static str,
+    rank: &'static str,
+}
+
+const MEASURES: [Measure; 6] = [
+    Measure { key: "total", label: "Total Score", zero: EVERY_COUNTRY, scored: "a total score", rank: "Rank By Total Score" },
+    Measure { key: "army", label: "Army", zero: "Every Army Score Is 0", scored: "an army score", rank: "Rank By Army" },
+    Measure { key: "navy", label: "Navy", zero: "Every Navy Score Is 0", scored: "a navy score", rank: "Rank By Navy" },
+    Measure { key: "air", label: "Air", zero: "Every Air Score Is 0", scored: "an air score", rank: "Rank By Air" },
+    Measure { key: "industry", label: "Industry", zero: "Every Industry Score Is 0", scored: "an industry score", rank: "Rank By Industry" },
+    Measure { key: "land", label: "Land", zero: "Every Land Score Is 0", scored: "a land score", rank: "Rank By Land" },
+];
+
+fn measure(by: &str) -> &'static Measure {
+    MEASURES.iter().find(|m| m.key == by).unwrap_or(&MEASURES[0])
+}
+
+struct Zeroed {
+    empty: Empty,
+    live: Option<&'static str>,
+}
+
+fn zeroed(beside: &Beside<'_>, by: &str) -> Option<Zeroed> {
     let Some(views::Side::Read(state)) = beside.of(&SCORE_MULTIPLIERS) else { return None };
     let zero = |key: &str| score_multipliers::zero(state, key);
-    let why = match by {
-        "total" if zero("total") => "The total score multiplier is 0 in this recording, so the game scores no country.".to_owned(),
-        "total" if ["army", "navy", "air"].into_iter().all(zero) => "The army, navy and air score multipliers are 0 in this recording, so the game scores no country.".to_owned(),
+    let total_zero = |by_parts: bool| zero("total") || by_parts && BY_PARTS.into_iter().all(zero);
+    let cause = match by {
+        "total" if zero("total") => "The total score multiplier is 0".to_owned(),
+        "total" if BY_PARTS.into_iter().all(zero) => "The army, navy and air score multipliers are 0".to_owned(),
         "total" => return None,
-        part if zero(part) => format!("The {part} score multiplier is 0 in this recording, so the game counts no {part} score."),
+        part if zero(part) => format!("The {part} score multiplier is 0"),
         _ => return None,
     };
-    Some(Empty::because(NO_SCORE, &why))
+    let shown = measure(by);
+    let why = format!("{cause} in this recording, so the game gives every country {} of 0.", shown.scored);
+    let live = MEASURES.iter().find(|m| m.key != by && if m.key == "total" { !total_zero(true) } else { !zero(m.key) });
+    let pick = live.map(|m| Pick::new(RANK_BY.name, m.key, m.rank));
+    Some(Zeroed { empty: Empty::because(shown.zero, &why).offering(pick), live: live.map(|m| m.key) })
 }
 
 pub const RANK_BY: OptionSpec = OptionSpec {
@@ -80,30 +112,25 @@ fn line_measure(options: &Options) -> (&'static Look, u32) {
 }
 
 fn score_key(options: &Options) -> (&'static str, &'static str) {
-    match options.choice(RANK_BY.name) {
-        "army" => ("army", "Army"),
-        "navy" => ("navy", "Navy"),
-        "air" => ("air", "Air"),
-        "industry" => ("industry", "Industry"),
-        "land" => ("land", "Land"),
-        _ => ("total", "Total Score"),
-    }
+    let shown = measure(options.choice(RANK_BY.name));
+    (shown.key, shown.label)
 }
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     let (look, part) = line_measure(options);
     match zeroed(beside, score_key(options).0) {
-        Some(why) => series::empty_chart(look, slice, hour, &why),
+        Some(zeroed) => series::empty_chart(look, slice, hour, &zeroed.empty),
         None => series::chart(look, &Lines::part(options, beside, part), slice, hour),
     }
 }
 
-fn unscored(model: &TimeChartModel) -> bool {
-    model.keys().len() == 0 && model.spec().empty.as_ref().map(Empty::label) == Some(NO_SCORE)
+fn unscored(model: &TimeChartModel, by: &str) -> bool {
+    model.keys().len() == 0 && model.spec().empty.as_ref().map(Empty::label) == Some(measure(by).zero)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    if unscored(model) || zeroed(beside, score_key(options).0).is_some() {
+    let by = score_key(options).0;
+    if unscored(model, by) || zeroed(beside, by).is_some() {
         *model = project(options, slice, beside, hour)?;
         return Ok(());
     }
@@ -162,7 +189,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         label: Some(Arc::from(label)),
         unit: Some(Arc::from("Points")),
         format: Some(Format::Integer),
-        nothing: zeroed(beside, by),
+        nothing: zeroed(beside, by).map(|z| z.empty),
         ..countries(base, options)
     };
     let pop = BarsPopulation { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
@@ -308,30 +335,42 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     let mut b = TableBuilder::new(hour);
     let first = b.who("country", "Country").pinned().id();
     let (sort_key, _) = score_key(options);
+    let zero = zeroed(beside, sort_key);
+    let live = zero.as_ref().and_then(|z| z.live);
     let mut cols: Vec<(usize, &str, Col<kind::Figure>)> = Vec::with_capacity(COLUMNS.len());
     for &(key, label, hint) in &COLUMNS {
         let at = t.column(key).ok_or_else(|| TABLE_MISSING.to_owned())?;
         let format = t.columns()[at].format.clone();
-        let column = b.figure(key, label, format).hint(hint).bars().absent(absent.clone());
+        let hint = match zero.as_ref().and_then(|z| z.empty.why()).filter(|_| key == sort_key) {
+            Some(why) => format!("{hint} {why}"),
+            None => hint.to_owned(),
+        };
+        let column = b.figure(key, label, format).hint(&hint).bars().absent(absent.clone());
         let column = match key {
             "total" => column.short("Score"),
             "army" => column.priority(2),
             "navy" => column.priority(3),
-            _ if key == sort_key => column,
+            _ if key == sort_key || Some(key) == live => column,
             _ => column.optional(),
         };
         let id = column.id();
         cols.push((at, key, id));
     }
-    let sort_col = cols.iter().find(|(_, k, _)| *k == sort_key).map(|(_, _, id)| *id).ok_or_else(|| TABLE_MISSING.to_owned())?;
-    b.sort(sort_col, Direction::Descending).foot_unit("Points");
+    let shown_by = live.unwrap_or(sort_key);
+    let sort_col = cols.iter().find(|(_, k, _)| *k == shown_by).map(|(_, _, id)| *id).ok_or_else(|| TABLE_MISSING.to_owned())?;
+    b.sort(sort_col, Direction::Descending);
+    match &zero {
+        Some(zero) => b.end_note(zero.empty.label()).empty(zero.empty.label(), zero.empty.why()),
+        None => b.foot_unit("Points"),
+    };
     match withheld(population) {
         Some(why) => {
             b.warn(&why);
         }
-        None => {
+        None if zero.is_none() => {
             b.ranked();
         }
+        None => {}
     }
     if options.countries(COUNTRIES.name).is_empty()
         && let Some(top) = options.count(TOP.name)
@@ -371,9 +410,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         }
         r.tips([faction_tip(&faction)].into_iter().chain(tips.iter().cloned()).collect()).country(tag);
     }
-    if let Some(nothing) = zeroed(beside, sort_key) {
-        b.empty(nothing.label(), nothing.why());
-    } else if found.rows.is_empty() && found.missing.is_empty() {
+    if zero.is_none() && found.rows.is_empty() && found.missing.is_empty() {
         b.empty("No Countries Scored", None);
     }
     b.build().map_err(|e| e.to_string())

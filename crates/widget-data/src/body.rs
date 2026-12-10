@@ -92,18 +92,46 @@ pub enum EmptyReason {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Pick {
+    pub option: Arc<str>,
+    pub choice: Arc<str>,
+    pub label: Arc<str>,
+}
+
+impl Pick {
+    pub fn new(option: &str, choice: &str, label: &str) -> Pick {
+        Pick { option: Arc::from(option), choice: Arc::from(choice), label: Arc::from(label) }
+    }
+
+    fn encode(&self, w: &mut crate::model::Writer) {
+        w.str(&self.option);
+        w.str(&self.choice);
+        w.str(&self.label);
+    }
+
+    fn decode(r: &mut crate::model::Reader<'_>) -> Result<Pick, crate::model::CodecError> {
+        Ok(Pick { option: r.str()?, choice: r.str()?, label: r.str()? })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Empty {
     pub label: Arc<str>,
     pub why: Option<Arc<str>>,
+    pub pick: Option<Pick>,
 }
 
 impl Empty {
     pub fn new(label: &str) -> Empty {
-        Empty { label: Arc::from(label), why: None }
+        Empty { label: Arc::from(label), why: None, pick: None }
     }
 
     pub fn because(label: &str, why: &str) -> Empty {
-        Empty { label: Arc::from(label), why: Some(Arc::from(why)) }
+        Empty { label: Arc::from(label), why: Some(Arc::from(why)), pick: None }
+    }
+
+    pub fn offering(self, pick: Option<Pick>) -> Empty {
+        Empty { pick, ..self }
     }
 
     pub fn label(&self) -> &str {
@@ -114,13 +142,18 @@ impl Empty {
         self.why.as_deref()
     }
 
+    pub fn pick(&self) -> Option<&Pick> {
+        self.pick.as_ref()
+    }
+
     pub fn encode(&self, w: &mut crate::model::Writer) {
         w.str(&self.label);
         w.opt(&self.why, |w, why| w.str(why));
+        w.opt(&self.pick, |w, pick| pick.encode(w));
     }
 
     pub fn decode(r: &mut crate::model::Reader<'_>) -> Result<Empty, crate::model::CodecError> {
-        Ok(Empty { label: r.str()?, why: r.opt(crate::model::Reader::str)? })
+        Ok(Empty { label: r.str()?, why: r.opt(crate::model::Reader::str)?, pick: r.opt(Pick::decode)? })
     }
 }
 
@@ -661,10 +694,11 @@ pub enum Action {
     ChooseCountry,
     ChooseCountries,
     Choose(&'static str),
+    Pick(Pick),
 }
 
 impl Action {
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> &str {
         match self {
             Action::ChangeTime => "Change Time",
             Action::Details { .. } => "Details",
@@ -672,6 +706,7 @@ impl Action {
             Action::ChooseCountry => "Choose Country",
             Action::ChooseCountries => "Choose Countries",
             Action::Choose(label) => label,
+            Action::Pick(pick) => &pick.label,
         }
     }
 

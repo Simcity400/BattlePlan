@@ -314,12 +314,14 @@ fn frame_controls_carry_hit_targets_and_spoken_names_that_map_to_actions() {
 }
 
 fn state(body: &Body) -> (Vec<String>, Vec<Target<()>>, bool) {
+    drawn(|cx, rect, out| states::marks(body, &body.text(&subject()), rect, cx, out))
+}
+
+fn drawn(draw: impl FnOnce(&Ctx<'_>, Rect, &mut Out<()>)) -> (Vec<String>, Vec<Target<()>>, bool) {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let mut out: Out<()> = Out::new();
-    let text = body.text(&subject());
-    let rect = Rect::new(12.0, 38.0, 588.0, 390.0);
-    states::marks(body, &text, rect, &cx, &mut out);
+    draw(&cx, Rect::new(12.0, 38.0, 588.0, 390.0), &mut out);
     let (build, picture) = out.finish();
     let mut scene = Scene::new();
     scene.reconcile(build, Fades::NONE);
@@ -368,10 +370,15 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     assert_eq!(spoken, vec!["No Battles Yet".to_owned()]);
     assert!(targets.is_empty(), "an empty state with no reason offers no hover");
     assert!(!hatched, "an empty period draws no partial swatch");
-    let why = "The total score multiplier is 0 in this recording, so the game scores no country.";
-    let (spoken, targets, _) = state(&Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: Some("No Current Score".into()), why: Some(why.into()) } });
-    assert_eq!(spoken, vec![format!("No Current Score {why}")], "an empty state with a reason speaks it after its label");
+    let why = "The total score multiplier is 0 in this recording, so the game gives every country a total score of 0.";
+    let (spoken, targets, _) = state(&Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: Some("Every Country Scores 0".into()), why: Some(why.into()) } });
+    assert_eq!(spoken, vec![format!("Every Country Scores 0 {why}")], "an empty state with a reason speaks it after its label");
     assert_eq!(targets, vec![Target::Note(why.into())], "and offers it on hover");
+    let pick = widget_core::body::Pick::new("rankBy", "land", "Rank By Land");
+    let said = states::Nothing { said: Some("Every Country Scores 0"), why: Some(why), pick: Some(&pick), ranked: false };
+    let (spoken, targets, _) = drawn(|cx, rect, out| states::nothing("bars", 0, &said, rect, cx, out));
+    assert_eq!(spoken, vec![format!("Every Country Scores 0 {why}"), "Rank By Land".to_owned()], "a family's empty state that offers a choice speaks it as its one button");
+    assert_eq!(targets, vec![Target::Action(Action::Pick(pick.clone())), Target::Note(why.into())], "and the button carries the option it sets");
 
     let (spoken, targets, _) = state(&Body::Choose { choice: widget_core::body::Choice::Country { prompt: None } });
     assert_eq!(spoken, vec!["Choose Country".to_owned()], "the body is its one action, never a sentence repeating it");

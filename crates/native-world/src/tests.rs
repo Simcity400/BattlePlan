@@ -1655,7 +1655,13 @@ fn territory_measures_and_rules_work_across_series_race_lines_and_share_with_res
 
 #[test]
 fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views() {
-    let state = scores_state();
+    use crate::game_scores::{PARTS, cell};
+    let mut state = scores_state();
+    let total = PARTS.iter().find(|c| c.key == "total").unwrap();
+    let at = state.table.column("total").unwrap();
+    for row in 0..state.table.rows().len() {
+        state.table.set(row, at, cell(total, Ok(0)));
+    }
     let multipliers = |raw: [i64; 6]| {
         let mut t = Table::new(crate::score_multipliers::MULTIPLIERS.iter().map(|c| Column::new(c.key, c.label)).collect());
         t.push(RowKey::from("multipliers"), raw.iter().map(|&r| Cell::Value(widget_data::Value::known(Fixed::new(i128::from(r), 5).unwrap()))).collect::<Vec<_>>()).unwrap();
@@ -1664,39 +1670,68 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
     assert_eq!(crate::game_score::LINES.hosted(), Ok(()));
     let race = &crate::game_score::RACE;
     let table = &crate::game_score::TABLE;
-    let (Program::Stamped(views::Stamped::Bars(race_fn)), Program::Stamped(views::Stamped::Table(table_fn))) = (race.program, table.program) else { panic!("game-score race and table are stamped") };
+    let lines = &crate::game_score::LINES;
+    let (Program::Stamped(views::Stamped::Bars(race_fn)), Program::Stamped(views::Stamped::Table(table_fn)), Program::TimeChart(stepping)) = (race.program, table.program, lines.program) else { panic!("game-score race and table are stamped, lines a time chart") };
+    let mut source = score_part_hours(9);
+    let s = slice(&mut source, 9);
+    let holders = views::Side::Read(Arc::new(dataset::testing::holders_of(&labels(), 0)));
     let one = 100_000;
     let mod_zeroing_four = [one, 0, 0, 0, 0, 10_000];
-    let cases: [([i64; 6], &str, bool); 8] = [
-        (mod_zeroing_four, "total", true),
-        (mod_zeroing_four, "industry", true),
-        (mod_zeroing_four, "land", false),
-        ([one, 0, one, 0, 0, one], "total", false),
-        ([one, 0, one, 0, 0, one], "army", true),
-        ([0, one, one, one, one, one], "total", true),
-        ([0; 6], "total", true),
-        ([one; 6], "total", false),
+    let cases: [([i64; 6], &str, Option<(&str, Option<&str>)>); 8] = [
+        (mod_zeroing_four, "total", Some(("Every Country Scores 0", Some("land")))),
+        (mod_zeroing_four, "industry", Some(("Every Industry Score Is 0", Some("land")))),
+        (mod_zeroing_four, "land", None),
+        ([one, 0, one, 0, 0, one], "total", None),
+        ([one, 0, one, 0, 0, one], "army", Some(("Every Army Score Is 0", Some("total")))),
+        ([0, one, one, one, one, one], "total", Some(("Every Country Scores 0", Some("army")))),
+        ([0; 6], "total", Some(("Every Country Scores 0", None))),
+        ([one; 6], "total", None),
     ];
     for (raw, by, zeroed) in cases {
         let sides = [views::Side::Read(multipliers(raw))];
         let rank = [("rankBy".to_owned(), OptionValue::Choice(Arc::from(by)))];
-        let bars = race_fn(&race.options(rank.clone()).unwrap(), &state, &views::Population::default(), &views::Beside::new(race.beside(), &sides), 9).unwrap();
-        let named = |empty: Option<&str>| (empty == Some(crate::game_score::NO_SCORE)) == zeroed;
         let multiplier = match (by, raw[0]) {
             ("total", 0) => "The total score multiplier is 0".to_owned(),
             ("total", _) => "The army, navy and air score multipliers are 0".to_owned(),
             (part, _) => format!("The {part} score multiplier is 0"),
         };
-        let reasoned = |why: Option<&str>| why.is_some_and(|why| why.starts_with(&multiplier)) == zeroed;
-        let empty = bars.spec.0.empty.as_ref().map(|e| e.label().to_owned());
-        assert!(named(empty.as_deref()), "the race ranked by {by} under {raw:?} says there is no current score only when the multipliers zero it: {empty:?}");
-        let why = bars.spec.0.empty.as_ref().and_then(|e| e.why().map(str::to_owned));
-        assert!(reasoned(why.as_deref()), "and says which recorded multiplier is 0: {why:?}");
-        assert!(!zeroed || bars.rows.len() == 0, "with no current score the race draws no bars at all, not a lone zero bar: {} rows", bars.rows.len());
+        let said = |empty: Option<&widget_data::body::Empty>| {
+            let label = empty.map(|e| e.label().to_owned());
+            assert!(label.as_deref().is_none_or(|l| !l.contains("No Current") && !l.contains("Not Recorded")), "a known zero never reads as missing: {label:?}");
+            match zeroed {
+                None => assert!(empty.is_none_or(|e| !e.label().starts_with("Every ") && e.pick().is_none()), "ranked by {by} under {raw:?} the score is live, so it is never said to be 0: {empty:?}"),
+                Some((words, offer)) => {
+                    let empty = empty.unwrap_or_else(|| panic!("ranked by {by} under {raw:?} every score is 0 and the view says so"));
+                    assert_eq!(empty.label(), words, "the state states the fact");
+                    assert!(empty.why().is_some_and(|why| why.starts_with(&multiplier) && why.ends_with("score of 0.")), "and its reason names the recorded multiplier: {:?}", empty.why());
+                    let pick = empty.pick().map(|p| (p.option.as_ref(), p.choice.as_ref()));
+                    assert_eq!(pick, offer.map(|o| ("rankBy", o)), "it offers ranking by the part the game does score, and nothing when none is");
+                }
+            }
+        };
+        let bars = race_fn(&race.options(rank.clone()).unwrap(), &state, &views::Population::default(), &views::Beside::new(race.beside(), &sides), 9).unwrap();
+        said(bars.spec.0.empty.as_ref());
+        assert!(zeroed.is_none() || bars.rows.len() == 0, "with every score 0 the race draws no bars at all, not a row of zero bars: {} rows", bars.rows.len());
+        let line_sides = [holders.clone(), views::Side::Read(multipliers(raw))];
+        let chart = (stepping.project)(&lines.options(rank.clone()).unwrap(), &s, &views::Beside::new(lines.beside(), &line_sides), 9).unwrap();
+        said(chart.spec().empty.as_ref());
         let rows = table_fn(&table.options(rank).unwrap(), &state, &views::Population::default(), &views::Beside::new(table.beside(), &sides), 9).unwrap();
-        let empty = rows.spec().empty.as_ref().map(|e| e.message.to_string());
-        assert!(named(empty.as_deref()), "and so does the table ranked by {by} under {raw:?}: {empty:?}");
-        let why = rows.spec().empty.as_ref().and_then(|e| e.why.as_deref().map(str::to_owned));
-        assert!(reasoned(why.as_deref()), "with the same reason: {why:?}");
+        assert_eq!(rows.rows().len(), 3, "the table always lists every scored country with the scores the game gives it");
+        let sorted = rows.spec().sort.map(|(c, _)| rows.columns()[usize::from(c)].key.to_string());
+        match zeroed {
+            None => {
+                assert_eq!((rows.spec().empty.as_ref(), rows.spec().end_note.as_deref()), (None, None), "a live score keeps the ordinary state and foot");
+                assert_eq!(sorted.as_deref(), Some(by), "and its chosen ranking");
+            }
+            Some((words, offer)) => {
+                assert_eq!(rows.spec().end_note.as_deref(), Some(words), "the foot states the fact");
+                let empty = rows.spec().empty.as_ref().map(|e| (e.message.to_string(), e.why.as_deref().is_some_and(|w| w.starts_with(&multiplier))));
+                assert_eq!(empty, Some((words.to_owned(), true)), "and so does the body if a top count leaves no row above 0");
+                assert_eq!(sorted.as_deref(), Some(offer.unwrap_or(by)), "tied zeros are ordered by the part the game does score");
+                let hint = rows.look(rows.column(by).unwrap()).hint.as_deref().map(str::to_owned);
+                assert!(hint.is_some_and(|h| h.contains(&multiplier)), "the zeroed column's head says why it is 0");
+                assert_eq!(rows.spec().ranks, widget_models::table::Ranks::Off, "tied zeros are not ranked");
+            }
+        }
     }
 }

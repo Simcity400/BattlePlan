@@ -926,6 +926,11 @@ impl BarsBuilder {
         self
     }
 
+    pub fn empty_state(&mut self, empty: widget_data::body::Empty) -> &mut Self {
+        self.spec.empty = Some(empty);
+        self
+    }
+
     pub fn warn(&mut self, warning: &str) -> &mut Self {
         if !self.spec.warnings.iter().any(|w| &**w == warning) {
             let mut warnings = self.spec.warnings.to_vec();
