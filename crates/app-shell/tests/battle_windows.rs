@@ -451,6 +451,7 @@ fn naval_selection(initial_hour: i32) -> BattleSelection {
         as_of_hour: 200,
         playback_span: HourSpan::new(100, 120),
         initial_hour,
+        within_hour: false,
     }
 }
 

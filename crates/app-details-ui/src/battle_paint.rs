@@ -2,7 +2,7 @@ use app_base::access;
 use app_details::details::controls::{self, Icon};
 use crate::parts::{Kit, Pointer, half, twice};
 use app_details::details::battle::{
-    ATTACKER_WON, BATTLE_TIME, BATTLE_WINDOW, CLOSE, DEFENDER_WON, DETAILS_TAB, HIDE_PANEL, Hit, Laid, Local, Look, MAP_TAB, PAUSE, PLAY, SHOW_PANEL, Side, hour_text, key,
+    ATTACKER_WON, BATTLE_TIME, BATTLE_WINDOW, CLOSE, DEFENDER_WON, DETAILS_TAB, HIDE_PANEL, Hit, Laid, Local, Look, MAP_TAB, PAUSE, PLAY, SHOW_PANEL, Side, key,
 };
 use app_details::details::battle_layout::Form;
 use app_details::details::{land_battle, naval_battle};
@@ -240,7 +240,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
     nodes.push(access::Node { key: key(Hit::Play), parent: None, role: egui::accesskit::Role::Button, actionable: playable, name: if playing { PAUSE } else { PLAY }.to_owned(), value: None, bounds: play });
     let mut track = Rect::new(play.x1 + c.battle_track_gap, transport.y0, w - f.header_pad_left, transport.y1);
     if let Some(clock) = &held.clock {
-        let date = hour_text(clock.hour(), &held.gaps);
+        let date = held.hour_text(clock.hour());
         let date_shaped = shape(&date, TypeRole::FigureStrong, None);
         let span = clock.span();
         if full {
