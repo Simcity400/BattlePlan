@@ -12,7 +12,7 @@ use crate::layout::{Mark, Spoken};
 use crate::model::{Band, BandPart, Kind, Mark as MarkCell, Segment, StatusMark, TableModel, Tone};
 use crate::order;
 
-const ARROW: &str = "\u{2192}";
+pub(crate) const ARROW: &str = "\u{2192}";
 
 pub fn hours_per_day() -> i32 {
     game_base::calendar::HOURS_PER_DAY
@@ -576,11 +576,12 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
         let led = cc.model.look(cc.column).led && n > 1;
         let arrow = cc.shape(if led { ARROW } else { "" }, st.note_font, None);
         let lead = if led { arrow.width + st.flags_gap } else { 0.0 };
-        let fits = |k: usize| k as f32 * step - st.flags_gap + if k > 1 { lead } else { 0.0 } <= right - left;
+        let led_by = |k: usize| if k > 1 { lead } else { 0.0 };
+        let fits = |k: usize| k as f32 * step - st.flags_gap + led_by(k) <= right - left;
         let cx = cc.cx;
         let more = |k: usize| cx.shape(&format!("+{}", n - k), st.note_font, None).width + st.flags_gap;
         let mut shown = n;
-        while shown > 0 && !(fits(shown) && (shown == n || shown as f32 * step + lead + more(shown) <= right - left)) {
+        while shown > 0 && !(fits(shown) && (shown == n || shown as f32 * step + led_by(shown) + more(shown) <= right - left)) {
             shown -= 1;
         }
         for (k, (i, a)) in l.items.iter().zip(&l.arts).enumerate().take(shown) {

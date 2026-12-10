@@ -603,6 +603,7 @@ fn a_narrow_table_shows_a_name_whole_or_cut_after_a_whole_word_and_never_inside_
     for w in [420.0, 300.0, 240.0, 200.0, 170.0] {
         let d = draw(&kit, &m, None, &TableState::default(), body(w, 220.0));
         for p in &d.layout.placed {
+            assert!(texts(p).iter().any(|t| t.chars().any(char::is_alphabetic)), "at {w} px a row draws its flag without its name: {:?}", texts(p));
             for t in texts(p).into_iter().filter(|t| t.chars().any(char::is_alphabetic)) {
                 match t.strip_suffix('\u{2026}') {
                     Some(kept) => {
