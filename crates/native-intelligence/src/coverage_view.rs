@@ -37,8 +37,10 @@ fn states_scale() -> Scale {
 }
 
 fn strength_scale() -> Scale {
-    Scale::sequential(Format::RecordedPercent)
+    Scale::sequential(Format::RecordedPercent(NETWORK_STRENGTH_GAME_DECIMALS))
 }
+
+const NETWORK_STRENGTH_GAME_DECIMALS: u8 = 0;
 
 const RANK: Option<Rank> = Some(Rank { by: &dataset::factories::FACTORIES, column: "all.built", none: NO_FACTORIES });
 

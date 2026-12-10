@@ -91,7 +91,7 @@ pub static BARS_VIEW: View = View {
 };
 
 fn look() -> Look {
-    Look { measure: "Received Share", format: Format::Percent2, decimals: SHARE.decimals, step: true, absent: ABSENT }
+    Look { measure: "Received Share", format: Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS), decimals: SHARE.decimals, step: true, absent: ABSENT }
 }
 
 const PARTS: Parts = Parts::lines(Names::Labels(&FUEL_CONSUMERS));

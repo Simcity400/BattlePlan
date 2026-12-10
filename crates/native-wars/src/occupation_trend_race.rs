@@ -8,7 +8,7 @@ use views::series::{LABELS, PART};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_models::bars::{Bind, BarsModel};
 use widget_data::model::{Cell, Column, RowKey, Table, Valid};
-use widget_data::{Format, NumberFormat, Percent, Value};
+use widget_data::{Format, Value};
 
 use crate::occupation_trend::MEASURE;
 use crate::occupiers::{ABSENT, COMPLIANCE, COMPLIED, HELD, OCCUPIERS, RESISTANCE, RESISTED, STATES};
@@ -16,16 +16,13 @@ use crate::occupiers::{ABSENT, COMPLIANCE, COMPLIED, HELD, OCCUPIERS, RESISTANCE
 const READS: &[Read] = &[Read { dataset: &OCCUPIERS, params: &[] }, LABELS];
 
 pub const RANK: OptionSpec = OptionSpec { name: "rank", label: "Rank Both Measures By", kind: OptionKind::Choice { choices: &[("resistance", "Resistance"), ("compliance", "Compliance")], default: "resistance" } };
-pub const DIGITS: OptionSpec = OptionSpec { name: "digits", label: "Decimals In Chart Labels", kind: OptionKind::Count { min: 0, max: 5, default: Some(2) } };
+pub const DIGITS: OptionSpec = OptionSpec { name: "digits", label: "Decimals In Chart Labels", kind: OptionKind::Count { min: 0, max: 5, default: Some(1) } };
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, RANK, DIGITS];
 const OTHER: &str = "other";
 const HELD_STATES: &str = "held";
 
 pub fn format(options: &Options) -> Format {
-    match options.count(DIGITS.name).and_then(|digits| u8::try_from(digits).ok()) {
-        None | Some(2) => Format::Percent2,
-        Some(digits) => Format::Number(NumberFormat::new(digits).fixed().percent(Percent::Points)),
-    }
+    Format::RecordedPercent(options.count(DIGITS.name).and_then(|digits| u8::try_from(digits).ok()).unwrap_or(widget_data::format::DEFAULT_PERCENT_DECIMALS))
 }
 
 pub fn measures(options: &Options) -> (u32, Option<u32>) {
@@ -156,7 +153,7 @@ mod tests {
         assert_eq!(model.rows.cell(0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Ostmark"));
         assert_eq!(model.rows.cell(0, val_col).value(), Some(&Value::known(Fixed::new(3_500_000, 5).unwrap())));
         assert!(matches!(model.rows.cell(2, val_col), Cell::Value(Value::NotRecorded(why)) if why.as_str() == UNRECORDED));
-        assert_eq!(model.spec.0.axis_format, Format::Percent2);
+        assert_eq!(model.spec.0.axis_format, Format::RecordedPercent(1));
         assert!(model.spec.0.ranks);
         let states = model.rows.columns().iter().position(|c| c.key.starts_with(col::FACT) && &*c.label == "States").expect("the number of states is a hover fact");
         assert_eq!(model.rows.cell(0, states).value(), Some(&Value::known(Fixed::from(4))), "a bar's hover gives the number of states behind its average");

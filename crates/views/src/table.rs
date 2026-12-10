@@ -11,6 +11,7 @@ use crate::{Options, Population};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown {
     Figure(&'static str),
+    Percent { key: &'static str, decimals: u8 },
     OutOf { value: &'static str, of: &'static str, label: Option<&'static str>, tips: &'static [&'static str] },
     Family(&'static str),
     Text(&'static str),
@@ -217,6 +218,11 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
                 let c = column(key_column)?;
                 let spec = &t.columns()[c];
                 columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, spec.format.clone()).bars().absent(absent.clone()), key)));
+            }
+            Shown::Percent { key: key_column, decimals } => {
+                let c = column(key_column)?;
+                let spec = &t.columns()[c];
+                columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, Format::RecordedPercent(decimals)).bars().absent(absent.clone()), key)));
             }
             Shown::OutOf { value, of, label, tips } => {
                 let c = column(value)?;

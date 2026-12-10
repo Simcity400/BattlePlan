@@ -236,7 +236,7 @@ fn join(state: &State, beside: &Beside<'_>) -> Result<State, String> {
     columns.push(Column::new(FACTORIES, "Factories").format(Format::Integer));
     columns.push(Column::new(FACTORIES_BUILT, "Factories Built").format(Format::Integer));
     columns.push(Column::new(FACTORIES_TOPBAR, "Factories In Top Bar").format(Format::Integer));
-    columns.extend(MEASURES.iter().map(|c| Column::new(c.key, c.label).format(scoreboard::format(c))));
+    columns.extend(MEASURES.iter().map(|c| Column::new(c.key, c.label).format(scoreboard::shown(c))));
     columns.extend([casualty_totals::DEALT, casualty_totals::TAKEN].iter().map(|c| Column::new(c.key, c.label).format(Format::Integer)));
     let mut out = Table::new(columns);
     let mut seen: HashSet<&str> = HashSet::with_capacity(state.table.len());

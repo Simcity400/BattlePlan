@@ -11,3 +11,22 @@ A widget's body states are short named labels in Title Case: Not Recorded, Histo
 ## Shown decimals truncate as the game's fixed-point text does
 
 The game writes a fixed5 figure as text through `format_fixed5`, which keeps the requested decimals and drops the rest toward zero, so 474.84 at no decimals reads 474. Its localisation values (`$VALUE|N$`) use the same writer for fixed5, while float, double and Q15 values go through a rounding floating format. Recorded figures are fixed5, so the shared formatter truncates toward zero too. Where a game screen rounds a fixed5 figure before showing it, as the trade screen does with `Fixed5RoundToInteger`, the dataset holds the rounded figure and the formatter shows it unchanged.
+
+## A recorded percentage shows the decimals the game shows
+
+In a widget's body, meaning its cells, end labels, meters, bars and legends, a recorded percentage shows as many decimals as the game itself shows for that quantity, truncated toward zero, with trailing zeros dropped. The hover card, speech and export keep every recorded digit. Where nothing shows what the game displays, the body shows one decimal. The evidence for each quantity:
+
+| Quantity | Decimals | Evidence |
+| --- | --- | --- |
+| Stability, war support | 0 | The top bar writes both through `FormatFixed5Percent` with precision 0 (`CTopBar` slot 7); `DIPLOMACY_LOW_STABILITY` prints current stability as `$CURRENT\|0H%$` |
+| Party popularity | 2 | `POLITICS_POPULARITY`: `$VALUE\|2$%` |
+| Research progress | 1 | `RESEARCH_PROGRESS`: `$PROGRESS\|%1H$ finished` |
+| Intel network strength | 0 | `INTEL_NETWORK_STRENGTH`: `$STRENGTH\|H0%%$` |
+| State resistance | 0 | `RESISTANCE_VIEW_TITLE`: `$TOT\|%0-=$` |
+| State compliance | 2 | `COMPLIANCE_STRENGTH`: `$TOT\|%2+$` |
+
+Air superiority shares, naval dominance shares, convoy efficiency, autonomy progress, special project progress, fuel shares and averages over states show one decimal: the game either shows no such figure or shows it at different precisions in different places.
+
+A dataset's own column keeps the one-decimal recorded percentage, because a recording stores its derived forms with their column formats. The view that draws the quantity names the game's decimals, so the body is the same for every recording without rebuilding stored forms.
+
+A ledger of resource amounts follows the rule the other tables use: decimals the figure does not hold are dropped, and a figure too wide for its slot takes its compact form.

@@ -105,8 +105,17 @@ pub static DATASET: Dataset = Dataset {
 pub fn format(column: &ColumnSpec) -> Format {
     match (column.decimals, column.unit) {
         (0, _) => Format::Integer,
-        (_, Some("%")) => Format::RecordedPercent,
+        (_, Some("%")) => Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS),
         _ => Format::Decimal1,
+    }
+}
+
+const STABILITY_GAME_DECIMALS: u8 = 0;
+
+pub fn shown(column: &ColumnSpec) -> Format {
+    match format(column) {
+        Format::RecordedPercent(_) => Format::RecordedPercent(STABILITY_GAME_DECIMALS),
+        format => format,
     }
 }
 

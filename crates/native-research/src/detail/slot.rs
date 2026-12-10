@@ -200,7 +200,7 @@ pub fn table_columns() -> Vec<Column> {
             | COL_FLOORED
             | COL_REMAINING_DAYS
             | COL_GRANTS_NEXT_ID => Column::new(c.key, c.label).format(Format::Integer),
-            COL_PROGRESS => Column::new(c.key, c.label).format(Format::RecordedPercent),
+            COL_PROGRESS => Column::new(c.key, c.label).format(Format::RecordedPercent(crate::slots::PROGRESS_GAME_DECIMALS)),
             COL_PROGRESS_RAW
             | COL_BASE_COST
             | COL_BANKED_DAYS

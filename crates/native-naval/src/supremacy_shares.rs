@@ -273,7 +273,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         PartSpec::new(PART_ENEMY, format!("Enemies of {}", viewer.label), enemy_paint),
     ];
 
-    let mut b = BarsBuilder::shares(hour, "Dominance share", Format::RecordedPercent, &parts);
+    let mut b = BarsBuilder::shares(hour, "Dominance share", Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS), &parts);
     b.unit("%").empty("No Active Sea Regions").status(CONTROL_LABEL);
     if let Ok(caption) = Text::new(CAPTION_TEXT) {
         b.caption(TextValue::Known(caption), None);

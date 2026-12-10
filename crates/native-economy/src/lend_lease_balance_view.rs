@@ -26,6 +26,7 @@ pub static BALANCE_VIEW: View = View {
         let bind = Bind {
             ratio: o.toggle(views::chart::RATIO.name).then_some((RatioTone::Neutral, views::chart::RATIO_DECIMALS)),
             name_header: Some(COUNTRY_HEAD.into()),
+            format: Some(widget_data::Format::Amount),
             unit: Some(unit.into()),
             ..Bind::paired(received, sent)
         };

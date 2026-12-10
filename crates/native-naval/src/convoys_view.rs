@@ -42,7 +42,7 @@ fn reason(text: &str) -> Reason {
 }
 
 fn efficiency_scale() -> Scale {
-    Scale::status(Format::RecordedPercent).fixed(Fixed::ZERO, Fixed::integer(100))
+    Scale::status(Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS)).fixed(Fixed::ZERO, Fixed::integer(100))
 }
 
 fn known_tile(v: i64) -> Tile {

@@ -8,13 +8,16 @@ use widget_models::table::TableModel;
 
 use crate::occupied_states::OCCUPIED_STATES;
 
+const RESISTANCE_GAME_DECIMALS: u8 = 0;
+const COMPLIANCE_GAME_DECIMALS: u8 = 2;
+
 const LOOK: TableLook = TableLook {
     who: "State",
     countries: false,
     shown: &[
         Shown::Who { name: "owner", art: "owner-art" },
-        Shown::Figure("resistance"),
-        Shown::Figure("compliance"),
+        Shown::Percent { key: "resistance", decimals: RESISTANCE_GAME_DECIMALS },
+        Shown::Percent { key: "compliance", decimals: COMPLIANCE_GAME_DECIMALS },
         Shown::Text("law"),
         Shown::Who { name: "occupier", art: "occupier-art" },
         Shown::Figure("garrison"),

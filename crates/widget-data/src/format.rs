@@ -10,6 +10,7 @@ pub const LOADING_LABEL: &str = "Loading…";
 pub const PENDING_SPOKEN: &str = "Loading";
 pub const NOT_APPLICABLE_SPOKEN: &str = "Not applicable";
 pub const MINUS: char = '\u{2212}';
+pub const DEFAULT_PERCENT_DECIMALS: u8 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FormatError {
@@ -94,7 +95,7 @@ pub enum Format {
     Decimal1,
     Percent2,
     Progress,
-    RecordedPercent,
+    RecordedPercent(u8),
     Share,
     WholePercent,
     Amount,
@@ -616,9 +617,9 @@ fn progress_points(points: &Decimal) -> String {
     format!("{}%", points.cut(0).whole)
 }
 
-pub fn format_recorded_percent(value: Fixed, signed: bool) -> String {
+pub fn format_recorded_percent(value: Fixed, decimals: u8, signed: bool) -> String {
     let decimal = Decimal::of(value);
-    let decimals = decimal.natural().min(5);
+    let decimals = usize::from(decimals);
     render(
         decimal.cut(decimals),
         Style {
@@ -640,7 +641,7 @@ pub fn format_shown(value: Fixed, format: &Format) -> Result<String, FormatError
         Format::ClockSeconds => clock(value),
         Format::Date => day_of(value)?,
         Format::Share => format_share(value)?,
-        Format::RecordedPercent => format_recorded_percent(value, false),
+        Format::RecordedPercent(decimals) => format_recorded_percent(value, *decimals, false),
         Format::Percent2 => render(
             decimal.cut(2),
             Style {
@@ -711,7 +712,7 @@ pub fn format_exact(value: Fixed, format: &Format) -> Result<String, FormatError
             }
             all_digits(&decimal.shifted(2), false, true, "")
         }
-        Format::Progress | Format::RecordedPercent | Format::WholePercent | Format::Percent2 => {
+        Format::Progress | Format::RecordedPercent(_) | Format::WholePercent | Format::Percent2 => {
             all_digits(&decimal, false, true, "")
         }
         Format::Amount | Format::Width | Format::Integer | Format::Decimal1 => {
@@ -845,7 +846,11 @@ pub fn format_value(
 ) -> Result<Formatted, FormatError> {
     let drawn = |value: Fixed| -> Result<(String, String), FormatError> {
         let shown = format_shown(value, format)?;
-        Ok(if options.compact { (format_compact(value, format)?.text, shown) } else { (shown.clone(), shown) })
+        let whole = match format {
+            Format::RecordedPercent(_) => format_exact(value, format)?,
+            _ => shown.clone(),
+        };
+        Ok(if options.compact { (format_compact(value, format)?.text, whole) } else { (shown, whole) })
     };
     Ok(match value {
         Value::Known(known) => {
@@ -951,7 +956,7 @@ pub fn compact_samples(bound: f64) -> impl Iterator<Item = f64> {
 
 pub fn widest_sample(format: &Format) -> String {
     match format {
-        Format::WholePercent | Format::Progress | Format::Share | Format::RecordedPercent => {
+        Format::WholePercent | Format::Progress | Format::Share | Format::RecordedPercent(_) => {
             "100%".to_owned()
         }
         Format::Amount => "999.99".to_owned(),
