@@ -11,7 +11,7 @@ use crate::{
 use chrome_controls::status::{self, Hooks, Layout, Press, Status};
 use egui::{Color32, Response, Sense, TextureHandle, Ui, Vec2};
 use replay_settings::recorder_settings::NextLoad;
-use scene_style::{ColourRole, TypeRole};
+use scene_style::{ColourRole, SpaceRole, TypeRole};
 use std::collections::HashMap;
 
 const LIST_HEIGHT: f32 = 380.0;
@@ -874,30 +874,52 @@ impl Draw<'_> {
         }
         let failure = words::update_failure(state);
         let row = words::version(state, model.update_pending);
-        self.group(ui, Some("Version"), |draw, ui| {
-            draw.row(ui, &title, None, |draw, ui| {
-                if failure.is_some() {
-                    return;
-                }
-                if let Some(label) = row.button {
-                    let kind = if label.starts_with("Restart") { Kind::Primary } else { Kind::Secondary };
-                    let press = kit::button(ui, draw.kit, kind, label, row.enabled);
-                    draw.focus(&press, Focus::UpdateSettings);
-                    if press.clicked() {
-                        draw.act(Act::UpdatePress);
-                    }
-                }
-                if let Some(quantity) = &row.quantity {
-                    ui.label(draw.kit.text(quantity, TypeRole::Label, ColourRole::TextSecondary));
-                }
-                ui.label(draw.kit.text(&row.status, TypeRole::Label, ColourRole::TextSecondary));
-                if row.busy {
-                    draw.dot(ui, Dot::Spin);
-                }
-            });
-        });
+        self.group(ui, Some("Version"), |draw, ui| draw.version_row(ui, &title, failure.is_none().then_some(&row)));
         if let Some(failure) = failure {
             self.status(ui, "update failure", &failure, Some(Act::UpdatePress), !model.update_pending);
+        }
+    }
+
+    fn version_row(&mut self, ui: &mut Ui, title: &str, row: Option<&words::Version>) {
+        let kit = self.kit;
+        let pad = kit.tokens.space.get(SpaceRole::Sm);
+        let block = ui.id().with("version text block");
+        let text_height: f32 = ui.ctx().data(|data| data.get_temp(block)).unwrap_or(0.0);
+        let height = (text_height.max(kit::button_height(kit)) + 2.0 * pad).max(ROW_HEIGHT);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+        let mut right = rect.right();
+        if let Some((label, enabled)) = row.and_then(|row| row.button.map(|label| (label, row.enabled))) {
+            let mut action_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            let kind = if label.starts_with("Restart") { Kind::Primary } else { Kind::Secondary };
+            let press = kit::button(&mut action_ui, kit, kind, label, enabled);
+            self.focus(&press, Focus::UpdateSettings);
+            if press.clicked() {
+                self.act(Act::UpdatePress);
+            }
+            right = press.rect.left() - CARD_GAP;
+        }
+        let top = rect.center().y - text_height / 2.0;
+        let text_rect = egui::Rect::from_min_max(egui::pos2(rect.left(), top), egui::pos2(right.max(rect.left()), rect.bottom()));
+        let mut text_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(egui::Layout::top_down(egui::Align::Min)));
+        text_ui.spacing_mut().item_spacing.y = CARD_LINE_GAP;
+        text_ui.add(egui::Label::new(kit.text(title, TypeRole::Body, kit.c.overlay_ink)).wrap());
+        if let Some(row) = row {
+            text_ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = CARD_LINE_GAP * 2.0;
+                if row.busy {
+                    self.dot(ui, Dot::Spin);
+                }
+                let status = row.quantity.as_ref().map_or_else(|| row.status.clone(), |quantity| format!("{} \u{b7} {quantity}", row.status));
+                ui.add(egui::Label::new(kit.text(status, TypeRole::Label, ColourRole::TextSecondary)).wrap());
+            });
+            if let Some(blocked) = &row.blocked {
+                text_ui.add(egui::Label::new(kit.text(blocked, TypeRole::Label, kit.c.notice_ink)).wrap());
+            }
+        }
+        let measured = text_ui.min_rect().height().ceil();
+        if (measured - text_height).abs() >= 0.5 {
+            ui.ctx().data_mut(|data| data.insert_temp(block, measured));
+            ui.ctx().request_repaint();
         }
     }
 }

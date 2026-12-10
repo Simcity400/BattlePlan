@@ -540,27 +540,28 @@ pub struct Version {
     pub quantity: Option<String>,
     pub button: Option<&'static str>,
     pub enabled: bool,
+    pub blocked: Option<String>,
 }
 
 pub fn version(state: Option<&UpdateState>, pending: bool) -> Version {
-    let Some(state) = state else { return Version { status: "Checking".into(), busy: true, quantity: None, button: None, enabled: false } };
+    let Some(state) = state else { return Version { status: "Checking".into(), busy: true, quantity: None, button: None, enabled: false, blocked: None } };
     if !state.enabled {
-        return Version { status: UPDATES_OFF.into(), busy: false, quantity: None, button: None, enabled: false };
+        return Version { status: UPDATES_OFF.into(), busy: false, quantity: None, button: None, enabled: false, blocked: None };
     }
     let enabled = !update_disabled(Some(state)) && !pending;
     match state.status {
-        Status::Checking => return Version { status: "Checking".into(), busy: true, quantity: None, button: Some("Check"), enabled: false },
-        Status::Downloading => return Version { status: "Downloading".into(), busy: true, quantity: state.download_percent.map(|percent| format!("{}%", percent.floor())), button: Some("Download"), enabled: false },
+        Status::Checking => return Version { status: "Checking".into(), busy: true, quantity: None, button: Some("Check"), enabled: false, blocked: None },
+        Status::Downloading => return Version { status: "Downloading".into(), busy: true, quantity: state.download_percent.map(|percent| format!("{}%", percent.floor())), button: Some("Download"), enabled: false, blocked: None },
         _ => {}
     }
     if let Some(version) = &state.downloaded_version {
-        return Version { status: format!("{version} Ready"), busy: false, quantity: None, button: Some(restart_label(Some(state))), enabled };
+        return Version { status: format!("{version} Ready"), busy: false, quantity: None, button: Some(restart_label(Some(state))), enabled, blocked: blocked_reason(Some(state)) };
     }
     if let Some(version) = &state.available_version {
-        return Version { status: format!("{version} Available"), busy: false, quantity: None, button: Some("Download"), enabled };
+        return Version { status: format!("{version} Available"), busy: false, quantity: None, button: Some("Download"), enabled, blocked: None };
     }
     let status = if state.status == Status::UpToDate { "Up To Date" } else { "Not Checked" };
-    Version { status: status.into(), busy: false, quantity: None, button: Some("Check"), enabled }
+    Version { status: status.into(), busy: false, quantity: None, button: Some("Check"), enabled, blocked: None }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -821,6 +822,11 @@ pub(crate) mod tests {
         assert_eq!(shown(state(Status::Downloading, Some("0.1.418"), None)), ("Downloading".into(), Some("42%".into()), Some("Download"), false));
         assert_eq!(shown(state(Status::Available, Some("0.1.418"), Some("0.1.418"))), ("0.1.418 Ready".into(), None, Some("Restart To Update"), true));
         assert!(version(None, false).busy);
+        let blocked = UpdateState { install_blocked: Some("BattlePlan Recorder is recording. Stop the recording, then restart.".into()), ..state(Status::Available, Some("0.1.418"), Some("0.1.418")) };
+        let row = version(Some(&blocked), false);
+        assert_eq!((row.button, row.enabled), (Some("Restart To Update"), false));
+        assert!(row.blocked.is_some() && row.blocked == blocked_reason(Some(&blocked)), "a held restart says why beside it: {:?}", row.blocked);
+        assert_eq!(version(Some(&state(Status::Available, Some("0.1.418"), Some("0.1.418"))), false).blocked, None);
     }
 
     #[test]
