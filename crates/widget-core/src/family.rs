@@ -91,6 +91,16 @@ pub trait Family {
         crate::frame::Foot::default()
     }
 
+    fn in_view(model: &Self::Model, state: &Self::State, layout: &Self::Layout) -> Option<crate::frame::Foot> {
+        let _ = (model, state, layout);
+        None
+    }
+
+    fn stops(model: &Self::Model, layout: &Self::Layout) -> Vec<(Self::Target, Rect)> {
+        let _ = (model, layout);
+        Vec::new()
+    }
+
     fn empty(model: &Self::Model, layout: &Self::Layout) -> bool {
         let _ = (model, layout);
         false

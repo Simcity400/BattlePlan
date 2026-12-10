@@ -6,7 +6,7 @@ use crate::ctx::{Ctx, baseline};
 use crate::icons::Icon;
 use crate::out::Out;
 
-pub use widget_data::frame::{BACK_TO, Drill, Foot, Scope, TOTAL, Total};
+pub use widget_data::frame::{BACK_TO, Drill, Foot, InView, SHOWN, Scope, TOTAL, Total, count_words};
 
 pub const MORE_PATH: &str = "\u{2026}";
 const SEPARATOR: &str = " \u{203a} ";
@@ -276,13 +276,14 @@ pub struct FrameLayout {
 pub enum KeyStop {
     Panel,
     Control(FrameControl),
+    Body(u8),
 }
 
 #[derive(Clone, Copy)]
 pub struct FrameImpl {
     pub layout: fn(&FrameContent, f32, f32, bool, &Ctx<'_>) -> FrameLayout,
     pub marks: fn(&FrameContent, &FrameLayout, Option<FrameControl>, bool, bool, &Ctx<'_>, &mut Out<()>),
-    pub ring: fn(&FrameLayout, KeyStop, &Ctx<'_>, &mut Out<()>),
+    pub ring: fn(&FrameLayout, KeyStop, Option<Rect>, &Ctx<'_>, &mut Out<()>),
 }
 
 static FRAME_IMPL: std::sync::OnceLock<FrameImpl> = std::sync::OnceLock::new();
@@ -301,9 +302,9 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
     out.with_frame_out(|frame_out| (f.marks)(content, l, hover, lit, reduced, cx, frame_out));
 }
 
-pub fn ring<T: Hash + Clone>(l: &FrameLayout, stop: KeyStop, cx: &Ctx<'_>, out: &mut Out<T>) {
+pub fn ring<T: Hash + Clone>(l: &FrameLayout, stop: KeyStop, at: Option<Rect>, cx: &Ctx<'_>, out: &mut Out<T>) {
     let f = FRAME_IMPL.get().expect("widget frame implementation was not registered; call widget_frame::install()");
-    out.with_frame_out(|frame_out| (f.ring)(l, stop, cx, frame_out));
+    out.with_frame_out(|frame_out| (f.ring)(l, stop, at, cx, frame_out));
 }
 
 #[cfg(test)]
