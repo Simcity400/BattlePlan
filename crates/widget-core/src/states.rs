@@ -249,22 +249,17 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
         y += line;
     }
     spoken.extend(text.title.clone());
-    if !titles.is_empty() && !details.is_empty() {
-        y += gap_line;
-    }
-    for (i, t) in details.iter().enumerate() {
-        let x = (cxm - f32::midpoint(t.width, 0.0)).round();
-        out.b.text(Key::of(("state", "detail", i)), Point::new(x, baseline(y, line, t)), t, cx.ink(f.state_detail_ink));
-        y += line;
-    }
     spoken.extend(text.detail.clone());
-    if !whys.is_empty() {
-        y += gap_line;
-    }
-    for (i, t) in whys.iter().enumerate() {
-        let x = (cxm - f32::midpoint(t.width, 0.0)).round();
-        out.b.text(Key::of(("state", "why", i)), Point::new(x, baseline(y, line, t)), t, cx.ink(f.state_detail_ink));
-        y += line;
+    let quiet = [("detail", &details, !titles.is_empty()), ("why", &whys, !titles.is_empty() || !details.is_empty())];
+    for (name, lines, after) in quiet {
+        if after && !lines.is_empty() {
+            y += gap_line;
+        }
+        for (i, t) in lines.iter().enumerate() {
+            let x = (cxm - f32::midpoint(t.width, 0.0)).round();
+            out.b.text(Key::of(("state", name, i)), Point::new(x, baseline(y, line, t)), t, cx.ink(f.state_detail_ink));
+            y += line;
+        }
     }
     if let Some(why) = text.why.as_deref() {
         spoken.push(why.to_owned());
