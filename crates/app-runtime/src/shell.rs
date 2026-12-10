@@ -5759,6 +5759,17 @@ impl Shell {
             self.redraw = true;
             return;
         }
+        if let egui::Event::Key { key: egui::Key::F6, pressed: true, modifiers, .. } = &event
+            && !modifiers.ctrl
+            && !modifiers.alt
+            && matches!(to, Surface::Widget(_) | Surface::Dashboard | Surface::Map(0 | 2))
+            && (modifiers.shift || !self.map_keeps_f6(to))
+        {
+            self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
+            self.routing.chrome.push(event);
+            self.redraw = true;
+            return;
+        }
         match to {
             Surface::Chrome | Surface::Text(_) => self.routing.chrome.push(event),
             Surface::Widget(placement)
@@ -5795,6 +5806,14 @@ impl Shell {
             Surface::Detail(id) if self.tables.has(id) => self.table_input(id, &event),
             Surface::Detail(id) if self.army.has(id) => self.army_input(id, &event),
             Surface::Detail(id) => self.detail_input(id, &event),
+        }
+    }
+
+    fn map_keeps_f6(&self, to: Surface) -> bool {
+        match to {
+            Surface::Map(_) => true,
+            Surface::Widget(placement) => self.map_tile(placement) && self.map.holds_focus(),
+            _ => false,
         }
     }
 
