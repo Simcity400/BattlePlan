@@ -237,7 +237,7 @@ impl<B: Fn(f32) -> (f32, f32)> Track<B> {
 }
 
 pub fn whole(v: f32) -> f32 {
-    ((v * 64.0).round() / 64.0).round()
+    v.round()
 }
 
 pub fn stack(tops: &mut [(f32, f32)], extent: f32, viewport: f32, most: f32) -> (f32, f32) {
