@@ -31,7 +31,7 @@ pub(crate) mod work {
 
 pub use scene_style::Density;
 pub use cells::{date_of, formatted, name_of, text_of};
-pub use choices::{Arranged, Choices, ColumnChoice, Menu, Saved, country_column, menu_of};
+pub use choices::{Arranged, Choices, ColumnChoice, Menu, Saved, country_column, menu_laid, menu_of};
 pub use family::{TableFamily, sort_after_click, sorted_keys, tooltip};
 pub use fit::{Col as FitCol, Fit};
 pub use layout::{CellOut, Geometry, Head, Mark, PaneGeo, Placed, PlacedKind, Resize, RowCx, Spoken, TableLayout, TableRows, TableState, TableTarget};

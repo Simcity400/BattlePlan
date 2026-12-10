@@ -94,7 +94,7 @@ impl PanelControls for Controls {
 
     fn table_menu(&self, panel: &dyn Any) -> Option<widget_models::table::Menu> {
         let panel = panel.downcast_ref::<Panel<widget_table::TableFamily>>()?;
-        Some(widget_table::menu_of(panel.model()?, panel.state()))
+        Some(widget_table::menu_laid(panel.model()?, panel.state(), panel.layout()))
     }
 
     fn table_saved(&self, panel: &dyn Any) -> Option<widget_models::table::Saved> {

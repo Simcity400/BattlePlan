@@ -129,6 +129,9 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     if let Some(h) = l.head {
         subject_tools(model, l, state, h, &head_clips, cx, out);
     }
+    if let Some(more) = &l.more {
+        more_columns(model, l, more, state.list.hover.as_ref() == Some(&TableTarget::Columns), cx, out);
+    }
 
     let offset = l.rows_top - l.scroll;
     let mut paint: Vec<usize> = (0..l.placed.len()).collect();
@@ -189,6 +192,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     }
     out.b.set_clip(ClipId::WIDGET);
     out.still();
+    rail(out, Key::of(("table", "rail")), Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_top + l.viewport), (l.scroll, l.whole, l.extent), cx);
     if let Some((rect, text, stamp)) = &l.fresh {
         let key = Key::of(("table", "fresh"));
         out.group(key.child("group"), *stamp, |out| {
@@ -294,6 +298,34 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
         }
     }
 
+}
+
+fn rail<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, rows: Rect, view: (f32, f32, f32), cx: &Ctx<'_>) {
+    let f = &cx.styles.frame;
+    let Some((track, thumb)) = widget_core::list::rail(rows, view, f) else { return };
+    let radius = f32::midpoint(f.rail_width, 0.0);
+    let (rail, mark) = (cx.ink(f.rail_track), cx.ink(f.rail_mark));
+    out.group(key, drawn_stamp((rect_bits(track), rect_bits(thumb), rail, mark)), |out| {
+        out.b.rect(key.child("track"), track, &RectStyle::fill(rail).radius(radius));
+        out.b.rect(key.child("thumb"), thumb, &RectStyle::fill(mark).radius(radius));
+    });
+}
+
+fn more_columns(model: &TableModel, l: &TableLayout, more: &crate::layout::More, hovered: bool, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
+    let st = &cx.styles.table;
+    let key = Key::of(("table", "more columns"));
+    let names: Vec<&str> = l.fit.hidden.iter().map(|&c| &*model.columns()[c].label).collect();
+    let said = format!("{}: {}", more.text_label(), names.join(", "));
+    out.b.set_clip(ClipId::WIDGET);
+    out.group(key.child("group"), drawn_stamp((rect_bits(more.rect), hovered, &said)), |out| {
+        if hovered {
+            band(out, key.child("band"), more.rect, st.head_tool_band, cx);
+        }
+        let at = Point::new((more.rect.x0 + st.action_pad_x).round(), baseline(more.rect.y0, more.rect.height(), &more.text));
+        out.b.text(key, at, &more.text, cx.ink(st.secondary_ink));
+        out.area(TableTarget::Columns, more.rect);
+        out.b.node_in(Node::new(key, Role::Button, more.rect).name(said.clone()), table_key());
+    });
 }
 
 fn subject_head(model: &TableModel, head: &crate::layout::Head, h: Rect, subject: &crate::model::Subject, key: Key, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
