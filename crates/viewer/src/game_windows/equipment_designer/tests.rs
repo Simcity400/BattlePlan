@@ -782,6 +782,10 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason_and_no_ed
                     spriteType = "GFX_even"
                 }
                 buttonType = { name = "save_button" position = { x = 100 y = 50 } spriteType = "GFX_even" }
+                iconType = { name = "experience_bg" position = { x = 10 y = 150 } spriteType = "GFX_even" }
+                instantTextBoxType = { name = "experience" position = { x = 10 y = 150 } font = "Main_14" text = "XP" maxWidth = 40 maxHeight = 20 }
+                instantTextBoxType = { name = "refit_cost" position = { x = 60 y = 150 } font = "Main_14" text = "Refit" maxWidth = 40 maxHeight = 20 }
+                buttonType = { name = "design_team_button" position = { x = 120 y = 150 } spriteType = "GFX_even" }
                 containerWindowType = {
                     name = "engine_upgrade"
                     size = { width = 60 height = 20 }
@@ -831,9 +835,10 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason_and_no_ed
     assert_eq!(unknown.auto_upgraded, None);
     let layout = lay_out(&unknown);
     assert!(hidden(&layout, "auto_upgraded_checkbox_button"));
-    for control in ["save_button", "btn_inc", "btn_dec"] {
+    for control in ["save_button", "btn_inc", "btn_dec", "experience_bg", "experience", "refit_cost"] {
         assert!(hidden(&layout, control), "{control} edits a design, which a replay never does, so it is not drawn");
     }
+    assert!(hidden(&layout, "design_team_button"), "a design with no design company draws no empty slot inviting one to be assigned");
     let mut plan = ComposedPlan::default();
     compose_unknown_auto_upgrade(&layout, root, stat_root, &resources, &loc, &unknown, &mut plan).unwrap();
     assert_eq!(plan.sub_windows.len(), 1);
@@ -854,6 +859,59 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason_and_no_ed
     let mut plan = ComposedPlan::default();
     compose_unknown_auto_upgrade(&layout, root, stat_root, &resources, &loc, &known, &mut plan).unwrap();
     assert!(plan.sub_windows.is_empty() && plan.extra_regions.is_empty());
+}
+
+#[test]
+fn the_upgrade_designer_shows_an_assigned_design_company_and_no_empty_slot_without_one() {
+    content_reader_script::test_game::enter();
+    let db = test_database();
+    let equipment = db.named("light_tank_chassis_1").unwrap();
+    let gui = native::read_at(
+        br#"guiTypes = {
+            containerWindowType = {
+                name = "equipment_upgrade_designer_window"
+                size = { width = 300 height = 200 }
+                containerWindowType = {
+                    name = "change_design_team"
+                    position = { x = 20 y = 100 }
+                    size = { width = 200 height = 60 }
+                    instantTextBoxType = { name = "change_design_team_label" position = { x = 60 y = 10 } font = "Main_14" text = "Company" maxWidth = 80 maxHeight = 20 }
+                    buttonType = { name = "open_roster" position = { x = 10 y = 0 } spriteType = "GFX_even" }
+                }
+            }
+        }"#,
+        [400, 300],
+    );
+    let root = gui.template("equipment_upgrade_designer_window").unwrap();
+    let resources = viewer_native_gui::test_support::gui::fixture();
+    let loc = Localisation::default();
+    let definition = VariantDefinitionRow::default();
+    let resource_db = ResourceDatabase::default();
+    let lay_out = |data: &EquipmentDesignData| {
+        let mut tooltips = BTreeMap::new();
+        let layout = layout_window(root, &resources, [400, 300], |instance| {
+            configure_main_window(
+                root,
+                &resources,
+                &loc,
+                instance,
+                MainWindowContext { data, resource_db: &resource_db, equipment_icon: &ResolvedEquipmentIcon::NoneExpected, mio_sprite: None },
+                &mut tooltips,
+            );
+        })
+        .unwrap();
+        (layout, tooltips)
+    };
+    let mut data = extract_design_data(inputs(DesignerKind::Upgrade(UpgradeDomain::Land), equipment, &db, &definition));
+
+    data.mio = RecordedMio::Resolved(ResolvedMio { name: "Synthetic Works".to_owned(), sprite: None, trait_count: Some(2) });
+    let (layout, tooltips) = lay_out(&data);
+    assert!(!hidden(&layout, "open_roster") && !hidden(&layout, "change_design_team_label"), "the design's company is a recorded fact, drawn in its slot under its label");
+    assert!(tooltips.keys().any(|path| path.ends_with("open_roster")), "and named on hover");
+
+    data.mio = RecordedMio::None;
+    let (layout, _) = lay_out(&data);
+    assert!(hidden(&layout, "open_roster") && hidden(&layout, "change_design_team_label"), "with no company there is no empty slot inviting one to be assigned");
 }
 
 #[test]

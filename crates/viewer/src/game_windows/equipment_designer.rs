@@ -940,7 +940,10 @@ fn fingerprint_frame(data: &EquipmentDesignData, visuals: &impl std::hash::Hash)
 
 pub const SUBJECT: &str = "design:";
 
-const EDITING_CONTROLS: [&str; 24] = [
+const EDITING_CONTROLS: [&str; 26] = [
+    "experience_bg",
+    "experience",
+    "refit_cost",
     "reset_button",
     "duplicate_button",
     "auto_button",
@@ -960,7 +963,6 @@ const EDITING_CONTROLS: [&str; 24] = [
     "bin_button",
     "show_all_button",
     "best_match_button",
-    "open_roster",
     "btn_inc",
     "btn_dec",
     "increase_level",
@@ -2208,8 +2210,6 @@ fn configure_main_window(
             "designer_title",
             loc_or(localisation, data.kind.title_key()),
         );
-        set_text_by_name(instance, root, "experience", String::new());
-        set_text_by_name(instance, root, "refit_cost", String::new());
         let mut resource_warnings = Vec::new();
         set_text_by_name(
             instance,
@@ -2596,7 +2596,7 @@ fn configure_main_window(
         }
 
         if !has_mio {
-            disable_by_name(instance, root, "design_team_button");
+            hide_by_name(instance, root, "design_team_button");
         }
     } else {
         hide_by_name(instance, root, "equipment_select_model");
@@ -2608,7 +2608,6 @@ fn configure_main_window(
             display_name
         };
         set_text_by_name(instance, root, "variant_name", full_name);
-        set_text_by_name(instance, root, "experience", String::new());
 
         match &data.mio {
             RecordedMio::Resolved(mio) => {
@@ -2648,15 +2647,8 @@ fn configure_main_window(
                     );
                 }
             }
-            RecordedMio::None => {}
+            RecordedMio::None => hide_by_name(instance, root, "change_design_team"),
         }
-
-        set_text_by_name(
-            instance,
-            root,
-            "save_button",
-            loc_or(localisation, "SAVE"),
-        );
     }
 }
 
