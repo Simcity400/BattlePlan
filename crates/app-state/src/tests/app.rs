@@ -758,7 +758,12 @@ fn interface_scale_keys_step_through_what_the_window_fits_and_the_window_holds_a
     let press = |app: &mut App, code: u32, key: Key| {
         app.step(AppEvent::Input(InputEvent::KeyDown { code, key, mods: ctrl, repeat: false }));
         app.step(AppEvent::Input(InputEvent::KeyUp { code }));
-        (app.settings().value().appearance.interface_scale, app.interface_scale())
+        (app.settings().value().map.interface_scale, app.interface_scale())
+    };
+    let choose = |app: &mut App, scale: u16| {
+        let mut chosen = app.settings().value().clone();
+        chosen.map.interface_scale = scale;
+        app.step(AppEvent::Settings(chosen));
     };
     app.step(AppEvent::Room([1280, 800]));
     assert_eq!(press(&mut app, 13, Key::Char('+')), (110, 110));
@@ -766,13 +771,24 @@ fn interface_scale_keys_step_through_what_the_window_fits_and_the_window_holds_a
     assert_eq!(press(&mut app, 13, Key::NumPlus), (125, 125), "150% would leave 853 × 533 points, below the smallest layout, so it is not offered");
     assert_eq!(press(&mut app, 12, Key::Char('-')), (110, 110));
     assert_eq!(press(&mut app, 11, Key::Char('0')), (100, 100));
-    let mut chosen = app.settings().value().clone();
-    chosen.appearance.interface_scale = 150;
-    app.step(AppEvent::Settings(chosen));
+    assert_eq!(press(&mut app, 12, Key::Char('-')), (90, 90));
+    for _ in 0..4 {
+        press(&mut app, 12, Key::Char('-'));
+    }
+    assert_eq!(press(&mut app, 12, Key::NumMinus), (50, 50), "every step below 100% fits, down to the range's floor");
+    assert_eq!(press(&mut app, 11, Key::Char('0')), (100, 100));
+    choose(&mut app, 115);
+    assert_eq!(app.interface_scale(), 115, "a saved percent between steps applies as it is");
+    assert_eq!(press(&mut app, 13, Key::Char('+')), (125, 125), "and the keys go on from it to the next step");
+    choose(&mut app, 115);
+    assert_eq!(press(&mut app, 12, Key::Char('-')), (110, 110));
+    choose(&mut app, 300);
     assert_eq!(app.interface_scale(), 125, "a choice larger than the window fits is held at the largest step that fits");
     app.step(AppEvent::Room([1920, 1080]));
-    assert_eq!(app.interface_scale(), 150, "and returns when the window grows");
-    assert_eq!(press(&mut app, 12, Key::NumMinus), (125, 125));
+    assert_eq!(app.interface_scale(), 175, "a larger window holds it less");
+    app.step(AppEvent::Room([3840, 2160]));
+    assert_eq!(app.interface_scale(), 300, "and it returns when the window can hold it");
+    assert_eq!(press(&mut app, 12, Key::NumMinus), (250, 250));
 }
 
 #[test]

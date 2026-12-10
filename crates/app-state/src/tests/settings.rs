@@ -47,27 +47,38 @@ fn a_settings_document_holding_dropped_appearance_fields_restores_without_them()
 }
 
 #[test]
-fn the_interface_scale_is_one_of_its_steps_opens_at_100_from_an_older_file_and_holds_to_what_the_window_fits() {
+fn the_interface_scale_keeps_any_saved_percent_from_50_to_300_offers_browser_steps_and_holds_to_what_the_window_fits() {
     use crate::document::Document;
-    use crate::settings::{fitted_scale, INTERFACE_SCALES, INTERFACE_STEPS};
+    use crate::settings::{fitted_scale, INTERFACE_SCALES};
     let value = Settings::default();
-    assert_eq!((value.appearance.interface_scale, INTERFACE_SCALES), (100, [100, 110, 125, 150]));
-    let mut larger = value.clone();
-    larger.appearance.interface_scale = 125;
-    let text = serde_json::to_string(&crate::document::Stored(larger.clone())).unwrap();
-    let restored: crate::document::Stored<Settings> = serde_json::from_str(&text).unwrap();
-    assert_eq!(restored.0, larger, "the scale is saved with the appearance");
-    let older = text.replacen(",\"interface_scale\":125", "", 1).replacen("\"vsync\":", "\"interface_scale\":200,\"vsync\":", 1);
-    assert!(!older.contains("\"interface_scale\":125") && older.contains("\"interface_scale\":200"), "{older}");
-    let restored: crate::document::Stored<Settings> = serde_json::from_str(&older).unwrap();
-    assert_eq!(restored.0, value, "a file written before the setting, even one holding the old map-section scale, opens at 100%");
-    assert_eq!(restored.0.check(), Ok(()));
-    for off in [90, 120, 200] {
-        let mut refused = value.clone();
-        refused.appearance.interface_scale = off;
-        assert_eq!(refused.check(), Err(crate::machine::Refusal::new(INTERFACE_STEPS)), "{off}% is not a step");
+    assert_eq!((value.map.interface_scale, INTERFACE_SCALES), (100, [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300]));
+    let text = serde_json::to_string(&crate::document::Stored(value.clone())).unwrap();
+    assert!(text.contains("\"map\":{\"vsync\":true,\"interface_scale\":100,"), "the scale stays where every existing settings file holds it: {text}");
+    for kept in [50, 75, 115, 200, 300] {
+        let older = text.replacen("\"interface_scale\":100", &format!("\"interface_scale\":{kept}"), 1);
+        let restored: crate::document::Stored<Settings> = serde_json::from_str(&older).unwrap();
+        assert_eq!((restored.0.map.interface_scale, restored.0.check()), (kept, Ok(())), "a saved {kept}% opens as it was, step or not");
     }
-    let held = [([1920, 1080], 150, 150), ([1280, 800], 150, 125), ([1000, 700], 150, 110), ([1000, 700], 110, 110), ([800, 600], 150, 100), ([640, 360], 125, 100), ([2560, 1440], 110, 110)];
+    for off in [49, 301] {
+        let mut refused = value.clone();
+        refused.map.interface_scale = off;
+        assert_eq!(refused.check(), Err(crate::machine::Refusal::new("Interface scale runs from 50 to 300.")), "{off}%");
+    }
+    let held = [
+        ([1920, 1080], 150, 150),
+        ([1920, 1080], 200, 175),
+        ([1920, 1080], 300, 175),
+        ([3840, 2160], 300, 300),
+        ([2560, 1440], 300, 200),
+        ([1280, 800], 150, 125),
+        ([1280, 800], 160, 125),
+        ([1920, 1080], 115, 115),
+        ([1000, 700], 150, 110),
+        ([800, 600], 150, 100),
+        ([640, 360], 125, 100),
+        ([640, 360], 75, 75),
+        ([640, 360], 50, 50),
+    ];
     for (room, chosen, applied) in held {
         assert_eq!(fitted_scale(chosen, room), applied, "{chosen}% in a window of {room:?} points");
     }

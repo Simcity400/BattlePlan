@@ -3500,7 +3500,7 @@ fn native_clicks_hit_the_drawn_control_at_a_larger_interface_scale() {
     for scale in [125, 150] {
         let run = Run::new(&format!("native-scale-{scale}"));
         let mut scaled = app_state::settings::Settings::default();
-        scaled.appearance.interface_scale = scale;
+        scaled.map.interface_scale = scale;
         scaled.appearance.motion = app_state::settings::Motion::Reduced;
         let script_path = run.dir.join("native.json");
         let open = app_shell::frame::input::OPEN_SIDEBAR;
