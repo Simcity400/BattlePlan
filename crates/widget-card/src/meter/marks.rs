@@ -22,7 +22,7 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
     }
     let st = &cx.styles.meter;
     let bottom = l.rows_top + l.window;
-    let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, bottom));
+    let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, bottom.ceil()));
     out.b.set_clip(clip);
     out.clock(model.hour);
     if l.folding {
@@ -33,8 +33,7 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
     let inset = cx.hairline();
     let x0 = (l.body.x0 + st.pad_x).min(l.body.x1);
     let x1 = (l.body.x1 - st.pad_x).max(x0);
-    let divide = model.spec.0.height != Height::Compact;
-    out.members(model.rows.rows().iter().map(|r| Ids::of(&r.key).slot));
+    let divide = model.spec.0.height != Height::Compact;    out.members(model.rows.rows().iter().map(|r| Ids::of(&r.key).slot));
     for p in &l.visible {
         let enter = l.arrived.contains(&p.ids.slot).then(|| (Point::new(0.0, p.top - p.height), UNSCALED));
         let leave = Some(Leave { x: None, y: Some(Exit { member: p.ids.slot, to: l.extent, along: None }), fit: None });
