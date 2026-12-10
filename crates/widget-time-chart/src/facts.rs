@@ -159,13 +159,48 @@ pub fn edge(h: Trace<'_>, shift: u32, b: u64, at: f32, head: f32, step: bool) ->
     (joined && a.x < at && at <= z.x).then(|| if step { a.sum.last } else { a.sum.last + (z.sum.first - a.sum.last) * (at - a.x) / (z.x - a.x) })
 }
 
+fn measured(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Option<((f32, f32), (u64, u64), u64)> {
+    let head = model.covered().checked_sub(1)?;
+    let (w0, w1) = (window.0.max(0.0), window.1.min(head as f32).max(window.0.max(0.0)));
+    Some(((w0, w1), ((w0.floor() as u64).min(head) >> shift, (w1.floor() as u64).min(head) >> shift), head))
+}
+
+pub fn hold_hours(model: &TimeChartModel, window: (f32, f32), shift: u32) -> (u64, u64) {
+    measured(model, window, shift).map_or((0, 0), |(_, (b0, b1), head)| (b0 << shift, if b1 < head >> shift { b1 << shift } else { u64::MAX }))
+}
+
+pub fn lit_gaps(model: &TimeChartModel) -> Vec<(u64, u64)> {
+    let covered = model.covered();
+    model
+        .gap_spans()
+        .into_iter()
+        .filter_map(|g| {
+            let a = model.offset(g.first).unwrap_or(0).min(covered);
+            let z = g.last.map_or(covered, |e| model.offset(e).map_or(covered, |o| o.saturating_add(1))).min(covered);
+            (a < z).then_some((a, z))
+        })
+        .collect()
+}
+
+pub fn runs_hold_alike(model: &TimeChartModel, key: &RowKey, gaps: &[(u64, u64)], a: u64, b: u64) -> bool {
+    let (a, z) = (a.min(b), a.max(b));
+    if a == z {
+        return true;
+    }
+    if a == 0 || z >= model.covered() {
+        return false;
+    }
+    let Some(trace) = model.trace(key) else { return true };
+    let mut runs = 0;
+    trace.runs(a - 1, z + 1, |ra, rz, _| runs += usize::from(ra < rz));
+    let inside = |h: u64| a <= h && h <= z;
+    runs <= 1 && !gaps.iter().any(|&(ga, gz)| inside(ga) || inside(gz))
+}
+
 pub fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Option<(f64, f64)> {
     let covered = model.covered();
-    let head = covered.checked_sub(1)?;
+    let ((w0, w1), (b0, b1), head) = measured(model, window, shift)?;
     let headf = head as f32;
-    let (w0, w1) = (window.0.max(0.0), window.1.min(headf).max(window.0.max(0.0)));
-    let b0 = (w0.floor() as u64).min(head) >> shift;
-    let b1 = (w1.floor() as u64).min(head) >> shift;
     let (lo, hi) = (b0 << shift, ((b1 + 1) << shift).min(covered));
     let lines: Vec<(&RowKey, Trace<'_>)> = model.keys().filter(|k| model.role(k) != Role::Part).filter_map(|k| Some((k, model.trace(k)?))).collect();
     let ranges: Vec<Summary> = lines.iter().map(|(_, t)| t.range(lo, hi, shift)).collect();
@@ -242,11 +277,7 @@ pub fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Op
 }
 
 pub fn positive_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Option<(f64, f64)> {
-    let covered = model.covered();
-    let head = covered.checked_sub(1)?;
-    let (w0, w1) = (window.0.max(0.0), window.1.min(head as f32).max(window.0.max(0.0)));
-    let first = (w0.floor() as u64).min(head) >> shift;
-    let last = (w1.floor() as u64).min(head) >> shift;
+    let (_, (first, last), _) = measured(model, window, shift)?;
     let count = usize::try_from(last - first + 1).unwrap_or(0);
     let mut sums = Vec::with_capacity(count);
     let mut ext: Option<(f64, f64)> = None;
