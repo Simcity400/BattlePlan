@@ -17,12 +17,18 @@ const GRAPH_READS: &[Read] = &[Read { dataset: &APM, params: &[] }, HOLDERS];
 
 static LOOK: Look = Look { measure: "eAPM", format: Format::Integer, decimals: SERIES_DECIMALS, step: false, absent: ABSENT };
 
+const HOURLY: &str = "Actions Per Minute Within Each Hour";
+
+fn hourly(options: &Options, beside: &Beside<'_>) -> Lines {
+    Lines::of(options, beside).unit(HOURLY)
+}
+
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&LOOK, &Lines::of(options, beside), slice, hour)
+    series::chart(&LOOK, &hourly(options, beside), slice, hour)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&LOOK, &Lines::of(options, beside), slice, model, gains, hour)
+    series::step(&LOOK, &hourly(options, beside), slice, model, gains, hour)
 }
 
 pub static GRAPH: View = View {

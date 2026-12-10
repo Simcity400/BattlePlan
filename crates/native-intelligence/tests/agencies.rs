@@ -373,6 +373,12 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     let followed = view.options([("follow".to_owned(), OptionValue::Country(Some(Arc::from("VXX"))))]).unwrap();
     let model_f = program(&followed, &state, &Population::default(), &Beside::NONE, 10).unwrap();
     assert_eq!(model_f.spec().followed, Some(RowKey::from("VXX#3")));
+    let uncreated = view.options([("follow".to_owned(), OptionValue::Country(Some(Arc::from("MNN"))))]).unwrap();
+    let model_u = program(&uncreated, &state, &Population::default(), &Beside::NONE, 10).unwrap();
+    assert!(model_u.rows().position(&RowKey::from("MNN")).is_none(), "a followed country with no agency is never pinned by its tag");
+    let row_u = model_u.rows().position(&RowKey::from("MNN#1")).expect("a followed country with no agency keeps its own row, named as the recording names it");
+    assert_eq!(model_u.spec().followed, Some(RowKey::from("MNN#1")));
+    assert!(model_u.rows().info(row_u).tips.iter().any(|tip| format!("{:?}", tip.figure).contains("Not created")), "and its hover says its agency is not created");
 
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("VXX")]))]).unwrap();
     let filtered = program(&only, &state, &Population::default(), &Beside::NONE, 10).unwrap();

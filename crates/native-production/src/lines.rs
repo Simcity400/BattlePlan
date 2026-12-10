@@ -13,7 +13,7 @@ use replay_data::rows::TableId;
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, TextValue, Value};
 
-use crate::designs::{DESIGN_ART, DESIGN_NAME, EQUIPMENT, equipment_type};
+use crate::designs::{DESIGN_ART, DESIGN_NAME, EQUIPMENT};
 use crate::organisations::{OrgColumns, lookup_organisation, no_org_art_key, org_art_of_key, stirred};
 
 pub const ACTIVE: ColumnSpec = ColumnSpec::new("active", CellKind::Value, "Factories assigned to this production line (ProductionLines.active_factories)").label("Factories");
@@ -96,6 +96,7 @@ pub static DATASET: Dataset = Dataset {
 
 pub const MISSED_AT_LOAD: &str = "Units delivered in hours the recording missed at a load are not counted";
 
+const EQUIPMENT_UNKEYED: &str = "The design's equipment type is not kept with its name";
 const ACTIVE_MISSING: &str = "Active factories not recorded";
 const MAX_MISSING: &str = "Maximum factories not recorded";
 const REQUESTED_MISSING: &str = "Requested factories not recorded";
@@ -164,9 +165,10 @@ const SCALARS: u8 = handover::OWN + 2;
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let [design, mio] = key?.list() else { return None };
+    let equipment = designs::equipment_of_key(&facts.names, design)?;
     let design = designs::design_of_key(&facts.names, &facts.definitions, design)?;
     let mio_art = org_art_of_key(&facts.definitions, mio)?;
-    let mut cells = vec![design.name_cell(), design.art_cell()];
+    let mut cells = vec![design.name_cell(), design.art_cell(), Cell::Text(equipment)];
     cells.extend(design.category_cells(&facts.names));
     cells.push(mio_art.map_or(Cell::Empty, Cell::Art));
     Some(Named::Cells(cells))
@@ -190,7 +192,6 @@ struct LineColumns {
     out_exact: usize,
     link: usize,
     literal: usize,
-    equipment: usize,
 }
 
 impl LineColumns {
@@ -214,7 +215,6 @@ impl LineColumns {
             out_exact: c(TableId::ProductionLineOutput, "exact"),
             link: c(TableId::CountryLinks, "canonical_slot"),
             literal: c(TableId::LexicalTokens, "literal"),
-            equipment: c(TableId::VariantDefinitions, "equipment_token"),
         }
     }
 }
@@ -283,7 +283,7 @@ impl ProductionLines {
 
     fn rebuild(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
-        let (lines, output, orgs, links, lexical, definitions) = (at.input(PROD_LINES), at.input(LINE_OUTPUT), at.input(ORGS), at.input(LINKS), at.input(LEXICAL), at.input(DEFINITIONS));
+        let (lines, output, orgs, links, lexical) = (at.input(PROD_LINES), at.input(LINE_OUTPUT), at.input(ORGS), at.input(LINKS), at.input(LEXICAL));
         let output_refusal = (!output.complete()).then(|| format!("Units made are not recorded at this hour: {}", output.refusal(TableId::ProductionLineOutput)));
         self.stale = output_refusal.is_some();
         let mut by_line: BTreeMap<u64, OutputSummary> = BTreeMap::new();
@@ -335,8 +335,7 @@ impl ProductionLines {
             };
             let variant = lines.number(self.cols.variant, slot_row).unwrap_or(0) as u64;
             let (design, design_key) = self.designs.design_keyed(at, holders, variant);
-            let token_id = definitions.find(u128::from(variant)).and_then(|slot| definitions.number(self.cols.equipment, slot)).unwrap_or(0) as u32;
-            let equipment = equipment_type(&self.names, &lexical, self.cols.literal, token_id);
+            let equipment = designs::equipment_of_key(&self.names, &design_key).unwrap_or_else(|| TextValue::NotRecorded(reason(EQUIPMENT_UNKEYED)));
             let active = lines.number(self.cols.active, slot_row).map_or_else(|| Value::NotRecorded(reason(ACTIVE_MISSING)), |v| Value::known(Fixed::from(v)));
             let max = lines.number(self.cols.max, slot_row).map_or_else(|| Value::NotRecorded(reason(MAX_MISSING)), |v| Value::known(Fixed::from(v)));
             let requested = lines.number(self.cols.requested, slot_row).map_or_else(|| Value::NotRecorded(reason(REQUESTED_MISSING)), |v| Value::known(Fixed::from(v)));
