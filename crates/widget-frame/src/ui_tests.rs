@@ -352,7 +352,7 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     for (body, why) in missing {
         let (spoken, targets, hatched) = state(&body);
         assert_eq!(spoken, vec![format!("{} {why}", widget_core::body::STATE_NOT_RECORDED), "Change Time".to_owned()], "an unread reading says Not Recorded and its reason: {body:?}");
-        assert_eq!(targets, vec![Target::Action(Action::ChangeTime), Target::Note(why.into())], "a pinned widget offers only to change time, and its reason on hover: {body:?}");
+        assert_eq!(targets, vec![Target::Action(Action::ChangeTime)], "a pinned widget offers only to change time; its reason is on screen, so no hover repeats it: {body:?}");
         assert!(!hatched, "missing data is never a hatched box: {body:?}");
     }
 
@@ -374,12 +374,19 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     let why = "The total score multiplier is 0 in this recording, so the game gives every country a total score of 0.";
     let (spoken, targets, _) = state(&Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: Some("Every Country Scores 0".into()), why: Some(why.into()) } });
     assert_eq!(spoken, vec![format!("Every Country Scores 0 {why}")], "an empty state with a reason speaks it after its label");
-    assert_eq!(targets, vec![Target::Note(why.into())], "and offers it on hover");
+    assert!(targets.is_empty(), "a reason shown whole has no hover card repeating it");
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut out: Out<()> = Out::new();
+    let body = Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: Some("Every Country Scores 0".into()), why: Some(why.into()) } };
+    states::marks(&body, &body.text(&subject()), Rect::new(0.0, 0.0, 300.0, 60.0), &cx, &mut out);
+    let (_, short) = out.finish();
+    assert_eq!(short.targets.values().cloned().collect::<Vec<Target<()>>>(), vec![Target::Note(why.into())], "a body too short to say the reason offers it on hover");
     let pick = widget_core::body::Pick::new("rankBy", "land", "Rank By Land");
     let said = states::Nothing { said: Some("Every Country Scores 0"), why: Some(why), pick: Some(&pick), ranked: false };
     let (spoken, targets, _) = drawn(|cx, rect, out| states::nothing("bars", 0, &said, rect, cx, out));
     assert_eq!(spoken, vec![format!("Every Country Scores 0 {why}"), "Rank By Land".to_owned()], "a family's empty state that offers a choice speaks it as its one button");
-    assert_eq!(targets, vec![Target::Action(Action::Pick(pick.clone())), Target::Note(why.into())], "and the button carries the option it sets");
+    assert_eq!(targets, vec![Target::Action(Action::Pick(pick.clone()))], "and the button carries the option it sets");
 
     let (spoken, targets, _) = state(&Body::Choose { choice: widget_core::body::Choice::Country { prompt: None } });
     assert_eq!(spoken, vec!["Choose Country".to_owned()], "the body is its one action, never a sentence repeating it");

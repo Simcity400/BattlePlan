@@ -1203,9 +1203,10 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         let parts = chord.parts();
         c.tooltip_head_gap + parts.iter().map(|part| (natural(part, caps.font) + caps.pad_x + caps.pad_x).max(caps.min_width)).sum::<f32>() + caps.gap * parts.len().saturating_sub(1) as f32
     });
-    let dated = tip.hour.map_or(0.0, |hour| natural(&widget_core::date::format_date_time(hour), TypeRole::Label));
+    let (title, sub, hour_line) = tip.heading();
+    let dated = hour_line.as_deref().map_or(0.0, |line| natural(line, TypeRole::Label));
     let pinned = if tip.pinned { natural(widget_core::tooltip::PINNED, TypeRole::Label) } else { 0.0 };
-    let named = tip.sub.as_deref().map_or(0.0, |sub| natural(sub, TypeRole::Label)).max(natural(&tip.title, c.tooltip_title_font) + keyed).max(dated).max(pinned);
+    let named = sub.as_deref().map_or(0.0, |sub| natural(sub, TypeRole::Label)).max(natural(&title, c.tooltip_title_font) + keyed).max(dated).max(pinned);
     let beside = if tip.art.is_some() { c.tooltip_flag_width + c.tooltip_head_gap } else { 0.0 };
     let head = named.min((inner - beside).max(0.0));
     let lines = tip.lines();
@@ -1220,17 +1221,17 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                     match tip.keys.as_deref().and_then(|text| text.parse::<app_state::keys::Chord>().ok()) {
                         Some(chord) => {
                             m.row(c.tooltip_head_gap, |m| {
-                                m.text(&tip.title, c.tooltip_title_font, c.overlay_ink);
+                                m.text(&title, c.tooltip_title_font, c.overlay_ink);
                                 m.keycaps(chord, chrome_controls::Density::Menu, &[]);
                             });
                         }
-                        None => m.wrapped(&tip.title, c.tooltip_title_font, c.overlay_ink),
+                        None => m.wrapped(&title, c.tooltip_title_font, c.overlay_ink),
                     }
-                    if let Some(sub) = &tip.sub {
+                    if let Some(sub) = &sub {
                         m.wrapped(sub, TypeRole::Label, c.overlay_quiet_ink);
                     }
-                    if let Some(hour) = tip.hour {
-                        m.text(&widget_core::date::format_date_time(hour), TypeRole::Label, c.overlay_quiet_ink);
+                    if let Some(line) = &hour_line {
+                        m.text(line, TypeRole::Label, c.overlay_quiet_ink);
                     }
                     if tip.pinned {
                         m.text(widget_core::tooltip::PINNED, TypeRole::Label, c.overlay_quiet_ink);
