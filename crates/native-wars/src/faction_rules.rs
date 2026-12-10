@@ -29,7 +29,7 @@ pub const SINCE_UNRECORDED: &str = "It began during an unrecorded stretch, so wh
 
 pub static FACTION_RULES: Descriptor = Descriptor {
     name: "wars.faction-rules",
-    version: 1,
+    version: 2,
     title: "Faction upgrades and rules",
     shape: Shape::Table,
     key: "faction#id/rule#ordinal, faction#id/doctrine#ordinal, faction#id/programme#ordinal, faction#id/minimum#<group>, faction#id/member#<account>#<slot>#<group>; status/rules and status/upgrades carry table refusals when incomplete",
@@ -37,7 +37,7 @@ pub static FACTION_RULES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "A rule or upgrade's start date is carried across a load that missed no hours; one held at the branch's first hour or seen after an unrecorded stretch holds no start date, with why; if FactionRules is not complete status/rules carries its refusal, and if any upgrade table is not complete status/upgrades carries its refusal while complete upgrade tables still show",
+    missing: "A rule or upgrade's start date is carried across a load that missed no hours; one held at the game's first hour, NGame.START_DATE, began then; one held at a later branch start or seen after an unrecorded stretch holds no start date, with why; if FactionRules is not complete status/rules carries its refusal, and if any upgrade table is not complete status/upgrades carries its refusal while complete upgrade tables still show",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -221,6 +221,7 @@ pub struct FactionRules {
     refused: bool,
     told: Scalars,
     keyed: Keyed,
+    game_start: Option<i32>,
 }
 
 const STATUS: u8 = 0;
@@ -404,6 +405,7 @@ impl FactionRules {
             refused: false,
             told: Scalars::default(),
             keyed: Keyed::default(),
+            game_start: facts.definitions.game_start().ok(),
         }
     }
 
@@ -513,6 +515,7 @@ impl FactionRules {
         match self.tracked.get(key) {
             Some((old, since)) if old == val => *since,
             _ if prev_complete => SinceState::Known(hour),
+            _ if fresh && self.game_start.is_some_and(|start| hour <= start) => SinceState::Known(hour),
             _ if fresh => SinceState::BeforeRecording,
             _ => SinceState::UnrecordedStretch,
         }
