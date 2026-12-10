@@ -1,5 +1,7 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use recording_format::cell::OPTIONAL_NONE;
@@ -584,52 +586,65 @@ fn what_the_recorder_held_each_hour_reads_back_from_the_recording_exactly() {
     }
 }
 
-#[derive(Clone, Debug)]
-struct Stopping {
+#[derive(Clone, Debug, Default)]
+struct Tape {
     bytes: Vec<u8>,
     synced: usize,
     ops: u64,
+}
+
+#[derive(Clone, Debug)]
+struct Stopping {
+    tape: Rc<RefCell<Tape>>,
     stop: u64,
 }
 
 impl Stopping {
     fn after(stop: u64) -> Stopping {
-        Stopping { bytes: Vec::new(), synced: 0, ops: 0, stop }
+        Stopping { tape: Rc::default(), stop }
     }
 
     fn holding(bytes: Vec<u8>) -> Stopping {
-        Stopping { synced: bytes.len(), bytes, ops: 0, stop: u64::MAX }
+        Stopping { tape: Rc::new(RefCell::new(Tape { synced: bytes.len(), bytes, ops: 0 })), stop: u64::MAX }
+    }
+
+    fn tape(&self) -> Tape {
+        self.tape.borrow().clone()
     }
 
     fn tick(&mut self) -> io::Result<()> {
-        self.ops += 1;
-        if self.ops >= self.stop { Err(io::Error::other("the recorder stops here")) } else { Ok(()) }
+        let mut tape = self.tape.borrow_mut();
+        tape.ops += 1;
+        if tape.ops >= self.stop { Err(io::Error::other("the recorder stops here")) } else { Ok(()) }
     }
 
     fn stopped(&self) -> io::Result<()> {
-        if self.ops >= self.stop { Err(io::Error::other("the recorder has stopped")) } else { Ok(()) }
+        if self.tape.borrow().ops >= self.stop { Err(io::Error::other("the recorder has stopped")) } else { Ok(()) }
     }
 }
 
 impl Sink for Stopping {
     fn len(&self) -> u64 {
-        self.bytes.len() as u64
+        self.tape.borrow().bytes.len() as u64
     }
 
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.stopped()?;
-        self.bytes.extend_from_slice(bytes);
+        self.tape.borrow_mut().bytes.extend_from_slice(bytes);
         self.tick()
     }
 
     fn sync(&mut self) -> io::Result<()> {
         self.stopped()?;
-        self.synced = self.bytes.len();
+        {
+            let mut tape = self.tape.borrow_mut();
+            tape.synced = tape.bytes.len();
+        }
         self.tick()
     }
 
     fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
-        recording_format::ReadAt::read_at(self.bytes.as_slice(), at, out)
+        recording_format::ReadAt::read_at(self.tape.borrow().bytes.as_slice(), at, out)
     }
 
     fn write_at(&mut self, _at: u64, _bytes: &[u8]) -> io::Result<()> {
@@ -647,7 +662,7 @@ fn take_up(survived: Vec<u8>, history: &History, settings: &Settings) -> Vec<u8>
         Err(_) => {
             let (sink, result) = record(Stopping::holding(Vec::new()), history, settings);
             result.expect("a recording begun again");
-            return sink.expect("the recording's bytes").bytes;
+            return sink.expect("the recording's bytes").tape().bytes;
         }
     };
     let mut bytes = survived;
@@ -667,7 +682,7 @@ fn take_up(survived: Vec<u8>, history: &History, settings: &Settings) -> Vec<u8>
         same_store(&store, &replayed, held.through);
         write_from(&mut writer, &mut store, history, through).expect("the recording goes on");
     }
-    writer.into_sink().bytes
+    writer.into_sink().tape().bytes
 }
 
 fn same_rows(kinds: &[Held], rebuilt: TableView<'_>, replayed: TableView<'_>, what: &str) {
@@ -739,14 +754,15 @@ fn revisions(bytes: &[u8]) -> Vec<u64> {
 fn crash_everywhere(history: &History, settings: &Settings, every: u64) {
     let (sink, result) = record(Stopping::after(u64::MAX), history, settings);
     result.expect("an unbroken recording");
-    let unbroken = sink.expect("the recording's bytes");
+    let unbroken = sink.expect("the recording's bytes").tape();
     let ends = revisions(&unbroken.bytes);
     assert!(ends.len() > 2, "the history commits more than twice");
-    let mut stop = 2;
+    let mut stop = 1;
     while stop <= unbroken.ops {
-        let (sink, result) = record(Stopping::after(stop), history, settings);
+        let stopping = Stopping::after(stop);
+        let (_, result) = record(stopping.clone(), history, settings);
         assert!(result.is_err(), "the recorder stops after operation {stop}");
-        let stopped = sink.expect("the sink outlives the stop");
+        let stopped = stopping.tape();
         for lost in [false, true] {
             let survived = if lost { stopped.bytes[..stopped.synced].to_vec() } else { stopped.bytes.clone() };
             assert!(unbroken.bytes.starts_with(&survived), "what survives a stop is what an unbroken run wrote");
@@ -786,7 +802,7 @@ fn a_recording_taken_up_by_a_build_that_records_its_tables_differently_is_refuse
     let settings = settings(Cadence { hours: 6, bytes: u64::MAX }, CloseRule::START);
     let (sink, result) = record(Stopping::after(u64::MAX), &history, &settings);
     result.expect("an unbroken recording");
-    let unbroken = sink.expect("the recording's bytes");
+    let unbroken = sink.expect("the recording's bytes").tape();
     let ends = revisions(&unbroken.bytes);
     let cut = ends[ends.len() / 2] as usize;
     let file = RecordingFile::open(Arc::new(unbroken.bytes[..cut].to_vec())).expect("a revision part way");
@@ -811,7 +827,7 @@ fn a_run_whose_forms_this_build_cannot_take_up_retires_where_it_was_committed_an
     let settings = settings(Cadence { hours: 6, bytes: u64::MAX }, CloseRule::START);
     let (sink, result) = record(Stopping::after(u64::MAX), &history, &settings);
     result.expect("an unbroken recording");
-    let unbroken = sink.expect("the recording's bytes");
+    let unbroken = sink.expect("the recording's bytes").tape();
     let ends = revisions(&unbroken.bytes);
     let cut = ends[ends.len() / 2] as usize;
     let file = RecordingFile::open(Arc::new(unbroken.bytes[..cut].to_vec())).expect("a revision part way");
@@ -834,7 +850,7 @@ fn a_run_whose_forms_this_build_cannot_take_up_retires_where_it_was_committed_an
     assert_eq!(writer.open_run().map(|open| (open.run, open.next)), Some((RUN, held.through + 1)), "the retiring run is the one under way until the next begins");
 
     writer.commit(None, CALLER).expect("a revision while the run retires");
-    let retiring = writer.sink().bytes.clone();
+    let retiring = writer.sink().tape().bytes;
     let committed = RecordingFile::open(Arc::new(retiring.clone())).expect("the revision opens");
     assert_eq!(committed.root().open.iter().map(|open| (open.run, open.through)).collect::<Vec<_>>(), [(RUN, held.through)], "the retiring run is still under way in it");
     let (mut again, caller) = HourWriter::resume(Stopping::holding(retiring), &committed, settings.clone(), Box::new(RefusingForms)).expect("taken up again");
@@ -862,7 +878,7 @@ fn a_run_whose_forms_this_build_cannot_take_up_retires_where_it_was_committed_an
         writer.hour(&store, hour).expect("an hour of the new run");
     }
     writer.commit(Some(&store), CALLER).expect("a revision of the new run");
-    let bytes = writer.sink().bytes.clone();
+    let bytes = writer.sink().tape().bytes;
     let committed = RecordingFile::open(Arc::new(bytes.clone())).expect("the revision opens");
     let runs = |file: &RecordingFile| file.runs().iter().map(|run| (run.run, run.first, run.through)).collect::<Vec<_>>();
     assert_eq!(runs(&committed), [(RUN, history.first, held.through), (NEXT, next, hour_of(&history, part - 1))], "the retired run ends where it was committed, in the same revision as the new run's first hours");
@@ -871,7 +887,7 @@ fn a_run_whose_forms_this_build_cannot_take_up_retires_where_it_was_committed_an
     assert!(matches!(taken.rebuild(&committed, &mut rebuilt, &mut |_| Ok(())), Ok(Rebuilt::Continues)));
     same_store(&rebuilt, &replayed(part), hour_of(&history, part - 1));
     write_from(&mut writer, &mut store, &history, part).expect("the recording goes on to its end");
-    let finished = RecordingFile::open(Arc::new(writer.into_sink().bytes)).expect("the finished recording opens");
+    let finished = RecordingFile::open(Arc::new(writer.into_sink().tape().bytes)).expect("the finished recording opens");
     assert_eq!(runs(&finished), [(RUN, history.first, held.through), (NEXT, next, hour_of(&history, history.steps.len() - 1))]);
 }
 
