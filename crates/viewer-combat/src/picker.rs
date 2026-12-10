@@ -845,6 +845,7 @@ fn entry_values(mode: &ModeButton, selected: bool, shortcut: Option<&str>) -> Va
     values.insert(
         "bg".to_owned(),
         Widget {
+            text: Some(String::new()),
             enabled: mode.unavailable.is_some().then_some(false),
             tooltip: hover(&match &mode.unavailable {
                 Some(why) => format!("{}\n{why}", mode.tooltip),
@@ -1000,24 +1001,7 @@ fn draw_slots(
         .collect();
     let values: Vec<Values> = configurable
         .iter()
-        .map(|(slot, mode)| {
-            let mut values = Values::new();
-            values.insert(
-                "name".to_owned(),
-                Widget {
-                    text: Some(mode.name.clone()),
-                    ..Default::default()
-                },
-            );
-            values.insert(
-                "bg".to_owned(),
-                Widget {
-                    frame: Some(u32::from(*slot == assigning)),
-                    ..Default::default()
-                },
-            );
-            values
-        })
+        .map(|(slot, mode)| slot_values(mode, *slot == assigning))
         .collect();
     let groups = vec![Group {
         path: "slots".into(),
@@ -1033,15 +1017,14 @@ fn draw_slots(
             })
             .collect(),
     }];
-    let mut window_values = Values::new();
-    window_values.insert(
-        "default".to_owned(),
-        Widget {
-            tooltip: hover(state.default_tooltip),
-            hover_owned: true,
-            ..Default::default()
-        },
-    );
+    let label = root
+        .path_named("default")
+        .and_then(|element| element.button())
+        .filter(|button| !button.text.is_empty())
+        .map_or_else(String::new, |button| {
+            native_gui::Resources::localisation(resources).localise(&button.text).unwrap_or_else(|_| String::from_utf8_lossy(&button.text).into_owned())
+        });
+    let window_values = slots_window_values(state.default_tooltip, &label);
     draw_window(
         retained,
         root,
@@ -1058,6 +1041,40 @@ fn draw_slots(
         out,
         |key| key.parse().ok().map(Control::SlotEntry),
     )
+}
+
+fn slot_values(mode: &ModeButton, assigning: bool) -> Values {
+    let mut values = Values::new();
+    values.insert(
+        "name".to_owned(),
+        Widget {
+            text: Some(mode.name.clone()),
+            ..Default::default()
+        },
+    );
+    values.insert(
+        "bg".to_owned(),
+        Widget {
+            text: Some(String::new()),
+            frame: Some(u32::from(assigning)),
+            ..Default::default()
+        },
+    );
+    values
+}
+
+fn slots_window_values(tooltip: &str, label: &str) -> Values {
+    let mut values = Values::new();
+    values.insert(
+        "default".to_owned(),
+        Widget {
+            text: Some(label.to_owned()),
+            tooltip: hover(tooltip),
+            hover_owned: true,
+            ..Default::default()
+        },
+    );
+    values
 }
 
 fn grown(
@@ -1261,6 +1278,48 @@ mod tests {
             assert_eq!(rows, ["states", "diplomacy", "ideology"], "frame {frame}");
         }
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn every_text_a_modes_row_or_slot_shows_is_bound_so_none_falls_back_to_a_dash() {
+        content_reader_script::test_game::enter();
+        let windows = viewer_native_gui::native_windows::NativeWindows::read(
+            br#"guiTypes = {
+                containerWindowType = { name = unit_counter_navy }
+                containerWindowType = { name = naval_combat_mapicon }
+                containerWindowType = { name = MapmodesInterface_Ingame }
+                containerWindowType = { name = ConfigurableMapMode size = { width = 160 height = 20 }
+                    buttonType = { name = "bg" font = "hoi_16mbs" buttontext = "" }
+                    instantTextBoxType = { name = "name" font = "hoi_18mbs" text = "" }
+                    instantTextBoxType = { name = "shortcut" font = "hoi_18mbs" text = "Hi!" } }
+                containerWindowType = { name = ConfigurableMapModeSlot size = { width = 160 height = 20 }
+                    buttonType = { name = "bg" font = "hoi_16mbs" buttontext = "" }
+                    instantTextBoxType = { name = "name" font = "hoi_18mbs" text = "" } }
+                containerWindowType = { name = WindowWithMapModeSlots
+                    buttonType = { name = "default" font = "hoi_16mbs" buttontext = "DEFAULT" } } }"#,
+            [1920, 1080],
+        )
+        .unwrap();
+        let mode = ModeButton { token: "states".into(), frame: Some(1), sprite_name: None, unavailable: None, name: "States".into(), tooltip: String::new(), description: String::new() };
+        let with_text = |template: &str| -> Vec<String> {
+            gui::elements(gui::template(&windows, template).unwrap())
+                .into_iter()
+                .filter(|(_, element)| element.text_box().is_some() || element.button().is_some_and(|button| !button.font.is_empty()))
+                .map(|(path, _)| path.rsplit('/').next().unwrap_or(&path).to_owned())
+                .collect()
+        };
+        let row = entry_values(&mode, false, None);
+        for name in with_text("ConfigurableMapMode") {
+            assert!(row.get(&name).is_some_and(|widget| widget.text.is_some()), "the All Map Modes row leaves {name} unbound, so it reads as a dash");
+        }
+        assert_eq!(row["bg"].text.as_deref(), Some(""), "the row's button shows no text, as the game draws it");
+        assert_eq!(row["shortcut"].text.as_deref(), Some(""), "a mode with no shortcut shows nothing in its place");
+        let slot = slot_values(&mode, false);
+        for name in with_text("ConfigurableMapModeSlot") {
+            assert!(slot.get(&name).is_some_and(|widget| widget.text.is_some()), "the assignment's slot row leaves {name} unbound");
+        }
+        let window = slots_window_values("", "Default");
+        assert_eq!(window["default"].text.as_deref(), Some("Default"), "Default reads the game's own word for its authored text");
     }
 
     #[test]
