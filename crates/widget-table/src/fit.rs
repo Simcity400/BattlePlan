@@ -187,11 +187,10 @@ fn flag_names_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     if widest > 0.0 { st.flag_w + st.flag_gap + widest } else { 0.0 }
 }
 
-fn widest_drawn(model: &TableModel, column: usize, drawn: Option<&[usize]>, cx: &Ctx<'_>) -> f32 {
+fn widest_placed(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let figure = cx.ty(st.figure_font);
-    let rows: Vec<usize> = drawn.map_or_else(|| (0..model.rows.len()).collect(), <[usize]>::to_vec);
-    let widest = rows
+    let widest = placed
         .iter()
         .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| cx.text.width(&item.text().drawn, &figure)))
         .fold(0.0, f32::max);
@@ -221,13 +220,12 @@ pub(crate) fn head_label<'a>(model: &'a TableModel, column: usize, room: f32, cx
     }
 }
 
-fn compact_width(model: &TableModel, column: usize, sorted: Option<usize>, drawn: Option<&[usize]>, cx: &Ctx<'_>) -> f32 {
+fn compact_width(model: &TableModel, column: usize, sorted: Option<usize>, placed: &[usize], cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let role = if sorted == Some(column) { TypeRole::FigureStrong } else { st.figure_font };
     let figure = cx.ty(role);
     let format = &model.columns()[column].format;
-    let rows: Vec<usize> = drawn.map_or_else(|| (0..model.rows.len()).collect(), <[usize]>::to_vec);
-    let widest = rows
+    let widest = placed
         .iter()
         .filter_map(|&row| {
             let facts = crate::facts::compose(model, row, column, None);
@@ -377,7 +375,7 @@ pub fn draws_bar(model: &TableModel, choices: &Choices, column: usize, sorted: O
     }
 }
 
-pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<&[usize]>, choices: &Choices, cx: &Ctx<'_>) -> Fit {
+pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize], choices: &Choices, cx: &Ctx<'_>) -> Fit {
     let st = &cx.styles.table;
     let (rank_w, markers) = rank_width(model, choices, cx);
     let candidates = choices.visible(model);
@@ -391,7 +389,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
         .map(|&c| {
             let fitted = natural_with(model, c, sorted, names(c), false, lane(c), cx);
             let w = match set(c) {
-                Some(w) if model.look(c).kind == Kind::Figure => w.max(fitted).max(widest_drawn(model, c, drawn, cx)),
+                Some(w) if model.look(c).kind == Kind::Figure => w.max(fitted).max(widest_placed(model, c, placed, cx)),
                 Some(w) if model.look(c).kind.numeric() => w.max(fitted),
                 Some(w) => w,
                 None => fitted,
@@ -418,7 +416,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
                 break;
             }
             let (c, w) = &mut shown[i];
-            *w = w.min(compact_width(model, *c, sorted, drawn, cx));
+            *w = w.min(compact_width(model, *c, sorted, placed, cx));
             compacted.push(*c);
         }
     }
