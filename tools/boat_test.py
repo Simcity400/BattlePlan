@@ -59,7 +59,7 @@ class WindowsCommands(unittest.TestCase):
             pdb = release / "battleplan.pdb"
             pdb.touch()
             exe, dll = release / "battleplan.exe", release / "collector.dll"
-            event = {"reason": "compiler-artifact", "filenames": [exe, dll, release / "deps/foreign.dll",
+            event = {"reason": "compiler-artifact", "filenames": [exe, dll, release / "build/foreign/0123456789abcdef/out/foreign.dll",
                                                                   release / "support.rlib", target.parent / "host.exe"]}
             self.assertEqual(list(xwin.windows_outputs(event, target)), [exe, pdb, dll])
 

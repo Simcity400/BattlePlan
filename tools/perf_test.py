@@ -236,8 +236,9 @@ class Scenarios(unittest.TestCase):
             self.assertEqual(entry["fixture"], perf.fixture_hash(perf.load_scenario(entry["scenario"])), f"{entry['scenario']} {entry['platform']}/{entry['profile']}")
 
     def test_the_profile_comes_from_the_executable_path(self):
-        self.assertEqual(perf.profile_of(os.path.join("target", "ci", "deps", "performance-1a2b.exe")), "ci")
-        self.assertEqual(perf.profile_of(os.path.join("target", "debug", "deps", "performance-1a2b")), "dev")
+        unit = "0123456789abcdef"
+        self.assertEqual(perf.profile_of(os.path.join("target", "ci", "build", "perf", unit, "out", f"performance-{unit}.exe")), "ci")
+        self.assertEqual(perf.profile_of(os.path.join("target", "debug", "build", "perf", unit, "out", f"performance-{unit}")), "dev")
         self.assertIsNone(perf.profile_of("performance"))
 
 

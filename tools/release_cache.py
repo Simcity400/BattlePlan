@@ -2,9 +2,9 @@
 
 usage: python tools/release_cache.py prune --target DIR --messages JSONL [--commit SHA]
 
-Reads Cargo's `--message-format=json-render-diagnostics` output, keeps only the `.fingerprint`,
-`build` and `deps` entries whose 16-hex unit hash the build used, drops final binaries, shared
-libraries, PDBs and incremental state (which are large and never reused across releases), and
+Reads Cargo's `--message-format=json-render-diagnostics` output, keeps only the unit folders
+(`build/<package>/<hash>`) the build used, drops final binaries, shared libraries, PDBs and
+incremental state (which are large and never reused across releases), and
 writes the built commit SHA to `<target>/ci-built-from` so `tools/ci.py times` sets file mtimes
 accurately on the next cached run.
 """
@@ -20,12 +20,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILT_FROM = "ci-built-from"
-UNIT = re.compile(r"-([0-9a-f]{16})(?=[./\\]|$)")
+UNIT = re.compile(r"/build/[^/]+/([0-9a-f]{16})(?=/|$)")
+UNIT_NAME = re.compile(r"[0-9a-f]{16}")
 DROP_SUFFIXES = (".exe", ".dll", ".pdb", ".dwp", ".dSYM")
 
 
 def live_units(messages: str) -> set[str]:
-    """The 16-hex Cargo unit hashes present in JSON messages from a Cargo build."""
+    """The unit hashes a Cargo build used, from its JSON messages: the unit folder
+    (`build/<package>/<hash>/`) holding each artifact and each build script's output."""
     live: set[str] = set()
     for line in messages.splitlines():
         try:
@@ -48,11 +50,11 @@ def profile_dirs(target: Path) -> list[Path]:
     for child in sorted(target.iterdir()):
         if not child.is_dir():
             continue
-        if (child / ".fingerprint").is_dir():
+        if (child / "build").is_dir():
             found.append(child)
         else:
             for grand in sorted(child.iterdir()):
-                if grand.is_dir() and (grand / ".fingerprint").is_dir():
+                if grand.is_dir() and (grand / "build").is_dir():
                     found.append(grand)
     return found
 
@@ -68,36 +70,42 @@ def is_final_binary(entry: Path) -> bool:
     return False
 
 
+def compiled_outputs(unit: Path) -> list[Path]:
+    """The files rustc wrote into a unit folder's `out`; none for a build script, whose `out`
+    holds the script itself or, once it has run, the OUT_DIR it writes."""
+    if (unit / "run").exists():
+        return []
+    return [entry for entry in (unit / "out").glob("*") if entry.is_file() and not entry.name.startswith("build_script_")]
+
+
 def prune_profile(profile: Path, live: set[str], *, is_host: bool = False) -> int:
-    """Remove unused units, final binaries/PDBs and incremental directories from `profile`."""
+    """Remove unused units, final binaries/PDBs and incremental directories from `profile`. The
+    `.fingerprint` and `deps` folders of Cargo before 1.97 hold nothing it reads now and go whole."""
     removed = 0
-    for folder in (".fingerprint", "build", "deps"):
-        sub = profile / folder
-        if not sub.is_dir():
-            continue
-        for entry in list(sub.iterdir()):
-            found = UNIT.search(entry.name)
-            if found and found.group(1) not in live:
-                if entry.is_dir() and not entry.is_symlink():
-                    shutil.rmtree(entry)
+    for folder in (".fingerprint", "deps", "incremental"):
+        if (profile / folder).is_dir():
+            shutil.rmtree(profile / folder)
+            removed += 1
+    unit_drop = tuple(s for s in DROP_SUFFIXES if s != ".dll") if is_host else DROP_SUFFIXES
+    for package in list((profile / "build").glob("*")):
+        for unit in list(package.glob("*")):
+            if UNIT_NAME.fullmatch(unit.name) and unit.name in live:
+                for entry in compiled_outputs(unit):
+                    if entry.name.lower().endswith(unit_drop):
+                        entry.unlink()
+                        removed += 1
+            else:
+                if unit.is_dir() and not unit.is_symlink():
+                    shutil.rmtree(unit)
                 else:
-                    entry.unlink()
+                    unit.unlink()
                 removed += 1
-    inc = profile / "incremental"
-    if inc.is_dir():
-        shutil.rmtree(inc)
-        removed += 1
+        if package.is_dir() and not any(package.iterdir()):
+            package.rmdir()
     for entry in list(profile.iterdir()):
         if is_final_binary(entry):
             entry.unlink()
             removed += 1
-    deps = profile / "deps"
-    dep_drop = tuple(s for s in DROP_SUFFIXES if s != ".dll") if is_host else DROP_SUFFIXES
-    if deps.is_dir():
-        for entry in list(deps.iterdir()):
-            if entry.is_file() and entry.name.lower().endswith(dep_drop):
-                entry.unlink()
-                removed += 1
     return removed
 
 

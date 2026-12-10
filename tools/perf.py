@@ -406,9 +406,8 @@ def git_revision():
 
 def profile_of(binary):
     parts = Path(binary).resolve().parts
-    if "deps" in parts[:-1]:
-        folder = parts[len(parts) - 1 - parts[::-1].index("deps") - 1]
-        return {"debug": "dev"}.get(folder, folder)
+    if len(parts) >= 6 and parts[-5] == "build" and parts[-2] == "out":
+        return {"debug": "dev"}.get(parts[-6], parts[-6])
     return None
 
 

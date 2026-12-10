@@ -301,10 +301,7 @@ fn manifest_dir() -> PathBuf {
 }
 
 fn battleplan() -> String {
-    if let Some(path) = std::env::var_os("NEXTEST_BIN_EXE_battleplan") {
-        return path.to_string_lossy().into_owned();
-    }
-    let test = std::env::current_exe().expect("the test knows its own path");
-    let profile = test.parent().and_then(std::path::Path::parent).expect("a test runs from target/<profile>/deps");
-    profile.join(format!("battleplan{}", std::env::consts::EXE_SUFFIX)).to_string_lossy().into_owned()
+    std::env::var_os("NEXTEST_BIN_EXE_battleplan")
+        .or_else(|| std::env::var_os("CARGO_BIN_EXE_battleplan"))
+        .map_or_else(|| env!("CARGO_BIN_EXE_battleplan").to_owned(), |path| path.to_string_lossy().into_owned())
 }

@@ -78,17 +78,17 @@ class AppLoop(unittest.TestCase):
         self.assertIn("--offline", offline_cmd)
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
-            deps = root / "target" / "dev-app" / "deps"
+            profile = root / "target" / "dev-app"
             sysroot = root / "sysroot"
             dest = root / "run"
-            deps.mkdir(parents=True)
+            profile.mkdir(parents=True)
             sysroot.mkdir()
             dest.mkdir()
-            exe = root / "target" / "dev-app" / dev.app_loop.EXE
+            exe = profile / dev.app_loop.EXE
             exe.write_bytes(b"exe")
             prefix, ext = ("", ".dll") if os.name == "nt" else ("lib", ".so")
             for stem in dev.app_loop.DEV_DYLIBS:
-                (deps / f"{prefix}{stem}{ext}").write_bytes(b"dll")
+                (profile / f"{prefix}{stem}{ext}").write_bytes(b"dll")
             (sysroot / f"{prefix}std-test{ext}").write_bytes(b"std")
             dev.app_loop.stage_dev_libs(exe, dest, sysroot)
             for stem in dev.app_loop.DEV_DYLIBS:

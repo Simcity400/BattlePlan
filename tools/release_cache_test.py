@@ -16,25 +16,31 @@ class ReleaseCacheTests(unittest.TestCase):
             target = root / "target"
             host_prof = target / "release-lto"
             cross_prof = target / "x86_64-pc-windows-msvc" / "release-lto"
-            for prof in (host_prof, cross_prof):
-                for sub in (".fingerprint", "build", "deps", "incremental"):
-                    (prof / sub).mkdir(parents=True)
+            live_hash, dead_hash, script_hash, run_hash = "0123456789abcdef", "fedcba9876543210", "1111222233334444", "5555666677778888"
 
-            live_hash = "0123456789abcdef"
-            dead_hash = "fedcba9876543210"
-            (cross_prof / "deps" / f"libfoo-{live_hash}.rlib").write_bytes(b"live")
-            (cross_prof / "deps" / f"libbar-{dead_hash}.rlib").write_bytes(b"dead")
-            (cross_prof / ".fingerprint" / f"foo-{live_hash}").mkdir()
-            (cross_prof / ".fingerprint" / f"bar-{dead_hash}").mkdir()
-            (cross_prof / "build" / f"foo-{live_hash}").mkdir()
-            (cross_prof / "build" / f"bar-{dead_hash}").mkdir()
+            def unit(profile, package, unit_hash, *files):
+                folder = profile / "build" / package / unit_hash
+                (folder / "fingerprint").mkdir(parents=True)
+                for name in files:
+                    (folder / name).parent.mkdir(exist_ok=True)
+                    (folder / name).write_bytes(b"x")
+                return folder
+
+            foo = unit(cross_prof, "foo", live_hash, f"out/libfoo-{live_hash}.rlib")
+            bar = unit(cross_prof, "bar", dead_hash, f"out/libbar-{dead_hash}.rlib")
+            app = unit(cross_prof, "battleplan", live_hash, f"out/battleplan-{live_hash}.exe", f"out/battleplan-{live_hash}.pdb")
+            collector = unit(cross_prof, "collector", live_hash, "out/collector.dll")
+            script = unit(host_prof, "proc", script_hash, "out/build_script_build.exe", "out/build_script_build.pdb")
+            ran = unit(host_prof, "proc", run_hash, "run/output", "out/generated.exe")
+            proc = unit(host_prof, "proc", live_hash, f"out/libproc-{live_hash}.so", f"out/proc-{live_hash}.dll", f"out/proc-{live_hash}.pdb")
+            for prof in (host_prof, cross_prof):
+                for legacy in (".fingerprint", "deps", "incremental"):
+                    (prof / legacy).mkdir()
+                    (prof / legacy / "stale").write_bytes(b"old")
+            (cross_prof / "build" / f"old-{live_hash}").mkdir()
             (cross_prof / "battleplan.exe").write_bytes(b"exe")
             (cross_prof / "battleplan.pdb").write_bytes(b"pdb")
-            (cross_prof / "deps" / f"battleplan-{live_hash}.exe").write_bytes(b"exe")
-            (cross_prof / "deps" / f"collector-{live_hash}.dll").write_bytes(b"dll")
             (host_prof / "battleplan").write_bytes(b"elf")
-            (host_prof / "deps" / f"libproc-{live_hash}.so").write_bytes(b"proc")
-            (host_prof / "deps" / f"proc_macro-{live_hash}.dll").write_bytes(b"proc-win")
             (target / "thinlto-cache").mkdir()
             (target / "thinlto-cache" / "llvmcache-1").write_bytes(b"obj")
             (target / "cargo-timings").mkdir()
@@ -43,31 +49,40 @@ class ReleaseCacheTests(unittest.TestCase):
             messages = root / "cargo.jsonl"
             messages.write_text(
                 "\n".join([
-                    json.dumps({"reason": "compiler-artifact", "filenames": [str(cross_prof / "deps" / f"libfoo-{live_hash}.rlib")]}),
-                    json.dumps({"reason": "build-script-executed", "out_dir": str(cross_prof / "build" / f"foo-{live_hash}" / "out")}),
+                    json.dumps({"reason": "compiler-artifact", "filenames": [str(foo / "out" / f"libfoo-{live_hash}.rlib")]}),
+                    json.dumps({"reason": "compiler-artifact", "filenames": [str(script / "out" / "build_script_build.exe")]}),
+                    json.dumps({"reason": "build-script-executed", "out_dir": str(ran / "out")}),
+                    json.dumps({"reason": "compiler-artifact", "filenames": [str(cross_prof / "battleplan.exe")]}),
                 ]) + "\n",
                 encoding="utf-8",
             )
 
             live_count, removed = rc.prune_target(target, messages, commit="a" * 40)
-            self.assertEqual(live_count, 1)
+            self.assertEqual(live_count, 3)
             self.assertGreaterEqual(removed, 10)
-            self.assertTrue((cross_prof / "deps" / f"libfoo-{live_hash}.rlib").is_file())
-            self.assertTrue((cross_prof / ".fingerprint" / f"foo-{live_hash}").is_dir())
-            self.assertTrue((cross_prof / "build" / f"foo-{live_hash}").is_dir())
-            self.assertTrue((host_prof / "deps" / f"libproc-{live_hash}.so").is_file())
-            self.assertTrue((host_prof / "deps" / f"proc_macro-{live_hash}.dll").is_file())
+            self.assertTrue((foo / "out" / f"libfoo-{live_hash}.rlib").is_file())
+            self.assertTrue((foo / "fingerprint").is_dir())
+            self.assertTrue((script / "out" / "build_script_build.exe").is_file(), "a build script is kept")
+            self.assertTrue((script / "out" / "build_script_build.pdb").is_file())
+            self.assertTrue((ran / "out" / "generated.exe").is_file(), "a build script's OUT_DIR is kept")
+            self.assertTrue((ran / "run" / "output").is_file())
+            self.assertTrue((proc / "out" / f"libproc-{live_hash}.so").is_file())
+            self.assertTrue((proc / "out" / f"proc-{live_hash}.dll").is_file(), "a host proc-macro is kept")
+            self.assertFalse((proc / "out" / f"proc-{live_hash}.pdb").exists())
             self.assertTrue((target / "thinlto-cache" / "llvmcache-1").is_file())
             self.assertFalse((target / "cargo-timings").exists())
-            self.assertFalse((cross_prof / "deps" / f"collector-{live_hash}.dll").exists())
-            self.assertFalse((cross_prof / "deps" / f"libbar-{dead_hash}.rlib").exists())
-            self.assertFalse((cross_prof / ".fingerprint" / f"bar-{dead_hash}").exists())
-            self.assertFalse((cross_prof / "build" / f"bar-{dead_hash}").exists())
+            self.assertFalse((collector / "out" / "collector.dll").exists())
+            self.assertFalse((app / "out" / f"battleplan-{live_hash}.exe").exists())
+            self.assertFalse((app / "out" / f"battleplan-{live_hash}.pdb").exists())
+            self.assertFalse((cross_prof / "build" / "bar").exists())
+            self.assertFalse(bar.exists())
+            self.assertFalse((cross_prof / "build" / f"old-{live_hash}").exists())
             self.assertFalse((cross_prof / "battleplan.exe").exists())
             self.assertFalse((cross_prof / "battleplan.pdb").exists())
-            self.assertFalse((cross_prof / "deps" / f"battleplan-{live_hash}.exe").exists())
             self.assertFalse((host_prof / "battleplan").exists())
-            self.assertFalse((cross_prof / "incremental").exists())
+            for prof in (host_prof, cross_prof):
+                for legacy in (".fingerprint", "deps", "incremental"):
+                    self.assertFalse((prof / legacy).exists(), prof / legacy)
             self.assertEqual((target / rc.BUILT_FROM).read_text(encoding="utf-8").strip(), "a" * 40)
 
     def test_stage_xwin_copies_crt_and_sdk_without_pdbs(self):
