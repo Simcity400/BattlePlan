@@ -359,12 +359,12 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
         Placement { key: 1, view: table, options: table.options(Vec::new()).unwrap(), rect },
     ];
     let mut page = Page::new(placements, timeline::Span::new(0, 1_000_000).unwrap()).unwrap();
-    assert_eq!(page.engine().sources(), 1);
+    assert_eq!(sources(&page), [ARMY_SOURCE, NAMES_SOURCE], "the race and the table share the army source, and the table also reads the recorded country names");
     let mut store = Fake { frontier: 1_000, reads: 0 };
     let paused = clock(700.0, 0.0, false, 0);
     page.read(&mut store, &paused);
     page.update(&cx, &paused, 0.0, Fades::NONE, |_, _| {});
-    assert_eq!(store.reads, 1);
+    assert_eq!(store.reads, 2, "each source once");
     assert_eq!(*page.panel(0).body(), Body::Picture);
 
     let bind = match race.program {
@@ -386,7 +386,7 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
         page.read(&mut store, &playing);
         page.update(&cx, &playing, 1.0 / 60.0, Fades::NONE, |_, _| {});
     }
-    assert_eq!(store.reads, 1 + 47, "the first playing frame is the paused hour, already read exactly");
+    assert_eq!(store.reads, 2 * (1 + 47), "each source once per reading: the first playing frame is the paused hour, already read exactly");
     assert_eq!(*page.hosted(1).body(), Body::Held { since: 1_000 });
 }
 
@@ -425,6 +425,17 @@ fn hosted(rect: Rect) -> Placement {
     Placement { key: key(view, &options), view, options, rect }
 }
 
+const ARMY_SOURCE: &str = "land.army?count=owner&parts=none";
+const NAMES_SOURCE: &str = "world.countries";
+
+fn sources(page: &Page) -> Vec<String> {
+    page.sources().map(|(_, instance)| instance.to_string()).collect()
+}
+
+fn asked(page: &Page, requests: &[Request]) -> Vec<String> {
+    requests.iter().map(|r| page.sources().find(|(id, _)| *id == r.source).map(|(_, instance)| instance.to_string()).unwrap_or_default()).collect()
+}
+
 fn exact_everywhere(page: &mut Page, clock: &Clock) -> Vec<Request> {
     let requests = page.requests(clock);
     for request in &requests {
@@ -454,18 +465,19 @@ fn a_resized_or_rearranged_widget_keeps_its_reading_and_a_removed_one_stops_read
 
     page.arrange(vec![placement("army-size", "table", small), hosted(wide), placement("army-size", "race", small)]).unwrap();
     assert_eq!(page.len(), 3);
-    assert_eq!(page.requests(&paused), [], "the new widget reads a source already answered for this hour");
+    let names = exact_everywhere(&mut page, &paused);
+    assert_eq!(asked(&page, &names), [NAMES_SOURCE], "the new widget reads its army source, already answered for this hour, again only for the country names it adds");
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(page.panel(2).model().cloned(), model, "the army race moved to the end with its reading");
     assert_eq!((page.rect(1), page.panel(1).body()), (wide, &Body::Picture));
     assert_eq!(page.hosted(0).body(), &Body::Picture, "a new widget on a source in hand draws at once");
 
     page.arrange(vec![placement("army-size", "race", small)]).unwrap();
-    assert_eq!(page.sources().map(|(_, i)| i.to_string()).collect::<Vec<_>>(), ["land.army?count=owner&parts=none"]);
+    assert_eq!(sources(&page), [ARMY_SOURCE]);
     let later = clock(800.0, 0.0, false, 0);
     assert_eq!(page.requests(&later).iter().map(|r| r.source).collect::<Vec<_>>(), [0], "a source no widget shows is not read");
     page.arrange(vec![hosted(small)]).unwrap();
-    assert_eq!(asks(&page.requests(&later)), [(2, 800, 0)], "a source shown again reads again, under an id never given before");
+    assert_eq!(asks(&page.requests(&later)), [(3, 800, 0)], "a source shown again reads again, under an id never given before");
 }
 
 #[test]
@@ -568,7 +580,7 @@ fn the_army_table_is_hosted_beside_the_bars_on_one_source_and_a_header_press_sor
     let kit = Kit::new();
     let rect = Rect::new(0.0, 0.0, 640.0, 360.0);
     let mut page = Page::new(vec![placement("army-size", "race", rect), placement("army-size", "table", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
-    assert_eq!(page.sources().count(), 1, "both families read one source");
+    assert_eq!(sources(&page), [ARMY_SOURCE, NAMES_SOURCE], "both families read one army source, and the table also reads the recorded country names");
     let paused = clock(700.0, 0.0, false, 0);
     for request in page.requests(&paused) {
         page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, content: Content::Table(army_parts(700)) } });
@@ -808,7 +820,11 @@ fn a_widget_placed_on_a_source_in_hand_is_offered_what_the_source_holds() {
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(page.hosted(0).body(), &Body::Held { since: 11 });
     page.arrange(vec![placement("army-size", "race", rect), placement("army-size", "table", rect)]).unwrap();
-    assert!(page.requests(&paused).is_empty(), "coverage has not moved, so nothing is asked again");
+    let names = page.requests(&paused);
+    assert_eq!(asked(&page, &names), [NAMES_SOURCE], "the army source's coverage has not moved, so only the table's country names are asked");
+    for request in names {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 11, quality: Quality::Beyond, content: Content::Table(army_parts(11)) } });
+    }
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(page.hosted(1).body(), &Body::Held { since: 11 }, "the table draws the reading its source holds");
 }
