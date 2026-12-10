@@ -64,6 +64,7 @@ pub const DECLS: &[Decl] = &[
     decl("production.lines", Shape::Points, Carry::None, CATEGORY_DISPLAY),
     decl("naval.sunk-classes", Shape::Total, Carry::None, &[]),
     walked("players.apm", Shape::Total, Carry::Local, NOT_LIVE_APM),
+    walked("players.player-apm", Shape::Total, Carry::Local, NOT_LIVE_APM),
     walked("players.clock", Shape::Total, Carry::Local, NOT_LIVE_CLOCK),
     decl("politics.focus", Shape::Points, Carry::None, &[]),
     decl("politics.idea-names", Shape::Log, Carry::Union, &["category", "slot", "description"]),

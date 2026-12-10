@@ -121,6 +121,7 @@ const fn look(shown: &'static [Shown], sort: &'static str, missing: &'static str
         absent: "The recording holds no army totals for this country at this hour.",
         missing,
         empty: "No Armies",
+    hints: &[],
     noun: None,
     }
 }

@@ -84,7 +84,7 @@ pub fn timelines(index: &Index) -> Vec<TimelineInput> {
                             if let Some(series) = timeline.counts.get(&(actor, version)) {
                                 extract_counts(series, lo, hi, &mut counts);
                             }
-                            Observation { at_qpc: observation.at_qpc, end_qpc, country: observation.country, tag, name: spool::player_name(observation), counts }
+                            Observation { at_qpc: observation.at_qpc, end_qpc, country: observation.country, player: observation.player, tag, name: spool::player_name(observation), counts }
                         })
                         .collect();
                     ActorTimeline { actor, player_id, observations }

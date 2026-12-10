@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use dataset::commands::{Commands, CountryHour, CountryKey, Counts};
+use dataset::commands::{ActorCountry, ActorHour, Commands, CountryHour, CountryKey, Counts, Ticks};
 use dataset::handover;
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Reading};
@@ -9,22 +9,24 @@ use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Dataset, Descriptor, Facts, Fold, Hour, Instance, Seed, Shape, Shown, State, Stored};
 use game_model::apm::{MINUTES_OVERFLOW, Minutes};
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_data::{Bound, Fixed, Format, Value};
+use widget_data::{Bound, Fixed, Format, TextValue, Value};
 
 pub const NOT_RECORDED: &str = "Player orders were not recorded in this campaign.";
 pub const ABSENT: &str = "No player of this country was observed in this hour.";
 pub const GAP: &str = "Part of this period was not recorded; its orders and minutes are both left out.";
 pub const HOUR_UNKNOWN: &str = "Player orders or unpaused time were not fully recorded for this hour; the rate is unknown.";
 pub const HOUR_NO_TIME: &str = "No unpaused time was observed in this hour.";
-pub const HOUR_UNCLEAR: &str = "It is unclear whether some orders in this hour count toward eAPM; the rate is unknown.";
+pub const WINDOW_SHORT: &str = "Each point is the rate over the last minute of unpaused play, and less than a whole minute has been fully recorded since the stretch began, recording was interrupted or the country's players arrived.";
 pub const RATE_UNKNOWN: &str = "Player orders or unpaused time were not fully recorded for this period; the rate is unknown.";
 pub const NO_TIME: &str = "No unpaused time was observed in this period.";
-pub const RATE_UNCLEAR: &str = "It is unclear whether some orders count toward eAPM; the rate is unknown.";
 pub const ORDERS_UNKNOWN: &str = "Player orders were not recorded for this period.";
 pub const PAUSED_UNKNOWN: &str = "Paused player orders were not recorded for this period.";
 pub const PLAYED_UNKNOWN: &str = "Unpaused play time was not recorded for this period.";
 pub const BELOW: &str = "The rate is above zero but below the smallest step this figure keeps.";
 const RATE_OVERFLOW: &str = "The exact rate exceeds the supported range.";
+const NO_NAME: &str = "The game reported no name for this player.";
+
+pub const WINDOW_SECONDS: u128 = 60;
 
 pub const RATE_DECIMALS: u8 = 6;
 pub const SECONDS_DECIMALS: u8 = 6;
@@ -33,23 +35,26 @@ pub const SERIES_DECIMALS: u8 = 3;
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "Empty in the stored table; the view names the row through world.countries at the hour").label("Country");
 pub const PAINT: ColumnSpec = ColumnSpec::new("paint", CellKind::Paint, "Empty in the stored table; the view paints the row through world.countries at the hour");
 pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "Empty in the stored table; the view flags the row through world.countries at the hour");
-pub const EAPM: ColumnSpec = ColumnSpec::new("eapm", CellKind::Value, "Player orders since the stretch's first hour per unpaused real minute since that hour, cut (never rounded) to millionths").label("eAPM").unit("Actions Per Minute").decimals(RATE_DECIMALS);
-pub const ORDERS: ColumnSpec = ColumnSpec::new("orders", CellKind::Value, "Player-issued gameplay orders given during unpaused play since the stretch's first hour").label("Actions").unit("Orders");
+pub const EAPM: ColumnSpec = ColumnSpec::new("eapm", CellKind::Value, "Player orders since the stretch's first hour per unpaused real minute since that hour, cut (never rounded) to millionths; a lower bound when some orders could not be confirmed as player gameplay orders").label("eAPM").unit("Actions Per Minute").decimals(RATE_DECIMALS);
+pub const ORDERS: ColumnSpec = ColumnSpec::new("orders", CellKind::Value, "Player-issued gameplay orders given during unpaused play since the stretch's first hour; a lower bound when some orders could not be confirmed as player gameplay orders").label("Actions").unit("Orders");
 pub const PAUSED: ColumnSpec = ColumnSpec::new("paused", CellKind::Value, "Player-issued gameplay orders given while paused since the stretch's first hour").label("Paused Actions").unit("Orders");
 pub const PLAYED: ColumnSpec = ColumnSpec::new("played", CellKind::Value, "Unpaused real time the country's players were present since the stretch's first hour, co-op players counted once, cut to millionths of a second").label("Played").unit("Seconds").decimals(SECONDS_DECIMALS);
+pub const PLAYER_PLAYED: ColumnSpec = ColumnSpec::new("played", CellKind::Value, "Unpaused real time the player was present for the country since the stretch's first hour, cut to millionths of a second").label("Played").unit("Seconds").decimals(SECONDS_DECIMALS);
+pub const PLAYER: ColumnSpec = ColumnSpec::new("player", CellKind::Text, "The player's in-game name; a player the game reported no name for is told apart by the game's player key").label("Player");
+pub const PART: ColumnSpec = ColumnSpec::new(views::series::PART, CellKind::Value, "The player's number in the stretch, in order of first appearance, keeping the players of one country apart").label("Player Number");
 pub const SLOT: ColumnSpec = ColumnSpec::new(views::series::SLOT, CellKind::Value, "The country's holder slot in world.countries, as a whole-number cell").label("Slot");
 
 pub static APM: Descriptor = Descriptor {
     name: "players.apm",
-    version: 1,
+    version: 2,
     title: "eAPM by country",
     shape: Shape::Table,
-    key: "The country's holder slot (#slot, named by the view through world.countries); one row per country a player was observed playing with measured time since the stretch's first hour, holding running totals since that hour; the series is keyed by the same slot and holds each hour's own eAPM, cut to thousandths",
+    key: "The country's holder slot (#slot, named by the view through world.countries); one row per country a player was observed playing with measured time since the stretch's first hour, holding running totals since that hour; the series is keyed by the same slot and holds, at each hour, the eAPM over the last minute of unpaused play (the fewest latest whole hours holding at least a minute of it), cut to thousandths",
     columns: &[NAME, PAINT, ART, EAPM, ORDERS, PAUSED, PLAYED, SLOT],
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "Withheld (and the series dark) when commands were not recorded or the command index is unreadable; a series hour no capture observed is dark; eAPM and actions are not recorded when any order since the stretch's first hour is unresolved or unclassified, or orders or unpaused time were not fully recorded, or the capture's clock jumped while the country was being measured; paused actions are not recorded when the pause state of any hour is unknown; eAPM with no unpaused time is not applicable; a period with unobserved hours keeps its totals as partial, never zero; countries the recording cannot place on a slot are counted as unplaced, never dropped",
+    missing: "Withheld (and the series dark) when commands were not recorded or the command index is unreadable; a series hour no capture observed is dark; eAPM and actions are lower bounds when any order since the stretch's first hour is unresolved or unclassified, and not recorded when orders or unpaused time were not fully recorded or the capture's clock jumped while the country was being measured; a series point is not recorded until a whole minute of fully recorded unpaused play lies behind it since the stretch began, recording was interrupted, the clock jumped or the country's players arrived, and has no rate in an hour with no unpaused time; paused actions are not recorded when the pause state of any hour is unknown; eAPM with no unpaused time is not applicable; a period with unobserved hours keeps its totals as partial, never zero; countries the recording cannot place on a slot are counted as unplaced, never dropped",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -61,52 +66,168 @@ pub static DATASET: Dataset = Dataset {
     open,
 };
 
+pub static PLAYER_APM: Descriptor = Descriptor {
+    name: "players.player-apm",
+    version: 1,
+    title: "eAPM by player",
+    shape: Shape::Table,
+    key: "The country's holder slot and the player's number (#slot:part, named by the view through world.countries); one row per player and country a player was observed playing with measured time since the stretch's first hour, holding that player's running totals since that hour; players are told apart by in-game name, or by the game's player key when no name was reported",
+    columns: &[NAME, PAINT, ART, PLAYER, EAPM, ORDERS, PAUSED, PLAYER_PLAYED, SLOT, PART],
+    cadence: Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "Withheld when commands were not recorded or the command index is unreadable; eAPM and actions are lower bounds when any of the player's orders since the stretch's first hour is unresolved or unclassified, and not recorded when orders or unpaused time were not fully recorded or the capture's clock jumped while the player was being measured; paused actions are not recorded when the pause state of any hour is unknown; eAPM with no unpaused time is not applicable; a period with unobserved hours keeps its totals as partial, never zero; players on countries the recording cannot place on a slot are counted as unplaced, never dropped",
+};
+
+pub static PLAYER_DATASET: Dataset = Dataset {
+    descriptor: &PLAYER_APM,
+    inputs: &[],
+    stored: Stored::Chain,
+    seed: Seed::RunStart,
+    series: false,
+    open: open_players,
+};
+
 fn open(_: &Instance, facts: &Facts) -> Box<dyn Fold> {
-    Box::new(ApmFold::new(Arc::clone(&facts.commands)))
+    Box::new(ApmFold::new(By::Country, Arc::clone(&facts.commands)))
 }
 
-fn columns() -> Vec<Column> {
-    vec![
-        Column::new(NAME.key, NAME.label),
-        Column::new(PAINT.key, PAINT.label),
-        Column::new(ART.key, ART.label),
+fn open_players(_: &Instance, facts: &Facts) -> Box<dyn Fold> {
+    Box::new(ApmFold::new(By::Player, Arc::clone(&facts.commands)))
+}
+
+fn columns(by: By) -> Vec<Column> {
+    let named = [Column::new(NAME.key, NAME.label), Column::new(PAINT.key, PAINT.label), Column::new(ART.key, ART.label)];
+    let player = (by == By::Player).then(|| Column::new(PLAYER.key, PLAYER.label));
+    let figures = [
         Column::new(EAPM.key, EAPM.label).format(Format::Decimal1),
         Column::new(ORDERS.key, ORDERS.label).format(Format::Integer),
         Column::new(PAUSED.key, PAUSED.label).format(Format::Integer),
         Column::new(PLAYED.key, PLAYED.label).format(Format::ClockSeconds),
         Column::new(SLOT.key, SLOT.label).format(Format::Integer),
-    ]
+    ];
+    let part = (by == By::Player).then(|| Column::new(PART.key, PART.label).format(Format::Integer));
+    named.into_iter().chain(player).chain(figures).chain(part).collect()
 }
 
-fn minutes_of(entry: &CountryHour<'_>, minutes: &mut Minutes) -> Result<bool, &'static str> {
+fn minutes_of(unpaused: &[Ticks], minutes: &mut Minutes) -> Result<bool, &'static str> {
     let mut complete = true;
-    for ticks in &entry.unpaused {
+    for ticks in unpaused {
         complete &= ticks.complete;
         minutes.add_ticks(ticks.ticks, ticks.frequency)?;
     }
     Ok(complete)
 }
 
-fn hourly(entry: &CountryHour<'_>) -> Reading {
-    let missing = |why: &str| Reading::Missing(Arc::from(why));
-    let mut minutes = Minutes::default();
-    let complete = match minutes_of(entry, &mut minutes) {
-        Ok(complete) => complete && !entry.counts_incomplete && !entry.unpaused.is_empty(),
-        Err(why) => return missing(why),
-    };
-    if !complete {
-        return missing(HOUR_UNKNOWN);
+fn covers(minutes: Minutes) -> bool {
+    match (minutes.num.checked_mul(60), minutes.den.checked_mul(WINDOW_SECONDS)) {
+        (Some(have), Some(need)) => have >= need,
+        (None, _) => true,
+        (_, None) => false,
     }
-    if !minutes.is_positive() {
-        return missing(HOUR_NO_TIME);
+}
+
+pub fn unattributed(count: u64) -> String {
+    let orders = if count == 1 { "order" } else { "orders" };
+    format!("{count} {orders} could not be confirmed as player gameplay {orders} and {} left out, so the true figure is at least this.", if count == 1 { "is" } else { "are" })
+}
+
+#[derive(Clone, Copy)]
+struct Part<'a> {
+    counts: Counts,
+    counts_incomplete: bool,
+    unpaused: &'a [Ticks],
+    pause_unknown: bool,
+}
+
+impl<'a> Part<'a> {
+    fn country(entry: &'a CountryHour<'_>) -> Self {
+        Self { counts: entry.counts, counts_incomplete: entry.counts_incomplete, unpaused: &entry.unpaused, pause_unknown: entry.pause_unknown }
     }
-    if entry.counts.unresolved > 0 || entry.counts.unclassified > 0 {
-        return missing(HOUR_UNCLEAR);
+
+    fn actor(entry: &'a ActorHour<'_>) -> Self {
+        Self { counts: entry.counts, counts_incomplete: entry.counts_incomplete, unpaused: entry.unpaused.as_slice(), pause_unknown: entry.pause_unknown }
     }
-    match minutes.rate_units(entry.counts.orders, SERIES_DECIMALS).map(i64::try_from) {
-        Some(Ok(0)) if entry.counts.orders > 0 => missing(BELOW),
-        Some(Ok(units)) => Reading::Value(units),
-        _ => missing(RATE_OVERFLOW),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Slice {
+    orders: u64,
+    unclear: u64,
+    minutes: Minutes,
+}
+
+#[derive(Default)]
+struct Window {
+    slices: VecDeque<Slice>,
+    orders: u64,
+    unclear: u64,
+    minutes: Minutes,
+}
+
+impl Window {
+    fn of(slices: Vec<Slice>) -> Result<Self, &'static str> {
+        let mut window = Self::default();
+        for slice in slices {
+            window.add(slice)?;
+        }
+        Ok(window)
+    }
+
+    fn add(&mut self, slice: Slice) -> Result<(), &'static str> {
+        self.minutes = self.minutes.combine(slice.minutes, u128::checked_add).ok_or(MINUTES_OVERFLOW)?;
+        self.orders += slice.orders;
+        self.unclear += slice.unclear;
+        self.slices.push_back(slice);
+        Ok(())
+    }
+
+    fn push(&mut self, slice: Slice) -> Result<(), &'static str> {
+        self.add(slice)?;
+        while let Some(front) = self.slices.front().copied() {
+            match self.minutes.combine(front.minutes, u128::checked_sub) {
+                Some(rest) if covers(rest) => {
+                    self.minutes = rest;
+                    self.orders -= front.orders;
+                    self.unclear -= front.unclear;
+                    self.slices.pop_front();
+                }
+                _ => break,
+            }
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, part: Part<'_>) -> Reading {
+        let missing = |why: &str| Reading::Missing(Arc::from(why));
+        let mut minutes = Minutes::default();
+        let complete = match minutes_of(part.unpaused, &mut minutes) {
+            Ok(complete) => complete && !part.counts_incomplete && !part.unpaused.is_empty(),
+            Err(why) => {
+                *self = Self::default();
+                return missing(why);
+            }
+        };
+        if !complete {
+            *self = Self::default();
+            return missing(HOUR_UNKNOWN);
+        }
+        if let Err(why) = self.push(Slice { orders: part.counts.orders, unclear: part.counts.unresolved + part.counts.unclassified, minutes }) {
+            *self = Self::default();
+            return missing(why);
+        }
+        if !minutes.is_positive() {
+            return missing(HOUR_NO_TIME);
+        }
+        if !covers(self.minutes) {
+            return missing(WINDOW_SHORT);
+        }
+        match self.minutes.rate_units(self.orders, SERIES_DECIMALS).map(i64::try_from) {
+            Some(Ok(units)) if self.unclear > 0 => Reading::AtLeast(units, Arc::from(unattributed(self.unclear))),
+            Some(Ok(0)) if self.orders > 0 => missing(BELOW),
+            Some(Ok(units)) => Reading::Value(units),
+            _ => missing(RATE_OVERFLOW),
+        }
     }
 }
 
@@ -122,71 +243,61 @@ struct Total {
 }
 
 impl Total {
-    fn absorb(&mut self, entry: &CountryHour<'_>, breaks: u32) {
-        self.counts.add(entry.counts);
-        self.incomplete |= entry.counts_incomplete;
-        self.paused_incomplete |= entry.pause_unknown;
-        if !entry.unpaused.is_empty() {
+    fn absorb(&mut self, part: Part<'_>, breaks: u32) {
+        self.counts.add(part.counts);
+        self.incomplete |= part.counts_incomplete;
+        self.paused_incomplete |= part.pause_unknown;
+        if !part.unpaused.is_empty() {
             self.measured = true;
             self.incomplete |= self.breaks.is_some_and(|seen| seen < breaks);
             self.breaks = Some(breaks);
         }
-        match minutes_of(entry, &mut self.minutes) {
+        match minutes_of(part.unpaused, &mut self.minutes) {
             Ok(complete) => self.incomplete |= !complete,
             Err(why) => self.overflow = Some(why),
         }
     }
 
-    fn cells(&self, slot: u32, gaps: bool) -> Vec<Cell> {
-        let shown = |value: Fixed| {
-            if gaps { Value::partial(value, reason(GAP), Bound::Partial) } else { Value::known(value) }
-        };
-        let whole = |count: u64| shown(Fixed::integer(i128::from(count)));
+    fn figures(&self, gaps: bool) -> [Value; 4] {
         let not_recorded = |why: &str| Value::NotRecorded(reason(why));
-        let (eapm, orders, paused, played) = if let Some(why) = self.overflow {
-            (not_recorded(why), not_recorded(why), not_recorded(why), not_recorded(why))
-        } else {
-            let complete = self.measured && !self.incomplete;
-            let known = complete && self.counts.unresolved == 0 && self.counts.unclassified == 0;
-            let eapm = if known && self.minutes.is_positive() {
-                match self.minutes.rate_units(self.counts.orders, RATE_DECIMALS).map(i128::try_from) {
-                    Some(Ok(0)) if self.counts.orders > 0 => Value::partial(Fixed::ZERO, reason(BELOW), Bound::AtLeast),
-                    Some(Ok(units)) => Fixed::new(units, RATE_DECIMALS).map_or_else(|_| not_recorded(RATE_OVERFLOW), shown),
-                    _ => not_recorded(RATE_OVERFLOW),
-                }
-            } else if !complete {
-                not_recorded(RATE_UNKNOWN)
-            } else if !self.minutes.is_positive() {
-                Value::NotApplicable(reason(NO_TIME))
-            } else {
-                not_recorded(RATE_UNCLEAR)
-            };
-            let orders = if known { whole(self.counts.orders) } else { not_recorded(ORDERS_UNKNOWN) };
-            let paused = if complete && !self.paused_incomplete && self.counts.paused_unresolved == 0 {
-                whole(self.counts.paused_orders)
-            } else {
-                not_recorded(PAUSED_UNKNOWN)
-            };
-            let played = if complete {
-                match self.minutes.seconds_units(SECONDS_DECIMALS).map(i128::try_from) {
-                    Some(Ok(units)) => Fixed::new(units, SECONDS_DECIMALS).map_or_else(|_| not_recorded(MINUTES_OVERFLOW), shown),
-                    _ => not_recorded(MINUTES_OVERFLOW),
-                }
-            } else {
-                not_recorded(PLAYED_UNKNOWN)
-            };
-            (eapm, orders, paused, played)
+        if let Some(why) = self.overflow {
+            return [not_recorded(why), not_recorded(why), not_recorded(why), not_recorded(why)];
+        }
+        let unclear = self.counts.unresolved + self.counts.unclassified;
+        let unclear = (unclear > 0).then(|| unattributed(unclear));
+        let shown = |value: Fixed, unclear: Option<&str>| match (gaps, unclear) {
+            (false, None) => Value::known(value),
+            (true, None) => Value::partial(value, reason(GAP), Bound::Partial),
+            (false, Some(why)) => Value::partial(value, reason(why), Bound::AtLeast),
+            (true, Some(why)) => Value::partial(value, reason(&format!("{GAP} {why}")), Bound::Partial),
         };
-        vec![
-            Cell::Empty,
-            Cell::Empty,
-            Cell::Empty,
-            Cell::Value(eapm),
-            Cell::Value(orders),
-            Cell::Value(paused),
-            Cell::Value(played),
-            Cell::Int(i64::from(slot)),
-        ]
+        let complete = self.measured && !self.incomplete;
+        let eapm = if complete && self.minutes.is_positive() {
+            match self.minutes.rate_units(self.counts.orders, RATE_DECIMALS).map(i128::try_from) {
+                Some(Ok(0)) if self.counts.orders > 0 => Value::partial(Fixed::ZERO, reason(BELOW), Bound::AtLeast),
+                Some(Ok(units)) => Fixed::new(units, RATE_DECIMALS).map_or_else(|_| not_recorded(RATE_OVERFLOW), |rate| shown(rate, unclear.as_deref())),
+                _ => not_recorded(RATE_OVERFLOW),
+            }
+        } else if !complete {
+            not_recorded(RATE_UNKNOWN)
+        } else {
+            Value::NotApplicable(reason(NO_TIME))
+        };
+        let orders = if complete { shown(Fixed::integer(i128::from(self.counts.orders)), unclear.as_deref()) } else { not_recorded(ORDERS_UNKNOWN) };
+        let paused = if complete && !self.paused_incomplete && self.counts.paused_unresolved == 0 {
+            shown(Fixed::integer(i128::from(self.counts.paused_orders)), None)
+        } else {
+            not_recorded(PAUSED_UNKNOWN)
+        };
+        let played = if complete {
+            match self.minutes.seconds_units(SECONDS_DECIMALS).map(i128::try_from) {
+                Some(Ok(units)) => Fixed::new(units, SECONDS_DECIMALS).map_or_else(|_| not_recorded(MINUTES_OVERFLOW), |seconds| shown(seconds, None)),
+                _ => not_recorded(MINUTES_OVERFLOW),
+            }
+        } else {
+            not_recorded(PLAYED_UNKNOWN)
+        };
+        [eapm, orders, paused, played]
     }
 }
 
@@ -220,11 +331,42 @@ fn take_total(r: &mut Reader<'_>) -> Result<Total, CodecError> {
     Ok(Total { counts, minutes, measured, incomplete, paused_incomplete, overflow, breaks })
 }
 
+fn put_slice(w: &mut Writer, slice: &Slice) {
+    w.u64(slice.orders);
+    w.u64(slice.unclear);
+    w.uv(slice.minutes.num);
+    w.uv(slice.minutes.den);
+}
+
+fn take_slice(r: &mut Reader<'_>) -> Result<Slice, CodecError> {
+    Ok(Slice { orders: r.u64()?, unclear: r.u64()?, minutes: Minutes { num: r.uv()?, den: r.uv()? } })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    Country,
+    Player,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Player {
+    Named(String),
+    Keyed(i32),
+}
+
+const fn player_row(slot: u32, part: u32) -> u64 {
+    ((slot as u64) << 32) | part as u64
+}
+
 struct ApmFold {
+    by: By,
     commands: Arc<Commands>,
-    shown: Shown<u32>,
+    shown: Shown<u64>,
     series: SeriesOut,
-    totals: BTreeMap<u32, Total>,
+    totals: BTreeMap<u64, Total>,
+    windows: BTreeMap<u32, Window>,
+    players: BTreeMap<Player, u32>,
+    names: Vec<Result<String, String>>,
     unplaced: BTreeMap<u32, String>,
     ends: BTreeMap<u32, u64>,
     breaks: u32,
@@ -234,12 +376,16 @@ struct ApmFold {
 }
 
 impl ApmFold {
-    fn new(commands: Arc<Commands>) -> Self {
+    fn new(by: By, commands: Arc<Commands>) -> Self {
         Self {
+            by,
             commands,
-            shown: Shown::new(columns()),
+            shown: Shown::new(columns(by)),
             series: SeriesOut::new(ABSENT),
             totals: BTreeMap::new(),
+            windows: BTreeMap::new(),
+            players: BTreeMap::new(),
+            names: Vec::new(),
             unplaced: BTreeMap::new(),
             ends: BTreeMap::new(),
             breaks: 0,
@@ -251,6 +397,9 @@ impl ApmFold {
 
     fn restart(&mut self) {
         self.totals.clear();
+        self.windows.clear();
+        self.players.clear();
+        self.names.clear();
         self.unplaced.clear();
         self.ends.clear();
         self.breaks = 0;
@@ -270,6 +419,85 @@ impl ApmFold {
     fn population(&self) -> Population {
         let refused = self.unplaced.values().next().map(|why| reason(why));
         Population { refused, unplaced: u32::try_from(self.unplaced.len()).unwrap_or(u32::MAX), breakdown: None }
+    }
+
+    fn countries(&mut self, commands: &Commands, hour: i32, observed: bool, touched: &mut BTreeSet<u64>) {
+        let mut placed_now = BTreeSet::new();
+        for entry in commands.countries(hour) {
+            match entry.country {
+                CountryKey::Placed { slot, .. } => {
+                    let part = Part::country(&entry);
+                    let row = u64::from(slot);
+                    self.totals.entry(row).or_default().absorb(part, self.breaks);
+                    touched.insert(row);
+                    if observed {
+                        placed_now.insert(row);
+                        let reading = self.windows.entry(slot).or_default().advance(part);
+                        self.series.set(row, reading);
+                    }
+                }
+                CountryKey::Unplaced { raw, reason, .. } => {
+                    self.unplaced.entry(raw).or_insert_with(|| reason.to_owned());
+                }
+            }
+        }
+        if observed {
+            let gone: Vec<u64> = self.series.keys().filter(|key| !placed_now.contains(key)).collect();
+            for key in gone {
+                self.series.gone(key);
+            }
+            self.windows.retain(|slot, _| placed_now.contains(&u64::from(*slot)));
+        }
+    }
+
+    fn players(&mut self, commands: &Commands, hour: i32, touched: &mut BTreeSet<u64>) {
+        for entry in commands.actors(hour) {
+            let slot = match entry.country {
+                ActorCountry::Placed { slot, .. } => slot,
+                ActorCountry::Observer => continue,
+                ActorCountry::Unplaced { raw, reason, .. } => {
+                    self.unplaced.entry(raw).or_insert_with(|| reason.to_owned());
+                    continue;
+                }
+            };
+            let (player, name) = match entry.player_name {
+                Ok(name) => (Player::Named(name.to_owned()), Ok(name.to_owned())),
+                Err(why) => (Player::Keyed(entry.player), Err(format!("{why} The game's player key is {}.", entry.player))),
+            };
+            let next = u32::try_from(self.names.len()).unwrap_or(u32::MAX);
+            let part = *self.players.entry(player).or_insert(next);
+            if part == next {
+                self.names.push(name);
+            }
+            let row = player_row(slot, part);
+            self.totals.entry(row).or_default().absorb(Part::actor(&entry), self.breaks);
+            touched.insert(row);
+        }
+    }
+
+    fn cells(&self, row: u64, total: &Total) -> Vec<Cell> {
+        let [eapm, orders, paused, played] = total.figures(self.gaps);
+        let figures = [Cell::Value(eapm), Cell::Value(orders), Cell::Value(paused), Cell::Value(played)];
+        let empty = [Cell::Empty, Cell::Empty, Cell::Empty];
+        match self.by {
+            By::Country => empty.into_iter().chain(figures).chain([Cell::Int(i64::from(row as u32))]).collect(),
+            By::Player => {
+                let (slot, part) = ((row >> 32) as u32, row as u32);
+                let name = match self.names.get(part as usize) {
+                    Some(Ok(name)) => TextValue::from_option(Some(name), reason(NO_NAME)),
+                    Some(Err(why)) => TextValue::NotRecorded(reason(why)),
+                    None => TextValue::NotRecorded(reason(NO_NAME)),
+                };
+                empty.into_iter().chain([Cell::Text(name)]).chain(figures).chain([Cell::Int(i64::from(slot)), Cell::Int(i64::from(part))]).collect()
+            }
+        }
+    }
+
+    fn row_key(&self, row: u64) -> RowKey {
+        match self.by {
+            By::Country => RowKey::new(format!("#{row}")),
+            By::Player => RowKey::new(format!("#{}:{}", row >> 32, row as u32)),
+        }
     }
 }
 
@@ -306,43 +534,30 @@ impl Fold for ApmFold {
         } else {
             self.series.dark(Dark::Blind(Arc::from(GAP)));
         }
+        let breaks = self.breaks;
         for reading in commands.clock(at.hour) {
             if self.ends.insert(reading.timeline, reading.to_qpc).is_some_and(|end| end != reading.from_qpc) {
                 self.breaks += 1;
             }
         }
-        let mut touched = BTreeSet::new();
-        let mut placed_now = BTreeSet::new();
-        let unplaced_before = self.unplaced.len();
-        for entry in commands.countries(at.hour) {
-            match entry.country {
-                CountryKey::Placed { slot, .. } => {
-                    self.totals.entry(slot).or_default().absorb(&entry, self.breaks);
-                    touched.insert(slot);
-                    if observed {
-                        placed_now.insert(slot);
-                        self.series.set(u64::from(slot), hourly(&entry));
-                    }
-                }
-                CountryKey::Unplaced { raw, reason, .. } => {
-                    self.unplaced.entry(raw).or_insert_with(|| reason.to_owned());
-                }
-            }
+        if !observed || self.breaks != breaks {
+            self.windows.clear();
         }
-        if observed {
-            let gone: Vec<u64> = self.series.keys().filter(|key| u32::try_from(*key).is_ok_and(|slot| !placed_now.contains(&slot))).collect();
-            for key in gone {
-                self.series.gone(key);
-            }
+        let mut touched = BTreeSet::new();
+        let unplaced_before = self.unplaced.len();
+        match self.by {
+            By::Country => self.countries(&commands, at.hour, observed, &mut touched),
+            By::Player => self.players(&commands, at.hour, &mut touched),
         }
         if all || self.unplaced.len() != unplaced_before {
             self.shown.populate(self.population());
         }
-        let rows: Vec<u32> = if all { self.totals.keys().copied().collect() } else { touched.into_iter().collect() };
-        for slot in rows {
-            let total = &self.totals[&slot];
+        let rows: Vec<u64> = if all { self.totals.keys().copied().collect() } else { touched.into_iter().collect() };
+        for row in rows {
+            let total = &self.totals[&row];
             if total.measured {
-                self.shown.set(slot, RowKey::new(format!("#{slot}")), total.cells(slot, self.gaps));
+                let cells = self.cells(row, total);
+                self.shown.set(row, self.row_key(row), cells);
             }
         }
     }
@@ -357,7 +572,10 @@ impl Fold for ApmFold {
     }
 
     fn series(&mut self) -> Option<&mut SeriesOut> {
-        Some(&mut self.series)
+        match self.by {
+            By::Country => Some(&mut self.series),
+            By::Player => None,
+        }
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
@@ -368,11 +586,8 @@ impl Fold for ApmFold {
         self.shown.take_changed(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
         self.shown.settle()
-
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -396,13 +611,36 @@ impl Fold for ApmFold {
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        if !self.shown.export(handover::SHOWN, out) || !self.series.export(handover::SERIES, out) {
+        if !self.shown.export(handover::SHOWN, out) || (self.by == By::Country && !self.series.export(handover::SERIES, out)) {
             return false;
         }
         let own = handover::bytes(|w| {
-            w.list(&self.totals.iter().collect::<Vec<_>>(), |w, (slot, total)| {
-                w.u64(u64::from(**slot));
+            w.list(&self.totals.iter().collect::<Vec<_>>(), |w, (row, total)| {
+                w.u64(**row);
                 put_total(w, total);
+            });
+            w.list(&self.windows.iter().collect::<Vec<_>>(), |w, (slot, window)| {
+                w.u64(u64::from(**slot));
+                w.list(&window.slices.iter().collect::<Vec<_>>(), |w, slice| put_slice(w, slice));
+            });
+            w.list(&self.players.iter().collect::<Vec<_>>(), |w, (player, part)| {
+                match player {
+                    Player::Named(name) => {
+                        w.bool(true);
+                        w.str(name);
+                    }
+                    Player::Keyed(key) => {
+                        w.bool(false);
+                        w.i64(i64::from(*key));
+                    }
+                }
+                w.u64(u64::from(**part));
+            });
+            w.list(&self.names, |w, name| {
+                w.bool(name.is_ok());
+                w.str(match name {
+                    Ok(text) | Err(text) => text,
+                });
             });
             w.list(&self.unplaced.iter().collect::<Vec<_>>(), |w, (raw, why)| {
                 w.u64(u64::from(**raw));
@@ -422,13 +660,39 @@ impl Fold for ApmFold {
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::SERIES, handover::OWN])?;
+        let claimed: &[u8] = match self.by {
+            By::Country => &[handover::SHOWN, handover::SERIES, handover::OWN],
+            By::Player => &[handover::SHOWN, handover::OWN],
+        };
+        handover::claimed(records, claimed)?;
         self.shown.import(handover::SHOWN, records)?;
-        self.series.import(handover::SERIES, records)?;
+        if self.by == By::Country {
+            self.series.import(handover::SERIES, records)?;
+        }
         let (_, own) = handover::of(records, handover::OWN).next().ok_or_else(|| "the handed-over player actions hold no totals".to_owned())?;
         let narrow = |value: u64| u32::try_from(value).map_err(|_| CodecError::BadNumber);
         handover::read("player actions", own, |r| {
-            self.totals = r.list(|r| Ok((narrow(r.u64()?)?, take_total(r)?)))?.into_iter().collect();
+            self.totals = r.list(|r| Ok((r.u64()?, take_total(r)?)))?.into_iter().collect();
+            self.windows = r
+                .list(|r| {
+                    let slot = narrow(r.u64()?)?;
+                    let window = Window::of(r.list(take_slice)?).map_err(|_| CodecError::BadNumber)?;
+                    Ok((slot, window))
+                })?
+                .into_iter()
+                .collect();
+            self.players = r
+                .list(|r| {
+                    let player = if r.bool()? { Player::Named(r.str()?.to_string()) } else { Player::Keyed(i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?) };
+                    Ok((player, narrow(r.u64()?)?))
+                })?
+                .into_iter()
+                .collect();
+            self.names = r.list(|r| {
+                let known = r.bool()?;
+                let text = r.str()?.to_string();
+                Ok(if known { Ok(text) } else { Err(text) })
+            })?;
             self.unplaced = r.list(|r| Ok((narrow(r.u64()?)?, r.str()?.to_string())))?.into_iter().collect();
             self.ends = r.list(|r| Ok((narrow(r.u64()?)?, r.u64()?)))?.into_iter().collect();
             self.breaks = narrow(r.u64()?)?;
