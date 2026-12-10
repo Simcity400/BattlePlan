@@ -1426,6 +1426,11 @@ mod tests {
         let scale = named(&shown, &|label| label == crate::settings_map::MAP_SCALE);
         assert!(scale.disabled, "Match The Game holds the map scale, so its slider reports disabled");
         assert!(!scale.steps && !scale.clicks, "a held slider offers no step or click");
+        let drawn: Vec<String> = crate::menu::sheets(&ctx).iter().flat_map(|sheet| sheet.laid.items.iter()).filter_map(|placed| match &placed.kind {
+            crate::menu::Kind::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        }).collect();
+        assert!(drawn.iter().any(|text| text == crate::settings_map::MAP_SCALE_FOLLOWS), "and the row says on its face what governs it and how to take it back: {drawn:?}");
         app.step(AppEvent::Settings(Settings { map: app_state::settings::MapSettings { map_scale: Some(125), ..Settings::default().map }, ..Settings::default() }));
         let shown = settle(&ctx, &kit, &app, &mut time, Vec::new());
         let scale = named(&shown, &|label| label == crate::settings_map::MAP_SCALE);
