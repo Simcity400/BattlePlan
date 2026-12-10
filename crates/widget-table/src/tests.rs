@@ -381,6 +381,23 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
 }
 
 #[test]
+fn a_status_cell_keeps_its_figure_and_gives_up_words_first() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let status = t.text("status", "Completed").id();
+    t.row("A").text_note(status, TextValue::Known(Text::new("Researching").unwrap()), "43.9%");
+    let model = t.build().unwrap().into_model();
+    let said = |w: f32| texts(draw(&kit, &model, None, &TableState::default(), body(w, 200.0)).layout.placed(&RowKey::from("A")).unwrap());
+    let roomy = said(400.0);
+    assert!(roomy.contains(&"Researching".to_owned()) && roomy.iter().any(|t| t.ends_with("\u{b7} 43.9%")), "with room the word and its figure both show: {roomy:?}");
+    for w in [70.0, 100.0, 120.0] {
+        let tight = said(w);
+        assert!(tight.iter().any(|t| t.ends_with("43.9%")), "the figure stays whole at {w}: {tight:?}");
+        assert!(!tight.iter().any(|t| t.ends_with('\u{2026}')), "a word is dropped whole, never cut, before the figure gives way at {w}: {tight:?}");
+    }
+}
+
+#[test]
 fn a_figure_column_prints_every_row_at_one_precision_and_one_compaction() {
     let kit = Kit::new();
     let amount = |x: f64| Value::known(Fixed::from_f64(x).unwrap());
@@ -401,8 +418,8 @@ fn a_figure_column_prints_every_row_at_one_precision_and_one_compaction() {
     let tip = tooltip(&model, &roomy, &TableTarget::Row(RowKey::from("A")));
     assert!(tip.is_none_or(|tip| tip.rows.iter().all(|r| r.label != "Balance")), "a padded figure is shown whole, so the row's card does not repeat it");
     let cx = kit.cx();
-    let at_rest = crate::fit::natural(&model, 1, Some(1), &cx);
-    let name = crate::fit::natural(&model, 0, Some(1), &cx);
+    let at_rest = crate::fit::natural(&model, 2, Some(2), &cx);
+    let name = crate::fit::natural(&model, 1, Some(2), &cx);
     let narrow = draw(&kit, &model, None, &TableState::default(), body(name + at_rest * 0.6, 300.0)).layout;
     let compact = [shown(&narrow, "A"), shown(&narrow, "B"), shown(&narrow, "C")];
     assert_eq!(compact, [vec!["24.6K".to_owned()], vec!["16.9K".to_owned()], vec!["8.0K".to_owned()]], "a compacted column takes one tier and one precision for every row");

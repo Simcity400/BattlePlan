@@ -520,6 +520,9 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         return format!("{}, {}", f.drawn, sub.drawn);
     }
     cc.partial |= flag_only;
+    if let Some(n) = note.filter(|_| who.is_none()) {
+        return status_note(cc, f, n, x, right, role, ink);
+    }
     let end = if flag_only { x } else { cc.left_text(x, &f.drawn, role, ink, right - x) };
     let mut printed = f.drawn.clone();
     if let Some(n) = note {
@@ -531,6 +534,23 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         }
         printed.push_str(&s);
     }
+    printed
+}
+
+fn status_note(cc: &mut CellCx<'_, '_>, f: &Formatted, n: &Item<'_>, x: f32, right: f32, role: TypeRole, ink: Color) -> String {
+    let st = &cc.cx.styles.table;
+    let figure = n.text().drawn.clone();
+    let printed = format!("{} \u{b7} {figure}", f.drawn);
+    let room = (right - x).max(0.0);
+    let note_ink = cc.secondary();
+    if cc.cx.text.width(&f.drawn, &cc.cx.ty(role)) + cc.cx.text.width(&format!(" \u{b7} {figure}"), &cc.cx.ty(st.note_font)) <= room {
+        let end = cc.left_text(x, &f.drawn, role, ink, room);
+        cc.left_text(end, &format!(" \u{b7} {figure}"), st.note_font, note_ink, right - end);
+    } else {
+        cc.partial = true;
+        cc.left_text(x, &figure, st.note_font, note_ink, room);
+    }
+    cc.shown(Field::Note, Shown::Exact);
     printed
 }
 
