@@ -27,10 +27,10 @@ pub const MANPOWER: ColumnSpec = ColumnSpec::new(
 
 pub static OCCUPATION_RESERVE: Descriptor = Descriptor {
     name: "wars.occupation-reserve",
-    version: 1,
+    version: 2,
     title: "Occupation reserve manpower",
     shape: Shape::Series,
-    key: "(holder_slot << 32) | source_slot: the holder's canonical slot and the source country's canonical slot (world.countries / world.holders give each country's name, colour and flag); source slot u32::MAX carries a missing reading when a source country has no link or an entry is unrecorded; part u32::MAX - 1 holds the sum of the holder's negative entries, written only when it has one; part u32::MAX - 2 holds the reserve manpower held, the sum of its positive entries, missing when any entry is unrecorded or unlinked",
+    key: "(holder_slot << 32) | source_slot: the holder's canonical slot and the source country's canonical slot (world.countries / world.holders give each country's name, colour and flag); source slot u32::MAX carries a missing reading when a source country has no link or an entry is unrecorded; part u32::MAX - 1 holds the sum of the holder's negative entries, written only when it has one; part u32::MAX - 2 holds the reserve manpower held, the sum of its positive entries, missing when any entry is unrecorded or unlinked, and zero for a holder that owns states and holds no entry",
     columns: &[MANPOWER],
     cadence: Cadence::Hourly,
     content: false,
@@ -118,6 +118,14 @@ impl OccupationReserve {
                 add(totals.entry(part_key(holder, source_slot)).or_insert(Reading::Value(0)), amount);
             } else if amount < 0 {
                 add(totals.entry(part_key(holder, NEGATIVE)).or_insert(Reading::Value(0)), amount);
+            }
+        }
+        for (row, country) in counter.rows() {
+            let Ok(raw) = u32::try_from(country) else { continue };
+            if counter.number(self.owned_col, row).is_some_and(|states| states > 0)
+                && let Some(holder_slot) = link(links, self.canonical_col, raw)
+            {
+                totals.entry(part_key(u64::from(holder_slot), TOTAL)).or_insert(Reading::Value(0));
             }
         }
         totals

@@ -1943,6 +1943,7 @@ fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_an
         names: Names::Columns(&COMPOSITE_SERIES),
         absent: "No stock of this good at this hour.",
         parts: &[],
+        presence: &[],
     };
     let opts = crate::Options::of(OPTIONS, Vec::new()).unwrap();
     let model = mix(&mix_look, &opts, &comp_labeled, &beside, 10).unwrap();
@@ -1972,6 +1973,7 @@ fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_an
         names: Names::Labels(&REGIONS),
         absent: "No units in this region.",
         parts: &[],
+        presence: &[],
     };
     let stacked = mix(&stacked_look, &opts, &slot0_state, &two_beside, 10).unwrap();
     assert_eq!(stacked.spec.0.form, widget_models::bars::Form::Stacked);

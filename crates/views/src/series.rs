@@ -355,6 +355,7 @@ pub struct MixLook {
     pub names: Names,
     pub absent: &'static str,
     pub parts: &'static [u32],
+    pub presence: &'static [u32],
 }
 
 const NOT_SERIES_STATE: &str = "This mix reads a series at the playhead, and its table holds no series keys";
@@ -429,6 +430,10 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
     for row in t.rows() {
         let Some(raw) = row.cells[key_col].int().map(|k| k as u64) else { continue };
         let (slot, part) = split(raw);
+        if look.presence.contains(&part) {
+            by_country.entry(slot).or_default();
+            continue;
+        }
         if !look.parts.is_empty() && !look.parts.contains(&part) {
             continue;
         }
@@ -481,7 +486,7 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
             followed_key = Some(resolved);
         }
     }
-    let slots: Vec<u64> = if chosen.is_empty() { by_country.keys().copied().collect() } else { kept_slots.into_iter().collect() };
+    let slots: Vec<u64> = if chosen.is_empty() { by_country.iter().filter(|(slot, parts)| !parts.is_empty() || kept_slots.contains(slot)).map(|(&slot, _)| slot).collect() } else { kept_slots.into_iter().collect() };
     let mut b = match look.form {
         MixForm::Shares => BarsBuilder::shares(hour, look.measure, look.format.clone(), &specs),
         MixForm::Stacked => BarsBuilder::stacked(hour, look.measure, look.format.clone(), &specs),
