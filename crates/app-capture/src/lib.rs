@@ -13,11 +13,20 @@ pub struct Shot {
     pub rgba: Vec<u8>,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Difference {
     pub max: u8,
-    pub mean: f64,
-    pub over: f64,
+    pub over: u64,
+}
+
+const RASTER_NOISE: u8 = 4;
+const STRAY_PIXELS: u64 = 16;
+const STRAY_MAX: u8 = 24;
+
+impl Difference {
+    pub fn is_raster_noise(&self) -> bool {
+        self.over <= STRAY_PIXELS && self.max <= STRAY_MAX
+    }
 }
 
 impl Shot {
@@ -54,18 +63,19 @@ impl Shot {
             return None;
         }
         let mut max = 0u8;
-        let mut sum = 0u64;
         let mut over = 0u64;
         for (a, b) in self.rgba.chunks_exact(4).zip(other.rgba.chunks_exact(4)) {
             let d = (0..4).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0);
             max = max.max(d);
-            sum += u64::from(d);
             if d > threshold {
                 over += 1;
             }
         }
-        let n = (self.width * self.height).max(1) as f64;
-        Some(Difference { max, mean: sum as f64 / n, over: over as f64 / n })
+        Some(Difference { max, over })
+    }
+
+    pub fn compare_to_golden(&self, golden: &Shot) -> Option<Difference> {
+        self.compare(golden, RASTER_NOISE)
     }
 
     pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Result<Shot, String> {

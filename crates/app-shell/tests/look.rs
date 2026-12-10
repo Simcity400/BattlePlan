@@ -134,11 +134,20 @@ fn read_beside(shot: &Path) -> PathBuf {
     shot.with_extension("json")
 }
 
-fn naming(run: &Run, shot: &Path) -> Vec<[f32; 4]> {
+fn showing(shot: &Path, shows: impl Fn(&str) -> bool) -> Vec<[f32; 4]> {
     let read: Value = serde_json::from_slice(&std::fs::read(read_beside(shot)).unwrap()).unwrap();
+    let matches = |node: &Value| ["label", "value"].iter().any(|key| node[key].as_str().is_some_and(&shows));
+    read["accessibility"].as_array().unwrap().iter().filter(|node| matches(node)).filter_map(|node| serde_json::from_value(node["bounds"].clone()).ok()).collect()
+}
+
+fn naming(run: &Run, shot: &Path) -> Vec<[f32; 4]> {
     let scratch = run.dir.to_string_lossy();
-    let names = |node: &Value| ["label", "value"].iter().any(|key| node[key].as_str().is_some_and(|text| text.contains(&*scratch)));
-    read["accessibility"].as_array().unwrap().iter().filter(|node| names(node)).filter_map(|node| serde_json::from_value(node["bounds"].clone()).ok()).collect()
+    showing(shot, |text| text.contains(&*scratch))
+}
+
+fn varying(run: &Run, shot: &Path) -> Vec<[f32; 4]> {
+    let scratch = run.dir.to_string_lossy();
+    showing(shot, |text| text.contains(&*scratch) || text.contains(dashboard_core::config::MISSING_GAME))
 }
 
 fn blanked(shot: &app_harness::Shot, rects: &[[f32; 4]]) -> app_harness::Shot {
@@ -168,9 +177,9 @@ fn golden(name: &str, path: &Path, run: &Run, failures: &mut Vec<String>) {
         return;
     }
     let want = app_harness::Shot::read_png(&target).unwrap_or_else(|e| panic!("{}: {e}; run with BATTLEPLAN_BLESS=1 to create it", target.display()));
-    let machine = naming(run, path);
-    let d = blanked(&shot, &machine).compare(&blanked(&want, &machine), 8).expect("golden has the same size");
-    if d.over > 0.005 || d.mean > 0.6 {
+    let varies = varying(run, path);
+    let d = blanked(&shot, &varies).compare_to_golden(&blanked(&want, &varies)).expect("golden has the same size");
+    if !d.is_raster_noise() {
         let failed = std::env::temp_dir().join(format!("{name}.actual.png"));
         shot.write_png(&failed).expect("write actual");
         failures.push(format!("{name} differs from its golden: {d:?}; actual written to {}", failed.display()));

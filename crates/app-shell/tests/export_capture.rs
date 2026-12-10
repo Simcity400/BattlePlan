@@ -369,7 +369,7 @@ fn composed_4k_target_matches_screen_graph_with_zero_differing_pixels_and_record
 
     let diff = captured.shot.compare(&screen_shot, 0).expect("same 4K dimensions");
     assert_eq!(diff.max, 0, "composed 4K target differed from screen graph: {diff:?}");
-    assert_eq!(diff.over, 0.0, "composed 4K target had differing pixels: {diff:?}");
+    assert_eq!(diff.over, 0,"composed 4K target had differing pixels: {diff:?}");
     assert_eq!(captured.shot.rgba.len(), RGBA8_4K_TIGHT_BYTES as usize);
     assert!(captured.shot == screen_shot);
 }
