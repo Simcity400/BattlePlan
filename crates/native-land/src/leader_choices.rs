@@ -546,8 +546,8 @@ impl Fold for LeaderChoices {
         self.shown.settle()
     }
 
-    fn joined(&mut self, missed: bool) {
-        self.bank.joined(missed);
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.bank.joined(seam.missed());
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

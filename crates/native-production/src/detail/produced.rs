@@ -1051,7 +1051,7 @@ impl Fold for ProducedModels {
         self.shown.state()
     }
 
-    fn joined(&mut self, missed: bool) {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
         let held: Vec<(DesignKey, u8)> = self.held_reasons.iter().map(|(&key, &reason)| (key, reason)).collect();
         for (key, reason) in held {
             if self.reasons.get(&key).is_none() {
@@ -1059,8 +1059,8 @@ impl Fold for ProducedModels {
             }
         }
         self.held_reasons.clear();
-        self.designs_bank.joined(missed);
-        self.rockets_bank.joined(missed);
+        self.designs_bank.joined(seam.missed());
+        self.rockets_bank.joined(seam.missed());
         self.refused = true;
     }
 

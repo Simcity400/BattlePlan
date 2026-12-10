@@ -39,6 +39,7 @@ pub mod stream;
 pub mod stream_out;
 pub mod stream_replay;
 pub mod tenures;
+pub mod uncounted;
 pub mod variant_icons;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;

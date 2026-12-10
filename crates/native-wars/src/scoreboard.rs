@@ -416,8 +416,8 @@ impl Fold for Scoreboard {
         self.shown.settle()
     }
 
-    fn joined(&mut self, missed: bool) {
-        self.bank.joined(missed);
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.bank.joined(seam.missed());
         self.measures[PRODUCED_AT].values.clear();
         self.seen = u64::MAX;
     }

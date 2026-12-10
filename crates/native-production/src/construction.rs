@@ -451,12 +451,12 @@ impl Fold for Construction {
         settled
     }
 
-    fn joined(&mut self, missed: bool) {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
         for (key, now) in self.held.iter().map(|(key, now)| (*key, *now)).collect::<Vec<_>>() {
             let banked = self.banked.get(&key).map_or(now, |before| Spent { total: sum_spent(before.total, now.total), unknown: before.unknown || now.unknown });
             self.banked.insert(key, banked);
         }
-        if missed || self.missed.remove(&STALE).is_some() {
+        if seam.missed() || self.missed.remove(&STALE).is_some() {
             self.missed.insert(JOINED, ());
         }
         self.held.clear();

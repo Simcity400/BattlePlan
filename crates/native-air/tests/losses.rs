@@ -15,6 +15,7 @@ use views::series::{HOLDERS, part_key};
 use views::{Beside, Family, OptionValue, Program, Side, Window};
 use widget_models::bars::{Bind, Form, Head, RatioTone, col as bars_col, project as project_bars};
 use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::date::format_day;
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 const KRR_ID: u32 = 100;
@@ -481,13 +482,15 @@ fn air_losses_carry_across_a_load() {
     assert_eq!(lines.at(9, part_key(0, TAKEN_PART)), Held::Value(1_000_000), "the line goes on from the carried total");
 
     let missed = states(&loaded_losses(Load::Missed), Registration::Chain(&losses::DATASET), &instance);
-    assert_eq!(taken(&missed[&9]), Cell::Value(Value::partial(Fixed::new(900_000, 5).unwrap(), dataset::rows::reason(losses::MISSED_AT_LOAD), Bound::AtLeast)), "hours missed at the load make the carried losses a lower bound");
+    let unread = format!("May miss anything in an hour not recorded on {}", format_day(4));
+    assert_eq!(taken(&missed[&9]), Cell::Value(Value::partial(Fixed::new(900_000, 5).unwrap(), dataset::rows::reason(&unread), Bound::AtLeast)), "hours missed at the load make the carried losses a lower bound that names them");
 
     let partial = loaded_losses(Load::PartialFirstHour);
     let read = states(&partial, Registration::Chain(&losses::DATASET), &instance);
     assert_eq!(taken(&read[&4]), Cell::Value(Value::known(Fixed::new(500_000, 5).unwrap())), "before the load every event was read");
-    assert_eq!(taken(&read[&9]), Cell::Value(Value::partial(Fixed::new(1_000_000, 5).unwrap(), dataset::rows::reason(losses::MISSED_AT_LOAD), Bound::AtLeast)), "the events of a partial interval after a load are not all recorded, so the losses from it on are a lower bound");
-    assert_eq!(series(&partial, Registration::Chain(&losses::DATASET), &instance).at(9, part_key(0, TAKEN_PART)), Held::AtLeast(1_000_000, Arc::from(losses::MISSED_AT_LOAD)), "and so is the line");
+    let in_part = format!("May miss anything in an hour read only in part on {}", format_day(5));
+    assert_eq!(taken(&read[&9]), Cell::Value(Value::partial(Fixed::new(1_000_000, 5).unwrap(), dataset::rows::reason(&in_part), Bound::AtLeast)), "a run that starts an hour after its parent's last read misses that hour's update, so the losses from it on are a lower bound naming it");
+    assert_eq!(series(&partial, Registration::Chain(&losses::DATASET), &instance).at(9, part_key(0, TAKEN_PART)), Held::AtLeast(1_000_000, Arc::from(in_part.as_str())), "and so is the line");
 }
 
 #[test]
@@ -523,7 +526,7 @@ fn air_losses_handed_over_at_a_load_go_on_from_the_bank() {
     assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))));
     let mut next = (reg.open)(&instance, &campaign.facts);
     next.import(&records).expect("the new run's fold takes the hand-over");
-    next.joined(false);
+    next.joined(dataset::fold::Seam { last: 4, first: 5 });
     let mut cursor = campaign.recording.cursor(1, reg.inputs);
     for hour in 5..=9 {
         next.hour(&cursor.at(hour, hour == 5));
@@ -531,4 +534,41 @@ fn air_losses_handed_over_at_a_load_go_on_from_the_bank() {
         if let Some(series) = next.series() { series.take(&mut Vec::new()); }
     }
     assert_eq!(cell(next.shown(), "KRR#0", TAKEN_COL.key), &Cell::Value(Value::known(Fixed::new(1_000_000, 5).unwrap())), "a fold opened for the new run, handed the old one's state and told of the join, goes on from its bank");
+}
+
+#[test]
+fn air_losses_after_a_load_at_the_parents_last_hour_say_they_may_miss_what_was_done_while_the_game_was_paused() {
+    let recorded = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |synthetic, run, ordinal| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID)]);
+        snapshot(synthetic, TableId::AirLossTotals, &[loss_row(0, KRR_ID, 7, 1, 0, 0, (i64::from(ordinal) + 1) * 100_000, 0)]);
+        if run == 1 && ordinal == 0 {
+            synthetic.unavailable_unwritten(&[TableId::AirLossEvents], b"event ledger first/branch/recovery interval is partial").unwrap();
+        } else {
+            snapshot::<AirLossEventRow>(synthetic, TableId::AirLossEvents, &[]);
+        }
+    });
+    let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 4), (1, 4, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() };
+    let instance = LOSSES.instance(LOSSES.defaults());
+    let reg = &losses::DATASET;
+    let mut fold = (reg.open)(&instance, &campaign.facts);
+    let mut cursor = campaign.recording.cursor(0, reg.inputs);
+    for hour in 0..=3 {
+        fold.hour(&cursor.at(hour, hour == 0));
+        fold.take(&mut Vec::new());
+        if let Some(series) = fold.series() { series.take(&mut Vec::new()); }
+    }
+    let mut records = Vec::new();
+    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))), "the recorder hands the run the parent's state of the hour before the join");
+    let mut next = (reg.open)(&instance, &campaign.facts);
+    next.import(&records).expect("the new run's fold takes the hand-over");
+    next.joined(dataset::fold::Seam { last: 4, first: 4 });
+    let mut cursor = campaign.recording.cursor(1, reg.inputs);
+    for hour in 4..=9 {
+        next.hour(&cursor.at(hour, hour == 4));
+        next.take(&mut Vec::new());
+        if let Some(series) = next.series() { series.take(&mut Vec::new()); }
+    }
+    let paused = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", format_day(4));
+    assert_eq!(cell(next.shown(), "KRR#0", TAKEN_COL.key), &Cell::Value(Value::partial(Fixed::new(1_000_000, 5).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)), "the run took up its parent at the hour it loaded, so the hour of the load and what was done while the game sat paused there are not counted, and the bound says so with the load's date");
 }

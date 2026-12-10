@@ -3,7 +3,7 @@ pub use game_base::calendar::{
     first_hour_of_month, game_date,
 };
 
-fn grouped(hour: i32) -> String {
+pub fn grouped(hour: i32) -> String {
     let digits = hour.unsigned_abs().to_string();
     let mut out = String::new();
     if hour < 0 {
