@@ -39,7 +39,19 @@ A ledger of resource amounts follows the rule the other tables use: decimals the
 
 ## A figure is shown whole or left to the hover
 
-A figure in a widget's body is never cut with an ellipsis. Where it does not fit it takes its compact form; where even that does not fit it is left out and the hover card gives it. A name may be cut after a whole word. A column head takes its declared short label before it is cut, and the unit line under it shows whole or not at all, since the head's hover names the unit. A meter's note is shown whole or left out, so it is kept short: the autonomy meter's note is the score, with the tier's bounds in its hover, and the decryption meter's note falls back to its amounts' compact form when the full amounts do not fit, which its hover still gives.
+A figure in a widget's body is never cut with an ellipsis. Where it does not fit it takes its compact form; where even that does not fit it is left out and the hover card gives it. A name may be cut after a whole word. A column head takes its declared short label before it is cut, and the unit line under it shows whole or not at all, since the head's hover names the unit. A meter's note is shown whole or left out, so it is kept short: the autonomy meter's note is the score, with the tier's bounds in its hover, and the decryption meter's notes fall back to their amounts' compact form, every shown row together, when one row's full amounts do not fit, which the hover still gives.
+
+## Figures shown together read one way
+
+A set of figures shown together, such as a table column, one quantity's bars or readouts, a chart's end labels, or a meter's notes, prints every figure in one form, chosen from the figures it shows (`format::shared_form`). Every figure takes the most decimals any of them shows, padded with zeros, while an exact zero stays 0. When the set does not fit and is compacted, every figure from a thousand up is compacted, each to three significant digits with its zeros kept ("13.0K" beside "16.2K"), and a smaller figure stays whole. One tier for the whole set would print a small row as "0.01M". A meter's note column takes its short form for every shown row once any shown row needs it. Padding a figure with zeros is not abbreviating it, so a row's hover card does not list it. A quantity whose game precision is known keeps it in every widget and view: research progress shows one decimal in Active Research, Research History and the research timeline. Dates use the app's one date form ("16 Oct 1940") and one date-and-hour form ("16 Oct 1940 · 06:00"), in stored labels and reasons too. A total always names its unit: a month chart must declare one. An axis never repeats a tick label: rounding that would repeat one gives way to the precision that tells the ticks apart, a label no precision can tell apart is left off its tick, and a chart whose values are all one value gets one labelled tick at that value.
+
+## A label gives up room before it is cut
+
+A row's state or readout takes bar length before it is shortened, down to the bars' least length. A chart's end label takes plot width, up to 42 per cent of the chart, before its name is cut. A table text cell that carries a figure as its note keeps the figure whole and drops its words first ("43.9%" for "Researching · 43.9%"). A ring's segment label stays inside the dial.
+
+## A hover card or tooltip adds to what is on screen
+
+A control whose label is shown whole has no tooltip unless the tooltip says more than the label (ADR 1423). A table head's tooltip is its definition, or its full label when the head is cut, or nothing. A hover card's title, subtitle and hour line never say one thing twice: a title that is the hour's own day takes the date and hour, with no second line (`Tooltip::heading`). An empty state offers its reason on hover only when the body had no room to show it.
 
 ## A table row's hover card adds to the row
 
