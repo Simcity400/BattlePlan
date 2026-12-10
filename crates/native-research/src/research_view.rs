@@ -147,6 +147,30 @@ pub(crate) fn live_slots_for(beside: &Beside<'_>, tag: &str) -> (BTreeSet<u32>, 
     (open_slots, progress_by_slot)
 }
 
+pub(crate) fn across_loads(mut runs: Vec<Run>) -> Vec<Run> {
+    runs.sort_by_key(|run| (run.key, run.start));
+    let mut out: Vec<Run> = Vec::with_capacity(runs.len());
+    for run in runs {
+        if let Some(prev) = out.last_mut()
+            && prev.key == run.key
+            && run.held_before
+            && prev.end.is_some_and(|end| end.checked_add(1) == Some(run.start))
+            && match spot(run.key) {
+                Spot::Run { .. } => crate::history::run_tech_id(prev.id) == crate::history::run_tech_id(run.id),
+                Spot::Covered { .. } => true,
+                Spot::Read { .. } => prev.lane == run.lane,
+                Spot::Ended { .. } => false,
+            }
+        {
+            prev.end = run.end;
+            prev.unseen = run.unseen;
+            continue;
+        }
+        out.push(run);
+    }
+    out
+}
+
 pub(crate) struct ClippedRun {
     pub(crate) start: i32,
     pub(crate) end: Option<i32>,
@@ -430,7 +454,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let mut replay = HistoryReplay::default();
     let mut gaps: Vec<Gap> = Vec::new();
     slice.window.gains(None, hour, |g| replay_gains(&mut replay, g, None, hour, &mut gaps, &stint_slots));
-    let shown = replay.shown(first).runs;
+    let shown = across_loads(replay.shown(first).runs);
 
     let mut journal = Journal::default();
     let mut assignments = Vec::new();
@@ -654,6 +678,27 @@ pub static DEFAULT: View = View {
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
     program: Program::Timeline(Stepping { project, step, trailing: views::chart::trailing }),
 };
+
+#[cfg(test)]
+mod across_load_tests {
+    use dataset::stream_replay::Run;
+
+    use crate::history::{pack_run_id, research_lane};
+
+    fn run(start: i32, end: Option<i32>, tech: u32, held_before: bool) -> Run {
+        let lane = research_lane(7, 0);
+        Run { key: lane, lane, start, id: pack_run_id(start, tech), held_before, end, unseen: false }
+    }
+
+    #[test]
+    fn research_that_carries_on_across_a_load_that_missed_no_hour_is_one_run() {
+        let joined = super::across_loads(vec![run(2, Some(9), 22, false), run(10, None, 22, true)]);
+        assert_eq!(joined.iter().map(|r| (r.id, r.start, r.end, r.held_before)).collect::<Vec<_>>(), [(pack_run_id(2, 22), 2, None, false)], "the recorder observes the assignment afresh after the load, but the game's research went on: one run, started when first seen, no outcome at the load");
+        assert_eq!(super::across_loads(vec![run(2, Some(9), 22, false), run(10, None, 23, true)]).len(), 2, "another technology in the slot is another run");
+        assert_eq!(super::across_loads(vec![run(2, Some(9), 22, false), run(12, None, 22, true)]).len(), 2, "across hours not recorded nothing is joined");
+        assert_eq!(super::across_loads(vec![run(2, Some(9), 22, false), run(10, None, 22, false)]).len(), 2, "a run the recorder saw begin is its own run");
+    }
+}
 
 #[cfg(test)]
 mod tests {
