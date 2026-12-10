@@ -503,7 +503,7 @@ impl Forms for RecordedForms {
                     for &idx in &carried_indices {
                         if let Some(Ok(read)) = outcomes[idx] {
                             let dataset = &mut self.datasets[idx];
-                            dataset.fold.joined(dataset::fold::Seam { last: read, first: begin.start.first });
+                            dataset.fold.joined(dataset::fold::Seam { last: parent.dir().through, first: begin.start.first });
                             for hour in carry::gaps(read, begin.start.first) {
                                 dataset.fold.gap(hour);
                             }

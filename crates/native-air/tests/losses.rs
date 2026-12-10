@@ -553,13 +553,13 @@ fn air_losses_after_a_load_at_the_parents_last_hour_say_they_may_miss_what_was_d
     let reg = &losses::DATASET;
     let mut fold = (reg.open)(&instance, &campaign.facts);
     let mut cursor = campaign.recording.cursor(0, reg.inputs);
-    for hour in 0..=4 {
+    for hour in 0..=3 {
         fold.hour(&cursor.at(hour, hour == 0));
         fold.take(&mut Vec::new());
         if let Some(series) = fold.series() { series.take(&mut Vec::new()); }
     }
     let mut records = Vec::new();
-    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))));
+    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))), "the recorder hands the run the parent's state of the hour before the join");
     let mut next = (reg.open)(&instance, &campaign.facts);
     next.import(&records).expect("the new run's fold takes the hand-over");
     next.joined(dataset::fold::Seam { last: 4, first: 4 });
@@ -569,6 +569,6 @@ fn air_losses_after_a_load_at_the_parents_last_hour_say_they_may_miss_what_was_d
         next.take(&mut Vec::new());
         if let Some(series) = next.series() { series.take(&mut Vec::new()); }
     }
-    let paused = format!("May miss anything done while the game was paused at the load on {}", format_day(4));
-    assert_eq!(cell(next.shown(), "KRR#0", TAKEN_COL.key), &Cell::Value(Value::partial(Fixed::new(1_100_000, 5).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)), "the run took up its parent at the hour it loaded, so all it can have missed is what was done while the game sat paused there, and the bound says so with the load's date");
+    let paused = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", format_day(4));
+    assert_eq!(cell(next.shown(), "KRR#0", TAKEN_COL.key), &Cell::Value(Value::partial(Fixed::new(1_000_000, 5).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)), "the run took up its parent at the hour it loaded, so the hour of the load and what was done while the game sat paused there are not counted, and the bound says so with the load's date");
 }

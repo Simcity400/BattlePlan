@@ -1599,12 +1599,12 @@ fn equipment_losses_after_a_load_at_the_parents_last_hour_say_they_may_miss_what
     let reg = &losses::DATASET;
     let mut fold = (reg.open)(&instance, &campaign.facts);
     let mut cursor = campaign.recording.cursor(0, reg.inputs);
-    for hour in 0..=4 {
+    for hour in 0..=3 {
         fold.hour(&cursor.at(hour, hour == 0));
         fold.take(&mut Vec::new());
     }
     let mut records = Vec::new();
-    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))));
+    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))), "the recorder hands the run the parent's state of the hour before the join");
     let mut next = (reg.open)(&instance, &campaign.facts);
     next.import(&records).expect("the new run's fold takes the hand-over");
     next.joined(dataset::fold::Seam { last: 4, first: 4 });
@@ -1613,7 +1613,7 @@ fn equipment_losses_after_a_load_at_the_parents_last_hour_say_they_may_miss_what
         next.hour(&cursor.at(hour, hour == 4));
         next.take(&mut Vec::new());
     }
-    let paused = format!("May miss anything done while the game was paused at the load on {}", widget_data::date::format_day(4));
+    let paused = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", widget_data::date::format_day(4));
     let state = next.shown();
     let whole = state.table.cell(state.table.position(&RowKey::new("KQA#0")).expect("the country's row"), state.table.column(dataset::parts::VALUE).unwrap()).value().cloned().unwrap();
     assert!(matches!(&whole, Value::Partial { reason, .. } if reason.as_str() == paused), "the drain the collector could not count at the load names the pause there and its date: {whole:?}");

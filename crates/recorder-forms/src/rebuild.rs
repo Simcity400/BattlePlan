@@ -1579,7 +1579,7 @@ fn rebuild_run(
                 for (i, &(b, d)) in carried_locs.iter().enumerate() {
                     if let Some(Ok(read)) = outcomes[i] {
                         let dataset = &mut buckets[b][d];
-                        dataset.fold.joined(dataset::fold::Seam { last: read, first });
+                        dataset.fold.joined(dataset::fold::Seam { last: parent.dir().through, first });
                         for hour in carry::gaps(read, first) {
                             dataset.fold.gap(hour);
                         }

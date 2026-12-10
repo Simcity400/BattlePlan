@@ -640,12 +640,12 @@ fn power_spending_after_a_load_at_the_parents_last_hour_says_it_may_miss_what_wa
     let reg = &native_politics::power_spending::DATASET;
     let mut fold = (reg.open)(&instance, &campaign.facts);
     let mut cursor = campaign.recording.cursor(0, reg.inputs);
-    for hour in 0..=4 {
+    for hour in 0..=3 {
         fold.hour(&cursor.at(hour, hour == 0));
         fold.take(&mut Vec::new());
     }
     let mut records = Vec::new();
-    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))));
+    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))), "the recorder hands the run the parent's state of the hour before the join");
     let mut next = (reg.open)(&instance, &campaign.facts);
     next.import(&records).expect("the new run's fold takes the hand-over");
     next.joined(dataset::fold::Seam { last: 4, first: 4 });
@@ -654,10 +654,10 @@ fn power_spending_after_a_load_at_the_parents_last_hour_says_it_may_miss_what_wa
         next.hour(&cursor.at(hour, hour == 4));
         next.take(&mut Vec::new());
     }
-    let paused = format!("May miss anything done while the game was paused at the load on {}", widget_data::date::format_day(4));
+    let paused = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", widget_data::date::format_day(4));
     assert!(
         matches!(cell(next.shown(), "KRR#0", VALUE), Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str() == paused),
-        "spending done while the game sat paused at the load is not in the recording, so the total is at least what was counted and says so with the load's date: {:?}",
+        "spending in the hour of the load, or done while the game sat paused there, is not in the recording, so the total is at least what was counted and says so with the load's date: {:?}",
         cell(next.shown(), "KRR#0", VALUE)
     );
 }

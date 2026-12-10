@@ -320,12 +320,12 @@ fn bombing_totals_after_a_load_at_the_parents_last_hour_say_they_may_miss_what_w
     let reg = &bombing_totals::DATASET;
     let mut fold = (reg.open)(&instance, &campaign.facts);
     let mut cursor = campaign.recording.cursor(0, reg.inputs);
-    for hour in 0..=4 {
+    for hour in 0..=3 {
         fold.hour(&cursor.at(hour, hour == 0));
         fold.take(&mut Vec::new());
     }
     let mut records = Vec::new();
-    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))));
+    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))), "the recorder hands the run the parent's state of the hour before the join");
     let mut next = (reg.open)(&instance, &campaign.facts);
     next.import(&records).expect("the new run's fold takes the hand-over");
     next.joined(dataset::fold::Seam { last: 4, first: 4 });
@@ -334,8 +334,8 @@ fn bombing_totals_after_a_load_at_the_parents_last_hour_say_they_may_miss_what_w
         next.hour(&cursor.at(hour, hour == 4));
         next.take(&mut Vec::new());
     }
-    let paused = format!("May miss anything done while the game was paused at the load on {}", format_day(4));
+    let paused = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", format_day(4));
     let state = next.shown();
     let taken = state.table.cell(state.table.position(&RowKey::from("KRR#0")).expect("the country's row"), state.table.column(TAKEN_COL.key).unwrap());
-    assert_eq!(taken, &Cell::Value(Value::partial(Fixed::new(110_000_000, 7).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)), "the run took up its parent at the hour it loaded, so the bound names the pause at that load and its date");
+    assert_eq!(taken, &Cell::Value(Value::partial(Fixed::new(100_000_000, 7).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)), "the run took up its parent at the hour it loaded, so the bound names that hour, the pause there and its date");
 }

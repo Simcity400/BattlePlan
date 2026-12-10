@@ -240,14 +240,14 @@ fn bombing_after_a_load_at_the_parents_last_hour_says_it_may_miss_what_was_done_
         }
     };
     let mut fold = (reg.open)(&instance, &campaign.facts);
-    fed(&mut fold, 0, 0..=2);
+    fed(&mut fold, 0, 0..=1);
     let mut records = Vec::new();
     assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))));
     let mut next = (reg.open)(&instance, &campaign.facts);
     next.import(&records).expect("the new run's fold takes the hand-over");
     next.joined(dataset::fold::Seam { last: 2, first: 2 });
     fed(&mut next, 1, 2..=4);
-    let paused = format!("May miss anything done while the game was paused at the load on {}", format_day(2));
+    let paused = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", format_day(2));
     assert_eq!(
         cell(next.shown(), "KRR#0", parts::VALUE),
         &Cell::Value(Value::partial(Fixed::new(25_000_000, 7).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)),

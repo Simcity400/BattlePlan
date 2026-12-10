@@ -9,10 +9,11 @@ use crate::handover::Kept;
 /// Why a ledger's fold could not count an hour, in the terms a player can act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cause {
-    /// The first hour of a run that took up its parent at the very hour the parent last read: the
-    /// collector starts counting at the first hourly update after a load, so what the players did
-    /// while the game sat paused around the load is not in the recording.
-    Paused,
+    /// The first hour of a run that took up its parent at the very hour the parent last recorded.
+    /// The run reads that hour again from the parent's state of the hour before, and its ledgers
+    /// hold nothing for it: the collector counts from the first hourly update after the load. So the
+    /// hour of the load is not counted, nor what the players did while the game sat paused there.
+    Load,
     /// An hour no session read.
     NotRecorded,
     /// An hour a session read only in part.
@@ -22,7 +23,7 @@ pub enum Cause {
 impl Cause {
     fn code(self) -> u8 {
         match self {
-            Cause::Paused => 0,
+            Cause::Load => 0,
             Cause::NotRecorded => 1,
             Cause::InPart => 2,
         }
@@ -30,7 +31,7 @@ impl Cause {
 
     fn of(code: u8) -> Result<Cause, CodecError> {
         match code {
-            0 => Ok(Cause::Paused),
+            0 => Ok(Cause::Load),
             1 => Ok(Cause::NotRecorded),
             2 => Ok(Cause::InPart),
             other => Err(CodecError::BadTag(other)),
@@ -133,8 +134,8 @@ impl Uncounted {
 
     /// The ledger could not be counted at this hour of a run.
     pub fn missed(&mut self, hour: i32) -> bool {
-        let paused = self.seam.get(&0).is_some_and(|&(last, first)| Seam { last, first }.same_hour() && first == hour);
-        self.note(hour, if paused { Cause::Paused } else { Cause::InPart })
+        let load = self.seam.get(&0).is_some_and(|&(last, first)| Seam { last, first }.same_hour() && first == hour);
+        self.note(hour, if load { Cause::Load } else { Cause::InPart })
     }
 
     /// The ledger was read only in part at this hour, whatever the run.
@@ -154,7 +155,7 @@ impl Uncounted {
             if hour < end {
                 return false;
             }
-            if hour == end && run.cause == cause && cause != Cause::Paused {
+            if hour == end && run.cause == cause && cause != Cause::Load {
                 self.runs.insert(start, Run { hours: run.hours.saturating_add(1), ..run });
                 return true;
             }
@@ -181,7 +182,7 @@ impl Uncounted {
                 continue;
             }
             let first = start.max(from);
-            let count = if run.cause == Cause::Paused { 1 } else { u32::try_from(i64::from(end) - i64::from(first) + 1).unwrap_or(u32::MAX) };
+            let count = if run.cause == Cause::Load { 1 } else { u32::try_from(i64::from(end) - i64::from(first) + 1).unwrap_or(u32::MAX) };
             match said.iter_mut().find(|(cause, ..)| *cause == run.cause) {
                 Some((_, held, low, high)) => {
                     *held = held.saturating_add(count);
@@ -239,21 +240,22 @@ impl Uncounted {
 }
 
 fn sentence(out: &mut String, cause: Cause, count: u32, first: i32, last: i32) {
-    let (one, many) = match cause {
-        Cause::Paused => ("the load", "loads"),
-        Cause::NotRecorded => ("an hour not recorded", "hours not recorded"),
-        Cause::InPart => ("an hour read only in part", "hours read only in part"),
+    let (one, many, tail) = match cause {
+        Cause::Load => ("the hour of the load", "the hours of", ", or done while the game was paused there"),
+        Cause::NotRecorded => ("an hour not recorded", "hours not recorded", ""),
+        Cause::InPart => ("an hour read only in part", "hours read only in part", ""),
     };
-    out.push_str(match cause {
-        Cause::Paused => "May miss anything done while the game was paused at ",
-        Cause::NotRecorded | Cause::InPart => "May miss anything in ",
-    });
+    out.push_str("May miss anything in ");
     let (from, to) = (format_day(first), format_day(last));
-    let _ = match (count, from == to) {
-        (1, _) => write!(out, "{one} on {from}"),
-        (_, true) => write!(out, "{} {many} on {from}", grouped(i32::try_from(count).unwrap_or(i32::MAX))),
-        (_, false) => write!(out, "{} {many} between {from} and {to}", grouped(i32::try_from(count).unwrap_or(i32::MAX))),
+    let count_text = grouped(i32::try_from(count).unwrap_or(i32::MAX));
+    let _ = match (cause, count, from == to) {
+        (_, 1, _) => write!(out, "{one} on {from}"),
+        (Cause::Load, _, true) => write!(out, "{many} {count_text} loads on {from}"),
+        (Cause::Load, _, false) => write!(out, "{many} {count_text} loads between {from} and {to}"),
+        (_, _, true) => write!(out, "{count_text} {many} on {from}"),
+        (_, _, false) => write!(out, "{count_text} {many} between {from} and {to}"),
     };
+    out.push_str(if cause == Cause::Load && count > 1 { ", or done while the game was paused at them" } else { tail });
 }
 
 #[cfg(test)]
@@ -268,22 +270,22 @@ mod tests {
     }
 
     #[test]
-    fn a_load_at_the_parents_last_hour_is_said_as_the_pause_around_it_with_its_date() {
+    fn a_load_at_the_parents_last_hour_is_said_as_that_hour_and_the_pause_there_with_its_date() {
         let mut uncounted = Uncounted::new();
         let load = at(1939, 4, 14, 4);
         uncounted.joined(Seam { last: load, first: load });
         assert!(uncounted.missed(load));
         assert!(!uncounted.missed(load), "an hour already held is noted once");
-        assert_eq!(uncounted.reason().as_deref(), Some("May miss anything done while the game was paused at the load on 14 Apr 1939"));
+        assert_eq!(uncounted.reason().as_deref(), Some("May miss anything in the hour of the load on 14 Apr 1939, or done while the game was paused there"));
         let later = at(1942, 12, 1, 1);
         uncounted.joined(Seam { last: later, first: later });
         assert!(uncounted.missed(later));
-        assert_eq!(uncounted.reason().as_deref(), Some("May miss anything done while the game was paused at 2 loads between 14 Apr 1939 and 1 Dec 1942"));
-        assert_eq!(uncounted.since(load + 1).as_deref(), Some("May miss anything done while the game was paused at the load on 1 Dec 1942"), "a bound that began after the first load names only what it may miss");
+        assert_eq!(uncounted.reason().as_deref(), Some("May miss anything in the hours of 2 loads between 14 Apr 1939 and 1 Dec 1942, or done while the game was paused at them"));
+        assert_eq!(uncounted.since(load + 1).as_deref(), Some("May miss anything in the hour of the load on 1 Dec 1942, or done while the game was paused there"), "a bound that began after the first load names only what it may miss");
     }
 
     #[test]
-    fn a_run_that_starts_an_hour_late_or_a_later_hour_read_in_part_is_not_said_as_a_pause() {
+    fn a_run_that_starts_an_hour_late_or_a_later_hour_read_in_part_is_not_said_as_a_load() {
         let mut uncounted = Uncounted::new();
         let load = at(1940, 1, 3, 3);
         uncounted.joined(Seam { last: load - 1, first: load });

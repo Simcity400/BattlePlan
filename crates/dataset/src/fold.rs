@@ -74,9 +74,10 @@ impl Facts {
     }
 }
 
-/// Where a carried run takes up its parent's branch: the last hour the parent read and the first
+/// Where a carried run takes up its parent's branch: the last hour the parent recorded and the first
 /// hour the new run reads. A load the recorder watched starts its run at the hour it loaded, which
-/// is the parent's last hour; hours between the two are hours no session read.
+/// is the parent's last hour; the run reads that hour again and is handed the parent's state of the
+/// hour before. Hours between the two are hours no session read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Seam {
     pub last: i32,
