@@ -8,7 +8,7 @@ use dataset::stream_out::SeriesOut;
 use replay_data::rows::TableId;
 use views::series::{part_key, split};
 
-pub type Read = fn(&In<'_>, u32, &[usize]) -> Reading;
+pub type Read = fn(&In<'_>, u32, &[usize]) -> Option<Reading>;
 
 pub struct SubSeries {
     out: SeriesOut,
@@ -60,8 +60,13 @@ impl SubSeries {
         } else if table.whole || table.moved || !self.complete {
             self.rows.clear();
             for (row, key) in table.rows() {
-                self.rows.entry((key >> 32) as u32).or_default().insert(key as u32, (self.read)(&table, row, &self.columns));
+                let subs = self.rows.entry((key >> 32) as u32).or_default();
+                match (self.read)(&table, row, &self.columns) {
+                    Some(reading) => subs.insert(key as u32, reading),
+                    None => subs.remove(&(key as u32)),
+                };
             }
+            self.rows.retain(|_, subs| !subs.is_empty());
             self.complete = true;
             all = true;
         } else if !table.quiet() {
@@ -77,7 +82,14 @@ impl SubSeries {
             }
             for (row, key) in table.touched() {
                 let id = (key >> 32) as u32;
-                self.rows.entry(id).or_default().insert(key as u32, (self.read)(&table, row, &self.columns));
+                let subs = self.rows.entry(id).or_default();
+                match (self.read)(&table, row, &self.columns) {
+                    Some(reading) => subs.insert(key as u32, reading),
+                    None => subs.remove(&(key as u32)),
+                };
+                if subs.is_empty() {
+                    self.rows.remove(&id);
+                }
                 ids.insert(id);
             }
         }
