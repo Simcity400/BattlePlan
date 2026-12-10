@@ -1641,7 +1641,8 @@ impl PlayheadStepped {
         }
         let playhead = entry.playhead();
         let reader = playhead.declare(declared, Some(super::mirror::rebuild(Arc::clone(&entry.pages))))?;
-        let consumer = playhead.consumer(reader);
+        let mut consumer = playhead.consumer(reader);
+        consumer.set_blocking(true);
         Ok(Self {
             entry: Arc::clone(entry),
             reader,

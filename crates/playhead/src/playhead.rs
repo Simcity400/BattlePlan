@@ -1599,6 +1599,11 @@ impl Playhead {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_ring(&self) -> impl Sized + '_ {
+        lock(&self.shared.ring)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn holding_reads(&self) -> bool {
         lock(&self.shared.control).holding_reads
     }
