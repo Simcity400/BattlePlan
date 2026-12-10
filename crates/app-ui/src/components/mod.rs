@@ -1231,7 +1231,8 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
             });
             if let Some(note) = &tip.note {
                 m.space(c.tooltip_row_gap);
-                m.wrapped(note, TypeRole::Label, c.overlay_quiet_ink);
+                let width = natural(note, TypeRole::Label).min(inner);
+                m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::length(width), height: taffy::prelude::auto() }, ..crate::menu::build::column(0.0) }, |m| m.wrapped(note, TypeRole::Label, c.overlay_quiet_ink));
             }
         });
     });
@@ -1431,6 +1432,22 @@ mod tests {
         assert_eq!(sheet.laid.size.0, styles.chrome.tooltip_max_width, "a long title fills the card's widest");
         assert!(sheet.laid.size.1 > short.1, "and wraps onto a second line inside it rather than running past its edge: {:?} against {:?}", sheet.laid.size, short);
         assert!(short.0 < styles.chrome.tooltip_max_width, "a short title keeps the card narrow: {short:?}");
+
+        let note = "Effective actions per minute: this player's orders per minute they played since the stretch began. Orders are the gameplay commands players give the game, such as moving units, starting production or picking a focus; clicks, selection and camera moves are not orders.";
+        let card = Tooltip::new("eAPM", None, Vec::new(), tip.anchor).note(Some(note.to_owned()));
+        let laid = {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("noted card"), &card, anchor, within, Some(pointer)));
+            out.textures_delta.clear();
+            crate::menu::sheets(&ctx).into_iter().find(|sheet| sheet.id == egui::Id::new("noted card")).expect("the noted card is drawn").laid
+        };
+        let measure = crate::menu::measure(&ctx);
+        let text = crate::menu::layout::Text { tokens: &tokens, measure: &*measure };
+        let (pad_x, pad_y) = (styles.chrome.tooltip_pad_x, styles.chrome.tooltip_pad_y);
+        let placed = laid.items.iter().find(|item| matches!(&item.kind, crate::menu::Kind::Text { text, .. } if text == note)).expect("the note is laid out");
+        let lines = text.wrap(note, TypeRole::Label, placed.rect.width(), usize::MAX).len() as f32;
+        assert!(placed.rect.x1 <= laid.size.0 - pad_x + 0.5, "the note runs past the card's padding: {:?} in {:?}", placed.rect, laid.size);
+        assert!(placed.rect.y0 + lines * tokens.type_scale.get(TypeRole::Label).line_height <= laid.size.1 - pad_y + 0.5, "the note's {lines} lines run past the card's foot: {:?} in {:?}", placed.rect, laid.size);
+        assert_eq!(laid.size.0, styles.chrome.tooltip_max_width, "a long note widens the card to its widest before it wraps");
     }
 
     #[test]
