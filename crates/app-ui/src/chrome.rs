@@ -90,6 +90,17 @@ fn details_line(title: &str, technical: &str) -> crate::frame::LibLine {
     crate::frame::LibLine::Action(chrome_controls::status::DETAILS.to_owned(), crate::frame::Enter::Detail(Box::new(FailureDetail { title: title.to_owned(), detail: technical.to_owned() })))
 }
 
+fn status_lines(lines: &mut Vec<crate::frame::LibLine>, shown: &kit_ui::Status<'_>, recover: crate::frame::Enter) {
+    use crate::frame::LibLine;
+    lines.push(LibLine::Note(shown.title.to_owned(), shown.reason.map(str::to_owned)));
+    if let Some(action) = shown.action {
+        lines.push(LibLine::Action(action.to_owned(), recover));
+    }
+    if let Some(technical) = shown.details {
+        lines.push(details_line(shown.title, technical));
+    }
+}
+
 
 
 pub fn choice_row(first: i32, last: i32) -> String {
@@ -1375,9 +1386,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
     let mut lines = Vec::new();
     match app.edits().task() {
         app_state::library::Task::Failed { job, why } => {
-            lines.push(LibLine::Note(job.failed().to_owned(), None));
-            lines.push(LibLine::Action(TRY_AGAIN.to_owned(), Enter::EditsRetry));
-            lines.push(details_line(job.failed(), why));
+            status_lines(&mut lines, &chrome_controls::status::failure(job.failed(), TRY_AGAIN, why), Enter::EditsRetry);
             lines.push(LibLine::Action(DISMISS.to_owned(), Enter::EditsDismiss));
         }
         app_state::library::Task::Warned { why } => {
@@ -1441,11 +1450,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
         })));
         if let Some((why, gone)) = failed {
             let (shown, recover) = open_failure(why, gone);
-            lines.push(LibLine::Note(shown.title.to_owned(), shown.reason.map(str::to_owned)));
-            lines.push(LibLine::Action(shown.action.unwrap_or_default().to_owned(), Enter::Campaign(role, recover)));
-            if let Some(technical) = shown.details {
-                lines.push(details_line(shown.title, technical));
-            }
+            status_lines(&mut lines, &shown, Enter::Campaign(role, recover));
         }
     }
     let opened = lines.iter().any(|line| matches!(line, LibLine::Row(_)));
@@ -1454,17 +1459,17 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
         Listing::NoFolder => (&[][..], Some((NO_LIBRARY.to_owned(), Some((CHOOSE_FOLDER, Enter::PickFolder)))), None),
         Listing::Reading { entries, folder, .. } if entries.is_empty() => (&[][..], Some((SCANNING.to_owned(), None)), Some(folder)),
         Listing::Reading { entries, folder, .. } | Listing::Listed { entries, folder } => (entries.as_slice(), None, Some(folder)),
-        Listing::Failed { entries, folder, .. } => (entries.as_slice(), Some((LIBRARY_UNREADABLE.to_owned(), Some((TRY_AGAIN, Enter::Retry)))), Some(folder)),
+        Listing::Failed { entries, folder, .. } => (entries.as_slice(), None, Some(folder)),
     };
-    let troubled = problem.is_some();
+    let troubled = problem.is_some() || matches!(library.state(), Listing::Failed { .. });
     if let Some((text, action)) = problem {
         lines.push(LibLine::Note(text, None));
         if let Some((label, enter)) = action {
             lines.push(LibLine::Action(label.to_owned(), enter));
         }
-        if let Listing::Failed { why, .. } = library.state() {
-            lines.push(details_line(LIBRARY_UNREADABLE, why));
-        }
+    }
+    if let Listing::Failed { why, .. } = library.state() {
+        status_lines(&mut lines, &chrome_controls::status::failure(LIBRARY_UNREADABLE, TRY_AGAIN, why), Enter::Retry);
     }
     let labels = entry_labels(entries, folder.map(std::path::PathBuf::as_path));
     let matching: Vec<_> = found.library.iter().filter_map(|at| entries.get(*at).zip(labels.get(*at))).collect();
@@ -2773,6 +2778,33 @@ mod tests {
             let press = centre_of(&nodes, action).unwrap_or_else(|| panic!("{action} is shown: {nodes:?}"));
             assert!(drive.click(&shown, press).contains(&Act::app(AppEvent::Campaign(role, event))), "{action} acts on the failed campaign");
         }
+    }
+
+    #[test]
+    fn the_librarys_own_failures_name_what_failed_give_their_cause_on_hover_and_offer_try_again() {
+        use app_state::library::{EditsEffect, EditsEvent, Job, LibraryEffect};
+        let cause = "The drive holding this folder isn’t connected.";
+        let mut app = listed_app(&[], &["alpha"]);
+        let token = app.step(AppEvent::Library(LibraryEvent::Refresh)).effects().iter().find_map(|effect| match effect {
+            app_state::app::AppEffect::Library(LibraryEffect::List { token, .. }) => Some(*token),
+            _ => None,
+        });
+        assert!(app.step(AppEvent::Library(LibraryEvent::NotListed { token: token.expect("a refresh reads the folder"), why: cause.into() })).applied());
+        let job = Job::Rename { recording: app_state::session::RecordingId("id-alpha".into()), path: std::path::PathBuf::from("/recordings/alpha.battleplan"), name: "Beta".into() };
+        let token = app.step(AppEvent::Edits(EditsEvent::Do(job.clone()))).effects().iter().find_map(|effect| match effect {
+            app_state::app::AppEffect::Edits(EditsEffect::Run { token, .. }) => Some(*token),
+            _ => None,
+        });
+        assert!(app.step(AppEvent::Edits(EditsEvent::Done { token: token.expect("a rename runs"), result: Err(cause.into()) })).applied());
+        shown_for!(&app, shown);
+        let mut drive = Drive::new((1200.0, 900.0));
+        let nodes = drive.settle(&shown);
+        for title in [LIBRARY_UNREADABLE, job.failed()] {
+            let named = nodes.iter().find(|(label, ..)| label == title).unwrap_or_else(|| panic!("{title} is shown: {nodes:?}"));
+            assert_eq!(named.1.as_deref(), Some(cause), "{title} gives its cause for the hover, as every other failure does");
+        }
+        assert_eq!(nodes.iter().filter(|(label, ..)| label == TRY_AGAIN).count(), 2, "each offers Try Again: {nodes:?}");
+        assert!(!has(&nodes, chrome_controls::status::DETAILS), "a cause that is a plain sentence needs no Details: {nodes:?}");
     }
 
     #[test]

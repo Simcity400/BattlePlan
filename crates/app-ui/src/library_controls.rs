@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 
 use app_state::app::{App, AppEvent};
-use app_state::library::{EditsEvent, Job, Task};
+use app_state::library::{EditsEvent, Job};
 use app_state::session::{CampaignEvent, RecordingId, Role};
 use egui::{Id, Ui};
-use scene_style::{SpaceRole, TypeRole};
+use scene_style::SpaceRole;
 
 use crate::chrome::Act;
-use crate::components::{self as kit_ui, AnchorRect, Kind, Kit, MenuItem, Size};
+use crate::components::{self as kit_ui, AnchorRect, Kit, MenuItem};
 use crate::icons::Icon;
 
 pub const RENAME: &str = "Rename";
@@ -238,30 +238,6 @@ fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: Anc
     if out.closed {
         kit_ui::popover_close(ctx, id, false);
     }
-}
-
-pub fn edit_line(ui: &mut Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
-    let c = &kit.c;
-    let (text, detail, retry) = match app.edits().task() {
-        Task::Failed { job, why } => (job.failed(), Some(why.as_str()), true),
-        Task::Warned { why } => (why.as_str(), None, false),
-        Task::Idle | Task::Running { .. } => return,
-    };
-    egui::Frame::new().inner_margin(Kit::margin(c.nav_row_pad_x, kit.space(SpaceRole::Xs))).show(ui, |ui| {
-        ui.add(egui::Label::new(kit.text(text, c.nav_detail_font, if retry { c.negative_ink } else { c.quiet_ink })).wrap());
-        if let Some(detail) = detail {
-            ui.add(egui::Label::new(kit.text(detail, TypeRole::Label, c.quiet_ink)).wrap());
-        }
-        ui.add_space(kit.menu.compact_pad);
-        ui.horizontal(|ui| {
-            if retry && kit_ui::button(ui, kit, Kind::Secondary, Size::Small, crate::chrome::TRY_AGAIN).clicked() {
-                acts.push(Act::app(AppEvent::Edits(EditsEvent::Retry)));
-            }
-            if kit_ui::button(ui, kit, Kind::Quiet, Size::Small, crate::chrome::DISMISS).clicked() {
-                acts.push(Act::app(AppEvent::Edits(EditsEvent::Dismiss)));
-            }
-        });
-    });
 }
 
 pub use app_base::library_ops::{campaign_id, flags, recording_of, rename, run, set_flag};
