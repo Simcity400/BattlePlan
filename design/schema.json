@@ -449,6 +449,7 @@
    "childRowHeight",
    "groupHeadHeight",
    "gapRowHeight",
+   "markerRowHeight",
    "liveEndGap",
    "rowMarginX",
    "sortArrowWidth",

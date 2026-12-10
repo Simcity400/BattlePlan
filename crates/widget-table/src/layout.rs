@@ -446,7 +446,33 @@ pub fn foot_in_view(model: &TableModel, state: &TableState, view: Option<(usize,
         None => words,
     };
     let note = spec.end_why.as_deref().filter(|_| spec.end_note.is_some()).map(str::to_owned);
-    Foot { scope: Some(Scope { text, note }), total: spec.total.clone(), share: None, part: None }
+    let scope = match folded(model, &state.choices) {
+        Some((said, why)) => Scope { text: format!("{text} \u{b7} {said}"), note: Some(note.into_iter().chain(why).collect::<Vec<_>>().join("\n")) },
+        None => Scope { text, note },
+    };
+    Foot { scope: Some(scope), total: spec.total.clone(), share: None, part: None }
+}
+
+/// The chosen columns that hold no recorded reading for any row, said once in the foot with their reasons instead of drawn as columns of dashes (ADR 1397).
+pub fn folded(model: &TableModel, choices: &Choices) -> Option<(String, Vec<String>)> {
+    let chosen = choices.visible(model);
+    let mut named = Vec::new();
+    let mut reasons: Vec<String> = Vec::new();
+    for &column in chosen.iter().skip(1) {
+        let Some(why) = model.unheld(column) else { continue };
+        named.push(&*model.columns()[column].label);
+        for reason in why {
+            if !reasons.iter().any(|r| r == reason.as_str()) {
+                reasons.push(reason.to_string());
+            }
+        }
+    }
+    let said = match named.as_slice() {
+        [] => return None,
+        [one] => format!("{one} {}", widget_core::body::STATE_NOT_RECORDED),
+        many => format!("{} Columns {}", many.len(), widget_core::body::STATE_NOT_RECORDED),
+    };
+    Some((said, reasons))
 }
 
 pub fn foot_words(model: &TableModel, rows: usize, sorted: Option<usize>, top: Option<u32>) -> (String, Option<String>) {
@@ -631,7 +657,8 @@ pub fn row_height(model: &TableModel, choices: &Choices, st: &TableStyle) -> f32
 fn line_height(model: &TableModel, line: &Line, st: &TableStyle, base: f32) -> f32 {
     match line.kind {
         LineKind::Group(_) => st.group_head_height,
-        LineKind::Gap(_) => st.gap_row_height,
+        LineKind::Gap(from, _) if is_marker(model, from) => st.marker_row_height,
+        LineKind::Gap(..) => st.gap_row_height,
         LineKind::Row if line.level > 1 && model.rows.info(line.row as usize).parent.is_some() => st.child_row_height,
         LineKind::Row => base,
     }
@@ -688,8 +715,55 @@ fn notice(model: &TableModel, order: &Ordered) -> Option<String> {
     Some(format!("{} \u{b7} {}", kind.label(), format_date_range(first, last)))
 }
 
-pub(crate) fn gap_spoken(gap: &Gap, words: &str) -> String {
-    if gap.kind.gives_reason() { format!("{words}. {}", gap.reason.as_str()) } else { words.to_owned() }
+/// The gaps one gap line stands for, oldest first: one gap, or a run of stretches read in part with no row between them.
+pub(crate) fn run(model: &TableModel, from: u16, through: u16) -> Vec<&Gap> {
+    let gaps = &model.spec().gaps;
+    let (Some(a), Some(b)) = (gaps.get(usize::from(from)), gaps.get(usize::from(through))) else { return Vec::new() };
+    if from == through {
+        return vec![a];
+    }
+    let (lo, hi) = (a.first.min(b.first), a.last.max(b.last));
+    let mut run: Vec<&Gap> = gaps.iter().filter(|g| g.kind == Darkness::Blind && g.first >= lo && g.last <= hi).collect();
+    run.sort_by_key(|g| (g.first, g.last));
+    run
+}
+
+/// A gap line's words and speech. A recording gap names its dates; stretches read in part are a marker between the rows they separate,
+/// with their dates and how many there are, and speak their reasons (ADR 1397).
+pub(crate) fn gap_said(model: &TableModel, from: u16, through: u16) -> Option<(Darkness, String, String)> {
+    let run = run(model, from, through);
+    let (first, last) = (run.first()?, run.last()?);
+    let span = format_date_range(first.first, last.last.min(model.hour));
+    let kind = first.kind;
+    let words = match run.len() {
+        1 => format!("{} \u{b7} {span}", kind.label()),
+        n => format!("{} {n} Times \u{b7} {span}", kind.label()),
+    };
+    let mut reasons: Vec<&str> = Vec::new();
+    for g in run.iter().filter(|g| g.kind.gives_reason()) {
+        if !reasons.contains(&g.reason.as_str()) {
+            reasons.push(g.reason.as_str());
+        }
+    }
+    let spoken = if reasons.is_empty() { words.clone() } else { format!("{words}. {}", reasons.join(". ")) };
+    Some((kind, words, spoken))
+}
+
+pub(crate) fn is_marker(model: &TableModel, from: u16) -> bool {
+    model.spec().gaps.get(usize::from(from)).is_some_and(|g| g.kind == Darkness::Blind)
+}
+
+/// A marker line: its words in the missing ink, then a hairline to the row's end, so it reads as a mark between rows and never as a row.
+pub(crate) fn marker_marks(words: &str, x0: f32, x1: f32, height: f32, cx: &Ctx<'_>, marks: &mut Vec<(u16, Mark)>) {
+    let st = &cx.styles.table;
+    let left = x0 + st.row_margin_x + st.cell_pad_x;
+    let text = cx.fit_label(words, TypeRole::Label, (x1 - left - st.cell_pad_x).max(0.0));
+    let end = left + text.width + st.cell_pad_x;
+    marks.push((ROW, Mark::Text { origin: Point::new(left.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.missing_ink) }));
+    let y = f32::midpoint(height, 0.0).round();
+    if end < x1 - st.row_margin_x {
+        marks.push((ROW, Mark::Rule { rect: Rect::new(end.round(), y, x1 - st.row_margin_x, y + cx.hairline()), role: st.divider }));
+    }
 }
 
 pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>) -> TableLayout {
@@ -1244,7 +1318,7 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
     let kind = match l.kind {
         LineKind::Row => PlacedKind::Row,
         LineKind::Group(_) => PlacedKind::Group,
-        LineKind::Gap(_) => PlacedKind::Gap,
+        LineKind::Gap(..) => PlacedKind::Gap,
     };
     let mut prior = None;
     let mut was = was;
@@ -1382,12 +1456,17 @@ fn feed_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
     let l = &g.order.lines[line];
     let start = g.order.panes.get(pane.index).map_or(0, |r| r.start as usize);
     match l.kind {
-        LineKind::Gap(gi) => {
-            let gap = &model.spec().gaps[usize::from(gi)];
-            let words = format!("{} \u{b7} {}", gap.kind.label(), widget_core::date::format_hour_span(gap.first, gap.last.min(model.hour)));
-            crate::feed::gap_marks(&words, pane.x, pane.width, p.height, g.cx, &mut p.marks);
+        LineKind::Gap(from, through) => {
+            let Some((kind, words, spoken)) = gap_said(model, from, through) else { return };
+            if kind == Darkness::Blind {
+                marker_marks(&words, pane.x, pane.x + pane.width, p.height, g.cx, &mut p.marks);
+            } else {
+                let gap = &model.spec().gaps[usize::from(from)];
+                let words = format!("{} \u{b7} {}", gap.kind.label(), widget_core::date::format_hour_span(gap.first, gap.last.min(model.hour)));
+                crate::feed::gap_marks(&words, pane.x, pane.width, p.height, g.cx, &mut p.marks);
+            }
             p.areas.push((TableTarget::of_line(&l.id), Rect::new(pane.x, 0.0, pane.x + pane.width, p.height)));
-            p.name = gap_spoken(gap, &words);
+            p.name = spoken;
         }
         LineKind::Row => {
             let row = l.row as usize;
@@ -1432,20 +1511,26 @@ fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             }
             p.name = format!("{spoken}, {count} {}", if count == 1 { "row" } else { "rows" });
         }
-        LineKind::Gap(gi) => {
-            let gap = &model.spec().gaps[usize::from(gi)];
-            let last = gap.last.min(model.hour);
-            let words = format!("{} \u{b7} {}", gap.kind.label(), format_date_range(gap.first, last));
+        LineKind::Gap(from, through) => {
+            let Some((kind, words, spoken)) = gap_said(model, from, through) else { return };
+            p.areas.push((TableTarget::of_line(&l.id), Rect::new(x0, 0.0, x1, height)));
+            p.name = spoken;
+            if kind == Darkness::Blind {
+                marker_marks(&words, x0, x1, height, cx, &mut p.marks);
+                return focus(g, l, x0, x1, height, p);
+            }
             let inset = st.row_margin_x;
             let band = Rect::new(x0 + inset, cx.hairline(), x1 - inset, height - cx.hairline());
             p.marks.push((ROW, Mark::Hatch { rect: band }));
             let text = cx.fit_whole(&words, st.missing_font, (band.width() - st.cell_pad_x - st.cell_pad_x).max(0.0));
             p.marks.push((ROW, Mark::Text { origin: Point::new((band.x0 + st.cell_pad_x).round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.missing_ink) }));
-            p.areas.push((TableTarget::of_line(&l.id), Rect::new(x0, 0.0, x1, height)));
-            p.name = gap_spoken(gap, &words);
         }
         LineKind::Row => {}
     }
+    focus(g, l, x0, x1, height, p);
+}
+
+fn focus(g: &Step<'_, '_>, l: &Line, x0: f32, x1: f32, height: f32, p: &mut Placed) {
     let list = &g.state.list;
     if list.keyboard && list.focus.as_ref() == Some(&TableTarget::of_line(&l.id)) {
         p.marks.push((ROW, Mark::Focus { rect: Rect::new(x0, 0.0, x1, height) }));

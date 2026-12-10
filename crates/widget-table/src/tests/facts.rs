@@ -156,7 +156,7 @@ fn each_operand_of_a_compound_cell_keeps_its_own_state() {
     assert!(b.printed.contains("20") && b.spoken.contains("20"), "a missing numerator still draws and speaks its recorded denominator: {b:?}");
     assert_eq!((shown(&m, &d, "b", "of"), shown(&m, &d, "b", "of of")), (Some(Shown::Missing), Some(Shown::Exact)));
     let c = cell_of(placed(&d, "c"), of.index());
-    assert_eq!(c.spoken, "Not applicable", "a fraction with no recorded whole is not spoken as one, and the part says its own state: {c:?}");
+    assert_eq!(c.spoken, "None", "a fraction with no recorded whole is not spoken as one, and the part says its own state in its column's words: {c:?}");
 }
 
 #[test]
@@ -499,8 +499,13 @@ proptest! {
             let spaced = format!("{key} ");
             let entries: Vec<_> = read.iter().filter(|x| &*x.subject == "r" && (x.fact == *key || x.fact.starts_with(&spaced))).collect();
             prop_assert!(!drew || decorative || !entries.is_empty(), "column {} draws but reports nothing it drew", key);
+            let Some(cell) = p.cells().find(|x| x.column == c) else {
+                prop_assert!(m.idle(c) || m.unheld(c).is_some(), "column {} is left out though it holds a reading that applies", key);
+                prop_assert!(tip.rows.iter().all(|r| *r.label != *m.columns()[c].label), "and no row's hover repeats it: {}", rows_said(&tip));
+                continue;
+            };
             let f = compose(&m, 0, c, None);
-            let speech = cell_of(p, c).spoken.clone();
+            let speech = cell.spoken.clone();
             let copied = exact_text(&m, 0, c);
             for x in entries {
                 if x.fact.strip_prefix(&spaced).is_some_and(|rest| rest.starts_with("art")) {

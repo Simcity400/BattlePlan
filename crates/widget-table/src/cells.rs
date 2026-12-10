@@ -174,11 +174,10 @@ impl CellCx<'_, '_> {
             let h = self.cx.styles.frame.skeleton_bar_height.min(self.height);
             let r = Rect::new(cell.x0, (self.mid() - f32::midpoint(h, 0.0)).round(), cell.x1, (self.mid() + f32::midpoint(h, 0.0)).round());
             self.marks.push(Mark::Fill { rect: Tween::from(r), colour: self.ink(st.skeleton_ground), radius: self.cx.radius(RadiusRole::Mark), eased: false });
-        } else {
-            let dash = self.shape(&f.drawn, st.figure_font, None);
-            let x = cell.centre().x - f32::midpoint(dash.width, 0.0);
+        } else if let Some(said) = self.fits(&f.drawn, st.figure_font, cell.width()) {
+            let x = cell.centre().x - f32::midpoint(said.width, 0.0);
             let ink = self.ink(st.tertiary_ink);
-            self.text_at(x, dash, ink);
+            self.text_at(x, said, ink);
         }
         cell.x0
     }

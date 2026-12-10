@@ -440,11 +440,17 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let id = order::LineId::Gap { pane: *pane, first: *first };
         let anchor = line_anchor(&id);
         let gl = l.order.lines.iter().find(|x| x.id == id)?;
-        let order::LineKind::Gap(g) = gl.kind else { return None };
-        let gap = model.spec().gaps.get(usize::from(g))?;
-        let span = format_hour_span(gap.first, gap.last.min(model.hour));
-        let why = gap.kind.gives_reason().then(|| gap.reason.as_str().to_owned());
-        return Some(Tooltip::new(gap.kind.label(), None, vec![TipRow::new("Span", TipValue::Text(span))], anchor).note(why));
+        let order::LineKind::Gap(from, through) = gl.kind else { return None };
+        let run = crate::layout::run(model, from, through);
+        let kind = run.first()?.kind;
+        let rows = run.iter().map(|g| TipRow::new("Span", TipValue::Text(format_hour_span(g.first, g.last.min(model.hour))))).collect();
+        let mut why: Vec<&str> = Vec::new();
+        for g in run.iter().filter(|g| g.kind.gives_reason()) {
+            if !why.contains(&g.reason.as_str()) {
+                why.push(g.reason.as_str());
+            }
+        }
+        return Some(Tooltip::new(kind.label(), None, rows, anchor).note((!why.is_empty()).then(|| why.join("\n"))));
     }
     let key = target.row()?;
     let anchor = line_anchor(&order::LineId::Row(key.clone()));
@@ -466,6 +472,9 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     for column in 1..model.columns().len() {
         let look = model.look(column);
         if look.hidden || matches!(look.kind, Kind::Mark | Kind::Action) {
+            continue;
+        }
+        if !l.fit.cols.iter().any(|c| c.column == column) && (model.idle(column) || model.unheld(column).is_some()) {
             continue;
         }
         if model.columns()[column].label.is_empty() && look.kind != Kind::Date {
