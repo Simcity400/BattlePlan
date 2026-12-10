@@ -11,7 +11,7 @@ use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population,
 use widget_models::bars::{BarsBuilder, BarsModel, Who};
 use widget_data::date::format_day;
 use widget_data::model::{Cell, Paint, RowKey, Valid};
-use widget_data::value::{Direction, compare_shown, holds_place, ranks_zero};
+use widget_data::value::{Direction, Place, compare_shown, keep_places, ranks_zero};
 use widget_data::{Art, Bound, Format, Text, TextValue, Value};
 use widget_models::heat::{Entry, Head, MatrixBuilder, MatrixModel, Part, Scale};
 
@@ -186,17 +186,18 @@ fn totals_by_entity(pairs: &BTreeMap<(u64, u64), Value>) -> (HashMap<u64, Value>
 }
 
 /// The top count's rule (ADR 1397), ranked by casualties dealt: a country keeps its place while it dealt or took something, as in the casualty butterfly, and an unread total is no zero.
-fn topped(mut candidates: Vec<u64>, owners: &BTreeMap<u64, Owner>, (dealt, taken): (&HashMap<u64, Value>, &HashMap<u64, Value>), limit: Option<u32>) -> Vec<u64> {
-    let Some(limit) = limit else { return candidates };
+fn topped(mut candidates: Vec<u64>, owners: &BTreeMap<u64, Owner>, (dealt, taken): (&HashMap<u64, Value>, &HashMap<u64, Value>), limit: Option<u32>) -> (Vec<u64>, Option<widget_data::body::Empty>) {
+    let Some(limit) = limit else { return (candidates, None) };
     let side = |totals: &HashMap<u64, Value>, entity: &u64| totals.get(entity).cloned().unwrap_or(Value::Zero);
     let both = |entity: &u64| [side(dealt, entity), side(taken, entity)];
     let ranked: Vec<Value> = candidates.iter().map(|e| side(dealt, e)).collect();
+    let mut nothing = None;
     if !ranks_zero(Direction::Descending, &ranked) {
-        candidates.retain(|e| holds_place(&both(e)));
+        nothing = keep_places(&mut candidates, widget_data::body::NOTHING_RANKED, |_| false, |e| Place::of(&both(e)));
     }
     candidates.sort_by(|a, b| compare_shown((&both(a), owners[a].tag.as_str(), &owners[a].key), (&both(b), owners[b].tag.as_str(), &owners[b].key), Direction::Descending));
     candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-    candidates
+    (candidates, nothing)
 }
 
 #[derive(Clone)]
@@ -223,6 +224,7 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
     let between_only = options.choice(BETWEEN.name) == "between";
 
     let mut shown: BTreeSet<u64> = BTreeSet::new();
+    let mut nothing = None;
     let mut unheld_tags: BTreeSet<Arc<str>> = BTreeSet::new();
     let resolve_tag = |tag: &str, entities: &mut BTreeSet<u64>, missing: &mut BTreeSet<Arc<str>>| {
         let matched: Vec<u64> = read.owners.values().filter(|owner| matches_owner(owner, tag)).map(|owner| owner.entity).collect();
@@ -236,13 +238,15 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
         if everyone.is_empty() {
             return Err(NONE_YET.to_owned());
         }
-        shown.extend(topped(everyone.iter().copied().collect(), &read.owners, (&dealt_totals, &taken_totals), options.count(TOP.name)));
+        let (kept, empty) = topped(everyone.iter().copied().collect(), &read.owners, (&dealt_totals, &taken_totals), options.count(TOP.name));
+        shown.extend(kept);
+        nothing = empty;
     } else {
         for tag in chosen_tags {
             resolve_tag(tag, &mut shown, &mut unheld_tags);
         }
     }
-    if let Some(tag) = options.country(FOLLOW.name) {
+    if let Some(tag) = options.country(FOLLOW.name).filter(|_| nothing.is_none()) {
         resolve_tag(tag, &mut shown, &mut unheld_tags);
     }
 
@@ -287,6 +291,9 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
         _ => None,
     });
     let mut b = MatrixBuilder::new(hour, scale());
+    if let Some(nothing) = nothing {
+        b.empty_state(nothing);
+    }
     b.margin(TOTAL, Format::Integer).figure(PAIR).drill(TITLE, CASUALTIES, CASUALTIES).legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if let Some(key) = options.country(FOLLOW.name).and_then(|tag| views::matrix::followed(ends.iter().filter(|e| e.tag == tag).map(|e| e.key.as_str()))) {
         b.follow(key);

@@ -246,6 +246,25 @@ fn bombing_damage_view_projects_butterfly_ranked_by_the_chosen_side_without_rati
     assert_eq!(ranked(&every), ["MNN#1", "QRR#3", "KRR#0", "PQQ#2"], "without a top every country is listed, the one with neither side last");
     let pinned = project(&followed, &bounded, &pop_bounded, &Beside::NONE, 0).unwrap();
     assert!(matches!(bar_cell(&pinned, "PQQ#2", bars_col::LEFT), Cell::Value(Value::Partial { bound: Bound::AtLeast, .. })), "the pinned row keeps its lower bound, never an exact zero");
+    let nothing = |value: Value| {
+        let t = &bounded.table;
+        let (taken, dealt) = (t.column(TAKEN_COL.key).unwrap(), t.column(DEALT_COL.key).unwrap());
+        let mut table = widget_data::model::Table::new(t.columns().to_vec());
+        for row in t.rows() {
+            let mut cells = row.cells.to_vec();
+            (cells[taken], cells[dealt]) = (Cell::Value(value.clone()), Cell::Value(value.clone()));
+            table.push(row.key.clone(), cells).unwrap();
+        }
+        let state = State::new(table);
+        let model = project(&followed, &state, &dataset::rows::population(&state), &Beside::NONE, 0).unwrap();
+        (bar_keys(&model).len(), model.spec.0.empty.clone().map(|e| (e.label().to_owned(), e.why().map(str::to_owned))))
+    };
+    assert_eq!(nothing(Value::Zero), (0, Some(("No Country Above Zero".to_owned(), None))), "with no country holding a place, the followed one included, the top says so rather than listing a lone zero");
+    assert_eq!(
+        nothing(Value::partial(Fixed::ZERO, dataset::rows::reason(native_air::bombing::MISSED_HOURS), Bound::AtLeast)),
+        (0, Some(("Nothing Seen".to_owned(), Some(native_air::bombing::MISSED_HOURS.to_owned())))),
+        "when every total is at least nothing the top says what is known, with the reason, never that no country is above zero"
+    );
 
     let h3 = &by_hour[&3];
     let pop3 = dataset::rows::population(h3);

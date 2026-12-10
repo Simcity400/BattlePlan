@@ -372,6 +372,7 @@ pub struct PaneGeo {
     pub pick: Option<Vec<u32>>,
     pub geo: Geometry,
     pub ghost: Option<usize>,
+    pub nothing: Option<widget_core::body::Empty>,
     pub title: Option<(ShapedText, Option<Art>, Color)>,
 }
 
@@ -819,10 +820,10 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let mut panes = Vec::with_capacity(pane_count);
     for p in 0..pane_count {
         let range = order.panes.get(p).map_or(0..0, |r| r.start as usize..r.end as usize);
-        let (pick, ghost) = order::retained(model, &order, range.clone(), top_n);
+        let order::Retained { pick, ghost, nothing } = order::retained(model, &order, range.clone(), top_n);
         let geo = geometry(model, &order, range.clone(), pick.as_deref(), st, (base, 0.0), &heights);
         let x = body.x0 + p as f32 * (pane_w + gutter);
-        panes.push(PaneGeo { index: p, x, width: pane_w, lines: range, pick, geo, ghost, title: None });
+        panes.push(PaneGeo { index: p, x, width: pane_w, lines: range, pick, geo, ghost, nothing, title: None });
     }
     let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
     let tall = rows_top - body.y0 + extent;

@@ -1465,6 +1465,8 @@ fn parts_state() -> State {
         Row { owner: "AAA#3", parent: None, part: Some("land"), name: name("Land"), paint: Some(Paint::Series(2)), art: None, value: n(4), composition: Some(split) },
         Row { owner: "BBB#5", parent: None, part: None, name: name("Beta"), paint: None, art: None, value: Value::NotRecorded(Reason::new("not read").unwrap()), composition: Some(TextValue::from_option(Some("Beta's spending is not split at this hour"), Reason::new("no reason").unwrap())) },
         Row { owner: "CCC#6", parent: None, part: None, name: name("Gamma"), paint: None, art: None, value: n(7), composition: Some(TextValue::from_option(Some("Gamma's split was not read"), Reason::new("no reason").unwrap())) },
+        Row { owner: "DDD#7", parent: None, part: None, name: name("Delta"), paint: None, art: None, value: Value::Zero, composition: None },
+        Row { owner: "EEE#8", parent: None, part: None, name: name("Epsilon"), paint: None, art: None, value: Value::partial(Fixed::ZERO, Reason::new("Spending in hours the recording missed is not counted").unwrap(), widget_data::Bound::AtLeast), composition: None },
     ];
     for row in rows {
         let key = row.key();
@@ -1496,6 +1498,9 @@ fn a_breakdown_shows_the_chosen_countrys_parts_and_children_and_names_a_split_no
     assert!(matches!(gamma.rows.cell(unsplit, gamma.rows.column(widget_models::breakdown::col::VALUE).unwrap()).value(), Some(Value::NotRecorded(why)) if why.as_str() == "Gamma's split was not read"));
     let off = program(&RING_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA")))), ("labels".to_owned(), OptionValue::Toggle(false))]).unwrap(), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     assert!(!off.spec.0.labels);
+    let empty = |tag: &str| program(&with(Some(tag)), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap().spec.0.empty.clone().map(|e| (e.label().to_owned(), e.why().map(str::to_owned)));
+    assert_eq!(empty("DDD"), Some((crate::breakdown::NOTHING.to_owned(), None)), "a whole recorded as zero says the view's own words for nothing");
+    assert_eq!(empty("EEE"), Some(("Nothing Seen".to_owned(), Some("Spending in hours the recording missed is not counted".to_owned()))), "a lower bound of zero says what is known, with its reason, never that nothing happened");
 }
 
 #[test]

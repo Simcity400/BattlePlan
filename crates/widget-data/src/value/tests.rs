@@ -132,6 +132,24 @@ fn sorting_puts_absent_values_last_in_both_directions_and_breaks_ties_by_name_th
     let mut paired = [side(0.0, 0.0, "Abkhazia"), side(0.0, 0.84, "United Kingdom"), side(0.84, 0.0, "Protektorat")];
     paired.sort_by(|a, b| compare_shown((&a.0, a.1, &a.2), (&b.0, b.1, &b.2), Direction::Descending));
     assert_eq!(paired.map(|row| row.1), ["Protektorat", "United Kingdom", "Abkhazia"], "rows tied on the ranked measure break on the other measure they draw before the name");
+    let place = |row: &[Value; 2]| Place::of(row.iter());
+    let kept = |rows: &[[Value; 2]], followed: usize| {
+        let mut rows: Vec<(usize, [Value; 2])> = rows.iter().cloned().enumerate().collect();
+        let empty = keep_places(&mut rows, crate::body::NOTHING_RANKED, |(i, _)| *i == followed, |(_, row)| place(row));
+        (rows.into_iter().map(|(i, _)| i).collect::<Vec<_>>(), empty.map(|e| (e.label().to_owned(), e.why().map(str::to_owned))))
+    };
+    let some = [known(2.0), Value::Zero];
+    let zero = [Value::Zero, Value::Zero];
+    let open = [at_least(0.0, "Bombing in hours the recording missed is not counted"), Value::Zero];
+    assert_eq!(kept(&[some, zero.clone(), open.clone()], 1), (vec![0, 1], None), "the followed row is pinned while another row holds a place");
+    assert_eq!(kept(&[zero.clone(), zero.clone()], 1), (vec![], Some(("No Country Above Zero".to_owned(), None))), "with no row holding a place, the followed one included, the top says so instead of listing a lone zero");
+    assert_eq!(
+        kept(&[zero, open], 0),
+        (vec![], Some(("Nothing Seen".to_owned(), Some("Bombing in hours the recording missed is not counted".to_owned())))),
+        "a lower bound of zero among them says what is known, with its reason, never that nothing happened"
+    );
+    assert_eq!(kept(&[], 0), (vec![], None), "a top with no candidates leaves its family's own empty reading");
+    assert_eq!((crate::body::nothing("No Bombing Damage", [&Value::<Fixed>::Zero]).label(), crate::body::nothing("No Bombing Damage", [&partial(0.0, "Read in part")]).why()), ("No Bombing Damage", Some("Read in part")));
     assert!(below.is_below_zero() && !Value::<Fixed>::Zero.is_below_zero());
     let huge = Value::known(Fixed::integer(1 << 80));
     let huger = Value::known(Fixed::integer((1 << 80) + 1));

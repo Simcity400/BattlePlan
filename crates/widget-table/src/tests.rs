@@ -3161,6 +3161,24 @@ fn a_top_n_keeps_no_zero_while_nothing_is_below_zero_and_a_nameless_row_never_wi
     assert_eq!(shown(&table(&first_hour, Some(3))), [row("kqc")], "with nothing below zero, a zero is none and holds no place in a top");
     let signed = [("zzd", None, 0), ("kqa", Some("Korr"), 0), ("kqb", Some("Vexx"), -2), ("kqc", Some("Qarr"), 5)];
     assert_eq!(shown(&table(&signed, Some(3))), [row("kqc"), row("kqa"), row("zzd")], "above a value below zero, zero is a place");
+    let followed = |value: Value| {
+        let mut t = TableBuilder::new(1);
+        let who = t.who("c", "Country").id();
+        let s = t.figure("s", "Score", Format::Integer).id();
+        t.sort(s, Direction::Descending).ranked().top(3).follow("kqa");
+        for (k, name) in [("kqa", "Korr"), ("kqb", "Vexx")] {
+            t.row(k).who(who, Who::named(name)).value(s, value.clone());
+        }
+        let d = draw(&kit, &t.build().unwrap().into_model(), None, &TableState::default(), body(700.0, 400.0));
+        let said: Vec<String> = d.scene.semantics().into_iter().filter(|n| n.role == Role::Status).map(|n| n.name).collect();
+        (nav_targets(&d.layout).len(), said)
+    };
+    let (rows, said) = followed(Value::Zero);
+    assert_eq!(rows, 0, "with no row holding a place, the followed one included, the top lists no lone zero");
+    assert!(said.iter().any(|s| s.starts_with("No Country Above Zero")), "and says why: {said:?}");
+    let (rows, said) = followed(Value::partial(Fixed::ZERO, Reason::new("Scores in hours the recording missed are not counted").unwrap(), widget_core::Bound::AtLeast));
+    assert_eq!(rows, 0);
+    assert!(said.iter().any(|s| s.starts_with("Nothing Seen")) && said.iter().any(|s| s.contains("Scores in hours the recording missed are not counted")), "a top of lower bounds of zero says what is known and why: {said:?}");
 }
 
 #[test]

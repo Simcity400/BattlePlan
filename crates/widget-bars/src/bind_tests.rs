@@ -151,6 +151,20 @@ fn a_top_is_not_filled_with_zeros_and_a_nameless_row_never_wins_a_tie() {
     assert_eq!(keys(&project(&paired, &bounded, 1).unwrap()), ["KQC#4", "KQD#5", "KQB#3"], "a lower bound of zero on both sides holds no place, and rows tied on the ranked side follow the other side before the name");
     let race = Bind { top: Some(3), ..Bind::race("received") };
     assert_eq!(keys(&project(&race, &bounded, 1).unwrap()), ["KQC#4"], "a race keeps no row known only to be at least zero");
+    let followed = Bind { top: Some(3), followed: Some(RowKey::from("KQA#2")), ..Bind::race("received") };
+    let empty = |t: &Table| {
+        let m = project(&followed, t, 1).unwrap();
+        (keys(&m).len(), m.spec.0.empty.clone().map(|e| (e.label().to_owned(), e.why().map(str::to_owned))))
+    };
+    let received = |value: Cell| {
+        let mut t = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("received", "Received")]);
+        for (key, n) in [("KQA#2", "Korr"), ("KQB#3", "Vexx")] {
+            t.push(RowKey::from(key), vec![name(n), Cell::Paint(Paint::Series(0)), Cell::Empty, value.clone()]).unwrap();
+        }
+        t
+    };
+    assert_eq!(empty(&received(known(0))), (0, Some(("No Country Above Zero".to_owned(), None))), "with no row holding a place, the followed one included, the top says so instead of a lone zero");
+    assert_eq!(empty(&received(at_least(0))), (0, Some(("Nothing Seen".to_owned(), Some("2 days unread".to_owned())))), "a top of lower bounds of zero says what is known and why");
 }
 
 fn army_read() -> Table {

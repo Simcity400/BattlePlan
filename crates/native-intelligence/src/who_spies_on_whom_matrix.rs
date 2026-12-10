@@ -168,13 +168,16 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         }
         held => slots.extend(held),
     };
+    let mut nothing = None;
     if chosen.is_empty() {
         let candidates: Vec<u64> = activity.keys().copied().filter(|&slot| !labels.vacant(slot)).collect();
-        slots.extend(views::matrix::topped(candidates, &activity, options.count(TOP.name)));
+        let (kept, empty) = views::matrix::topped(candidates, &activity, options.count(TOP.name));
+        slots.extend(kept);
+        nothing = empty;
     } else {
         chosen.iter().for_each(|tag| add(tag, &mut slots, &mut tags));
     }
-    if let Some(tag) = options.country(FOLLOW.name) {
+    if let Some(tag) = options.country(FOLLOW.name).filter(|_| nothing.is_none()) {
         add(tag, &mut slots, &mut tags);
     }
 
@@ -201,7 +204,11 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     let has_unknown = ends.iter().any(|end| matches!(end.axis, Axis::Held(slot) if unknown.contains_key(&slot)));
 
     let mut b = MatrixBuilder::new(hour, Scale::sequential(Format::Integer).fixed(widget_data::Fixed::ZERO, widget_data::Fixed::integer(most)));
-    b.empty("No Active Espionage Networks").margin(CAPACITY, Format::Integer).figure(CAPACITY).legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
+    match nothing {
+        Some(nothing) => b.empty_state(nothing),
+        None => b.empty("No Active Espionage Networks"),
+    };
+    b.margin(CAPACITY, Format::Integer).figure(CAPACITY).legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if let Some(tag) = options.country(FOLLOW.name) {
         let slots = labels.slots(tag);
         if let Some(key) = views::matrix::followed(ends.iter().filter(|e| match &e.axis {
