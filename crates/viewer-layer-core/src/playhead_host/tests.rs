@@ -983,17 +983,6 @@ fn a_reopened_map_seeks_a_paused_hour_older_than_the_ring() {
     crate::test_support::recorded::frames_at(&mut reopened, paused, "the reopened map's first frame", |_, frame| frame.drawn == Some(paused));
 }
 
-fn real_key_shapes() -> Vec<u128> {
-    let mut keys: Vec<u128> = (1..=13_000).collect();
-    keys.extend((0..1_500u128).flat_map(|country| (0..40u128).map(move |region| country << 32 | region)));
-    keys.extend((0..2_000u128).flat_map(|combat| (0..2u128).flat_map(move |side| (0..24u128).map(move |ordinal| combat << 33 | side << 32 | ordinal))));
-    keys.extend((0..400u128).flat_map(|group| (0..50u128).map(move |wing| (0x0000_7ff6_0000_0000 + group * 0x1000) << 64 | (0x0001_0000_0000 + wing * 0x40))));
-    keys.extend((0..300u128).flat_map(|country| (0..20u128).flat_map(move |region| (0..4u128).map(move |level| country << 72 | region << 40 | level << 32 | 7))));
-    keys.sort_unstable();
-    keys.dedup();
-    keys
-}
-
 fn fixed_state_colliding_keys(count: usize, bucket_mask: u64) -> Vec<u128> {
     use std::hash::BuildHasher;
     let fixed = foldhash::fast::FixedState::default();

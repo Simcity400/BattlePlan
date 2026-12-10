@@ -21,9 +21,11 @@ fn tokens(mode: Mode) -> Tokens {
     Tokens::resolve(Theme::built_in(mode), Scale::ONE)
 }
 
+const LIVE_BLUR: f32 = 4.0;
+
 fn look(t: &Tokens, tier: GlassTier) -> Look {
     Look {
-        backdrop: BackdropSpec::ambient(&t.backdrop(), t.glass_saturation, 8.0),
+        backdrop: BackdropSpec::ambient(&t.backdrop(), t.glass_saturation),
         tier,
         text_gamma: (scene_render::TEXT_GAMMA[0], scene_render::TEXT_GAMMA[1]),
         glass: t.lens,
@@ -43,7 +45,7 @@ fn sampler(t: &Tokens, text: &TextSystem, value: f32, order: &[u32], slot_y: f32
         Key::of("panel"),
         panel,
         g.radius,
-        &Glass { tint: g.tint.into(), flat_tint: flat.tint.into(), highlight: g.highlight.into(), edge: g.edge.into(), edge_width: g.edge_width, source: GlassSource::Backdrop },
+        &Glass { tint: g.tint.into(), flat_tint: flat.tint.into(), highlight: g.highlight.into(), edge: g.edge.into(), edge_width: g.edge_width, blur: g.blur, source: GlassSource::Backdrop },
     );
     let title = text.shape("Manpower 1,204", &t.type_scale.get(TypeRole::Title), None);
     b.text(Key::of("title"), Point::new(18.0, 28.0), &title, ink(ColourRole::TextPrimary));
@@ -158,7 +160,7 @@ fn an_overlay_samples_a_live_blur_of_what_is_under_it_and_flat_tier_does_not() {
                 Key::of("pop"),
                 Rect::new(0.0, 0.0, 80.0, 60.0),
                 o.radius,
-                &Glass { tint: o.tint.into(), flat_tint: of.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, source: GlassSource::Live },
+                &Glass { tint: o.tint.into(), flat_tint: of.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, blur: LIVE_BLUR, source: GlassSource::Live },
             );
             let id = off.renderer.add_widget(Placement { rect: Rect::new(10.0, 30.0, 90.0, 90.0), layer: Layer::Overlay }).expect("a widget handle");
             let mut o = Scene::new();
@@ -817,7 +819,7 @@ fn overlay(glass: bool, t: &Tokens) -> Build {
     if glass {
         let o = t.glass(GlassTier::Full, GlassSurface::Overlay);
         let f = t.glass(GlassTier::Flat, GlassSurface::Overlay);
-        let g = Glass { tint: o.tint.into(), flat_tint: f.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, source: GlassSource::Live };
+        let g = Glass { tint: o.tint.into(), flat_tint: f.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, blur: LIVE_BLUR, source: GlassSource::Live };
         b.glass(Key::of("pop"), Rect::new(0.0, 0.0, 80.0, 60.0), o.radius, &g);
     } else {
         b.rect(Key::of("pop"), Rect::new(0.0, 0.0, 80.0, 60.0), &RectStyle::fill(Color::hex(0x2a2f3a)));
@@ -1022,7 +1024,7 @@ fn a_handle_from_another_renderer_is_refused() {
 fn live_glass(t: &Tokens, source: GlassSource, slot_opacity: f32, clip: Option<Rect>) -> Build {
     let o = t.glass(GlassTier::Full, GlassSurface::Overlay);
     let f = t.glass(GlassTier::Flat, GlassSurface::Overlay);
-    let g = Glass { tint: o.tint.into(), flat_tint: f.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, source };
+    let g = Glass { tint: o.tint.into(), flat_tint: f.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, blur: LIVE_BLUR, source };
     let mut b = SceneBuilder::new();
     let slot = b.slot(Key::of("slot"), Transform { opacity: slot_opacity, ..Transform::IDENTITY });
     b.set_slot(slot);
@@ -1215,7 +1217,7 @@ fn glass_outside_the_target_asks_for_no_capture() {
     let pop = off.renderer.add_widget(Placement { rect: Rect::new(150.0, 30.0, 350.0, 90.0), layer: Layer::Overlay }).expect("a widget handle");
     let o = t.glass(GlassTier::Full, GlassSurface::Overlay);
     let f = t.glass(GlassTier::Flat, GlassSurface::Overlay);
-    let g = Glass { tint: o.tint.into(), flat_tint: f.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, source: GlassSource::Live };
+    let g = Glass { tint: o.tint.into(), flat_tint: f.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, blur: LIVE_BLUR, source: GlassSource::Live };
     let mut b = SceneBuilder::new();
     b.glass(Key::of("pop"), Rect::new(150.0, 0.0, 180.0, 60.0), o.radius, &g);
     let mut s = Scene::new();
@@ -1255,7 +1257,7 @@ fn live_glass_whose_quad_begins_at_x_223_75_on_a_224_pixel_target_asks_for_no_ca
     let pop = off.renderer.add_widget(Placement { rect: Rect::new(200.0, 30.0, 400.0, 90.0), layer: Layer::Overlay }).expect("a widget handle");
     let o = t.glass(GlassTier::Full, GlassSurface::Overlay);
     let f = t.glass(GlassTier::Flat, GlassSurface::Overlay);
-    let g = Glass { tint: o.tint.into(), flat_tint: f.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, source: GlassSource::Live };
+    let g = Glass { tint: o.tint.into(), flat_tint: f.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, blur: LIVE_BLUR, source: GlassSource::Live };
     let mut b = SceneBuilder::new();
     b.glass(Key::of("pop"), Rect::new(24.75, 0.0, 60.0, 60.0), o.radius, &g);
     let mut s = Scene::new();
@@ -1697,7 +1699,7 @@ fn material_glass_is_dithered_so_a_dark_gradient_beneath_it_shows_no_flat_bands(
             let o = t.glass(GlassTier::Full, GlassSurface::Window);
             let f = t.glass(GlassTier::Flat, GlassSurface::Window);
             let mut b = SceneBuilder::new();
-            b.glass(Key::of("legacy"), r, o.radius, &Glass { tint: o.tint.into(), flat_tint: f.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, source: GlassSource::Live });
+            b.glass(Key::of("legacy"), r, o.radius, &Glass { tint: o.tint.into(), flat_tint: f.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, blur: LIVE_BLUR, source: GlassSource::Live });
             b.finish()
         };
         add_build(&mut off, Layer::Window, build);

@@ -193,7 +193,7 @@ fn text_sample(gpu: &Gpu, text: &Arc<TextSystem>, mode: Mode, scale: f32, gamma:
     layout.pop();
     layout.push(']');
     let look = Look {
-        backdrop: BackdropSpec { canvas: bg, lights: Vec::new(), light_blur: 1.0, saturation: 1.0, live_margin: 0.0, pattern: None, image: None },
+        backdrop: BackdropSpec { canvas: bg, lights: Vec::new(), light_blur: 1.0, saturation: 1.0, pattern: None, image: None },
         tier: scene_render::GlassTier::Full,
         text_gamma: gamma,
         glass: scene_style::Tokens::resolve(scene_style::Theme::built_in(mode), scene_style::Scale::ONE).lens,

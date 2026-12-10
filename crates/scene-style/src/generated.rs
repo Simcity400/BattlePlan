@@ -1070,8 +1070,6 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "frame.stateTitleInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::GlassPanelFlat, 1.0)])], opacity: 1.0 },
         Pairing { name: "frame.stateQuietTitleInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::GlassPanelFlat, 1.0)])], opacity: 1.0 },
         Pairing { name: "frame.stateDetailInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::GlassPanelFlat, 1.0)])], opacity: 1.0 },
-        Pairing { name: "frame.stateButtonInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControl, 1.0)])], opacity: 1.0 },
-        Pairing { name: "frame.statePrimaryButtonInk", ink: Ink::Role(ColourRole::TextOnAccent), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::Accent, 1.0)])], opacity: 1.0 },
         Pairing { name: "frame.stateFailureMark", ink: Ink::Role(ColourRole::Negative), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::Negative, 0.16)])], opacity: 1.0 },
         Pairing { name: "frame.busyMark", ink: Ink::Role(ColourRole::TextSecondary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "frame.iconMark", ink: Ink::Role(ColourRole::TextSecondary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 0.8 },
@@ -2458,10 +2456,6 @@ pub struct FrameStyle {
     pub state_title_ink: ColourRole,
     pub state_quiet_title_ink: ColourRole,
     pub state_detail_ink: ColourRole,
-    pub state_button_band: ColourRole,
-    pub state_button_ink: ColourRole,
-    pub state_primary_button_band: ColourRole,
-    pub state_primary_button_ink: ColourRole,
     pub state_failure_band: ColourRole,
     pub state_failure_mark: ColourRole,
     pub busy_mark: ColourRole,
@@ -2607,10 +2601,6 @@ impl FrameStyle {
         state_title_ink: ColourRole::TextPrimary,
         state_quiet_title_ink: ColourRole::TextPrimary,
         state_detail_ink: ColourRole::TextSecondary,
-        state_button_band: ColourRole::FillControl,
-        state_button_ink: ColourRole::TextPrimary,
-        state_primary_button_band: ColourRole::Accent,
-        state_primary_button_ink: ColourRole::TextOnAccent,
         state_failure_band: ColourRole::Negative,
         state_failure_mark: ColourRole::Negative,
         busy_mark: ColourRole::TextSecondary,
@@ -2749,10 +2739,6 @@ impl FrameStyle {
             state_title_ink: d.state_title_ink,
             state_quiet_title_ink: d.state_quiet_title_ink,
             state_detail_ink: d.state_detail_ink,
-            state_button_band: d.state_button_band,
-            state_button_ink: d.state_button_ink,
-            state_primary_button_band: d.state_primary_button_band,
-            state_primary_button_ink: d.state_primary_button_ink,
             state_failure_band: d.state_failure_band,
             state_failure_mark: d.state_failure_mark,
             busy_mark: d.busy_mark,
@@ -2824,7 +2810,7 @@ impl FrameStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("frame", &["headerHeight", "headerPadLeft", "headerPadRight", "iconSize", "titleGap", "controlHeight", "controlGap", "menuWidth", "hitTarget", "bodyPadX", "bodyPadTop", "bodyPadBottom", "stateIconDisc", "stateMaxWidth", "stateLineGap", "heldOpacity", "heldBadgeDelayMs", "heldDimMs", "titleFont", "summaryFont", "summaryInk", "panelRadius", "liveDotSize", "spinnerSize", "spinnerStroke", "spinnerTurnMs", "chevronSize", "chevronStroke", "chipFlagW", "chipFlagH", "clickSlop", "typeaheadResetMs", "scrollMotion", "scrollRestMs", "rowTighten", "loadingLabelDelayMs", "pulseMs", "pulseLowOpacity", "skeletonBarHeight", "skeletonFigureWidth", "busyDotSize", "busyDotGap", "busyDotCount", "busyPeriodMs", "busyLowOpacity", "platePad", "hatchPitch", "stateDiscOpacity", "titleInk", "chipBand", "chipHoverBand", "gripHoverBand", "menuHoverBand", "chipInk", "chipHeldInk", "viewMenuInk", "gripMark", "menuMark", "menuHoverMark", "chevronMark", "liveMark", "spinnerMark", "statePlate", "stateTitleInk", "stateQuietTitleInk", "stateDetailInk", "stateButtonBand", "stateButtonInk", "statePrimaryButtonBand", "statePrimaryButtonInk", "stateFailureBand", "stateFailureMark", "busyMark", "artEdge", "tightPadLeft", "tightPadRight", "tightGap", "tightControlGap", "compactWidth", "iconGlyphSize", "iconOpacity", "iconMark", "menuHeight", "gripWidth", "gripHeight", "gripHoverMark", "timeFont", "chipRadius", "chipIconSize", "countryPadLeft", "countryPadRight", "countryCompactPadRight", "countryGap", "countryChevronGap", "countryCompactGap", "viewMenuPadLeft", "viewMenuPadRight", "viewMenuGap", "measurePadX", "measureGap", "headerRule", "panelEdge", "panelHighlight", "timePadLeft", "timePadRight", "timeGap", "timeIconSize", "pinnedDotStroke", "timeMark", "livePulseInset", "livePulseOpacity", "liveHoverMark", "labelSampleCount", "backSize", "backPlate", "backHoverPlate", "backMark", "drilledMeasureWidth", "drilledFlagWidth", "foldTimeWidth", "fitSlack", "footRowHeight", "footGap", "footSlotGap", "footWordGap", "footDotSize", "footCompactWidth", "footFont", "footFigureFont", "footInk", "footLinkInk", "footFigureInk", "footDotMark", "showIcon", "showHeaderRule", "showLivePulse", "controlsOrder"])?;
+        let t = r.family("frame", &["headerHeight", "headerPadLeft", "headerPadRight", "iconSize", "titleGap", "controlHeight", "controlGap", "menuWidth", "hitTarget", "bodyPadX", "bodyPadTop", "bodyPadBottom", "stateIconDisc", "stateMaxWidth", "stateLineGap", "heldOpacity", "heldBadgeDelayMs", "heldDimMs", "titleFont", "summaryFont", "summaryInk", "panelRadius", "liveDotSize", "spinnerSize", "spinnerStroke", "spinnerTurnMs", "chevronSize", "chevronStroke", "chipFlagW", "chipFlagH", "clickSlop", "typeaheadResetMs", "scrollMotion", "scrollRestMs", "rowTighten", "loadingLabelDelayMs", "pulseMs", "pulseLowOpacity", "skeletonBarHeight", "skeletonFigureWidth", "busyDotSize", "busyDotGap", "busyDotCount", "busyPeriodMs", "busyLowOpacity", "platePad", "hatchPitch", "stateDiscOpacity", "titleInk", "chipBand", "chipHoverBand", "gripHoverBand", "menuHoverBand", "chipInk", "chipHeldInk", "viewMenuInk", "gripMark", "menuMark", "menuHoverMark", "chevronMark", "liveMark", "spinnerMark", "statePlate", "stateTitleInk", "stateQuietTitleInk", "stateDetailInk", "stateFailureBand", "stateFailureMark", "busyMark", "artEdge", "tightPadLeft", "tightPadRight", "tightGap", "tightControlGap", "compactWidth", "iconGlyphSize", "iconOpacity", "iconMark", "menuHeight", "gripWidth", "gripHeight", "gripHoverMark", "timeFont", "chipRadius", "chipIconSize", "countryPadLeft", "countryPadRight", "countryCompactPadRight", "countryGap", "countryChevronGap", "countryCompactGap", "viewMenuPadLeft", "viewMenuPadRight", "viewMenuGap", "measurePadX", "measureGap", "headerRule", "panelEdge", "panelHighlight", "timePadLeft", "timePadRight", "timeGap", "timeIconSize", "pinnedDotStroke", "timeMark", "livePulseInset", "livePulseOpacity", "liveHoverMark", "labelSampleCount", "backSize", "backPlate", "backHoverPlate", "backMark", "drilledMeasureWidth", "drilledFlagWidth", "foldTimeWidth", "fitSlack", "footRowHeight", "footGap", "footSlotGap", "footWordGap", "footDotSize", "footCompactWidth", "footFont", "footFigureFont", "footInk", "footLinkInk", "footFigureInk", "footDotMark", "showIcon", "showHeaderRule", "showLivePulse", "controlsOrder"])?;
         Ok(Self {
             header_height: t.real("headerHeight")?,
             header_pad_left: t.real("headerPadLeft")?,
@@ -2893,10 +2879,6 @@ impl FrameStyle {
             state_title_ink: t.colour("stateTitleInk")?,
             state_quiet_title_ink: t.colour("stateQuietTitleInk")?,
             state_detail_ink: t.colour("stateDetailInk")?,
-            state_button_band: t.colour("stateButtonBand")?,
-            state_button_ink: t.colour("stateButtonInk")?,
-            state_primary_button_band: t.colour("statePrimaryButtonBand")?,
-            state_primary_button_ink: t.colour("statePrimaryButtonInk")?,
             state_failure_band: t.colour("stateFailureBand")?,
             state_failure_mark: t.colour("stateFailureMark")?,
             busy_mark: t.colour("busyMark")?,

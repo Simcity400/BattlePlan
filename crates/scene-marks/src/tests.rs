@@ -1992,7 +1992,7 @@ fn a_group_redeclaring_an_existing_slot_is_kept_in_a_full_slot_table() {
 fn a_record_with_a_nan_pattern_equals_its_own_copy() {
     let mut scene = Scene::new();
     let mut b = SceneBuilder::new();
-    let glass = Glass { tint: Color::hex(0x101010), flat_tint: Color::hex(0x202020), highlight: Color(0xffff_ffff), edge: Color(0xffff_ffff), edge_width: 1.0, source: GlassSource::Backdrop };
+    let glass = Glass { tint: Color::hex(0x101010), flat_tint: Color::hex(0x202020), highlight: Color(0xffff_ffff), edge: Color(0xffff_ffff), edge_width: 1.0, blur: 16.0, source: GlassSource::Backdrop };
     b.glass(Key::of("glass"), Rect::new(0.0, 0.0, 10.0, 10.0), 2.0, &glass);
     scene.reconcile_from(&mut b, Fades::NONE);
     let p = scene.patch();

@@ -1,6 +1,5 @@
 use scene_marks::{Color, Glass, GlassSource, Key, LensGlass, LensId, Rect, SceneBuilder, Shadow, Through};
 use scene_style::{ChromeStyle, ColourRole, FamilyStyles, FrameStyle, GlassSurface, GlassTier, LensFaceRole, Mode, Tokens, TypeRole};
-use widget_core::icons::{Icon, draw_marks};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Metrics {
@@ -61,6 +60,7 @@ pub struct Face {
     pub lifted: bool,
     pub lift: f32,
     pub through: Through,
+    pub blur: f32,
     pub source: GlassSource,
 }
 
@@ -86,6 +86,7 @@ pub fn face(b: &mut SceneBuilder, tokens: &Tokens, styles: &FamilyStyles, key: K
                 highlight: tokens.colour(f.panel_highlight).into(),
                 edge: tokens.colour(f.panel_edge).into(),
                 edge_width: tokens.stroke.get(scene_style::StrokeRole::Hairline),
+                blur: face.blur,
                 source: face.source,
             };
             b.glass(key, rect, radius, &glass);
@@ -97,10 +98,4 @@ pub fn backdrop(tokens: &Tokens, styles: &FamilyStyles) -> Through {
     let g = &tokens.lens;
     let panel: Color = tokens.colour(styles.frame.panel_tint).into();
     Through::frosted(tokens.glass_saturation, 1.0).then(1.0, 1.0, panel).then(g.frost.saturation, g.frost.brightness, Color::TRANSPARENT)
-}
-
-pub fn chevron(b: &mut SceneBuilder, tokens: &Tokens, m: &Metrics, key: Key, left: f32, centre_y: f32) -> f32 {
-    let rect = Rect::from_size(left, (centre_y - f32::midpoint(m.chevron, 0.0)).round(), m.chevron, m.chevron);
-    draw_marks(b, key.child("chevron"), rect, Icon::ChevronDown, tokens.colour(m.chevron_ink).into());
-    rect.x1
 }

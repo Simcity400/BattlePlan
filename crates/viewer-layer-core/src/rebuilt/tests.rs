@@ -1,5 +1,5 @@
 
-use super::{Build, Rebuilt, Seen, Whole};
+use super::{Build, Seen, Whole};
 use engine_executable::executable_tables::Tables;
 use crate::{layers::{Layer, Published, View}, test_support::recorded, vision, playhead_host::{MapSide, open, units::Units, views::Recording}};
 use playhead::{
@@ -225,10 +225,6 @@ fn layer_of<B: Build>(side: &MapSide, at: usize) -> &Whole<B> {
 
 fn probe_of(side: &MapSide) -> &Whole<Probe> {
     layer_of(side, 1)
-}
-
-fn in_order(side: &MapSide) -> Option<&Rebuilt<Hour>> {
-    side.parts().map(|_| layer_of::<InOrder>(side, 1).rebuilt())
 }
 
 fn vision_of(side: &MapSide) -> &vision::Vision {

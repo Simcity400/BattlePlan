@@ -484,6 +484,7 @@ pub struct Out<T> {
     step: u32,
     touched: usize,
     pub(crate) foot_words: Vec<(String, scene_style::TypeStyle, scene_marks::ShapedText)>,
+    pub(crate) lit: Option<crate::states::Lit>,
 }
 
 impl<T: Hash + Clone> Default for Out<T> {
@@ -508,6 +509,7 @@ impl<T: Hash + Clone> Out<T> {
             step: 0,
             touched: 0,
             foot_words: Vec::new(),
+            lit: None,
         }
     }
 

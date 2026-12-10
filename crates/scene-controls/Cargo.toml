@@ -12,7 +12,6 @@ doctest = false
 [dependencies]
 scene-marks.workspace = true
 scene-style.workspace = true
-widget-core.workspace = true
 
 [lints]
 workspace = true

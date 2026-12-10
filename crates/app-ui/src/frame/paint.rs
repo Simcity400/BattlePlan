@@ -378,7 +378,7 @@ impl Painter<'_> {
         }
         if skin.chip {
             let lifted = self.look.hovered == Some(ctl) && enabled;
-            let face = scene_controls::chip::Face { lifted, lift: pose.lift, through: self.through(at), source: scene_marks::GlassSource::Live };
+            let face = scene_controls::chip::Face { lifted, lift: pose.lift, through: self.through(at), blur: self.cx.tokens.blur.get(scene_style::BlurRole::Overlay), source: scene_marks::GlassSource::Live };
             scene_controls::chip::face(&mut out.b, self.cx.tokens, self.cx.styles, key, pose.rect(rect), radius * pose.scale, &face);
         } else if let Some(face) = skin.glass {
             let hover_shadow = matches!(skin.hover, Hover::Lift { shadow: true, .. }) && self.look.hovered == Some(ctl);

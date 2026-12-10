@@ -1,10 +1,12 @@
 use std::hash::Hash;
 use std::sync::Arc;
 
+use scene_controls::Kind;
+use scene_controls::paint::{Live, Paint};
 use scene_marks::{Key, Node, Point, Rect, RectStyle, Role, ShapedText, Stamp};
 use scene_style::{RadiusRole, SpaceRole, TypeRole};
 
-use crate::body::{Body, NOTHING_RANKED, NOTHING_SHOWN, StateText};
+use crate::body::{Action, Body, NOTHING_RANKED, NOTHING_SHOWN, StateText};
 use crate::ctx::{Ctx, baseline};
 use crate::out::{Out, Pulse};
 use crate::paint::hatch;
@@ -14,6 +16,12 @@ pub fn withhold(warnings: &[Arc<str>], hour: Option<i32>) {
     for warning in warnings {
         crate::missing::met(warning, None, hour);
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lit {
+    pub action: Action,
+    pub pressed: bool,
 }
 
 pub struct Nothing<'a> {
@@ -234,12 +242,15 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     if !buttons.is_empty() {
         y += cx.space(SpaceRole::Md);
         let mut x = (cxm - f32::midpoint(row_w, 0.0)).round();
+        let paint = Paint { c: kit, tokens: cx.tokens, scale: 1.0, opacity: 1.0 };
         for (action, (t, w)) in text.actions.iter().zip(&buttons) {
             let r = Rect::from_size(x, y, *w, btn_h);
             let key = Key::of(("state", "button", action.label()));
-            let (fill, ink) = if action.primary() { (f.state_primary_button_band, f.state_primary_button_ink) } else { (f.state_button_band, f.state_button_ink) };
-            out.b.rect(key, r, &RectStyle::fill(cx.ink(fill)).radius(cx.radius(kit.chip_radius)));
-            out.b.text(key.child("label"), Point::new((r.centre().x - f32::midpoint(t.width, 0.0)).round(), baseline(r.y0, r.height(), t)), t, cx.ink(ink));
+            let kind = if action.primary() { Kind::Primary } else { Kind::Secondary };
+            let lit = out.lit.as_ref().filter(|lit| lit.action == *action);
+            let live = Live { hovered: lit.is_some(), pressed: lit.is_some_and(|lit| lit.pressed), ..Live::default() };
+            scene_controls::paint::button(&mut out.b, &paint, key, r, kind, live);
+            out.b.text(key.child("label"), Point::new((r.centre().x - f32::midpoint(t.width, 0.0)).round(), baseline(r.y0, r.height(), t)), t, cx.ink(scene_controls::ink(kit, kind)));
             let hit = r.centred(r.width().max(f.hit_target), r.height().max(f.hit_target));
             let hit_key = out.hit_action(action.clone(), hit);
             out.node(Node::new(hit_key, Role::Button, r).name(action.label()));

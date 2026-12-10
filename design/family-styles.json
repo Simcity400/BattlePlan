@@ -130,20 +130,6 @@
     "statePlate"
    ]
   },
-  "stateButtonBand": "fill-control",
-  "stateButtonInk": {
-   "role": "text-primary",
-   "on": [
-    "stateButtonBand"
-   ]
-  },
-  "statePrimaryButtonBand": "accent",
-  "statePrimaryButtonInk": {
-   "role": "text-on-accent",
-   "on": [
-    "statePrimaryButtonBand"
-   ]
-  },
   "stateFailureBand": {
    "role": "negative",
    "opacity": "stateDiscOpacity"

@@ -71,6 +71,7 @@ fn composed_page_build(t: &Tokens, text: &TextSystem, size: [u32; 2]) -> Build {
             highlight: g.highlight.into(),
             edge: g.edge.into(),
             edge_width: g.edge_width,
+            blur: 16.0,
             source: GlassSource::Backdrop,
         },
     );
@@ -147,6 +148,7 @@ fn overlay_build(t: &Tokens) -> Build {
             highlight: o.highlight.into(),
             edge: o.edge.into(),
             edge_width: o.edge_width,
+            blur: 4.0,
             source: GlassSource::Live,
         },
     );
@@ -155,7 +157,7 @@ fn overlay_build(t: &Tokens) -> Build {
 
 fn build_scene_renderer(gpu: &app_shell::shell::Gpu, text: &Arc<TextSystem>, tokens: &Tokens, size: [u32; 2]) -> Renderer {
     let mut renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(text)).expect("scene renderer");
-    renderer.set_backdrop(BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation, 8.0));
+    renderer.set_backdrop(BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation));
     renderer.set_tier(GlassTier::Full);
     renderer.set_text_gamma(scene_render::TEXT_GAMMA[0], scene_render::TEXT_GAMMA[1]);
     renderer.set_ramp(RampId(0), tokens.ramp(RampKind::Sequential));
