@@ -559,13 +559,14 @@ fn a_reading_that_does_not_apply_says_its_columns_word_and_a_column_holding_noth
     for (key, deal, term) in [("a", "White Peace", Value::NotApplicable(reason("A white peace has no terms"))), ("b", "Conference", known(3))] {
         t.row(key).who(name, Who::named(deal)).value(terms, term).value(cooldown, Value::NotApplicable(reason("Not on cooldown"))).value(stats, Value::NotRecorded(reason(unheld))).value(width, known(5)).parent("all");
     }
+    t.row("a1").who(name, Who::named("Ceded State")).value(terms, known(1)).value(cooldown, Value::NotApplicable(reason("Not on cooldown"))).value(stats, Value::NotRecorded(reason(unheld))).value(width, known(2)).parent("a");
     let m = t.build().unwrap().into_model();
     let state = TableState { open: std::sync::Arc::new([(RowKey::from("all"), true)].into_iter().collect()), ..TableState::default() };
     let d = draw(&kit, &m, None, &state, body(700.0, 300.0));
     let column = |label: &str| m.columns().iter().position(|c| &*c.label == label).unwrap();
     let white = d.layout.placed(&RowKey::from("a")).unwrap();
     let cell = cell_of(white, column("Terms"));
-    assert_eq!((cell.printed.as_str(), cell.spoken.as_str()), ("No Terms", "No Terms"), "a reading that does not apply says the column's word");
+    assert_eq!((cell.printed.as_str(), cell.spoken.as_str()), ("No Terms", "No Terms"), "a reading that does not apply says the column's word, on a parent row that holds readings of its own too");
     assert!(d.layout.placed.iter().flat_map(texts).all(|t| t != "\u{2014}"), "and no cell draws the dash of a reading not recorded");
     let tip = tooltip(&m, &d.layout, &TableTarget::Cell(RowKey::from("a"), std::sync::Arc::from("terms"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Terms" && matches!(&r.value, TipValue::NotApplicable(why) if why.as_str() == "A white peace has no terms")), "its hover keeps the reason: {tip:?}");
@@ -1275,7 +1276,7 @@ proptest! {
             let row = m.rows.position(&p.key).unwrap();
             for c in [2usize, 3] {
                 let v = m.rows.cell(row, c).value().unwrap();
-                if m.rows.info(row).branch && !m.rows.cell(row, c).applies() {
+                if m.heading(row) && !m.rows.cell(row, c).applies() {
                     prop_assert!(p.cells().find(|x| x.column == c).is_none_or(|x| x.printed.is_empty()), "a group heading draws no cell that does not apply to it");
                     continue;
                 }
@@ -1362,7 +1363,7 @@ proptest! {
                     continue;
                 };
                 let Some(value) = f.item(Field::Value).map(|i| i.text().clone()) else {
-                    prop_assert!(m.rows.info(row).branch && !m.rows.cell(row, c).applies(), "only a group heading's cell that does not apply holds no fact");
+                    prop_assert!(m.heading(row) && !m.rows.cell(row, c).applies(), "only a group heading's cell that does not apply holds no fact");
                     continue;
                 };
                 let value = &value;

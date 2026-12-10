@@ -9,7 +9,7 @@ use widget_models::table::{Col, TableBuilder, TableModel, Who, kind};
 use crate::missions::{MISSIONS, WINGS};
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
-const READS: &[Read] = &[Read { dataset: &MISSIONS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &MISSIONS, params: &[] }, views::series::HOLDERS];
 const CHOOSE: &str = "Choose a country to see its air missions.";
 const MISSING: &str = "Air missions were not recorded";
 const ABSENT: &str = "Not recorded for this region at this hour";

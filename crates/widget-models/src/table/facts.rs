@@ -308,7 +308,7 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
     let mut tips: &'a [TipLine] = &[];
     let word = Some(inapplicable(look));
     let cell = model.rows().cell(row, column);
-    let heading = model.rows.info(row).branch && !cell.applies();
+    let heading = !cell.applies() && model.heading(row);
     let shape = match cell {
         _ if heading => Shape::Blank,
         TableCell::Blank | TableCell::Info(_) => Shape::Blank,

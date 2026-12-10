@@ -9,7 +9,7 @@ use widget_models::table::TableModel;
 use crate::operatives::OPERATIVES;
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
-const READS: &[Read] = &[Read { dataset: &OPERATIVES, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &OPERATIVES, params: &[] }, views::series::HOLDERS];
 const TIPS: &[&str] = &["experience", "target", "days-left", "captor", "captured-on"];
 
 const TABLE_LOOK: TableLook = TableLook {

@@ -1065,11 +1065,13 @@ impl TableModel {
         self.columns().iter().position(|c| &*c.key == key)
     }
 
+    /// A group heading: a parent row that holds no reading of its own beside its name, such as a category of designs.
+    pub fn heading(&self, row: usize) -> bool {
+        self.rows.info(row).branch && (INFO + 2..self.columns().len()).all(|c| self.look(c).kind.decorative() || !self.rows.cell(row, c).applies())
+    }
+
     fn readings(&self, column: usize) -> impl Iterator<Item = &TableCell> {
-        (0..self.rows.len()).filter(|&row| {
-            let info = self.rows.info(row);
-            !info.total && !info.branch
-        }).map(move |row| self.rows.cell(row, column))
+        (0..self.rows.len()).filter(|&row| !self.rows.info(row).total && !self.heading(row)).map(move |row| self.rows.cell(row, column))
     }
 
     /// Nothing in the column applies to any row it lists, so the table hides it and counts it with the columns hidden for room.

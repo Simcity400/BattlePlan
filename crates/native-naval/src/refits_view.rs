@@ -73,7 +73,7 @@ pub static TABLE: View = View {
     group: "Navy",
     label: "Table",
     family: Family::Table,
-    reads: &[Read { dataset: &REFITS, params: &[] }],
+    reads: &[Read { dataset: &REFITS, params: &[] }, views::series::HOLDERS],
     options: &[COUNTRY],
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
     program: Program::Stamped(views::Stamped::Table(program)),
