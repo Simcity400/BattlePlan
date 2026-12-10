@@ -439,7 +439,7 @@
   "crates/widget-core/src/panel.rs": {
     ".group(Key::": 3,
     "FamilyStyles::at": 1,
-    "styles.frame": 3,
+    "styles.frame": 4,
     "tokens.colour": 2,
     "tokens.motion": 1
   },

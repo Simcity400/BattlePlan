@@ -271,6 +271,10 @@ impl Family for HeatMatrix {
         }
     }
 
+    fn natural(_: &MatrixModel, layout: &MatrixLayout, _: &MatrixState) -> widget_core::natural::Natural {
+        layout.geo.natural
+    }
+
     fn foot(model: &MatrixModel, state: &MatrixState, cx: &Ctx<'_>) -> widget_core::frame::Foot {
         drilled_model(model, state).map_or_else(widget_core::frame::Foot::default, |m| <Breakdown as Family>::foot(&m, &parts_state(state), cx))
     }

@@ -149,6 +149,7 @@ pub struct Geo {
     pub extent_x: f32,
     pub rows_extent: f32,
     pub extent_y: f32,
+    pub natural: widget_core::natural::Natural,
 }
 
 #[derive(Clone, Debug)]
@@ -485,6 +486,10 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let roomy_margin = margin_of(st.cell_grow_max.max(st.margin_max_width));
     let roomy = wide && across(roomy_gutter, roomy_margin.1) > st.cell_max && fitted > st.row_height;
     let (gutter, (margin_compact, margin_w)) = if roomy { (roomy_gutter, roomy_margin) } else { (gutter, margin_of(st.margin_max_width)) };
+    let natural = widget_core::natural::Natural::size(
+        (roomy_gutter + cols * if wide { st.cell_grow_max.max(st.cell_max) } else { st.cell_max } + roomy_margin.1).max(st.wide_min - cx.styles.frame.body_pad_x - cx.styles.frame.body_pad_x),
+        body.height() - plot.height() + st.column_head_height + lines * st.row_height,
+    );
     let grid_x0 = plot.x0 + gutter;
     let room_x1 = (plot.x1 - margin_w).max(grid_x0);
     let row_min = if tiny { st.row_min_tiny } else { st.row_min };
@@ -520,6 +525,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         extent_x,
         rows_extent,
         extent_y: rows_extent + ch,
+        natural,
     }
 }
 

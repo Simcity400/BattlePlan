@@ -206,6 +206,10 @@ impl Family for Breakdown {
         state.list.pinned.as_ref() == Some(target)
     }
 
+    fn natural(_: &BreakdownModel, layout: &BreakdownLayout, _: &BreakdownState) -> widget_core::natural::Natural {
+        layout.natural
+    }
+
     fn foot(model: &BreakdownModel, state: &BreakdownState, cx: &Ctx<'_>) -> widget_core::frame::Foot {
         layout::foot_of(model, state, cx)
     }

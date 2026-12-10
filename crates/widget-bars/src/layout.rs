@@ -575,6 +575,7 @@ pub struct BarsLayout {
     pub chrome: Stamp,
     spare: Vec<Placed>,
     name_widths: Vec<(TextValue, f32)>,
+    pub natural: widget_core::natural::Natural,
 }
 
 impl BarsLayout {
@@ -1093,6 +1094,12 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         tops.push((y, rh));
         y += rh;
     }
+    let natural_row = match form {
+        Form::Race | Form::Split => st.row_height.get(if data_count <= st.comfortable_max_count as usize { Density::Comfortable } else { Density::Normal }),
+        _ => row_h,
+    };
+    let natural_rows: f32 = (0..shown).map(|i| if is_section(t, &cols, i) { st.section_height } else { natural_row }).sum();
+    let natural = widget_core::natural::Natural::tall(rows_top - body.y0 + natural_rows + st.pad_bottom + axis_h + if on_top { 0.0 } else { legend_h } + info_h);
     let trim = widget_core::list::spans(&tops, y, viewport).tighten(0.0, cx.styles.frame.row_tighten);
     let extent = y - widget_core::list::tightened(&mut tops, trim);
     let row_h = row_h - trim;
@@ -1322,6 +1329,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         chrome,
         spare,
         name_widths,
+        natural,
     }
 }
 
