@@ -220,6 +220,8 @@ fn lend_lease_balance_view_sets_received_against_sent_for_the_chosen_measure() {
     assert_eq!((BALANCE_VIEW.kind, BALANCE_VIEW.view, BALANCE_VIEW.title, BALANCE_VIEW.group, BALANCE_VIEW.label), ("lend-lease-balance", "default", "Lend-Lease Balance", "Economy", "Butterfly"));
     let unratioed = project(&BALANCE_VIEW.options([("ratio".to_owned(), OptionValue::Toggle(false))]).unwrap());
     assert_eq!(unratioed.spec.0.ratio, None, "the Ratio switch turns the column off");
+    let at_peace = project(&BALANCE_VIEW.options([("follow".to_owned(), OptionValue::Country(Some(Arc::from("ZZZ"))))]).unwrap());
+    assert!(matches!(side(&at_peace, "ZZZ", bars_col::LEFT), widget_data::model::Cell::Value(widget_data::Value::NotRecorded(why)) if why.as_str() == crate::lend_lease_balance_view::OFF_THE_ROSTERS), "a followed country in no war says why the recording holds no lend-lease for it");
 }
 
 #[test]

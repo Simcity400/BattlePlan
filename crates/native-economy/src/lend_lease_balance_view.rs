@@ -7,6 +7,7 @@ use crate::lend_lease_balance::{FUEL_RECEIVED, FUEL_SENT, INDUSTRY_RECEIVED, IND
 pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: "Measure", kind: OptionKind::Choice { choices: &[("industry", "Industry"), ("fuel", "Fuel")], default: "industry" } };
 
 pub const COUNTRY_HEAD: &str = "Country";
+pub const OFF_THE_ROSTERS: &str = "The recording keeps lend-lease totals only for countries in a war, and this country is in none at this hour.";
 
 pub static BALANCE_VIEW: View = View {
     kind: "lend-lease-balance",
@@ -25,6 +26,7 @@ pub static BALANCE_VIEW: View = View {
         };
         let bind = Bind {
             ratio: o.toggle(views::chart::RATIO.name).then_some((RatioTone::Neutral, views::chart::RATIO_DECIMALS)),
+            absent: Some(OFF_THE_ROSTERS),
             name_header: Some(COUNTRY_HEAD.into()),
             format: Some(widget_data::Format::Amount),
             unit: Some(unit.into()),
