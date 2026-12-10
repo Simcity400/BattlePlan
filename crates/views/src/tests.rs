@@ -2162,7 +2162,7 @@ fn a_lower_bound_is_kept_as_at_least_at_every_zoom_and_said_plain_never_as_a_bre
 #[test]
 fn a_view_declares_its_axis_as_fixed_bounds_from_zero_or_fitted_and_a_step_keeps_it() {
     use crate::series::{Axis, chart_with, step};
-    let look = crate::series::Look { measure: "Made-up share", format: widget_data::Format::RecordedPercent, decimals: 3, step: true, absent: NO_ROW };
+    let look = crate::series::Look { measure: "Made-up share", format: widget_data::Format::RecordedPercent(3), decimals: 3, step: true, absent: NO_ROW };
     let mut source = series_hours(0, 40, |hour, out| {
         out.lit();
         out.set(3, Stored::Value(40_000 + i64::from(hour) * 100));

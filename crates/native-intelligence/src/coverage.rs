@@ -68,9 +68,9 @@ pub fn table_columns() -> Vec<Column> {
         Column::new(COL_TO, "Target").format(Format::Integer),
         Column::new(COL_COVERED_CONTROLLED, "Controlled States").format(Format::Integer),
         Column::new(COL_COVERED_CORE, "Core States").format(Format::Integer),
-        Column::new(COL_STRENGTH_CONTROLLED, "Controlled Strength").format(Format::RecordedPercent),
-        Column::new(COL_STRENGTH_CORE, "Core Strength").format(Format::RecordedPercent),
-        Column::new(COL_STRONGEST, "Strongest State").format(Format::RecordedPercent),
+        Column::new(COL_STRENGTH_CONTROLLED, "Controlled Strength").format(Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS)),
+        Column::new(COL_STRENGTH_CORE, "Core Strength").format(Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS)),
+        Column::new(COL_STRONGEST, "Strongest State").format(Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS)),
     ]
 }
 

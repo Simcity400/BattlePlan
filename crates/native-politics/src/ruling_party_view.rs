@@ -11,7 +11,9 @@ use crate::government_changes::{self, COL_COUNTRY, COL_DATE, COL_IDEOLOGY, GOVER
 use crate::parties::{ABSENT, PARTIES, TOKEN};
 use crate::ruling_parties::{RULING_PARTIES, run_part, run_slot};
 
-const LOOK: Look = Look { measure: "Party Popularity", format: Format::RecordedPercent, decimals: 5, step: true, absent: ABSENT };
+const POPULARITY_GAME_DECIMALS: u8 = 2;
+
+const LOOK: Look = Look { measure: "Party Popularity", format: Format::RecordedPercent(POPULARITY_GAME_DECIMALS), decimals: 5, step: true, absent: ABSENT };
 
 const PARTS: Parts = Parts { names: Names::Labels(&PARTIES), form: Form::Share, area: true, drawn: &[] };
 

@@ -166,7 +166,7 @@ fn value_column(descriptor: &Descriptor) -> Column {
         Some(spec) => {
             let label = if spec.label.is_empty() { spec.key } else { spec.label };
             let format = match spec.unit {
-                Some("%") => Format::RecordedPercent,
+                Some("%") => Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS),
                 _ if spec.scale == Scale::ONE => Format::Integer,
                 _ => Format::Decimal1,
             };

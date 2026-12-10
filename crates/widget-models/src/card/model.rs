@@ -924,7 +924,7 @@ pub fn signed(format: &Format) -> Format {
             Format::Amount => NumberFormat::new(1 + 1),
             Format::Progress | Format::WholePercent => points(0),
             Format::Percent2 => points(1 + 1).fixed(),
-            Format::RecordedPercent => points(widget_data::fixed::MAX_SCALE),
+            Format::RecordedPercent(_) => points(widget_data::fixed::MAX_SCALE),
             Format::Share => NumberFormat::new(1).percent(Percent::Fraction),
             Format::ClockSeconds => NumberFormat::new(0).unit(SECONDS),
             Format::Date => NumberFormat::new(0),

@@ -10,7 +10,7 @@ use crate::occupiers::{ABSENT, COMPLIANCE, COMPLIED, HELD, OCCUPIERS, RESISTANCE
 
 pub const FACTS: &[series::Fact] = &[series::Fact { part: HELD, label: STATES.label, format: Format::Integer, decimals: 0 }];
 
-pub const LOOK: Look = Look { measure: "Average Resistance", format: Format::Percent2, decimals: RESISTANCE.decimals, step: true, absent: ABSENT };
+pub const LOOK: Look = Look { measure: "Average Resistance", format: Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS), decimals: RESISTANCE.decimals, step: true, absent: ABSENT };
 pub const MIX_LOOK: Look = Look { measure: "Average Resistance and Compliance", ..LOOK };
 
 fn line_look(options: &Options) -> Look {

@@ -348,22 +348,27 @@ fn display_precision_rules_for_units_signs_shares_progress_and_recorded_percent(
     assert_eq!(shown(f(100.0), &Format::Progress), "100%");
 
     let recorded = [
-        (0.0, false, "0%"),
-        (75.0, false, "75%"),
-        (75.3, false, "75.3%"),
-        (75.25, false, "75.25%"),
-        (0.14 * 100.0, false, "14%"),
-        (0.29 * 100.0, false, "28.99999%"),
-        (-5.2, false, "\u{2212}5.2%"),
-        (15.5, true, "+15.5%"),
-        (-10.2, true, "\u{2212}10.2%"),
-        (0.0, true, "0%"),
+        (0.0, 1, false, "0%"),
+        (75.0, 1, false, "75%"),
+        (75.3, 1, false, "75.3%"),
+        (75.25, 1, false, "75.2%"),
+        (0.14 * 100.0, 1, false, "14%"),
+        (0.29 * 100.0, 1, false, "28.9%"),
+        (65.335, 0, false, "65%"),
+        (99.999, 0, false, "99%"),
+        (45.20999, 2, false, "45.2%"),
+        (45.219, 2, false, "45.21%"),
+        (0.4, 0, false, "<1%"),
+        (-5.2, 1, false, "\u{2212}5.2%"),
+        (15.5, 1, true, "+15.5%"),
+        (-10.29, 1, true, "\u{2212}10.2%"),
+        (0.0, 1, true, "0%"),
     ];
-    for (value, signed, text) in recorded {
+    for (value, decimals, signed, text) in recorded {
         assert_eq!(
-            format_recorded_percent(f(value), signed),
+            format_recorded_percent(f(value), decimals, signed),
             text,
-            "recorded {value}"
+            "recorded {value} at {decimals} decimals"
         );
     }
     assert_eq!(shown(f(11.0 / 5975.0), &Format::Share), "0.1%");
@@ -385,9 +390,11 @@ fn display_precision_rules_for_units_signs_shares_progress_and_recorded_percent(
         ("14%".into(), "14.5%".into(), "14.5%".into())
     );
     assert_eq!(figure(0.0004, &Format::Share).1, "0.04%");
+    let percent = state(&Value::known(f(12.3456789)), &Format::RecordedPercent(1));
     assert_eq!(
-        figure(12.3456789, &Format::RecordedPercent).1,
-        "12.3456789%"
+        (percent.drawn.as_str(), percent.unabbreviated.as_str(), percent.exact.as_str(), percent.spoken.as_str()),
+        ("12.3%", "12.3456789%", "12.3456789%", "12.3456789%"),
+        "a recorded percent shows the game's decimals and keeps every recorded digit for the hover, speech and export"
     );
     assert_eq!(
         state(&Value::known(Fixed::integer(0)), &Format::Share).exact,
@@ -518,8 +525,8 @@ fn a_number_is_cut_from_its_round_trip_spelling_never_rounded_first() {
         "1,000,000,000,000,000,000,000"
     );
     assert_eq!(
-        format_recorded_percent(f(0.09999999999999998), false),
-        "0.09999%"
+        format_recorded_percent(f(0.09999999999999998), 1, false),
+        "<0.1%"
     );
     assert_eq!(format_share(f(0.0009999999999999998)).unwrap(), "<0.1%");
 }
@@ -666,7 +673,7 @@ fn any_format() -> impl Strategy<Value = Format> {
         Just(Format::Decimal1),
         Just(Format::Percent2),
         Just(Format::Progress),
-        Just(Format::RecordedPercent),
+        (0..=5u8).prop_map(Format::RecordedPercent),
         Just(Format::Share),
         Just(Format::WholePercent),
         Just(Format::Amount),
@@ -884,7 +891,7 @@ fn a_date_figure_prints_an_hour_as_the_app_draws_dates_and_every_older_format_ke
         Format::Decimal1,
         Format::Percent2,
         Format::Progress,
-        Format::RecordedPercent,
+        Format::RecordedPercent(DEFAULT_PERCENT_DECIMALS),
         Format::Share,
         Format::WholePercent,
         Format::Amount,
@@ -896,7 +903,8 @@ fn a_date_figure_prints_an_hour_as_the_app_draws_dates_and_every_older_format_ke
     }
     assert_eq!(Format::Number(number(2)).to_bytes(), [10, 2, 0, 0, 0, 0], "a number keeps its tag and its fields");
     assert_eq!(Format::Date.to_bytes(), [11], "the date is coded after the number, so no other format moves");
-    for format in older.into_iter().chain([Format::Number(number(3).signed().unit("days")), Format::Date]) {
+    assert_eq!(Format::RecordedPercent(0).to_bytes(), [12, 0], "a recorded percent at other decimals is coded after the date, so a stored one-decimal percent keeps its byte");
+    for format in older.into_iter().chain([Format::Number(number(3).signed().unit("days")), Format::Date, Format::RecordedPercent(0), Format::RecordedPercent(2)]) {
         assert_eq!(Format::from_bytes(&format.to_bytes()), Ok(format.clone()), "{format:?} round-trips");
     }
 }

@@ -135,7 +135,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
     }
     slot_rows.sort_by_key(|(index, key, _)| (*index, *key));
 
-    let mut b = MeterBuilder::new(hour, "Progress", Format::RecordedPercent);
+    let mut b = MeterBuilder::new(hour, "Progress", Format::RecordedPercent(crate::slots::PROGRESS_GAME_DECIMALS));
     b.pictures().max_label("Complete").note_label("Estimate");
 
     let mut researching = 0usize;

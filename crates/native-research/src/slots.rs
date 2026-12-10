@@ -10,6 +10,8 @@ use replay_data::rows::{ResearchAssignmentRow, ResearchModifierRow as M, TableId
 use widget_data::model::{Cell, Column, Paint, RowKey};
 use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
+pub const PROGRESS_GAME_DECIMALS: u8 = 1;
+
 pub const COL_SLOT: &str = "slot";
 pub const COL_STATUS: &str = "status";
 pub const COL_NAME: &str = "name";
@@ -135,7 +137,7 @@ pub fn table_columns() -> Vec<Column> {
         .iter()
         .map(|c| match c.key {
             COL_SLOT | COL_DAYS_LEFT | COL_READ_HOUR => Column::new(c.key, c.label).format(Format::Integer),
-            COL_PROGRESS => Column::new(c.key, c.label).format(Format::RecordedPercent),
+            COL_PROGRESS => Column::new(c.key, c.label).format(Format::RecordedPercent(PROGRESS_GAME_DECIMALS)),
             COL_BANKED_DAYS => Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(2))),
             _ => Column::new(c.key, c.label),
         })

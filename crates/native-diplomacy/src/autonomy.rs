@@ -72,7 +72,7 @@ pub fn table_columns() -> Vec<Column> {
         Column::new(COL_SCORE, "Score").format(score_fmt.clone()),
         Column::new(COL_LOWER, "Lower").format(score_fmt.clone()),
         Column::new(COL_UPPER, "Upper").format(score_fmt),
-        Column::new(COL_PROGRESS, "Within Level").format(Format::RecordedPercent),
+        Column::new(COL_PROGRESS, "Within Level").format(Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS)),
     ]
 }
 

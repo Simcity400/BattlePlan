@@ -75,6 +75,11 @@ impl<'a> Ctx<'a> {
         self.text.shape(text, &style, Some(max_width))
     }
 
+    pub fn fit_entire(&self, text: &str, role: TypeRole, max_width: f32) -> Option<ShapedText> {
+        let shaped = self.text.shape(text, &self.ty(role), None);
+        (!text.is_empty() && shaped.width <= max_width).then_some(shaped)
+    }
+
     pub fn fit_words(&self, text: &str, role: TypeRole, max_width: f32) -> Option<ShapedText> {
         let style = self.ty(role);
         let whole = |s: &str| Some(self.text.shape(s, &style, None)).filter(|t| !s.is_empty() && t.width <= max_width);

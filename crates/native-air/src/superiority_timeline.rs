@@ -58,7 +58,7 @@ pub(crate) fn partial_region_name(region: u32, why: &str) -> TextValue {
 }
 
 pub(crate) fn share_scale() -> Scale {
-    Scale::diverging(Format::RecordedPercent)
+    Scale::diverging(Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS))
         .fixed(Fixed::ZERO, Fixed::integer(100))
         .around(Fixed::integer(50))
         .unit("%")

@@ -430,10 +430,11 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     let title = info.tip_title.as_ref().map_or_else(|| name.drawn.clone(), ToString::to_string);
     let mut rows = Vec::new();
     let placed = l.placed(key);
-    if l.fit.rank_w > 0.0 && info.parent.is_none() && !info.total {
-        let rank = l.order.position(&order::LineId::Row(key.clone())).map_or(0, |i| l.order.lines[i].rank);
-        rows.extend(facts::rank_row(rank, l.order.unranked.as_deref()));
+    if l.fit.rank_w > 0.0 && info.parent.is_none() && !info.total && let Some(why) = l.order.unranked.as_deref() {
+        rows.extend(facts::rank_row(0, Some(why)));
     }
+    let out = |column: usize| placed.and_then(|p| p.outs.iter().find(|o| o.column == column));
+    let mut adds = info.hour.is_some() || !matches!(out(crate::model::INFO + 1), Some(o) if !o.partial);
     for column in 1..model.columns().len() {
         let look = model.look(column);
         if look.hidden || matches!(look.kind, Kind::Mark | Kind::Action) {
@@ -444,13 +445,22 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         }
         let focus = matches!(target, TableTarget::Cell(_, c) if *c == model.columns()[column].key);
         let mut f = facts::compose(model, row, column, None);
-        if let Some(out) = placed.and_then(|p| p.outs.iter().find(|o| o.column == column)) {
-            f.art = out.art.clone();
+        match out(column) {
+            Some(o) if !o.partial => rows.extend(f.tips.iter().map(facts::tip_line)),
+            drawn => {
+                if let Some(o) = drawn {
+                    f.art = o.art.clone();
+                }
+                rows.extend(f.tip_rows(focus, &title));
+            }
         }
-        rows.extend(f.tip_rows(focus, &title));
     }
     rows.extend(info.tips.iter().map(facts::tip_line));
     let note: Vec<&str> = [info.tip_note.as_deref(), info.tip_action.as_deref()].into_iter().flatten().collect();
+    adds |= info.tip_title.as_ref().is_some_and(|t| **t != *name.drawn);
+    if rows.is_empty() && note.is_empty() && !adds {
+        return None;
+    }
     let art = match model.rows().cell(row, crate::model::INFO + 1) {
         crate::model::TableCell::Who(w) => w.art.clone(),
         _ => None,

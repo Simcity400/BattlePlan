@@ -287,8 +287,7 @@ fn a_column_with_a_sort_key_sorts_by_the_key_and_shows_its_text() {
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
     assert!(d.layout.fit.cols.iter().all(|c| c.column != 2), "the key column is never drawn");
     assert!(d.layout.placed.iter().all(|p| p.rank == 0), "an unread key withholds every rank");
-    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("B"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Level") && tip.rows.iter().all(|r| r.label != "Level key"), "nor listed in a row's tooltip");
+    assert!(tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("B"))).is_none(), "nor listed in a row's tooltip: a row that shows every column whole has no card");
     let mut t = TableBuilder::new(1);
     let a = t.figure("a", "A", Format::Integer).id();
     let b = t.text("b", "B").sort_by(a).id();
@@ -308,8 +307,8 @@ fn a_missing_picture_is_a_placeholder_that_says_nothing_about_why() {
     assert!(d.picture.wants.art.is_empty(), "a missing picture is never asked for");
     let row = d.layout.placed(&RowKey::from("a")).unwrap();
     assert!(row.cells().all(|c| !c.spoken.contains("picture not available")), "{:?}", row.cells().map(|c| c.spoken.clone()).collect::<Vec<_>>());
-    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("a"))).unwrap();
-    assert!(tip.rows.iter().all(|r| r.label != "Picture"), "{:?}", tip.rows);
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("a")));
+    assert!(tip.as_ref().is_none_or(|tip| tip.rows.iter().all(|r| r.label != "Picture")), "{tip:?}");
 }
 
 #[test]
@@ -366,6 +365,8 @@ fn a_narrow_table_compacts_its_least_important_figures_before_it_hides_a_column(
     assert!(said.contains(&"9,999,999".to_owned()), "the sorted figure stays exact while the others make room: {said:?}");
     let tip = tooltip(&large, &crowded.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
     assert!(tip.rows.iter().filter(|r| r.label.starts_with('V')).all(|r| matches!(&r.value, TipValue::Figure(f) if f == "9,999,999")), "the hover gives every exact figure: {:?}", tip.rows);
+    let listed: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).filter(|l| l.starts_with('V')).collect();
+    assert!(!listed.contains(&"V0") && listed.len() == said.iter().filter(|t| *t == "9.99M").count(), "the hover lists only the figures the row abbreviates, never one it shows whole: {listed:?}");
     let tight = draw(&kit, &large, None, &TableState::default(), body(at_rest * 0.45, 200.0));
     assert!(!tight.layout.fit.hidden.is_empty(), "when compact figures are not enough, a column gives way");
     let said = texts(tight.layout.placed(&RowKey::from("A")).unwrap());
@@ -589,9 +590,10 @@ fn the_tooltip_and_the_mirror_share_one_date_presenter() {
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
     let p = d.layout.placed(&RowKey::from("e1")).unwrap();
     let printed = p.cells().find(|c| c.column == 1).unwrap().spoken.clone();
-    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("e1"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.value == TipValue::Figure(printed.clone())), "{printed} in {:?}", tip.rows);
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("e1"))).expect("a log row's card gives the hour its date stands for");
     assert_eq!(tip.hour, Some(base + 3), "a log row's tooltip names its own hour");
+    assert!(widget_core::date::format_date_time(base + 3).starts_with(&printed), "the card's heading and the row print the day alike: {printed}");
+    assert!(tip.rows.iter().all(|r| r.value != TipValue::Figure(printed.clone())), "the date the row shows whole is not repeated: {:?}", tip.rows);
 }
 
 #[test]
@@ -630,8 +632,9 @@ fn a_pending_name_reads_as_loading_in_print_speech_and_tooltip() {
     let p = &d.layout.placed[0];
     assert!(texts(p).iter().any(|t| t.starts_with('\u{2026}')), "{:?}", texts(p));
     assert_eq!(p.name, "Loading");
-    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("X"))).unwrap();
-    assert_eq!(tip.rows[0].value, TipValue::Pending("Identity loading".into()));
+    assert!(tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("X"))).is_none(), "a row that shows every column whole has no card");
+    let line = crate::facts::compose(&m, 0, name.index(), None).tip_rows(false, &p.name);
+    assert_eq!(line[0].value, TipValue::Pending("Identity loading".into()), "where the card lists the name, it lists it as loading");
 }
 
 #[test]
@@ -1405,12 +1408,12 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     assert_eq!(shown("army"), Some(widget_core::Shown::Missing), "and shows it as missing");
     assert_eq!((cell_of(p, army.index()).printed.as_str(), cell_of(p, army.index()).spoken.as_str()), ("\u{2014}", "Not recorded"));
     assert_eq!(exact_text(&m, 0, army.index()), "Not recorded");
-    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())), "the tooltip keeps the typed reason for the recording details");
+    let line = |column: usize| crate::facts::compose(&m, 0, column, None).tip_rows(false, "Arvenia");
+    assert!(line(army.index()).iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())), "a card line keeps the typed reason for the recording details");
     assert_eq!(cell_of(p, navy.index()).spoken, "7");
     assert_eq!(exact_text(&m, 0, navy.index()), "7");
     assert_eq!(shown("navy"), Some(widget_core::Shown::Exact), "a partial column's figures are plain numbers");
-    assert!(tip.rows.iter().any(|r| r.label == "Navy" && r.value == TipValue::Partial { figure: "7".into(), reason: "Fleets in port unread".into() }));
+    assert!(line(navy.index()).iter().any(|r| r.label == "Navy" && r.value == TipValue::Partial { figure: "7".into(), reason: "Fleets in port unread".into() }));
     assert!(!reading.iter().any(|x| x.fact.starts_with("head")), "a column header carries no qualification mark");
 }
 
@@ -1445,8 +1448,8 @@ fn an_absent_flags_cell_keeps_its_reason_and_only_decorative_cells_may_be_blank(
     assert_eq!(cell_of(p, allies.index()).spoken, "Not recorded");
     assert!(TableFamily::drawn(&m, &d.layout).iter().any(|x| &*x.subject == "r" && x.fact == "allies" && x.shown == widget_core::Shown::Missing), "and is shown as missing");
     assert_eq!(exact_text(&m, 0, allies.index()), "Not recorded");
-    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Allies" && r.value == TipValue::NotRecorded("Alliances unread".into())), "{:?}", tip.rows);
+    let line = crate::facts::compose(&m, 0, allies.index(), None).tip_rows(false, "Arvenia");
+    assert!(line.iter().any(|r| r.label == "Allies" && r.value == TipValue::NotRecorded("Alliances unread".into())), "{line:?}");
     let mut t = TableBuilder::new(1);
     let who = t.who("who", "Who").id();
     let v = t.figure("v", "Value", Format::Integer).id();
@@ -1740,9 +1743,7 @@ fn a_stored_sort_and_pointer_name_their_column_by_key_across_a_reorder() {
         let x = d.layout.placed(&RowKey::from("x")).unwrap();
         assert!(x.all_marks().all(|(_, mk)| !matches!(mk, Mark::Ring { .. } | Mark::Focus { .. })), "the pointed cell is not ringed: the row's hover band marks it");
         let target = TableFamily::pointed(&m, &state, &d.layout).expect("the pointer names a cell");
-        let tip = TableFamily::tooltip(&m, &d.layout, &target, None).expect("the pointed cell's tooltip");
-        let named: Vec<&str> = tip.rows.iter().filter(|r| r.tone == widget_core::Tone::Positive).map(|r| r.label.as_str()).collect();
-        assert_eq!(named, ["a"], "the pointer names column a");
+        assert_eq!(target, TableTarget::Cell(RowKey::from("x"), "a".into()), "the pointer names column a");
     }
 }
 
@@ -2008,8 +2009,12 @@ fn a_hovered_header_and_a_focused_cell_have_their_own_tooltips() {
     p.key(&cx, Nav::Right, Mods::default(), 1);
     p.key(&cx, Nav::Right, Mods::default(), 2);
     p.rebuild(&cx, Fades::NONE);
-    let tip = p.tooltip().unwrap();
-    assert!(tip.rows.iter().any(|r| r.tone == widget_core::Tone::Positive), "the focused cell's row is marked: {:?}", tip.rows);
+    let focused = p.state().cell.clone().expect("the keys focus a cell");
+    let column = p.model().and_then(|m| m.column(&focused)).expect("a known column");
+    let shown_whole = p.layout().unwrap().placed.iter().flat_map(|l| &l.outs).any(|o| o.column == column && !o.partial);
+    let tip = p.tooltip();
+    let marked = tip.as_ref().is_some_and(|tip| tip.rows.iter().any(|r| r.tone == widget_core::Tone::Positive));
+    assert_eq!(marked, !shown_whole, "a focused cell is marked in the card only when the row does not show it whole: {tip:?}");
 }
 
 #[test]
@@ -3230,8 +3235,8 @@ fn a_table_tooltip_follows_its_gliding_row() {
         let who = t.who("c", "Country").id();
         let v = t.figure("v", "Value", Format::Integer).id();
         t.sort(v, Direction::Descending);
-        t.row("x").who(who, Who::named("X")).value(v, known(x));
-        t.row("y").who(who, Who::named("Y")).value(v, known(y));
+        t.row("x").who(who, Who::named("X")).value(v, known(x)).tip_note("Held since 1936");
+        t.row("y").who(who, Who::named("Y")).value(v, known(y)).tip_note("Held since 1936");
         widget_core::model::Valid::new(t.build().unwrap().into_model()).unwrap()
     };
     let mut p = table_panel();

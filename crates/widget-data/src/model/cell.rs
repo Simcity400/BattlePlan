@@ -286,7 +286,7 @@ const FORMATS: &[Format] = &[
     Format::Decimal1,
     Format::Percent2,
     Format::Progress,
-    Format::RecordedPercent,
+    Format::RecordedPercent(crate::format::DEFAULT_PERCENT_DECIMALS),
     Format::Share,
     Format::WholePercent,
     Format::Amount,
@@ -295,6 +295,7 @@ const FORMATS: &[Format] = &[
 ];
 
 const DATE_TAG: u8 = FORMATS.len() as u8 + 1;
+const PERCENT_TAG: u8 = DATE_TAG + 1;
 
 impl Codec for Format {
     fn encode(&self, w: &mut Writer) {
@@ -308,6 +309,10 @@ impl Codec for Format {
                 w.opt(&n.unit, |w, u| w.str(u));
             }
             Format::Date => w.u8(DATE_TAG),
+            Format::RecordedPercent(decimals) if *decimals != crate::format::DEFAULT_PERCENT_DECIMALS => {
+                w.u8(PERCENT_TAG);
+                w.u8(*decimals);
+            }
             other => w.u8(index_of(FORMATS, other)),
         }
     }
@@ -316,6 +321,9 @@ impl Codec for Format {
         let tag = r.u8()?;
         if tag == DATE_TAG {
             return Ok(Format::Date);
+        }
+        if tag == PERCENT_TAG {
+            return Ok(Format::RecordedPercent(r.u8()?));
         }
         if usize::from(tag) == FORMATS.len() {
             let decimals = r.u8()?;

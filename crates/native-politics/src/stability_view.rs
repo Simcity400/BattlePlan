@@ -18,7 +18,7 @@ const OPTIONS: &[OptionSpec] = &[COUNTRIES, COUNTRY, chart::WINDOW, STABILITY_LI
 
 pub const BOTH_OFF: &str = "Both lines are switched off in the settings.";
 
-const LOOK: Look = Look { measure: "Stability & War Support", format: Format::RecordedPercent, decimals: STABILITY_COL.decimals, step: true, absent: ABSENT };
+const LOOK: Look = Look { measure: "Stability & War Support", format: Format::RecordedPercent(crate::stability::GAME_DECIMALS), decimals: STABILITY_COL.decimals, step: true, absent: ABSENT };
 
 const BOTH: Parts = Parts { drawn: &[(STABILITY_PART, Role::Primary), (WAR_SUPPORT_PART, Role::Comparison)], ..Parts::lines(Names::Columns(&STABILITY)) };
 const STABILITY_ONLY: Parts = Parts { drawn: &[(STABILITY_PART, Role::Primary)], ..Parts::lines(Names::Columns(&STABILITY)) };

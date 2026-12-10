@@ -131,7 +131,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
     dated.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
     undated.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
-    let mut b = CardBuilder::new(hour, "Progress", Format::RecordedPercent);
+    let mut b = CardBuilder::new(hour, "Progress", Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS));
     b.art_shape(ArtShape::Square).strong_titles().plated_art();
     let hundred = Value::known(Fixed::integer(100));
 

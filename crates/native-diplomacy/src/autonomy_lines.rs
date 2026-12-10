@@ -7,7 +7,7 @@ use widget_models::time_chart::TimeChartModel;
 
 use crate::autonomy_series::{ABSENT, AUTONOMY, PROGRESS};
 
-pub const LOOK: Look = Look { measure: "Within Level", format: Format::RecordedPercent, decimals: PROGRESS.decimals, step: true, absent: ABSENT };
+pub const LOOK: Look = Look { measure: "Within Level", format: Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS), decimals: PROGRESS.decimals, step: true, absent: ABSENT };
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     series::chart(&LOOK, &Lines::of(options, beside), slice, hour)

@@ -133,14 +133,17 @@ fn note_of(status: &TextValue, amount: &Value, threshold: &Value, bonus_days: &V
             return Some(TextValue::Known(text));
         }
     }
+    amounts(amount, threshold, false).or_else(|| threshold.reason().cloned().map(TextValue::NotRecorded))
+}
+
+fn amounts(amount: &Value, threshold: &Value, compact: bool) -> Option<TextValue> {
+    amount.measured()?;
+    threshold.measured()?;
     let fmt = Format::Number(NumberFormat::new(2));
-    let opts = FormatOptions::default();
-    if amount.measured().is_some() && threshold.measured().is_some() {
-        let a = format_value(amount, &fmt, &opts).ok()?.drawn;
-        let t = format_value(threshold, &fmt, &opts).ok()?.drawn;
-        return Text::new(format!("{a} / {t}")).ok().map(TextValue::Known);
-    }
-    threshold.reason().cloned().map(TextValue::NotRecorded)
+    let opts = FormatOptions { compact, ..FormatOptions::default() };
+    let a = format_value(amount, &fmt, &opts).ok()?.drawn;
+    let t = format_value(threshold, &fmt, &opts).ok()?.drawn;
+    Text::new(format!("{a} / {t}")).ok().map(TextValue::Known)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,6 +163,7 @@ struct Row {
     status: TextValue,
     progress: Value,
     note: Option<TextValue>,
+    short: Option<TextValue>,
     pct: Option<Fixed>,
     owner_sort: String,
     target_sort: String,
@@ -218,13 +222,14 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
         };
         let pct = progress.measured();
         let note = note_of(&status, &amount, &threshold, &bonus_days);
+        let short = amounts(&amount, &threshold, true).filter(|short| Some(short) != note.as_ref());
         let seen = |c: usize| state.table.cell(at, c).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NO_SLOT)));
         let started = day_of(&seen(started_col));
         let broke = (bucket == Bucket::Broken).then(|| {
             let at = seen(broken_col);
             (at.measured().and_then(|h| i32::try_from(h.trunc()).ok()), day_of(&at))
         });
-        rows.push(Row { key: row.key.as_str().to_owned(), bucket, owner, owner_slot: from_slot, target, status, progress, note, pct, owner_sort, target_sort, started, broke });
+        rows.push(Row { key: row.key.as_str().to_owned(), bucket, owner, owner_slot: from_slot, target, status, progress, note, short, pct, owner_sort, target_sort, started, broke });
     }
 
     let mut b = MeterBuilder::new(hour, "Decryption", Format::WholePercent);
@@ -275,9 +280,12 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
             continue;
         }
         for row in group {
-            let meter = b.pair(&row.key, row.owner.clone(), row.target.clone(), row.progress.clone(), max.clone()).sub(row.status.clone()).fact(STARTED, row.started.clone());
+            let mut meter = b.pair(&row.key, row.owner.clone(), row.target.clone(), row.progress.clone(), max.clone()).sub(row.status.clone()).fact(STARTED, row.started.clone());
             if let Some(note) = &row.note {
-                meter.note(note.clone());
+                meter = meter.note(note.clone());
+            }
+            if let Some(short) = &row.short {
+                meter.short_note(short.clone());
             }
         }
     }

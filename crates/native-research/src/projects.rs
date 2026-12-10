@@ -182,7 +182,7 @@ pub fn table_columns() -> Vec<Column> {
         .iter()
         .map(|c| match c.key {
             COL_OWNER | COL_LOCAL | COL_DEFINITION | COL_COMPLETED_AT => Column::new(c.key, c.label).format(Format::Integer),
-            COL_PROGRESS => Column::new(c.key, c.label).format(Format::RecordedPercent),
+            COL_PROGRESS => Column::new(c.key, c.label).format(Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS)),
             _ => Column::new(c.key, c.label),
         })
         .collect()

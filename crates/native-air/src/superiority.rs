@@ -80,7 +80,7 @@ pub fn table_columns() -> Vec<Column> {
         .iter()
         .map(|c| match c.key {
             COL_NAME => Column::new(c.key, c.label),
-            COL_SHARE => Column::new(c.key, c.label).format(Format::RecordedPercent),
+            COL_SHARE => Column::new(c.key, c.label).format(Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS)),
             COL_FRIENDLY | COL_ENEMY => Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(2))),
             _ => Column::new(c.key, c.label).format(Format::Integer),
         })
