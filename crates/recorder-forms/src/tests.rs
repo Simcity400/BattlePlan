@@ -953,6 +953,14 @@ fn aces_continue_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_946
 }
 
 #[test]
+fn last_months_losses_are_handed_over_after_a_stop_as_an_unbroken_run_holds_them_in_the_case_of_coverage_seed_10195490907262754856() {
+    let mut hours = hours_with_gaps(27, &[11, 13]);
+    hours[26].coverage[0] = dataset::testing::Coverage::Truncated;
+    let plan = Plan { start: 23, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours }] };
+    stopped_and_loaded(&plan, 10_195_490_907_262_754_856, 23).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
 fn an_ended_battle_still_listed_after_a_stop_numbers_no_place_again_in_the_case_of_coverage_seed_17142226645597476059() {
     let plan = Plan { start: 23, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(15) }] };
     stopped_and_loaded(&plan, 17_142_226_645_597_476_059, 4).unwrap_or_else(|why| panic!("{why}"));
