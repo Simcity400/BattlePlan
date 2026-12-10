@@ -709,8 +709,11 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     }
     let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
     let tall = rows_top - body.y0 + extent;
-    let trim = if feed.is_some() { 0.0 } else { widget_core::Track::new(extent, viewport, |y| ruler_band(&panes, extent, y)).tighten(0.0, cx.styles.frame.row_tighten) };
-    if trim > 0.0 {
+    let frame = &cx.styles.frame;
+    let trim = if feed.is_some() { 0.0 } else { widget_core::Track::new(extent, viewport, |y| ruler_band(&panes, extent, y)).tighten(0.0, frame.row_tighten) };
+    let lines = panes.iter().map(|p| p.geo.count).max().unwrap_or(0);
+    let trim = if trim > 0.0 || feed.is_some() || spec.paged.is_some() { trim } else { -widget_core::natural::Rules::of(frame).grow(base, extent, lines, viewport) };
+    if trim != 0.0 {
         for p in &mut panes {
             p.geo = geometry(model, &order, p.lines.clone(), p.pick.as_deref(), st, (base, trim), &heights);
         }

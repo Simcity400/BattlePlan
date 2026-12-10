@@ -2473,6 +2473,8 @@ pub struct FrameStyle {
     pub fit_chart_power_ratio: f32,
     pub fit_tile_width: f32,
     pub fit_tile_height: f32,
+    pub fit_kept_count: u32,
+    pub fit_spread_ratio: f32,
     pub icon_glyph_size: f32,
     pub icon_opacity: f32,
     pub icon_mark: ColourRole,
@@ -2618,12 +2620,14 @@ impl FrameStyle {
         tight_gap: 4.0,
         tight_control_gap: 4.0,
         compact_width: 400.0,
-        fit_max_ratio: 2.0,
+        fit_max_ratio: 2.5,
         fit_step_ratio: 0.03125,
         fit_chart_max_ratio: 1.5,
         fit_chart_power_ratio: 0.35,
         fit_tile_width: 560.0,
         fit_tile_height: 280.0,
+        fit_kept_count: 3,
+        fit_spread_ratio: 1.5,
         icon_glyph_size: 15.0,
         icon_opacity: 0.8,
         icon_mark: ColourRole::TextSecondary,
@@ -2768,6 +2772,8 @@ impl FrameStyle {
             fit_chart_power_ratio: d.fit_chart_power_ratio,
             fit_tile_width: scale.px(d.fit_tile_width),
             fit_tile_height: scale.px(d.fit_tile_height),
+            fit_kept_count: d.fit_kept_count,
+            fit_spread_ratio: d.fit_spread_ratio,
             icon_glyph_size: scale.px(d.icon_glyph_size),
             icon_opacity: d.icon_opacity,
             icon_mark: d.icon_mark,
@@ -2829,7 +2835,7 @@ impl FrameStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("frame", &["headerHeight", "headerPadLeft", "headerPadRight", "iconSize", "titleGap", "controlHeight", "controlGap", "menuWidth", "hitTarget", "bodyPadX", "bodyPadTop", "bodyPadBottom", "stateIconDisc", "stateMaxWidth", "stateLineGap", "heldOpacity", "heldBadgeDelayMs", "heldDimMs", "titleFont", "summaryFont", "summaryInk", "panelRadius", "panelBlur", "liveDotSize", "spinnerSize", "spinnerStroke", "spinnerTurnMs", "chevronSize", "chevronStroke", "chipFlagW", "chipFlagH", "clickSlop", "typeaheadResetMs", "scrollMotion", "scrollRestMs", "rowTighten", "loadingLabelDelayMs", "pulseMs", "pulseLowOpacity", "skeletonBarHeight", "skeletonFigureWidth", "busyDotSize", "busyDotGap", "busyDotCount", "busyPeriodMs", "busyLowOpacity", "platePad", "hatchPitch", "stateDiscOpacity", "titleInk", "chipBand", "chipHoverBand", "gripHoverBand", "menuHoverBand", "chipInk", "chipHeldInk", "viewMenuInk", "gripMark", "menuMark", "menuHoverMark", "chevronMark", "liveMark", "spinnerMark", "statePlate", "stateTitleInk", "stateQuietTitleInk", "stateDetailInk", "stateFailureBand", "stateFailureMark", "busyMark", "artEdge", "tightPadLeft", "tightPadRight", "tightGap", "tightControlGap", "compactWidth", "fitMaxRatio", "fitStepRatio", "fitChartMaxRatio", "fitChartPowerRatio", "fitTileWidth", "fitTileHeight", "iconGlyphSize", "iconOpacity", "iconMark", "menuHeight", "gripWidth", "gripHeight", "gripHoverMark", "timeFont", "chipRadius", "chipIconSize", "countryPadLeft", "countryPadRight", "countryCompactPadRight", "countryGap", "countryChevronGap", "countryCompactGap", "viewMenuPadLeft", "viewMenuPadRight", "viewMenuGap", "measurePadX", "measureGap", "headerRule", "panelEdge", "panelHighlight", "timePadLeft", "timePadRight", "timeGap", "timeIconSize", "timeMark", "livePulseInset", "livePulseOpacity", "liveHoverMark", "labelSampleCount", "backSize", "backPlate", "backHoverPlate", "backMark", "drilledMeasureWidth", "drilledFlagWidth", "foldTimeWidth", "fitSlack", "footRowHeight", "footGap", "footSlotGap", "footWordGap", "footDotSize", "footCompactWidth", "footFont", "footFigureFont", "footInk", "footLinkInk", "footFigureInk", "footDotMark", "showIcon", "showHeaderRule", "showLivePulse", "controlsOrder"])?;
+        let t = r.family("frame", &["headerHeight", "headerPadLeft", "headerPadRight", "iconSize", "titleGap", "controlHeight", "controlGap", "menuWidth", "hitTarget", "bodyPadX", "bodyPadTop", "bodyPadBottom", "stateIconDisc", "stateMaxWidth", "stateLineGap", "heldOpacity", "heldBadgeDelayMs", "heldDimMs", "titleFont", "summaryFont", "summaryInk", "panelRadius", "panelBlur", "liveDotSize", "spinnerSize", "spinnerStroke", "spinnerTurnMs", "chevronSize", "chevronStroke", "chipFlagW", "chipFlagH", "clickSlop", "typeaheadResetMs", "scrollMotion", "scrollRestMs", "rowTighten", "loadingLabelDelayMs", "pulseMs", "pulseLowOpacity", "skeletonBarHeight", "skeletonFigureWidth", "busyDotSize", "busyDotGap", "busyDotCount", "busyPeriodMs", "busyLowOpacity", "platePad", "hatchPitch", "stateDiscOpacity", "titleInk", "chipBand", "chipHoverBand", "gripHoverBand", "menuHoverBand", "chipInk", "chipHeldInk", "viewMenuInk", "gripMark", "menuMark", "menuHoverMark", "chevronMark", "liveMark", "spinnerMark", "statePlate", "stateTitleInk", "stateQuietTitleInk", "stateDetailInk", "stateFailureBand", "stateFailureMark", "busyMark", "artEdge", "tightPadLeft", "tightPadRight", "tightGap", "tightControlGap", "compactWidth", "fitMaxRatio", "fitStepRatio", "fitChartMaxRatio", "fitChartPowerRatio", "fitTileWidth", "fitTileHeight", "fitKeptCount", "fitSpreadRatio", "iconGlyphSize", "iconOpacity", "iconMark", "menuHeight", "gripWidth", "gripHeight", "gripHoverMark", "timeFont", "chipRadius", "chipIconSize", "countryPadLeft", "countryPadRight", "countryCompactPadRight", "countryGap", "countryChevronGap", "countryCompactGap", "viewMenuPadLeft", "viewMenuPadRight", "viewMenuGap", "measurePadX", "measureGap", "headerRule", "panelEdge", "panelHighlight", "timePadLeft", "timePadRight", "timeGap", "timeIconSize", "timeMark", "livePulseInset", "livePulseOpacity", "liveHoverMark", "labelSampleCount", "backSize", "backPlate", "backHoverPlate", "backMark", "drilledMeasureWidth", "drilledFlagWidth", "foldTimeWidth", "fitSlack", "footRowHeight", "footGap", "footSlotGap", "footWordGap", "footDotSize", "footCompactWidth", "footFont", "footFigureFont", "footInk", "footLinkInk", "footFigureInk", "footDotMark", "showIcon", "showHeaderRule", "showLivePulse", "controlsOrder"])?;
         Ok(Self {
             header_height: t.real("headerHeight")?,
             header_pad_left: t.real("headerPadLeft")?,
@@ -2914,6 +2920,8 @@ impl FrameStyle {
             fit_chart_power_ratio: t.real("fitChartPowerRatio")?,
             fit_tile_width: t.real("fitTileWidth")?,
             fit_tile_height: t.real("fitTileHeight")?,
+            fit_kept_count: t.whole("fitKeptCount")?,
+            fit_spread_ratio: t.real("fitSpreadRatio")?,
             icon_glyph_size: t.real("iconGlyphSize")?,
             icon_opacity: t.real("iconOpacity")?,
             icon_mark: t.colour("iconMark")?,

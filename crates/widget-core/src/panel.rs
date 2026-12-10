@@ -26,8 +26,6 @@ struct Zoomed {
     styles: scene_style::FamilyStyles,
 }
 
-const ZOOMS_KEPT: usize = 3;
-
 fn bodied<'a>(zoomed: &'a [Zoomed], factor: f32, cx: &Ctx<'a>) -> Ctx<'a> {
     match zoomed.first().filter(|z| z.factor == factor && z.revision == cx.revision) {
         Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, ..*cx },
@@ -130,6 +128,7 @@ pub struct Panel<F: Family> {
     fit: f32,
     natural: Option<crate::natural::Natural>,
     zoomed: Vec<Zoomed>,
+    kept: usize,
     solves: u64,
     model: Option<Valid<F::Model>>,
     next: Option<Valid<F::Model>>,
@@ -188,6 +187,7 @@ impl<F: Family> Panel<F> {
             fit: 1.0,
             natural: None,
             zoomed: Vec::new(),
+            kept: 1,
             solves: 0,
             model: None,
             next: None,
@@ -340,7 +340,7 @@ impl<F: Family> Panel<F> {
                 if let Some((tokens, styles)) = zoomed_pair(cx, factor) {
                     self.solves += 1;
                     self.zoomed.insert(0, Zoomed { revision: cx.revision, factor, tokens, styles });
-                    self.zoomed.truncate(ZOOMS_KEPT);
+                    self.zoomed.truncate(self.kept.max(1));
                 }
             }
         }
@@ -631,6 +631,7 @@ impl<F: Family> Panel<F> {
 
     fn fitted(&mut self, shows: bool, body: Rect, cx: &Ctx<'_>) -> Option<F::Layout> {
         let rules = crate::natural::Rules::of(&cx.styles.frame);
+        self.kept = rules.kept;
         let room = (body.width(), body.height());
         let fitting = shows && self.model.is_some();
         let eased = match self.natural.filter(|_| fitting) {

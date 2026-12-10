@@ -817,7 +817,7 @@ mod tests {
         let solves = panel.solves();
         panel.set_state(40);
         panel.rebuild(&cx, scene_marks::Fades::NONE);
-        assert_eq!(panel.fit(), 1.0, "content that would scroll at one keeps one");
+        assert!(panel.fit() <= rules.chart_max, "content that would scroll at one grows no more than a chart: {}", panel.fit());
         assert!(panel.solves() > solves, "a change of shape is solved");
 
         panel.set_state(5);

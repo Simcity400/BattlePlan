@@ -788,7 +788,10 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let extent = {
         let mut spans: Vec<(f32, f32)> = tops.iter().map(|s| (s.top, s.height)).collect();
         let full = end + st.pad_bottom;
-        let trim = widget_core::Track::new(full, viewport, |y| widget_core::list::band_of(spans.len(), |i| spans[i].0, full, y)).tighten(start, cx.styles.frame.row_tighten);
+        let frame = &cx.styles.frame;
+        let trim = widget_core::Track::new(full, viewport, |y| widget_core::list::band_of(spans.len(), |i| spans[i].0, full, y)).tighten(start, frame.row_tighten);
+        let lines = spans.iter().filter(|(_, h)| *h > 0.0).count();
+        let trim = if trim > 0.0 { trim } else { -widget_core::natural::Rules::of(frame).grow(base_geo.item_height, full - start, lines, viewport - start) };
         let shrunk = widget_core::list::tightened(&mut spans, trim);
         for (slot, (top, height)) in tops.iter_mut().zip(spans) {
             (slot.top, slot.height) = (top, height);

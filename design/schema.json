@@ -297,6 +297,8 @@
    "fitChartPowerRatio",
    "fitTileWidth",
    "fitTileHeight",
+   "fitKeptCount",
+   "fitSpreadRatio",
    "iconGlyphSize",
    "iconOpacity",
    "iconMark",

@@ -237,7 +237,7 @@ impl<B: Fn(f32) -> (f32, f32)> Track<B> {
 }
 
 pub fn tightened(tops: &mut [(f32, f32)], trim: f32) -> f32 {
-    if !(trim > 0.0) {
+    if trim == 0.0 || !trim.is_finite() {
         return 0.0;
     }
     let mut shift = 0.0;
