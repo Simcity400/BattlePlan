@@ -2187,10 +2187,7 @@ fn normalized_gaps(gaps: &[(i32, Option<i32>, Darkness, Arc<str>)], first: i32, 
 pub fn empty_chart(look: &Look, slice: &Slice, hour: i32, empty: &widget_data::body::Empty) -> Result<Valid<TimeChartModel>, String> {
     let origin = origin(read_of(slice)?);
     let mut b = TimeChartBuilder::lines(origin, hour.min(slice.through).max(origin), look.measure, look.format.clone());
-    match empty.why() {
-        Some(why) => b.empty_because(empty.label(), why),
-        None => b.empty(empty.label()),
-    };
+    b.empty_state(empty.clone());
     b.build().map_err(|e| e.to_string())
 }
 

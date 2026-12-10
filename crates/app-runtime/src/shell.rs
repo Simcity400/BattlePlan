@@ -6041,6 +6041,11 @@ impl Shell {
                         self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::Option(option.to_string(), value))));
                     }
                 }
+                IntentAction::Pick { option, choice } => {
+                    if let Some(placement) = placement {
+                        self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::Option(option.to_string(), app_state::layout::OptionValue::Choice(choice.to_string())))));
+                    }
+                }
                 IntentAction::Expand => {
                     if let Some(placement) = placement {
                         self.act(AppEvent::Expand(app_state::frame::Expand::Toggle(placement)));
@@ -7487,6 +7492,7 @@ enum IntentAction {
     Retry,
     ShowDetails(String),
     Rows(Arc<str>, Vec<Arc<str>>),
+    Pick { option: Arc<str>, choice: Arc<str> },
     Collect { into: Arc<str>, option: Arc<str>, key: Arc<str> },
     Expand,
     ChromeOnly,
@@ -7524,6 +7530,7 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
         Intent::State(action) => match action {
             Action::ChooseCountry | Action::ChooseCountries => IntentAction::OpenPopover(Popover::Countries),
             Action::Choose(_) => IntentAction::Choose,
+            Action::Pick(pick) => IntentAction::Pick { option: pick.option, choice: pick.choice },
             Action::ChangeTime => IntentAction::OpenPopover(Popover::Time),
             Action::Retry(_) => IntentAction::Retry,
             Action::Details { technical } => IntentAction::ShowDetails(technical),
@@ -7915,6 +7922,7 @@ mod tests {
             (Intent::State(Action::ChooseCountry), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::State(Action::ChooseCountries), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::State(Action::Choose("Choose A Faction")), IntentAction::Choose),
+            (Intent::State(Action::Pick(widget_core::body::Pick::new("rankBy", "land", "Rank By Land"))), IntentAction::Pick { option: Arc::from("rankBy"), choice: Arc::from("land") }),
             (Intent::State(Action::ChangeTime), IntentAction::OpenPopover(Popover::Time)),
             (Intent::State(Action::Retry(Retry::Stream)), IntentAction::Retry),
             (Intent::State(Action::Details { technical: "trace".into() }), IntentAction::ShowDetails("trace".into())),

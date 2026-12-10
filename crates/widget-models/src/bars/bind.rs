@@ -680,10 +680,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
         builder.unlabelled();
     }
     if let Some(nothing) = &bind.nothing {
-        match nothing.why() {
-            Some(why) => builder.empty_because(nothing.label(), why),
-            None => builder.empty(nothing.label()),
-        };
+        builder.empty_state(nothing.clone());
     }
     if let Some(followed) = &follow {
         builder.follow(followed.as_str());

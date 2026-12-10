@@ -1485,6 +1485,11 @@ impl TimeChartBuilder {
         self
     }
 
+    pub fn empty_state(&mut self, empty: widget_data::body::Empty) -> &mut Self {
+        self.spec.empty = Some(empty);
+        self
+    }
+
     pub fn min(&mut self, min: Fixed) -> &mut Self {
         self.spec.axis.min = Some(min);
         self

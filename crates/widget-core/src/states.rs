@@ -27,12 +27,13 @@ pub struct Lit {
 pub struct Nothing<'a> {
     pub said: Option<&'a str>,
     pub why: Option<&'a str>,
+    pub pick: Option<&'a crate::body::Pick>,
     pub ranked: bool,
 }
 
 impl<'a> Nothing<'a> {
     pub fn of(empty: Option<&'a crate::body::Empty>, ranked: bool) -> Self {
-        Nothing { said: empty.map(crate::body::Empty::label), why: empty.and_then(crate::body::Empty::why), ranked }
+        Nothing { said: empty.map(crate::body::Empty::label), why: empty.and_then(crate::body::Empty::why), pick: empty.and_then(crate::body::Empty::pick), ranked }
     }
 }
 
@@ -40,12 +41,13 @@ pub fn nothing<T: Hash + Clone>(family: &'static str, hour: i32, said: &Nothing<
     out.clock(hour);
     let message = said.said.unwrap_or(if said.ranked { NOTHING_RANKED } else { NOTHING_SHOWN });
     let why = said.why.map(str::to_owned);
+    let actions: Vec<Action> = said.pick.cloned().map(Action::Pick).into_iter().collect();
     let mut content = std::hash::DefaultHasher::new();
     let finish = |h: &std::hash::DefaultHasher| std::hash::Hasher::finish(h);
-    (family, message, &why, [body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash(&mut content);
+    (family, message, &why, &actions, [body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash(&mut content);
     out.group(Key::of((family, "nothing")), Stamp::of(finish(&content)), |out| {
         let state = Body::Empty { reason: crate::body::EmptyReason::Nothing { message: Some(message.to_owned()), why: why.clone() } };
-        let text = StateText { title: Some(message.to_owned()), why, ..StateText::default() };
+        let text = StateText { title: Some(message.to_owned()), why, actions, ..StateText::default() };
         marks(&state, &text, body, cx, out);
     });
 }
