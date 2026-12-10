@@ -344,7 +344,7 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
 
     let Program::Stamped(views::Stamped::Log(program)) = view.program else { panic!("division service record is a log view") };
     let unset = view.options(Vec::new()).unwrap();
-    assert!(matches!(view.prompt(&unset), Some(widget_data::body::Choice::Row { ref prompt, action }) if prompt == CHOOSE && action == "Choose A Division"));
+    assert!(matches!(view.prompt(&unset), Some(widget_data::body::Choice::Row { prompt: None, action }) if action == "Choose A Division"), "an unchosen division is one Choose A Division button, never a sentence repeating it");
     assert_eq!((program.filter)(&unset), Some(Filter::new(service_record::DIVISION as u8, Vec::new())));
 
     let campaign = service_record_campaign();

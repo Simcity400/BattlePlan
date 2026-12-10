@@ -93,7 +93,7 @@ pub enum EmptyReason {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Choice {
     Country { prompt: Option<String> },
-    Row { prompt: String, action: &'static str },
+    Row { prompt: Option<String>, action: &'static str },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -788,7 +788,7 @@ impl Body {
                     ..StateText::default()
                 },
                 Choice::Row { prompt, action } => StateText {
-                    title: Some(prompt.clone()),
+                    title: prompt.clone(),
                     actions: vec![Action::Choose(action)],
                     ..StateText::default()
                 },

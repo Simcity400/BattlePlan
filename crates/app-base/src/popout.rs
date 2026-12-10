@@ -62,7 +62,7 @@ pub fn tile_sample(sample: playback_clock::Sample, time: Option<app_state::layou
 pub fn tile_body(shows: Shows, map: &MapView, closed: bool) -> Body {
     match shows {
         Shows::Plate { at } => match plate(at) {
-            (title, Some(action)) => Body::Choose { choice: Choice::Row { prompt: title.to_owned(), action } },
+            (title, Some(action)) => Body::Choose { choice: Choice::Row { prompt: Some(title.to_owned()), action } },
             (title, None) => Body::Unavailable { message: title.to_owned() },
         },
         Shows::Live => match map {
@@ -116,13 +116,13 @@ mod tests {
         let (tile, other) = (PlacementId(3), PlacementId(4));
         let closed = MapView::Closed { camera: Camera::default(), showing: None };
         let popped = tile_body(Shows::Plate { at: MapSurface::PopOut }, &closed, false);
-        assert_eq!(popped, Body::Choose { choice: Choice::Row { prompt: crate::map::IN_POPOUT.into(), action: crate::map::BRING_BACK } });
+        assert_eq!(popped, Body::Choose { choice: Choice::Row { prompt: Some(crate::map::IN_POPOUT.into()), action: crate::map::BRING_BACK } });
         let text = popped.text(&widget_data::body::Subject { subject: "campaign map".into(), things: "rows".into(), loading_label: None, pinned: false });
         assert_eq!((text.title.as_deref(), text.detail.as_deref(), text.actions.as_slice()), (Some(crate::map::IN_POPOUT), None, &[Action::Choose(crate::map::BRING_BACK)][..]), "the plate names where the map is and offers one control, no sentence");
         let bring = widget_data::Intent::State(Action::Choose(crate::map::BRING_BACK));
         assert_eq!(tile_act(tile, Shows::Plate { at: MapSurface::PopOut }, &bring), Some(AppEvent::PopOut(PopOutEvent::Close)), "bringing the map back closes the pop-out");
         let elsewhere = Shows::Plate { at: MapSurface::Widget(other) };
-        assert_eq!(tile_body(elsewhere, &closed, false), Body::Choose { choice: Choice::Row { prompt: crate::map::IN_TILE.into(), action: crate::map::SHOW_HERE } });
+        assert_eq!(tile_body(elsewhere, &closed, false), Body::Choose { choice: Choice::Row { prompt: Some(crate::map::IN_TILE.into()), action: crate::map::SHOW_HERE } });
         assert_eq!(tile_act(tile, elsewhere, &widget_data::Intent::State(Action::Choose(crate::map::SHOW_HERE))), Some(AppEvent::MapHere(tile)), "Show map here moves the map to this tile");
         assert_eq!(tile_act(tile, elsewhere, &bring), None, "a control the plate does not show does nothing");
         assert_eq!(tile_body(Shows::Plate { at: MapSurface::Battle }, &closed, false), Body::Unavailable { message: crate::map::IN_BATTLE.into() }, "the battle window gives the map back when it closes, so its plate has no control");

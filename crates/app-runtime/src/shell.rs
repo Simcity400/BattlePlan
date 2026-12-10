@@ -5936,6 +5936,12 @@ impl Shell {
                         self.act(AppEvent::Frames(FramesEvent::Open(placement, popover)));
                     }
                 }
+                IntentAction::Choose => {
+                    if let Some((placement, entry)) = placement.and_then(|placement| Some((placement, self.app.pages().placement(placement)?))) {
+                        self.icon_menu = None;
+                        self.act(AppEvent::Frames(FramesEvent::Open(placement, choose_popover(&entry.view))));
+                    }
+                }
                 IntentAction::OpenIconMenu { at } => {
                     if let (Some(index), Some(placement)) = (from, placement)
                         && let Some(widget) = self.dashboard.widgets().get(index)
@@ -7419,6 +7425,7 @@ enum IntentAction {
     Menu { at: Option<(i32, i32)>, hour: Option<i32> },
     Announce(String),
     OpenPopover(app_state::frame::Popover),
+    Choose,
     OpenIconMenu { at: Option<(i32, i32)> },
     Retry,
     ShowDetails(String),
@@ -7426,6 +7433,11 @@ enum IntentAction {
     Collect { into: Arc<str>, option: Arc<str>, key: Arc<str> },
     Expand,
     ChromeOnly,
+}
+
+fn choose_popover(view: &app_state::layout::ViewRef) -> app_state::frame::Popover {
+    let in_header = crate::catalogue::find(view).and_then(|found| Some(found.choose?.option == found.header_rows()?.0.name));
+    if in_header == Some(true) { app_state::frame::Popover::Measure } else { app_state::frame::Popover::Countries }
 }
 
 fn classify_intent(intent: widget_core::Intent) -> IntentAction {
@@ -7453,7 +7465,8 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
             FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total | FrameControl::Scope => IntentAction::ChromeOnly,
         },
         Intent::State(action) => match action {
-            Action::ChooseCountry | Action::ChooseCountries | Action::Choose(_) => IntentAction::OpenPopover(Popover::Countries),
+            Action::ChooseCountry | Action::ChooseCountries => IntentAction::OpenPopover(Popover::Countries),
+            Action::Choose(_) => IntentAction::Choose,
             Action::ChangeTime => IntentAction::OpenPopover(Popover::Time),
             Action::Retry(_) => IntentAction::Retry,
             Action::Details { technical } => IntentAction::ShowDetails(technical),
@@ -7844,7 +7857,7 @@ mod tests {
             (Intent::Control(FrameControl::Title), IntentAction::ChromeOnly),
             (Intent::State(Action::ChooseCountry), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::State(Action::ChooseCountries), IntentAction::OpenPopover(Popover::Countries)),
-            (Intent::State(Action::Choose("Choose A Faction")), IntentAction::OpenPopover(Popover::Countries)),
+            (Intent::State(Action::Choose("Choose A Faction")), IntentAction::Choose),
             (Intent::State(Action::ChangeTime), IntentAction::OpenPopover(Popover::Time)),
             (Intent::State(Action::Retry(Retry::Stream)), IntentAction::Retry),
             (Intent::State(Action::Details { technical: "trace".into() }), IntentAction::ShowDetails("trace".into())),
@@ -7852,6 +7865,9 @@ mod tests {
         for (intent, expected) in cases {
             assert_eq!(classify_intent(intent), expected);
         }
+        let view = |kind: &str| app_state::layout::ViewRef { kind: kind.into(), view: "default".into() };
+        assert_eq!(super::choose_popover(&view("template-comparison")), Popover::Measure, "Choose Templates opens the templates picker its header chip opens");
+        assert_eq!(super::choose_popover(&view("division-service-record")), Popover::Countries, "Choose A Division opens the picker that holds the division");
     }
 
     #[test]

@@ -6,7 +6,7 @@ use dataset::rows::reason;
 use dataset::stat_panels::{EQUIPMENT as STAT_ROWS, STAT_PANELS};
 use views::compare::{self, Item, Sheet, Shows, Stat};
 use views::series::Labels;
-use views::{Beside, Choices, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, Unset, View};
+use views::{Beside, Choices, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, Unset, View};
 use widget_data::model::{Cell, RowKey, Valid};
 use widget_data::{TextValue, Value};
 use widget_models::table::TableModel;
@@ -82,6 +82,6 @@ pub static DEFAULT: View = View {
     family: Family::Table,
     reads: READS,
     options: &[DESIGNS_OPTION],
-    choose: None,
+    choose: Some(Choose { option: DESIGNS_OPTION.name, prompt: CHOOSE }),
     program: Program::Stamped(views::Stamped::Table(comparison)),
 };

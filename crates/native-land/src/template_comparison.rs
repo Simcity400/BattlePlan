@@ -6,7 +6,7 @@ use dataset::rows::reason;
 use dataset::stat_panels::{DIVISION_ROW, STAT_PANELS};
 use views::compare::{self, Item, Sheet, Shows, Stat};
 use views::series::Labels;
-use views::{Beside, Choices, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, Unset, View};
+use views::{Beside, Choices, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, Unset, View};
 use widget_data::model::{Cell, RowKey, Valid};
 use widget_data::{TextValue, Value};
 use widget_models::table::TableModel;
@@ -85,7 +85,7 @@ pub static DEFAULT: View = View {
     family: Family::Table,
     reads: READS,
     options: &[TEMPLATES_OPTION],
-    choose: None,
+    choose: Some(Choose { option: TEMPLATES_OPTION.name, prompt: CHOOSE }),
     program: Program::Stamped(views::Stamped::Table(comparison)),
 };
 
@@ -176,6 +176,8 @@ mod tests {
 
     #[test]
     fn designer_stats_run_in_the_games_panels_and_read_as_the_game_shows_them() {
+        let unset = DEFAULT.options(Vec::new()).unwrap();
+        assert_eq!(DEFAULT.prompt(&unset), Some(widget_data::body::Choice::Row { prompt: None, action: CHOOSE }), "with no template picked the body is the one Choose Templates button");
         let model = project();
         let at = |row: &str| model.rows().position(&RowKey::new(row)).unwrap_or_else(|| panic!("no row {row}"));
         assert!(at("stat:speed") < at("stat:hardness") && at("stat:soft-attack") < at("stat:production-cost") && at("stat:production-cost") < at("stat:manpower"), "base, combat, then equipment cost, as the designer lists them");
