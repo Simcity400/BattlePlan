@@ -27,6 +27,7 @@ const READS: &[Read] = &[
     Read { dataset: &SCOREBOARD, params: &[] },
     Read { dataset: &dataset::factories::FACTORIES, params: &[] },
     Read { dataset: &CASUALTY_TOTALS, params: &[] },
+    views::series::LABELS,
 ];
 
 pub const RANK_BY: OptionSpec = OptionSpec {
@@ -349,7 +350,7 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
     }
     for tag in &found.missing {
         let none = reason(&format!("The recording holds no single row for {tag} at this hour."));
-        let mut r = b.row(tag).who(first, Who::new(TextValue::from_option(Some(&**tag), none.clone())));
+        let mut r = b.row(tag).who(first, views::common::unheld_who(beside, tag, &none));
         for &(_, _, id) in &built {
             r = r.value(id, Value::NotRecorded(none.clone()));
         }

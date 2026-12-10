@@ -11,7 +11,7 @@ use crate::elections::ELECTIONS;
 
 const HOURS_PER_DAY: i128 = 24;
 const OPTIONS: &[OptionSpec] = &[COUNTRIES];
-const READS: &[Read] = &[Read { dataset: &ELECTIONS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &ELECTIONS, params: &[] }, views::series::LABELS];
 const MISSING: &str = "The dataset holds no election dates";
 const ABSENT: &str = "The recording holds no election schedule for this country at this hour.";
 const NON_POSITIVE_SPAN: &str = "The next election is not after the last election.";
@@ -76,7 +76,7 @@ fn every(interval: &Value) -> TextValue {
     }
 }
 
-fn elections_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn elections_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let source = &state.table;
     let last_col = source.column("last").ok_or_else(|| MISSING.to_owned())?;
     let next_col = source.column("next").ok_or_else(|| MISSING.to_owned())?;
@@ -108,7 +108,7 @@ fn elections_table(options: &Options, state: &State, population: &Population, _:
         derived.push(source.rows()[i].key.clone(), cells).map_err(|e| format!("{e:?}"))?;
     }
     let state = State { table: derived, missing: state.missing.clone(), population: state.population.clone() };
-    tipped(&TABLE_LOOK, &["interval"], options, &state, population, hour)
+    tipped(&TABLE_LOOK, &["interval"], options, &state, population, beside, hour)
 }
 
 pub static DEFAULT: View = View {

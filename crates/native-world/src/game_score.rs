@@ -362,7 +362,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         let faction = Faction::Unknown(none.clone());
         let group = grouped.then(|| faction_group(&mut b, &faction));
         let none = reason(&none);
-        let mut r = b.row(tag).who(first, Who::new(TextValue::from_option(Some(&**tag), none.clone())));
+        let mut r = b.row(tag).who(first, views::common::unheld_who(beside, tag, &none));
         for &(_, _, id) in &cols {
             r = r.value(id, Value::NotRecorded(none.clone()));
         }
@@ -386,7 +386,7 @@ pub static TABLE: View = View {
     group: "World",
     label: "Table",
     family: Family::Table,
-    reads: &[Read { dataset: &crate::game_scores::GAME_SCORES, params: &[] }, MULTIPLIERS, Read { dataset: &FACTIONS, params: &[] }],
+    reads: &[Read { dataset: &crate::game_scores::GAME_SCORES, params: &[] }, MULTIPLIERS, Read { dataset: &FACTIONS, params: &[] }, views::series::LABELS],
     options: TABLE_OPTIONS,
     choose: None,
     program: Program::Stamped(views::Stamped::Table(scores)),

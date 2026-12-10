@@ -554,7 +554,7 @@ fn table(w: &'static Widget, options: &Options, state: &State, population: &Popu
         &LOOK_ABOVE
     };
     let state = State::new(t);
-    let model = views::table::table(look, options, &state, population, hour)?;
+    let model = views::table::table(look, options, &state, population, beside, hour)?;
     Valid::new(model.into_model().drilled(drillable(&r, &keys), total(&r, &[]))).map_err(|e| e.to_string())
 }
 

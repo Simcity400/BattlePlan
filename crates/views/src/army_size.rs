@@ -39,6 +39,7 @@ pub const READ: Read = Read {
     params: &[("count", Param::Option("countFor")), ("parts", Param::Choice { option: "measure", map: dataset::army::PARTS_OF, otherwise: "none" })],
 };
 const READS: &[Read] = &[READ];
+const TABLE_READS: &[Read] = &[READ, crate::series::LABELS];
 
 pub fn has_parts(options: &Options) -> bool {
     WITH_PARTS.contains(&options.choice(MEASURE.name))
@@ -138,8 +139,8 @@ fn table_look(options: &Options) -> TableLook {
     }
 }
 
-fn army_table(options: &Options, state: &State, population: &crate::Population, _: &crate::Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    let model = table(&table_look(options), options, state, population, hour)?;
+fn army_table(options: &Options, state: &State, population: &crate::Population, beside: &crate::Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    let model = table(&table_look(options), options, state, population, beside, hour)?;
     let measured = measured(options);
     let total = crate::table::column_total(state, measured.column, measured.format, measured.unit);
     Valid::new(model.into_model().totalled(total)).map_err(|e| e.to_string())
@@ -152,7 +153,7 @@ pub static TABLE: View = View {
     group: "Army",
     label: "Table",
     family: Family::Table,
-    reads: READS,
+    reads: TABLE_READS,
     options: OPTIONS,
     choose: None,
     program: Program::Stamped(crate::Stamped::Table(army_table)),

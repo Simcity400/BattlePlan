@@ -61,7 +61,7 @@ fn rates(options: &Options, state: &State, population: &Population, beside: &Bes
         return Err(why.to_string());
     }
     let named = series::label_state(&Arc::new(state.clone()), beside);
-    table(&TABLE_LOOK, options, &named, population, hour)
+    table(&TABLE_LOOK, options, &named, population, beside, hour)
 }
 
 pub static TABLE: View = View {
