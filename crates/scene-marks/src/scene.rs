@@ -1762,8 +1762,8 @@ impl Scene {
     pub fn draw_list(&self) -> Vec<(Record, SlotRecord)> {
         self.order.iter().filter(|&&i| i != BLANK).map(|&i| {
             let r = self.pool[i as usize];
-            let slot = self.slot_record(usize::from(r.slot));
-            (r, if slot.parent == 0 { slot } else { slot.riding(&self.slot_record(slot.parent as usize)) })
+            let s = self.slot_record(usize::from(r.slot));
+            (r, if s.parent == 0 { s } else { s.riding(&self.slot_record(s.parent as usize)) })
         }).collect()
     }
 }
@@ -2090,11 +2090,17 @@ impl Presented {
             .filter(|&&i| i != BLANK)
             .map(|&i| {
                 let r = self.pool[i as usize];
-                let held = |i: usize| self.slots.get(i).copied().unwrap_or(SlotRecord::IDENTITY);
-                let slot = held(usize::from(r.slot));
-                let parent = slot.parent as usize;
-                (r, if parent == 0 || parent >= self.slots.len() { SlotRecord { parent: 0, ..slot } } else { slot.riding(&held(parent)) })
+                (r, self.slot(r.slot))
             })
             .collect()
+    }
+
+    pub fn slot(&self, i: u16) -> SlotRecord {
+        let held = |i: usize| self.slots.get(i).copied();
+        let Some(s) = held(usize::from(i)) else { return SlotRecord::IDENTITY };
+        match held(s.parent as usize).filter(|_| s.parent != 0) {
+            Some(parent) => s.riding(&parent),
+            None => s,
+        }
     }
 }

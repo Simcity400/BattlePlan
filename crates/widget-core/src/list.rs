@@ -868,6 +868,11 @@ mod tests {
         let moved = gliding.settled(&shrunk);
         assert_eq!((moved.at(), moved.target()), (0.0, 40.0));
         assert_eq!(moved.settled(&shrunk), moved);
+        let mut back = Scroll::new(380.0);
+        back.glide(0.0);
+        let mut held = back.settled(&shrunk);
+        held.tick(0.0, settle(), 0.12, false);
+        assert_eq!(held.settled(&shrunk), held, "a glide begun past the new end starts from the end, not from where it began");
         assert_eq!(s.settled(&t).settled(&t), s.settled(&t));
         let mut past = s;
         past.glide(20.0);

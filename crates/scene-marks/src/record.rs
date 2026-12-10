@@ -129,9 +129,10 @@ impl SlotRecord {
     }
 
     pub fn riding(self, parent: &SlotRecord) -> SlotRecord {
+        let (t, s, pt, ps) = (self.translate, self.scale, parent.translate, parent.scale);
         SlotRecord {
-            translate: [self.translate[0] * parent.scale[0] + parent.translate[0], self.translate[1] * parent.scale[1] + parent.translate[1]],
-            scale: [self.scale[0] * parent.scale[0], self.scale[1] * parent.scale[1]],
+            translate: [t[0] * ps[0] + pt[0], t[1] * ps[1] + pt[1]],
+            scale: [s[0] * ps[0], s[1] * ps[1]],
             opacity: self.opacity * parent.opacity,
             parent: 0,
             ..self
