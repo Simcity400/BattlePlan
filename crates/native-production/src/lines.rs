@@ -31,7 +31,7 @@ const COLUMNS: [ColumnSpec; 17] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, categorie
 
 pub static LINES: Descriptor = Descriptor {
     name: "production.lines",
-    version: 2,
+    version: 3,
     title: "Production lines",
     shape: Shape::Table,
     key: "Owner tag, holder slot and line handle (TAG#slot/handle); one row for every production line running for a country at the hour",
@@ -39,7 +39,7 @@ pub static LINES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag, CountryLinks or ProductionLines is not complete. A line whose country has no recorded link or held tag is left out and counted in the population refusal. When ProductionLineOutput is incomplete, has no active rows for a line, or marks a row inexact, Produced is not recorded with that reason; when a line was not observed since creation, Produced is marked partial with the start date. The recorder counts each line's output again from zero after a load, so a line alive at a carried join keeps the units its earlier runs delivered; when the join missed hours they are at least that many. Weekly output is not recorded when IC cost is not positive. Design names, icons and equipment types come from dataset::designs, LexicalTokens and the recording's localisation, as production.designs reads them; organisation names from IndustrialOrganisations",
+    missing: "The hour is refused, naming the table, while who holds each tag, CountryLinks or ProductionLines is not complete. A line whose country has no recorded link or held tag is left out and counted in the population refusal. When ProductionLineOutput is incomplete, has no active rows for a line, or marks a row inexact, Produced is not recorded with that reason; when a line was not observed since creation, Produced is marked partial with the start date, unless it was counted from the game's first hour, NGame.START_DATE, before which nothing was made. The recorder counts each line's output again from zero after a load, so a line alive at a carried join keeps the units its earlier runs delivered; when the join missed hours they are at least that many. Weekly output is not recorded when IC cost is not positive. Design names, icons and equipment types come from dataset::designs, LexicalTokens and the recording's localisation, as production.designs reads them; organisation names from IndustrialOrganisations",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -237,11 +237,13 @@ pub struct ProductionLines {
     kept_held: bool,
     told: Scalars,
     keyed: Keyed,
+    game_start: Option<i32>,
 }
 
 impl ProductionLines {
     fn new(names: Arc<Names>, definitions: Arc<Definitions>, scripted: Arc<Scripted>) -> Self {
         Self {
+            game_start: definitions.game_start().ok(),
             scripted,
             hour: 0,
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
@@ -296,7 +298,8 @@ impl ProductionLines {
                 let handle = (key >> 32) as u64;
                 let units = output.number(self.cols.out_units, slot_row);
                 let since = output.number(self.cols.out_since, slot_row).and_then(|h| i32::try_from(h).ok()).unwrap_or(at.hour);
-                let whole_life = output.number(self.cols.out_observed, slot_row).is_some_and(|v| v != 0);
+                let from_game_start = self.game_start.is_some_and(|start| since <= start);
+                let whole_life = from_game_start || output.number(self.cols.out_observed, slot_row).is_some_and(|v| v != 0);
                 let exact = units.is_some() && output.number(self.cols.out_exact, slot_row).is_some_and(|v| v != 0);
                 let entry = by_line.entry(handle).or_insert(OutputSummary { units: 0, since_hour: since, whole_life: true, exact: true });
                 entry.units += i128::from(units.unwrap_or(0));

@@ -452,6 +452,18 @@ pub type Hasher = blake3::Hasher;
 
 pub type TokenOf<'a> = dyn FnMut(&[u8]) -> Result<Option<u32>, String> + 'a;
 
+pub fn game_start_hour(text: &str) -> Option<i32> {
+    let parts: Vec<&str> = text.trim().split('.').collect();
+    let number = |at: usize| parts.get(at).and_then(|part| part.parse::<u32>().ok());
+    let hour = match parts.len() {
+        3 => Some(1),
+        4 => number(3),
+        _ => None,
+    }?;
+    let date = game_model::calendar::GameDate { year: i32::try_from(number(0)?).ok()?, month: u8::try_from(number(1)?).ok()?, day: u8::try_from(number(2)?).ok()?, hour: u8::try_from(hour).ok()? };
+    game_model::calendar::engine_hour(date)
+}
+
 pub trait DefinitionSource: Send + Sync {
     fn idea(&self, token: &str) -> Result<Option<Idea>, String>;
 
@@ -495,6 +507,15 @@ pub trait DefinitionSource: Send + Sync {
 
     fn define_i32(&self, _section: &str, _name: &str) -> Result<i32, String> {
         Err(NOT_OPENED.to_owned())
+    }
+
+    fn define_text(&self, _section: &str, _name: &str) -> Result<String, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn game_start(&self) -> Result<i32, String> {
+        let text = self.define_text("NGame", "START_DATE")?;
+        game_start_hour(&text).ok_or_else(|| format!("NGame.START_DATE {text:?} is not a game date"))
     }
 
     fn leader_skill_cost(&self, _skill: i32, _category: i32) -> Result<Option<i32>, String> {
@@ -857,6 +878,15 @@ impl Definitions {
 
     pub fn define_i32(&self, section: &str, name: &str) -> Result<i32, String> {
         self.source()?.define_i32(section, name)
+    }
+
+    pub fn define_text(&self, section: &str, name: &str) -> Result<String, String> {
+        self.source()?.define_text(section, name)
+    }
+
+    /// The game's first hour, NGame.START_DATE: no game hour precedes it, so a read that began there missed nothing before it.
+    pub fn game_start(&self) -> Result<i32, String> {
+        self.source()?.game_start()
     }
 
     pub fn leader_skill_cost(&self, skill: i32, category: i32) -> Result<Option<i32>, String> {
@@ -1510,6 +1540,37 @@ mod tests {
         fn digest(&self, hash: &mut Hasher) {
             hash.update(b"stub");
         }
+    }
+
+    struct Started(Option<&'static str>);
+
+    impl DefinitionSource for Started {
+        fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+        fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+        fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+        fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+        fn define_text(&self, section: &str, name: &str) -> Result<String, String> {
+            match (section, name, self.0) {
+                ("NGame", "START_DATE", Some(text)) => Ok(text.to_owned()),
+                _ => Err(format!("NDefines.{section}.{name} is not defined")),
+            }
+        }
+        fn digest(&self, hash: &mut Hasher) {
+            hash.update(b"started");
+        }
+    }
+
+    #[test]
+    fn the_game_start_is_the_hour_ngame_start_date_names() {
+        let started = |text: &'static str| Definitions::with_source(Arc::new(Started(Some(text)))).game_start();
+        assert_eq!(started("1936.1.1.12"), Ok(60_759_371), "the vanilla start is the hour a campaign begins at");
+        assert_eq!(started("1939.8.14"), game_model::calendar::engine_hour(game_model::calendar::GameDate { year: 1939, month: 8, day: 14, hour: 1 }).ok_or_else(String::new), "a date without an hour is its first hour");
+        assert!(started("soon").is_err_and(|why| why.contains("START_DATE")), "a define that is not a date is refused by name");
+        assert!(Definitions::with_source(Arc::new(Started(None))).game_start().is_err(), "an unknown start is not guessed");
     }
 
     #[test]

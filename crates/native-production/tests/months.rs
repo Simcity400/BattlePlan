@@ -199,6 +199,54 @@ const APR: i32 = 2160;
 const TOTALS_DARK: i32 = 1000;
 const TOTALS_STRETCHES: [(u32, i32, i32); 2] = [(0, 735, 1430), (0, 2170, 2190)];
 
+struct Started(i32);
+
+impl dataset::definitions::DefinitionSource for Started {
+    fn idea(&self, _: &str) -> Result<Option<dataset::definitions::Idea>, String> {
+        Ok(None)
+    }
+
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn decision(&self, _: &str) -> Result<Option<dataset::definitions::Decision>, String> {
+        Ok(None)
+    }
+
+    fn focus(&self, _: &str) -> Result<Option<dataset::definitions::Focus>, String> {
+        Ok(None)
+    }
+
+    fn faction_template(&self, _: &str, _: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn faction_goal(&self, _: &str, _: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<dataset::definitions::Goal>, String> {
+        Ok(None)
+    }
+
+    fn leader_trait(&self, _: u32) -> Result<Option<dataset::definitions::LeaderTrait>, String> {
+        Ok(None)
+    }
+
+    fn operation(&self, _: &str) -> Result<Option<dataset::definitions::Operation>, String> {
+        Ok(None)
+    }
+
+    fn game_start(&self) -> Result<i32, String> {
+        Ok(self.0)
+    }
+
+    fn digest(&self, hash: &mut dataset::definitions::Hasher) {
+        hash.update(&self.0.to_le_bytes());
+    }
+}
+
+fn started_at(hour: i32) -> dataset::definitions::Definitions {
+    dataset::definitions::Definitions::with_source(Arc::new(Started(hour)))
+}
+
 fn totals_campaign() -> Campaign {
     totals_campaign_counting_from(0)
 }
@@ -279,6 +327,18 @@ fn spending_month_totals_keep_each_closed_month_at_its_last_hour_and_name_a_mont
         assert_eq!(partial(amount(first, &format!("s0/m{jan}/new"))).map(|(v, _)| v), Some(i128::from(counted)), "the first month holds what the recording counted, as at least");
         assert!(partial(amount(first, &format!("s0/m{jan}/repair"))).is_some(), "repairs counted from the first hour are at least too");
         assert!(unknown(&states[&2175], &format!("s0/m{apr}/")).is_some_and(|why| why.contains("after the month began")), "a stretch after a gap, with recorded hours on both sides, keeps its month not recorded");
+    }
+
+    for since in [0, 735] {
+        let campaign = Campaign { facts: Facts { definitions: Arc::new(started_at(735)), ..Facts::default() }, ..totals_campaign_counting_from(since) };
+        let states = dataset_fixtures::states(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance("dockyards"));
+        let running = dataset_fixtures::series(&campaign, Registration::Stream(&DATASET), &instance("dockyards"));
+        let first = &states[&1420];
+        assert_eq!(ic(first, &format!("s0/m{jan}/")), Some(0), "counting from {since}: a recording that began at NGame.START_DATE missed no hour of its first month, so the month is whole: {:?}", amount(first, &format!("s0/m{jan}/")));
+        let Held::Value(counted) = running.at(JAN_LAST, key(NEW)) else { panic!("January's spending is counted") };
+        assert_eq!(ic(first, &format!("s0/m{jan}/new")), Some(i128::from(counted)), "and its parts are exact");
+        assert_eq!(ic(first, &format!("s1/m{jan}/")), Some(0), "a country that spent nothing in it spent nothing");
+        assert!(unknown(&states[&2175], &format!("s0/m{apr}/")).is_some_and(|why| why.contains("after the month began")), "a stretch after a gap still cannot vouch for its month");
     }
 
     assert_eq!(ic(closed, &format!("s0/m{mar}/new")), Some(5_000), "the month in progress holds its running value");

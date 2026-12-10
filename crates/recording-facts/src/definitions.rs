@@ -598,6 +598,10 @@ impl Decoded {
         defines.int32(section, name).map_err(|error| error.to_string())
     }
 
+    pub fn define_text(&self, from: &dyn Holder, section: &str, name: &str) -> Result<String, String> {
+        self.defines(from)?.text(section, name).map_err(|error| error.to_string())
+    }
+
     pub fn define_numbers(&self, from: &dyn Holder, section: &str, name: &str) -> Result<Vec<f64>, String> {
         self.defines(from)?.numbers(section, name).map_err(|error| error.to_string())
     }
@@ -1675,6 +1679,10 @@ mod source {
 
         fn define_i32(&self, section: &str, name: &str) -> Result<i32, String> {
             self.decoded.define_i32(&*self.content, section, name)
+        }
+
+        fn define_text(&self, section: &str, name: &str) -> Result<String, String> {
+            self.decoded.define_text(&*self.content, section, name)
         }
 
         fn leader_skill_cost(&self, skill: i32, category: i32) -> Result<Option<i32>, String> {

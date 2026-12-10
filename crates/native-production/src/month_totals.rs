@@ -32,15 +32,15 @@ pub const COLUMNS: [ColumnSpec; 4] = [SLOT, MONTH, PART, AMOUNT];
 
 pub static MONTH_TOTALS: Descriptor = Descriptor {
     name: "production.spending-month-totals",
-    version: 1,
+    version: 2,
     title: "Production spending of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month the branch has read and part, and one row per slot and month with an empty part that says whether the whole month is recorded",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
-    content: false,
+    content: true,
     params: &[SCOPE],
-    missing: "The hour is refused while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete, and in a gap; the months already read are kept behind the refusal. Every slot held at an hour has a row with an empty part for that hour's month: 0 when the month is counted from its first hour; at least 0, naming the day it was counted from, in the recording's first month when the recording began after the month's first hour, whose parts are at least what was spent from then; otherwise not recorded with its reason (a stretch after a gap began after the month began, a carried load that missed no hour continuing it, the recording began or restarted counting during it, spending at the end of the month before was not recorded, or the recording marks spending unknown), and a month whose last hour was not read is not recorded so. A month not recorded keeps no part rows, never a partial sum. A part is not recorded with its reason as production.spending-months names it; a part with no spending has no row and spent nothing in a recorded month. A month is final at its last hour; months the branch never read are not listed",
+    missing: "The hour is refused while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete, and in a gap; the months already read are kept behind the refusal. Every slot held at an hour has a row with an empty part for that hour's month: 0 when the month is counted from its first hour; a stretch and its counting that began at the game's first hour, NGame.START_DATE, miss no hour before them; at least 0, naming the day it was counted from, in the recording's first month when the recording began after the month's first hour and after the game's first hour, whose parts are at least what was spent from then; otherwise not recorded with its reason (a stretch after a gap began after the month began, a carried load that missed no hour continuing it, the recording began or restarted counting during it, spending at the end of the month before was not recorded, or the recording marks spending unknown), and a month whose last hour was not read is not recorded so. A month not recorded keeps no part rows, never a partial sum. A part is not recorded with its reason as production.spending-months names it; a part with no spending has no row and spent nothing in a recorded month. A month is final at its last hour; months the branch never read are not listed",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -49,7 +49,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::BranchStart,
     series: false,
-    open: |instance, _| Box::new(MonthTotals::new(Scope::of(instance))),
+    open: |instance, facts| Box::new(MonthTotals::new(Scope::of(instance), facts.definitions.game_start().ok())),
 };
 
 const STRETCH_LATE: &str = "This stretch of the recording began after the month began, so the month's total is not known";
@@ -130,10 +130,11 @@ pub struct MonthTotals {
     refused: bool,
     kept_open: bool,
     told: Scalars,
+    game_start: Option<i32>,
 }
 
 impl MonthTotals {
-    fn new(scope: Scope) -> Self {
+    fn new(scope: Scope, game_start: Option<i32>) -> Self {
         Self {
             counting: Counting::new(scope),
             shown: Shown::new(COLUMNS.iter().map(|c| Column::new(c.key, c.label)).collect()),
@@ -145,6 +146,7 @@ impl MonthTotals {
             refused: false,
             kept_open: false,
             told: Scalars::default(),
+            game_start,
         }
     }
 
@@ -172,14 +174,15 @@ impl MonthTotals {
     }
 
     fn standing(&self, month: i32) -> Standing {
-        let late = self.from.filter(|&from| from > month_first_hour(month));
+        let from_start = |hour: i64| self.game_start.is_some_and(|start| hour <= i64::from(start));
+        let late = self.from.filter(|&from| from > month_first_hour(month) && !from_start(i64::from(from)));
         if self.gapped && late.is_some() {
             return Standing::Unknown(Arc::from(STRETCH_LATE));
         }
         if let Some(why) = self.counting.month_unknown() {
             return Standing::Unknown(why);
         }
-        match (late, self.counting.counted_late()) {
+        match (late, self.counting.counted_late().filter(|&since| !from_start(since))) {
             (None, None) => Standing::Whole,
             (Some(from), since) if since.is_none_or(|since| since <= i64::from(from)) => Standing::From(from),
             _ => Standing::Unknown(Arc::from(COUNTED_LATE)),
