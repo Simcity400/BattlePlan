@@ -287,6 +287,12 @@ fn end_labels_print_compact_figures_keep_names_whole_or_cut_after_a_whole_word_a
         let d = draw(&kit, &share, None, &ChartState::default(), width, 320.0);
         assert!(d.layout.labels.iter().all(|e| e.name.is_some() || e.art.is_some()), "at {width} px every area label names its band, or is left to the hover: {:?}", d.layout.labels.iter().map(|e| (&e.full_name, e.name.is_some())).collect::<Vec<_>>());
     }
+    let mut b = TimeChartBuilder::lines(H1936, play, "Cipher progress", Format::Integer);
+    b.line("ITA", who("Greater Italy", 0)).readings([(H1936, known(0)), (play, known(16_250))]);
+    b.line("ENG", who("United Kingdom", 1)).readings([(H1936, known(0)), (play, known(13_000))]);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
+    let label = |key: &str| d.layout.labels.iter().find(|e| e.key.as_str() == key).expect("a label for every line").value.width;
+    assert_eq!((label("ITA"), label("ENG")), (cx.shape("16.2K", scene_style::TypeRole::Data, None).width, cx.shape("13.0K", scene_style::TypeRole::Data, None).width), "end labels compact to one precision, 13.0K beside 16.2K, never 13K");
 }
 
 #[test]

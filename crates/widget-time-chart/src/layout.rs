@@ -744,6 +744,11 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     if spec.end_labels && in_view && spec.months.is_none() {
         let bands = bands_at(model, model.hour(), false);
         let shares = if spec.form == Form::Share { crate::facts::share_texts(model) } else { Vec::new() };
+        let ends = keys.iter().filter(|k| model.role(k) != Role::Tail).filter_map(|k| match model.answer(k, model.hour()) {
+            Some(Answer::At { value, .. }) => value.measured(),
+            _ => None,
+        });
+        let shared = widget_core::format::shared_form(ends, &spec.format, true);
         for (i, k) in keys.iter().enumerate() {
             if model.role(k) == Role::Tail {
                 continue;
@@ -767,7 +772,11 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 None => {
                     let negative = v < 0.0;
                     let drawn = match &p {
-                        Some(Answer::At { value, .. }) if spec.form != Form::Share => widget_core::format::format_value(value, &spec.format, &widget_core::format::FormatOptions { compact: true, ..Default::default() }).map_or_else(|_| printed.clone(), |f| f.drawn),
+                        Some(Answer::At { value, .. }) if spec.form != Form::Share => match widget_core::format::format_value(value, &spec.format, &widget_core::format::FormatOptions { compact: true, ..Default::default() }) {
+                            Ok(f) if f.look.is_missing() || f.look == widget_core::Look::Zero => f.drawn,
+                            Ok(f) => value.measured().and_then(|m| widget_core::format::format_shared(m, &spec.format, &shared).ok()).unwrap_or(f.drawn),
+                            Err(_) => printed.clone(),
+                        },
                         _ => printed.clone(),
                     };
                     (cx.shape(&drawn, TypeRole::Data, None), cx.ink(if negative { st.negative_value_ink } else { st.value_ink }))
