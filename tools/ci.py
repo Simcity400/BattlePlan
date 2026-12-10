@@ -69,17 +69,22 @@ def cargo_target_dir(root, env):
     return Path((os.environ if env is None else env).get("CARGO_TARGET_DIR") or root / "target")
 
 
-def nextest_deps_dir(command, root=ROOT, env=None):
-    """The folder where `cargo nextest` places compiled test binaries (`<target>/<profile>/deps`)."""
-    profile = "debug"
-    for index, part in enumerate(command):
-        if part == "--cargo-profile" and index + 1 < len(command):
-            profile = command[index + 1]
-            break
-        if part.startswith("--cargo-profile="):
-            profile = part.split("=", 1)[1]
-            break
-    return cargo_target_dir(root, env) / profile / "deps"
+def nextest_list_command(command):
+    """The `cargo nextest list` that builds what a `cargo nextest run` command runs and names each
+    test binary in JSON without running any, so with no wrapper such as xvfb-run."""
+    listed = []
+    for part in command[command.index("cargo"):]:
+        if part == "--no-fail-fast" or part.startswith("--no-tests="):
+            continue
+        listed.append("list" if part == "run" and listed[-1:] == ["nextest"] else part)
+    return [*listed, "--list-type", "binaries-only", "--message-format", "json"]
+
+
+def nextest_binaries(listing):
+    """(package, path) of each test binary that `nextest_list_command` names. Since Cargo 1.97 each
+    binary is in its own unit folder, so no one folder holds them all."""
+    binaries = json.loads(listing)["rust-binaries"].values()
+    return [(binary["binary-id"].split("::", 1)[0], Path(binary["binary-path"])) for binary in binaries]
 
 
 def file_sha256(path):
@@ -127,45 +132,38 @@ def install_linux_shader_compiler(cache, out, pinned=LINUX_SHADER_COMPILER):
     return 0
 
 
-def stage_windows_shader_compiler(destination, log, root=ROOT, env=None):
-    """Place both pinned Windows DXC libraries beside the binaries that load them."""
-    cache = cargo_target_dir(root, env) / "shader-compiler"
-    if not all((cache / name).is_file() for name in WINDOWS_SHADER_COMPILER):
-        cache.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=cache) as staging:
-            installer = ["powershell" if sys.platform == "win32" else "pwsh", "-NoProfile", "-ExecutionPolicy",
-                         "Bypass", "-File", str(root / "tools" / "install-shader-compiler.ps1"), "-Destination", staging]
-            with open(log, "ab") as out:
-                out.write(f"$ {' '.join(installer)}\n".encode())
-                out.flush()
-                try:
-                    code = subprocess.run(installer, cwd=root, stdout=out, stderr=subprocess.STDOUT,
-                                          stdin=subprocess.DEVNULL).returncode
-                except OSError as error:
-                    out.write(f"could not start: {error}\n".encode())
-                    return 127
-            if code != 0:
-                return code
-            for name in WINDOWS_SHADER_COMPILER:
-                (Path(staging) / name).replace(cache / name)
-    destination.mkdir(parents=True, exist_ok=True)
-    for name in WINDOWS_SHADER_COMPILER:
-        shutil.copy2(cache / name, destination / name)
+def fetch_windows_shader_compiler(cache, log, root):
+    """Fetches both pinned Windows DXC libraries into `cache` unless it holds them; an exit code."""
+    if all((cache / name).is_file() for name in WINDOWS_SHADER_COMPILER):
+        return 0
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache) as staging:
+        installer = ["powershell" if sys.platform == "win32" else "pwsh", "-NoProfile", "-ExecutionPolicy",
+                     "Bypass", "-File", str(root / "tools" / "install-shader-compiler.ps1"), "-Destination", staging]
+        with open(log, "ab") as out:
+            out.write(f"$ {' '.join(installer)}\n".encode())
+            out.flush()
+            try:
+                code = subprocess.run(installer, cwd=root, stdout=out, stderr=subprocess.STDOUT,
+                                      stdin=subprocess.DEVNULL).returncode
+            except OSError as error:
+                out.write(f"could not start: {error}\n".encode())
+                return 127
+        if code != 0:
+            return code
+        for name in WINDOWS_SHADER_COMPILER:
+            (Path(staging) / name).replace(cache / name)
     return 0
 
 
-def stage_shader_compiler(command, log, root=ROOT, env=None):
-    """Stage the host's pinned DXC beside Cargo's test binaries."""
-    deps = nextest_deps_dir(command, root=root, env=env)
-    if sys.platform == "win32":
-        return stage_windows_shader_compiler(deps, log, root=root, env=env)
-    cache = deps.parent.parent / "shader-compiler"
-    deps.mkdir(parents=True, exist_ok=True)
+def fetch_linux_shader_compiler(cache, log):
+    """Fetches the pinned libdxcompiler.so into `cache` unless it holds it with the pinned SHA-256;
+    an exit code."""
     library = cache / Path(LINUX_SHADER_COMPILER[2]).name
     digest = LINUX_SHADER_COMPILER[3]
     for attempt in ("cached", "installed"):
         if library.is_file() and file_sha256(library) == digest:
-            break
+            return 0
         with open(log, "ab") as out:
             if library.is_file():
                 out.write(f"{attempt} {library} SHA256 is not the pinned {digest}\n".encode())
@@ -176,9 +174,37 @@ def stage_shader_compiler(command, log, root=ROOT, env=None):
             code = install_linux_shader_compiler(cache, out, LINUX_SHADER_COMPILER)
         if code != 0:
             return code
-    for name in SHADER_COMPILER:
-        shutil.copy2(cache / name, deps / name)
     return 0
+
+
+def place(cache, names, folders):
+    """Each of `names` from `cache` into each of `folders`: a hard link, so a library tens of
+    megabytes large costs nothing per test binary, or a copy where no link can be made."""
+    for folder in folders:
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (folder / name).unlink(missing_ok=True)
+            try:
+                os.link(cache / name, folder / name)
+            except OSError:
+                shutil.copy2(cache / name, folder / name)
+    return 0
+
+
+def stage_windows_shader_compiler(destination, log, root=ROOT, env=None):
+    """Place both pinned Windows DXC libraries in `destination`, beside the binaries that load them."""
+    cache = cargo_target_dir(root, env) / "shader-compiler"
+    return fetch_windows_shader_compiler(cache, log, root) or place(cache, WINDOWS_SHADER_COMPILER, [destination])
+
+
+def stage_shader_compiler(folders, log, root=ROOT, env=None):
+    """Place the host's pinned DXC in each of `folders`, beside the programs there that load it."""
+    cache = cargo_target_dir(root, env) / "shader-compiler"
+    if sys.platform == "win32":
+        code = fetch_windows_shader_compiler(cache, log, root)
+    else:
+        code = fetch_linux_shader_compiler(cache, log)
+    return code or place(cache, SHADER_COMPILER, folders)
 
 
 @dataclass(frozen=True)
@@ -845,7 +871,9 @@ class Runner:
         self.crates = crates
         self.snapshot = snapshot
 
-    def execute(self, command, log):
+    def execute(self, command, log, listing=False):
+        """The command's exit code, with its output in the log; with `listing`, also its standard
+        output, kept out of the log."""
         env = dict(os.environ)
         env["PYTHONUTF8"] = "1"
         if self.snapshot is not None:
@@ -854,10 +882,12 @@ class Runner:
             out.write(f"$ {' '.join(command)}\n".encode())
             out.flush()
             try:
-                return subprocess.run(scheduled_command(command), cwd=ROOT, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env).returncode
+                done = subprocess.run(scheduled_command(command), cwd=ROOT, stdout=subprocess.PIPE if listing else out,
+                                      stderr=out if listing else subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
             except OSError as error:
                 out.write(f"could not start: {error}\n".encode())
-                return 127
+                done = subprocess.CompletedProcess(command, 127, b"")
+        return (done.returncode, done.stdout.decode("utf-8", errors="replace")) if listing else done.returncode
 
     def run(self, decision):
         job, log = decision.job, self.folder / f"{decision.job.name}.log"
@@ -873,12 +903,19 @@ class Runner:
         else:
             if report:
                 report.unlink(missing_ok=True)
-            if (not self.local and SHADER_COMPILER_JOB.get(sys.platform) == job.name
-                    and "shader-pipeline" in test_reach(self.crates, decision.crates)):
-                stage_code = stage_shader_compiler(command, log)
+            loading = set()
+            if not self.local and SHADER_COMPILER_JOB.get(sys.platform) == job.name:
+                loading = {name for name in decision.crates if "shader-pipeline" in test_reach(self.crates, {name})}
+            code = 0
+            if loading:
+                code, listing = self.execute(nextest_list_command(expand(command, values)), log, listing=True)
+            if loading and code == 0:
+                folders = {path.parent for package, path in nextest_binaries(listing) if package in loading}
+                stage_code = stage_shader_compiler(sorted(folders), log)
                 if stage_code != 0:
                     return Outcome(job.name, "fail", f"staging pinned shader compiler failed, exit {stage_code}", time.monotonic() - started, str(log))
-            code = self.execute(expand(command, values), log)
+            if code == 0:
+                code = self.execute(expand(command, values), log)
             if report and report.is_file() and code in (0, NEXTEST_TESTS_FAILED):
                 lines = failure_report(report.read_text(encoding="utf-8", errors="replace"), set(decision.beyond))
                 if lines is not None:

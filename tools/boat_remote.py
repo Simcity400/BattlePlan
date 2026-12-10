@@ -251,12 +251,9 @@ def run_job(mode, args, artifacts, result):
                    '--headless', '--data', str(artifacts / 'data'), '--shot', str(artifacts / 'shot.png'),
                    '--snapshot', str(artifacts / 'snapshot.json'), *args]
         command = ['xvfb-run', '--auto-servernum', '--server-args=-screen 0 1920x1080x24 -nolisten tcp -dpi 96 -noreset', *command]
-        stage = ['--cargo-profile', 'release']
         log = artifacts / 'dxc.log'
-        if ci.stage_shader_compiler(stage, log, root=SRC):
+        if ci.stage_shader_compiler([HEADLESS_TARGET / 'release'], log, root=SRC):
             raise RuntimeError(log.read_text(errors='replace'))
-        shader = HEADLESS_TARGET / 'release' / 'libdxcompiler.so'
-        shutil.copy2(shader.parent / 'deps' / shader.name, shader)
     print('Remote command: ' + ' '.join(command), flush=True)
     process = subprocess.Popen(command, cwd=SRC, stdout=subprocess.PIPE, text=True, errors='replace', start_new_session=True)
     events = []

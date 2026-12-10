@@ -941,22 +941,16 @@ class Pipeline(unittest.TestCase):
         with self.assertRaises(SystemExit):
             ci.load_pipeline(re.sub(r'(name = "scan"\ngroup = "all"\ntier = )"check"', r'\1"weekly"', PIPELINE))
 
-    def test_nextest_deps_dir_resolves_profile_and_target_dir(self):
-        root = Path("repo")
-        self.assertEqual(
-            ci.nextest_deps_dir(["cargo", "nextest", "run", "--cargo-profile", "ci"], root=root, env={}),
-            root / "target" / "ci" / "deps",
-        )
-        self.assertEqual(
-            ci.nextest_deps_dir(["cargo", "nextest", "run", "--cargo-profile=release"], root=root, env={"CARGO_TARGET_DIR": "custom"}),
-            Path("custom") / "release" / "deps",
-        )
-        self.assertEqual(
-            ci.nextest_deps_dir(["cargo", "nextest", "run"], root=root, env={}),
-            root / "target" / "debug" / "deps",
-        )
+    def test_the_test_jobs_list_their_binaries_as_they_build_them_without_running_any(self):
+        pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
+        for name in ci.SHADER_COMPILER_JOB.values():
+            job = next(job for job in pipeline.jobs if job.name == name)
+            with self.subTest(job=name):
+                self.assertEqual(ci.nextest_list_command(ci.expand(job.command, {"packages": ["-p", "viewer"]})),
+                                 ["cargo", "nextest", "list", "--profile", "hosted", "-p", "viewer",
+                                  "--list-type", "binaries-only", "--message-format", "json"])
 
-    def test_stage_shader_compiler_copies_cached_dlls_beside_nextest_binaries(self):
+    def test_stage_shader_compiler_places_cached_dlls_in_each_folder(self):
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -967,12 +961,15 @@ class Pipeline(unittest.TestCase):
             log = root / "stage.log"
             import hashlib
             pinned = ci.LINUX_SHADER_COMPILER[:3] + (hashlib.sha256(b"libdxcompiler.so").hexdigest(),)
+            units = [root / "target" / "debug" / "build" / crate / "0123" / "out" for crate in ("viewer", "dashboard-base")]
+            (units[0] / ci.SHADER_COMPILER[0]).parent.mkdir(parents=True)
+            (units[0] / ci.SHADER_COMPILER[0]).write_bytes(b"stale")
             with patch.object(ci, "LINUX_SHADER_COMPILER", pinned):
-                code = ci.stage_shader_compiler(["cargo", "nextest", "run", "--cargo-profile", "ci"], log, root=root, env={})
+                code = ci.stage_shader_compiler(units, log, root=root, env={})
             self.assertEqual(code, 0)
-            deps = root / "target" / "ci" / "deps"
-            for name in ci.SHADER_COMPILER:
-                self.assertEqual((deps / name).read_bytes(), name.encode("ascii"))
+            for unit in units:
+                for name in ci.SHADER_COMPILER:
+                    self.assertEqual((unit / name).read_bytes(), name.encode("ascii"))
 
     def test_a_cached_linux_compiler_is_staged_only_with_the_pinned_digest(self):
         import hashlib
@@ -981,18 +978,17 @@ class Pipeline(unittest.TestCase):
             root = Path(folder)
             cache = root / "target" / "shader-compiler"
             cache.mkdir(parents=True)
-            deps = root / "target" / "ci" / "deps"
+            unit = root / "target" / "debug" / "build" / "viewer" / "0123" / "out"
             pinned = ci.LINUX_SHADER_COMPILER[:3] + (hashlib.sha256(b"pinned library").hexdigest(),)
-            command = ["cargo", "nextest", "run", "--cargo-profile", "ci"]
             for cached, installed, code in [(b"pinned library", 0, 0), (b"another library", 1, 1)]:
                 (cache / "libdxcompiler.so").write_bytes(cached)
-                (deps / "libdxcompiler.so").unlink(missing_ok=True)
+                (unit / "libdxcompiler.so").unlink(missing_ok=True)
                 with patch.object(sys, "platform", "linux"), patch.object(ci, "SHADER_COMPILER", ("libdxcompiler.so",)), \
                         patch.object(ci, "LINUX_SHADER_COMPILER", pinned), \
                         patch.object(ci, "install_linux_shader_compiler", return_value=installed) as install:
-                    self.assertEqual(ci.stage_shader_compiler(command, root / "stage.log", root=root, env={}), code)
+                    self.assertEqual(ci.stage_shader_compiler([unit], root / "stage.log", root=root, env={}), code)
                 self.assertEqual(install.called, code != 0, cached)
-                self.assertEqual((deps / "libdxcompiler.so").exists(), code == 0, cached)
+                self.assertEqual((unit / "libdxcompiler.so").exists(), code == 0, cached)
             self.assertIn(b"SHA256", (root / "stage.log").read_bytes())
 
     def test_the_linux_compiler_is_the_pinned_archives_library_or_nothing(self):
@@ -1016,23 +1012,30 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(ci.install_linux_shader_compiler(root / "cache", out, (url, digest, "dxc/lib/libdxcompiler.so")), 0)
             self.assertEqual((root / "cache" / "libdxcompiler.so").read_bytes(), b"shared object")
 
-    def test_windows_stages_dxc_for_the_shards_test_dependencies(self):
+    def test_windows_stages_dxc_beside_each_test_binary_of_the_shards_crates_that_load_it(self):
         workspace = crates(**{"shader-pipeline": [], "renderer": ["shader-pipeline"], "consumer": ["fixture"], "other": []})
         workspace["fixture"] = ci.Crate("fixture", "crates/fixture", frozenset({"renderer"}), frozenset())
         pipeline = ci.load_pipeline(PIPELINE.replace('name = "test"', 'name = "rust-test"'))
         job = next(job for job in pipeline.jobs if job.name == "rust-test")
+        unit = lambda binary: Path("target", "debug", "build", binary.split("::")[0], binary.replace("::", "-"), "out")
         with tempfile.TemporaryDirectory() as folder, patch.object(ci.sys, "platform", "win32"):
             runner = ci.Runner(Path(folder), {}, workspace)
-            def ran(command, log):
+            def ran(command, log, listing=False):
                 Path(log).touch()
-                return 0
+                if not listing:
+                    return 0
+                self.assertEqual(command[-4:], ["--list-type", "binaries-only", "--message-format", "json"])
+                binaries = [binary for name in shard for binary in (name, f"{name}::scene")]
+                return 0, ci.json.dumps({"rust-build-meta": {}, "rust-binaries": {
+                    binary: {"binary-id": binary, "binary-path": str(unit(binary) / "test.exe")} for binary in binaries}})
 
             with patch.object(ci, "stage_shader_compiler", return_value=0) as stage, patch.object(runner, "execute", side_effect=ran):
-                for shard, expected in [(["shader-pipeline"], True), (["other", "fixture"], True), (["consumer"], False)]:
+                for shard, loading in [(["shader-pipeline"], ["shader-pipeline"]), (["other", "fixture"], ["fixture"]), (["consumer"], [])]:
                     with self.subTest(shard=shard):
                         stage.reset_mock()
                         self.assertEqual(runner.run(ci.Decision(job, "run", crates=shard)).state, "pass")
-                        self.assertEqual(stage.called, expected)
+                        folders = sorted(unit(binary) for name in loading for binary in (name, f"{name}::scene"))
+                        self.assertEqual(stage.call_args.args[0] if stage.called else [], folders)
 
 
 if __name__ == "__main__":
