@@ -664,6 +664,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let pane_count = spec.panes.len().max(1);
     let gutter = if pane_count > 1 { st.pane_gutter } else { 0.0 };
     let pane_w = ((body.width() - gutter * (pane_count - 1) as f32) / pane_count as f32).floor().max(1.0);
+    let pane_w = if feed.is_some() { pane_w.min(cx.styles.card.row_max_width) } else { pane_w };
     let same_model = before.as_ref().is_some_and(|b| std::ptr::eq(b.model, model));
     let top_n = state.top.or(spec.top);
 

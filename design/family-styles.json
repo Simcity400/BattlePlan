@@ -500,7 +500,8 @@
   "showBehindBars": true,
   "showDividers": true,
   "showHeadRule": true,
-  "showRankCues": true,
+  "showRankCues": true
+,
   "feedArtW": {
    "compact": 40,
    "normal": 60,
@@ -1003,6 +1004,8 @@
   "ringWide": 210,
   "ringMedium": 128,
   "ringCompressed": 92,
+  "ringGrowMax": 320,
+  "ringHeightRatio": 0.5,
   "ringThickness": 0.22,
   "outerWidth": 4,
   "outerGap": 2,
@@ -1106,9 +1109,12 @@
   "nameWidthMedium": 118,
   "nameWidthCompressed": 92,
   "nameWidthTiny": 62,
+  "nameGrowWidth": 240,
   "cellMax": 48,
+  "cellGrowMax": 72,
   "rowHeight": 26,
   "rowMin": 18,
+  "rowGrowHeight": 34,
   "rowMinTiny": 16,
   "cellGap": 1,
   "cellRadius": "radius-mark",

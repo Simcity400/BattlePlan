@@ -12,7 +12,7 @@ const START: f32 = -FRAC_PI_2;
 pub fn dial_size(c: &Cx<'_, '_>, room: Rect) -> f32 {
     let st = &c.cx.styles.breakdown;
     let want = match c.size {
-        Size::Wide => st.ring_wide,
+        Size::Wide => (room.height() * st.ring_height_ratio).clamp(st.ring_wide, st.ring_grow_max.max(st.ring_wide)),
         Size::Medium => st.ring_medium,
         Size::Compressed | Size::Tiny => st.ring_compressed,
     };
@@ -101,19 +101,33 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
             anchors.insert(o.piece.clone(), arc_bounds(centre, ro + st.outer_width, b0, b1));
         }
     }
+    let hole = (r0 + r0) * st.hole_fill_ratio;
+    let mut centred = |figure: String, name: &str| {
+        let t = cx.shape(&figure, st.hole_figure_font, Some(hole));
+        let tw = t.width;
+        let th = t.ascent + t.descent;
+        marks.push(Mark::Text { key: Key::of(("breakdown", "hole", "share")), origin: Point::new((centre.x - f32::midpoint(tw, 0.0)).round(), (centre.y - 1.0).round()), text: t, ink: ink.primary });
+        let n = cx.fit_label(name, st.hole_name_font, hole);
+        let nw = n.width;
+        marks.push(Mark::Text { key: Key::of(("breakdown", "hole", "name")), origin: Point::new((centre.x - f32::midpoint(nw, 0.0)).round(), (centre.y + th * st.hole_name_drop_ratio).round()), text: n, ink: ink.secondary });
+    };
     if let Some(h) = hover.as_ref().and_then(|h| c.level.parts.iter().flat_map(|p| std::iter::once(p).chain(p.own.iter())).find(|p| p.piece == *h)) {
-        let hole = (r0 + r0) * st.hole_fill_ratio;
         if let Some(text) = layout::share_drawn(h) {
-            let t = cx.shape(&text, st.hole_figure_font, Some(hole));
-            let tw = t.width;
-            let th = t.ascent + t.descent;
-            marks.push(Mark::Text { key: Key::of(("breakdown", "hole", "share")), origin: Point::new((centre.x - f32::midpoint(tw, 0.0)).round(), (centre.y - 1.0).round()), text: t, ink: ink.primary });
-            let n = cx.fit_label(&h.name, st.hole_name_font, hole);
-            let nw = n.width;
-            marks.push(Mark::Text { key: Key::of(("breakdown", "hole", "name")), origin: Point::new((centre.x - f32::midpoint(nw, 0.0)).round(), (centre.y + th * st.hole_name_drop_ratio).round()), text: n, ink: ink.secondary });
+            centred(text, &h.name);
         }
+    } else if hover.is_none() && size > st.ring_wide
+        && let Some(figure) = hole_total(c).filter(|f| cx.text.width(f, &cx.ty(st.hole_figure_font)) <= hole)
+    {
+        centred(figure, facts::TOTAL);
     }
-    let _ = facts::TOTAL;
+}
+
+fn hole_total(c: &Cx<'_, '_>) -> Option<String> {
+    let spec = &c.model.spec.0;
+    let total = widget_core::frame::Total { value: layout::drawn_whole(c.model, &c.level), format: spec.format.clone(), unit: spec.unit.clone(), out: None };
+    total.value.measured()?;
+    let words: Vec<String> = total.words(false).into_iter().skip(1).map(|(w, _)| w).collect();
+    Some(words.join(" "))
 }
 
 pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {

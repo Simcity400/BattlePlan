@@ -5033,6 +5033,8 @@ pub struct BreakdownStyle {
     pub ring_wide: f32,
     pub ring_medium: f32,
     pub ring_compressed: f32,
+    pub ring_grow_max: f32,
+    pub ring_height_ratio: f32,
     pub ring_thickness: f32,
     pub outer_width: f32,
     pub outer_gap: f32,
@@ -5145,6 +5147,8 @@ impl BreakdownStyle {
         ring_wide: 210.0,
         ring_medium: 128.0,
         ring_compressed: 92.0,
+        ring_grow_max: 320.0,
+        ring_height_ratio: 0.5,
         ring_thickness: 0.22,
         outer_width: 4.0,
         outer_gap: 2.0,
@@ -5257,6 +5261,8 @@ impl BreakdownStyle {
             ring_wide: scale.px(d.ring_wide),
             ring_medium: scale.px(d.ring_medium),
             ring_compressed: scale.px(d.ring_compressed),
+            ring_grow_max: scale.px(d.ring_grow_max),
+            ring_height_ratio: d.ring_height_ratio,
             ring_thickness: scale.px(d.ring_thickness),
             outer_width: scale.px(d.outer_width),
             outer_gap: scale.px(d.outer_gap),
@@ -5329,7 +5335,7 @@ impl BreakdownStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("breakdown", &["wideMin", "mediumMin", "compressedMin", "barHeight", "barRadius", "barGap", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "dimOpacity", "bracketHeight", "bracketGap", "rowHeight", "subRowHeight", "subIndent", "swatch", "swatchRadius", "swatchGap", "flagW", "flagH", "artW", "artH", "artGap", "valueGap", "shareWidth", "unitsGap", "nameMin", "dotSize", "dotGap", "nameFont", "openNameFont", "valueFont", "subValueFont", "shareFont", "footFont", "outsideHeight", "ringWide", "ringMedium", "ringCompressed", "ringThickness", "outerWidth", "outerGap", "ringListGap", "ringListMaxWidth", "sectorGap", "ringLift", "holeFigureFont", "holeNameFont", "mosaicGap", "mosaicChildGap", "mosaicRadius", "mosaicChildRadius", "groupHeight", "groupMinW", "groupMinH", "tilePad", "tileLineGap", "tileNameFont", "tileValueFont", "groupFont", "legendBottom", "detailGap", "detailHeadHeight", "detailRowHeight", "detailHeadFont", "detailFont", "detailFigureFont", "efficiencyWidth", "efficiencyHeight", "pairHeight", "pairBarHeight", "backSize", "paletteCount", "openPartsCount", "smallLevelCount", "minSubRowCount", "tipPartsCount", "tileNameMinCount", "opensRatio", "closesRatio", "shadeRatios", "detailNoteRatio", "detailRoomRatio", "detailNameMin", "efficiencyGap", "pairFigureGap", "fitSlack", "hoverBandOutset", "tileMin", "tileTopRatio", "ringBandRatio", "holeFillRatio", "holeNameDropRatio", "hoverBand", "primaryInk", "secondaryInk", "tertiaryInk", "otherMark", "trackGround", "rule", "warnMark", "leftMark", "rightMark", "goodInk", "badInk", "fillInkDark", "fillInkLight"])?;
+        let t = r.family("breakdown", &["wideMin", "mediumMin", "compressedMin", "barHeight", "barRadius", "barGap", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "dimOpacity", "bracketHeight", "bracketGap", "rowHeight", "subRowHeight", "subIndent", "swatch", "swatchRadius", "swatchGap", "flagW", "flagH", "artW", "artH", "artGap", "valueGap", "shareWidth", "unitsGap", "nameMin", "dotSize", "dotGap", "nameFont", "openNameFont", "valueFont", "subValueFont", "shareFont", "footFont", "outsideHeight", "ringWide", "ringMedium", "ringCompressed", "ringGrowMax", "ringHeightRatio", "ringThickness", "outerWidth", "outerGap", "ringListGap", "ringListMaxWidth", "sectorGap", "ringLift", "holeFigureFont", "holeNameFont", "mosaicGap", "mosaicChildGap", "mosaicRadius", "mosaicChildRadius", "groupHeight", "groupMinW", "groupMinH", "tilePad", "tileLineGap", "tileNameFont", "tileValueFont", "groupFont", "legendBottom", "detailGap", "detailHeadHeight", "detailRowHeight", "detailHeadFont", "detailFont", "detailFigureFont", "efficiencyWidth", "efficiencyHeight", "pairHeight", "pairBarHeight", "backSize", "paletteCount", "openPartsCount", "smallLevelCount", "minSubRowCount", "tipPartsCount", "tileNameMinCount", "opensRatio", "closesRatio", "shadeRatios", "detailNoteRatio", "detailRoomRatio", "detailNameMin", "efficiencyGap", "pairFigureGap", "fitSlack", "hoverBandOutset", "tileMin", "tileTopRatio", "ringBandRatio", "holeFillRatio", "holeNameDropRatio", "hoverBand", "primaryInk", "secondaryInk", "tertiaryInk", "otherMark", "trackGround", "rule", "warnMark", "leftMark", "rightMark", "goodInk", "badInk", "fillInkDark", "fillInkLight"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             medium_min: t.real("mediumMin")?,
@@ -5371,6 +5377,8 @@ impl BreakdownStyle {
             ring_wide: t.real("ringWide")?,
             ring_medium: t.real("ringMedium")?,
             ring_compressed: t.real("ringCompressed")?,
+            ring_grow_max: t.real("ringGrowMax")?,
+            ring_height_ratio: t.real("ringHeightRatio")?,
             ring_thickness: t.real("ringThickness")?,
             outer_width: t.real("outerWidth")?,
             outer_gap: t.real("outerGap")?,
@@ -5452,8 +5460,11 @@ pub struct HeatMatrixStyle {
     pub name_width_medium: f32,
     pub name_width_compressed: f32,
     pub name_width_tiny: f32,
+    pub name_grow_width: f32,
     pub cell_max: f32,
+    pub cell_grow_max: f32,
     pub row_height: f32,
+    pub row_grow_height: f32,
     pub row_min: f32,
     pub row_min_tiny: f32,
     pub cell_gap: f32,
@@ -5503,8 +5514,11 @@ impl HeatMatrixStyle {
         name_width_medium: 118.0,
         name_width_compressed: 92.0,
         name_width_tiny: 62.0,
+        name_grow_width: 240.0,
         cell_max: 48.0,
+        cell_grow_max: 72.0,
         row_height: 26.0,
+        row_grow_height: 34.0,
         row_min: 18.0,
         row_min_tiny: 16.0,
         cell_gap: 1.0,
@@ -5554,8 +5568,11 @@ impl HeatMatrixStyle {
             name_width_medium: scale.px(d.name_width_medium),
             name_width_compressed: scale.px(d.name_width_compressed),
             name_width_tiny: scale.px(d.name_width_tiny),
+            name_grow_width: scale.px(d.name_grow_width),
             cell_max: scale.px(d.cell_max),
+            cell_grow_max: scale.px(d.cell_grow_max),
             row_height: scale.px(d.row_height),
+            row_grow_height: scale.px(d.row_grow_height),
             row_min: scale.px(d.row_min),
             row_min_tiny: scale.px(d.row_min_tiny),
             cell_gap: scale.px(d.cell_gap),
@@ -5598,7 +5615,7 @@ impl HeatMatrixStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "cellMax", "rowHeight", "rowMin", "rowMinTiny", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "marginGap", "marginMaxWidth", "figureDigits", "ownDot", "removeSize", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "hoverMarkOpacity", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "selectedBand", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "hoverMark", "trackGround", "ownMark", "partialMark"])?;
+        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "nameGrowWidth", "cellMax", "cellGrowMax", "rowHeight", "rowGrowHeight", "rowMin", "rowMinTiny", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "marginGap", "marginMaxWidth", "figureDigits", "ownDot", "removeSize", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "hoverMarkOpacity", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "selectedBand", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "hoverMark", "trackGround", "ownMark", "partialMark"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             medium_min: t.real("mediumMin")?,
@@ -5607,8 +5624,11 @@ impl HeatMatrixStyle {
             name_width_medium: t.real("nameWidthMedium")?,
             name_width_compressed: t.real("nameWidthCompressed")?,
             name_width_tiny: t.real("nameWidthTiny")?,
+            name_grow_width: t.real("nameGrowWidth")?,
             cell_max: t.real("cellMax")?,
+            cell_grow_max: t.real("cellGrowMax")?,
             row_height: t.real("rowHeight")?,
+            row_grow_height: t.real("rowGrowHeight")?,
             row_min: t.real("rowMin")?,
             row_min_tiny: t.real("rowMinTiny")?,
             cell_gap: t.real("cellGap")?,

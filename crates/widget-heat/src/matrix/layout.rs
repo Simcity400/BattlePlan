@@ -462,26 +462,39 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let tiny = size == Size::Tiny;
     let flags = sums.flags() && !tiny;
     let flag_part = if flags { st.flag_w + st.flag_gap } else { 0.0 };
-    let gutter = (flag_part + Sums::widest(&sums.names).ceil() + st.pad).min(name_width(size, cx)).min(fits(plot.width()));
-    let margin_compact = Sums::widest(&sums.margins_full) > st.margin_max_width;
-    let margin_w = match (&spec.margin, tiny) {
-        (Some(m), false) => {
-            let head = cx.text.width(&m.header, &cx.ty(st.head_font));
-            Sums::widest(if margin_compact { &sums.margins } else { &sums.margins_full }).max(head).ceil() + st.margin_gap
-        }
-        _ => 0.0,
+    let wanted = flag_part + Sums::widest(&sums.names).ceil() + st.pad;
+    let gutter = wanted.min(name_width(size, cx)).min(fits(plot.width()));
+    let margin_of = |most: f32| {
+        let compact = Sums::widest(&sums.margins_full) > most;
+        let w = match (&spec.margin, tiny) {
+            (Some(m), false) => {
+                let head = cx.text.width(&m.header, &cx.ty(st.head_font));
+                Sums::widest(if compact { &sums.margins } else { &sums.margins_full }).max(head).ceil() + st.margin_gap
+            }
+            _ => 0.0,
+        };
+        (compact, w)
     };
-    let grid_x0 = plot.x0 + gutter;
-    let room_x1 = (plot.x1 - margin_w).max(grid_x0);
     let grid_y0 = (plot.y0 + st.column_head_height).min(plot.y1);
     let grid_y1 = plot.y1.max(grid_y0);
     let cols = model.columns.len().max(1) as f32;
-    let row_min = if tiny { st.row_min_tiny } else { st.row_min };
-    let cw = clamp((fits(room_x1 - grid_x0) / cols).floor(), row_min_tiny(cx), st.cell_max);
-    let grid_x1 = (grid_x0 + model.columns.len() as f32 * cw).min(room_x1);
     let lines = model.rows.len() as f32 + 1.0;
     let fitted = (fits(grid_y1 - grid_y0) / lines).floor();
-    let ch = clamp(cw.min(fitted), row_min, st.row_height.max(row_min));
+    let across = |gutter: f32, margin_w: f32| (fits((plot.x1 - margin_w).max(plot.x0 + gutter) - plot.x0 - gutter) / cols).floor();
+    let roomy_gutter = wanted.min(st.name_grow_width).min(fits(plot.width())).max(gutter);
+    let roomy_margin = margin_of(st.cell_grow_max.max(st.margin_max_width));
+    let roomy = wide && across(roomy_gutter, roomy_margin.1) > st.cell_max && fitted > st.row_height;
+    let (gutter, (margin_compact, margin_w)) = if roomy { (roomy_gutter, roomy_margin) } else { (gutter, margin_of(st.margin_max_width)) };
+    let grid_x0 = plot.x0 + gutter;
+    let room_x1 = (plot.x1 - margin_w).max(grid_x0);
+    let row_min = if tiny { st.row_min_tiny } else { st.row_min };
+    let (cw, ch) = if roomy {
+        (across(gutter, margin_w).min(st.cell_grow_max.max(st.cell_max)), fitted.min(st.row_grow_height.max(st.row_height)))
+    } else {
+        let cw = clamp(across(gutter, margin_w), row_min_tiny(cx), st.cell_max);
+        (cw, clamp(cw.min(fitted), row_min, st.row_height.max(row_min)))
+    };
+    let grid_x1 = (grid_x0 + model.columns.len() as f32 * cw).min(room_x1);
     let ch = ch - widget_core::list::pitch(ch, lines * ch, fits(grid_y1 - grid_y0)).tighten(0.0, cx.styles.frame.row_tighten);
     let shown = (fits(grid_y1 - grid_y0) / ch).floor();
     let grid_y1 = if shown < lines { (grid_y0 + shown * ch).min(grid_y1) } else { grid_y1 };
