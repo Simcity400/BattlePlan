@@ -212,7 +212,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
                 });
             }
         }),
-        Ctl::Speed => Named::button(SPEED).with(|n| {
+        Ctl::Speed => Named::button(bar.transport.as_ref().map_or(SPEED, |t| t.speed_name)).with(|n| {
             n.role = Role::ComboBox;
             n.value = bar.transport.as_ref().map(|t| t.speed.clone());
             n.expanded = bar.transport.as_ref().map(|t| t.speed_open);
@@ -327,7 +327,7 @@ impl Playhead {
 }
 
 fn tooltip(ctl: Ctl) -> bool {
-    matches!(ctl, Ctl::Collapse | Ctl::AddPage | Ctl::AddRecording | Ctl::Close(_) | Ctl::Retry(_) | Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout | Ctl::More | Ctl::Notices | Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Tool(_) | Ctl::Minimise | Ctl::Maximise | Ctl::CloseWindow | Ctl::Play)
+    matches!(ctl, Ctl::Collapse | Ctl::AddPage | Ctl::AddRecording | Ctl::Close(_) | Ctl::Retry(_) | Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout | Ctl::More | Ctl::Notices | Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Tool(_) | Ctl::Minimise | Ctl::Maximise | Ctl::CloseWindow | Ctl::Play | Ctl::Speed)
 }
 
 fn sense(ctl: Ctl) -> egui::Sense {
@@ -483,7 +483,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     let mut hover_owner: Option<Ctl> = None;
     for (ctl, response) in responses {
         let flying = model.bar.aircraft.as_ref().is_some_and(|chip| chip.open);
-        let opened = (ctl == Ctl::More && (kit_ui::popover_is_open(&ctx, more_id()) || (laid.aircraft_folded && flying))) || (ctl == Ctl::Aircraft && flying) || (ctl == Ctl::Notices && kit_ui::popover_is_open(&ctx, notices_id()));
+        let opened = (ctl == Ctl::More && laid.aircraft_folded && flying) || (ctl == Ctl::Aircraft && flying);
         let tip = match ctl {
             Ctl::Aircraft => model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()),
             Ctl::Exporting => Some(SHOW_EXPORT.to_owned()),
@@ -520,6 +520,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         None => slots(ui, &laid, model, shown, kit, search, acts, &mut look),
     }
     map_settings(&ctx, kit, shown, acts);
+    crate::chrome::failed_saves_over(&ctx, kit, shown.app, egui_rect(laid.main), acts);
     scroll(ui, frame, &laid);
     let rate = if kit.reduced { 1.0 } else { (ctx.input(|input| input.stable_dt) / std::time::Duration::from_millis(u64::from(c.side_glow_ms)).as_secs_f32().max(f32::EPSILON)).max(0.0) };
     if look.step_glow(&glowing, rate) {
@@ -713,7 +714,7 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
                 kit_ui::popover_toggle(&ctx, speed_id(), Some(response.id));
             }
             if transport.is_some_and(|t| t.open) && kit_ui::popover_is_open(&ctx, speed_id()) {
-                crate::popovers::speed_popover(&ctx, kit, app_ref.playback().speed(), speed_id(), AnchorRect::of(response.rect), kit_ui::PopoverAlign::Centre, acts);
+                crate::popovers::speed_popover(&ctx, kit, app_ref.playback().speed(), app_ref.speed_surface().speed_name(), speed_id(), AnchorRect::of(response.rect), kit_ui::PopoverAlign::Centre, acts);
             } else if !transport.is_some_and(|t| t.open) && kit_ui::popover_is_open(&ctx, speed_id()) {
                 kit_ui::popover_close(&ctx, speed_id(), false);
             }

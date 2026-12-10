@@ -1035,7 +1035,7 @@ mod tests {
                 sidebar_shown: !peeking,
                 breadcrumb: None,
                 country: Some(crate::frame::CountryChip { title: "Nationalist Spain".into(), note: None, flag: None, spoken: "Nationalist Spain".into(), open: false }),
-                transport: Some(Transport { playing: false, can_play: true, open: true, speed: "1 day/s".into(), speed_open: false, paused_by: 0.0, speed_was: None, steps: steps() }),
+                transport: Some(Transport { playing: false, can_play: true, open: true, speed: "1 day/s".into(), speed_name: app_state::speeds::Surface::Pages.speed_name(), speed_open: false, paused_by: 0.0, speed_was: None, steps: steps() }),
                 history: Some("Main History".into()),
                 page_actions: if location == Location::Analytics { crate::frame::PageActions::View { narrow: false } } else { crate::frame::PageActions::None },
                 aircraft: None,

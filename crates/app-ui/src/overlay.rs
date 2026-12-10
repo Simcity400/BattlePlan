@@ -386,7 +386,7 @@ impl Overlay {
             speed_steps(m, &transport.steps, transport.open, acts);
             let id = plate_id().with("speed");
             let open = kit_ui::popover_is_open(&m.ctx(), speed_id());
-            let response = m.quiet_trigger(id, crate::frame::input::SPEED, &transport.speed, TypeRole::Data, open, kit_ui::Availability::held_if(!transport.open, ""));
+            let response = m.quiet_trigger(id, transport.speed_name, &transport.speed, TypeRole::Data, open, kit_ui::Availability::held_if(!transport.open, ""));
             if response.clicked() && transport.open {
                 kit_ui::popover_toggle(&response.ctx, speed_id(), Some(response.id));
             }
@@ -548,7 +548,7 @@ impl Overlay {
         if kit_ui::popover_is_open(ctx, speed_id())
             && let Some(rect) = anchors.speed
         {
-            crate::popovers::speed_popover(ctx, kit, shown.app.playback().speed(), speed_id(), aside(rect), PopoverAlign::Start, acts);
+            crate::popovers::speed_popover(ctx, kit, shown.app.playback().speed(), shown.app.speed_surface().speed_name(), speed_id(), aside(rect), PopoverAlign::Start, acts);
         }
         if kit_ui::popover_is_open(ctx, gear_id())
             && let Some(rect) = anchors.gear

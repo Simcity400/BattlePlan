@@ -480,23 +480,27 @@ impl Draw<'_> {
                 if cancel.clicked() {
                     self.act(Act::CancelDiscard);
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.button(ui, Kind::Danger, "Discard", !busy) {
-                        self.act(Act::Stop(true));
-                    }
-                });
+                if model.offers(&Act::Stop(true)) {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.button(ui, Kind::Danger, "Discard", !busy) {
+                            self.act(Act::Stop(true));
+                        }
+                    });
+                }
                 return;
             }
             if self.button(ui, Kind::Quiet, "Cancel", !busy) {
                 self.act(Act::ToggleAsk);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let save = kit::button(ui, self.kit, Kind::Primary, if model.quitting() { "Save And Quit" } else { "Save" }, !busy);
-                if ui.memory(|memory| memory.focused().is_none()) {
-                    save.request_focus();
-                }
-                if save.clicked() {
-                    self.act(Act::Stop(false));
+                if model.offers(&Act::Stop(false)) {
+                    let save = kit::button(ui, self.kit, Kind::Primary, if model.quitting() { "Save And Quit" } else { "Save" }, !busy);
+                    if ui.memory(|memory| memory.focused().is_none()) {
+                        save.request_focus();
+                    }
+                    if save.clicked() {
+                        self.act(Act::Stop(false));
+                    }
                 }
                 let discard = kit::button(ui, self.kit, Kind::Secondary, "Discard\u{2026}", !busy);
                 self.focus(&discard, Focus::Discard);
@@ -737,8 +741,9 @@ impl Draw<'_> {
                     return;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.button(ui, Kind::Primary, "Save", true) {
-                        self.act(Act::Waiting { session: row.session.clone(), campaign: row.campaign.clone(), discard: false });
+                    let save = Act::Waiting { session: row.session.clone(), campaign: row.campaign.clone(), discard: false };
+                    if self.model.offers(&save) && self.button(ui, Kind::Primary, "Save", true) {
+                        self.act(save);
                     }
                     let discard = kit::button(ui, self.kit, Kind::Quiet, "Discard\u{2026}", true);
                     if self.model.focus == Some(Focus::WaitingDiscard) {

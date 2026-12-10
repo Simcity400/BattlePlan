@@ -151,7 +151,7 @@ pub struct Chrome {
     kit_rev: u64,
     laid_gen: u64,
     laid_key: Option<(u32, u32, bool, u32, u32, u64)>,
-    static_planes: Option<((u64, crate::frame::Look, u64, u32, scene_style::GlassTier, bool), Vec<(Arc<str>, scene_marks::ArtSize)>)>,
+    static_planes: Option<((u64, crate::frame::Look, u64, u64, u32, scene_style::GlassTier, bool), Vec<(Arc<str>, scene_marks::ArtSize)>)>,
     playhead: crate::frame::input::Playhead,
     menus: Vec<crate::menu::Sheet>,
     spotlight: crate::spotlight::Overlay,
@@ -764,7 +764,7 @@ impl Chrome {
             }));
             if shown.full_screen {
                 let sample = shown.app.sample();
-                let transport = sample.map(|sample| crate::frame::Transport { playing: sample.playing, can_play: sample.playing || shown.app.playback().extent().is_some_and(|extent| sample.hour() < extent.last), open: true, speed: shown.app.playback().speed().label(), speed_open: false, paused_by: 0.0, speed_was: None, steps: speed_steps(shown.app, shown.app.speed_scale().level_of(shown.app.chosen_speed()).map_or(0.0, f32::from)) });
+                let transport = sample.map(|sample| crate::frame::Transport { playing: sample.playing, can_play: sample.playing || shown.app.playback().extent().is_some_and(|extent| sample.hour() < extent.last), open: true, speed: shown.app.playback().speed().label(), speed_name: shown.app.speed_surface().speed_name(), speed_open: false, paused_by: 0.0, speed_was: None, steps: speed_steps(shown.app, shown.app.speed_scale().level_of(shown.app.chosen_speed()).map_or(0.0, f32::from)) });
                 let timeline = timeline_of(shown.app, |position| position, 0.0);
                 let overlay_shown = crate::overlay::Shown { app: shown.app, transport: transport.as_ref(), timeline: timeline.as_ref(), camera: crate::overlay::Shown::camera_of(shown.map), pop_out: true, map_inputs: &shown.map_inputs };
                 overlay.show(&ctx, &kit, &overlay_shown, &mut acts);
@@ -962,7 +962,7 @@ impl app_base::chrome_host::ChromeHost for Chrome {
         let view = model.timeline.as_ref().map(|timeline| self.frame.view(timeline));
         let painter = Painter { laid: &laid, model, look: &self.frame.look, view, cx, c: &c, s, tier, reduced };
         let peeking = laid.floating();
-        let static_key = (self.laid_gen, self.frame.look.clone(), cx.revision, s.to_bits(), tier, reduced);
+        let static_key = (self.laid_gen, self.frame.look.clone(), cx.revision, cx.art.revision(), s.to_bits(), tier, reduced);
         let reuse_static = self.static_planes.as_ref().is_some_and(|(held, _)| *held == static_key);
         let mut wants = Vec::new();
         let mut static_wants = Vec::new();
@@ -1700,6 +1700,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
             can_play: sample.is_some() && (playing || hour < last),
             open: sample.is_some(),
             speed: app.playback().speed().label(),
+            speed_name: app.speed_surface().speed_name(),
             speed_open: kit_ui::popover_is_open(ctx, crate::frame::input::speed_id()),
             paused_by: motion.play.value(),
             speed_was: motion.speed.as_ref().map(|(was, fade)| (was.clone(), fade.value())),
@@ -2061,14 +2062,8 @@ pub(crate) fn notice_lines(app: &App) -> Vec<NoticeLine> {
     if let Some(why) = app.popout().refused() {
         lines.push(NoticeLine::failed(POPOUT_NOT_MOVED, why, retry_popout()));
     }
-    if let Some(why) = failed_write(app.settings().state()) {
-        lines.push(NoticeLine::failed(SETTINGS_NOT_SAVED, why, Some((TRY_AGAIN, AppEvent::SettingsWrite(app_state::document::SaveEvent::Retry)))));
-    }
-    if let Some(why) = failed_write(app.layouts().state()) {
-        lines.push(NoticeLine::failed(PAGES_NOT_SAVED, why, Some((TRY_AGAIN, AppEvent::LayoutsWrite(app_state::document::SaveEvent::Retry)))));
-    }
-    if let app_state::document::Save::Failed { why, .. } = app.notes().state() {
-        lines.push(NoticeLine::failed(NOTES_NOT_SAVED, why, Some((TRY_AGAIN, AppEvent::NotesWrite(app_state::document::SaveEvent::Retry)))));
+    for (title, why, retry) in failed_saves(app) {
+        lines.push(NoticeLine::failed(title, why, Some((TRY_AGAIN, retry))));
     }
     lines.sort_by_key(|line| line.tone != Severity::Error);
     lines
@@ -2114,6 +2109,42 @@ fn failed_write<T>(state: &app_state::document::Save<T>) -> Option<&str> {
         app_state::document::Save::Failed { why, .. } => Some(why),
         _ => None,
     }
+}
+
+pub(crate) fn failed_saves(app: &App) -> Vec<(&'static str, &str, AppEvent)> {
+    use app_state::document::SaveEvent::Retry;
+    [
+        (SETTINGS_NOT_SAVED, failed_write(app.settings().state()), AppEvent::SettingsWrite(Retry)),
+        (PAGES_NOT_SAVED, failed_write(app.layouts().state()), AppEvent::LayoutsWrite(Retry)),
+        (NOTES_NOT_SAVED, failed_write(app.notes().state()), AppEvent::NotesWrite(Retry)),
+    ]
+    .into_iter()
+    .filter_map(|(title, why, retry)| Some((title, why?, retry)))
+    .collect()
+}
+
+pub(crate) fn failed_saves_over(ctx: &egui::Context, kit: &Kit, app: &App, area: egui::Rect, acts: &mut Vec<Act>) {
+    let failed = failed_saves(app);
+    if failed.is_empty() || matches!(app.page(), Location::Settings(_)) {
+        return;
+    }
+    let c = &kit.c;
+    egui::Area::new(egui::Id::new("failed saves"))
+        .order(egui::Order::Middle)
+        .pivot(egui::Align2::CENTER_TOP)
+        .fixed_pos(egui::pos2(area.center().x, area.top() + c.toast_edge))
+        .constrain(false)
+        .interactable(true)
+        .show(ctx, |ui| {
+            kit_ui::panel_plate(kit).inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y)).show(ui, |ui| {
+                ui.set_max_width(c.modal_width);
+                for (title, why, retry) in failed {
+                    let shown = chrome_controls::status::failure(title, TRY_AGAIN, why);
+                    let press = kit_ui::status(ui, kit, egui::Id::new(("failed save", title)), &shown, kit_ui::StatusLayout::Inline, kit_ui::Disclosure::Host);
+                    acts.extend(kit_ui::status_act(press, &shown, || Some(Act::app(retry))));
+                }
+            });
+        });
 }
 
 fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32, scroll_to: Option<f32>, expanded: bool) -> (egui::Rect, f32) {
@@ -2681,6 +2712,10 @@ mod tests {
         assert!(lines.iter().all(|line| !line.title.contains("os error") && !line.title.contains(":\\")), "no title carries a path or an OS message");
         shown_for!(&app, shown);
         let mut drive = Drive::new((1200.0, 900.0));
+        let first = drive.settle(&shown);
+        assert!(has(&first, SETTINGS_NOT_SAVED) && has(&first, TRY_AGAIN), "the failed save shows by name with Try Again before anything is opened");
+        let again = centre_of(&first, TRY_AGAIN).expect("the shown failure offers Try Again");
+        assert!(drive.click(&shown, again).contains(&Act::app(AppEvent::SettingsWrite(app_state::document::SaveEvent::Retry))), "and Try Again writes the settings again");
         let icon = centre_of(&drive.settle(&shown), NOTICES).expect("the notice icon");
         drive.click(&shown, icon);
         let open = drive.settle(&shown);

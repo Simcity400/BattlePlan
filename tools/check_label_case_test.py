@@ -208,6 +208,11 @@ class StatusNames(unittest.TestCase):
         self.assertIn(("quantity label", "2 chosen"), found(True, True))
         self.assertNotIn(("action label", "view"), found(True, False), "elsewhere .action(...) takes keys")
 
+    def test_the_leave_prompts_buttons_are_read_where_the_state_names_them_and_its_question_is_not(self):
+        text = 'pub struct Prompt { pub title: &\'static str, pub discard: &\'static str, pub keep: &\'static str }\nfn ask() -> Prompt { Prompt { title: "Close without saving?", discard: "Discard and close", keep: "Keep exporting" } }\n'
+        found = [(line, site, label) for line, site, label, _ in lc.refusals(text, False, False)]
+        self.assertEqual(found, [(2, "Prompt discard", "Discard and close"), (2, "Prompt keep", "Keep exporting")])
+
 
 if __name__ == "__main__":
     unittest.main()

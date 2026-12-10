@@ -19,7 +19,8 @@ The sites read, in every crates/**/*.rs outside test code (tests/ and benches/ f
 - the `label` and `title` argument of each call to a `const fn` the same file declares, as a
   helper that builds a column or an option does;
 - the `find` field of a `Choices` literal, the `title` of an `EmptyState`, the search label and
-  placeholder of a `PickerConfig`, and every `commit_label` field;
+  placeholder of a `PickerConfig`, the `discard` and `keep` buttons of a leave `Prompt` (whose
+  question title is a sentence), and every `commit_label` field;
 - in the crates that build what the user sees (`native-*`, `views`, `app-shell`, `app-ui`), the label
   argument of the calls in CALLS (table columns, card sections and figures, butterfly sides,
   buttons, menu items, picker entries, search fields and the placeholder of a menu field, the head
@@ -71,6 +72,7 @@ FIELDS = {
     "EmptyState": ("title",),
     "PickerConfig": ("search_label", "search_placeholder"),
     "TableLook": ("empty",),
+    "Prompt": ("discard", "keep"),
 }
 ANY_FIELDS = frozenset(("commit_label",))
 CALLS = {

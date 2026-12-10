@@ -158,7 +158,7 @@ pub(super) fn size_choice(m: &mut Menu<'_>, f: &Form<'_>, estimate: Option<&Esti
     let options: Vec<(Option<PixelSize>, String)> = limited.then(|| (None, AUTO.to_owned())).into_iter().chain(sizes.iter().map(|(label, size)| (Some(*size), label.clone()))).collect();
     let chosen = if limited && config.auto_size { None } else { Some(current) };
     let width = m.kit.c.settings_select_width;
-    if let Some(next) = m.select_marked(Id::new("export size"), super::SIZE, &chosen, &options, width, &Marks { shown: Some(&text), ..Default::default() }) {
+    if let Some(next) = m.select_marked(Id::new("export size"), super::RESOLUTION, &chosen, &options, width, &Marks { shown: Some(&text), ..Default::default() }) {
         edit(match next {
             None => ExportConfig { auto_size: true, ..config },
             Some(size) => ExportConfig { width: size[0], height: size[1], auto_size: false, ..config },
@@ -366,7 +366,7 @@ pub(super) fn camera_group(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) 
     let send = |acts: &mut Vec<Act>, next: CameraSpec| acts.push(export(ExportEvent::Camera(next)));
     group(m, CAMERA, |m| {
         let modes = [CameraMode::Fixed, CameraMode::Scripted, CameraMode::Follow];
-        m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(0.0) }, |m| {
+        m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::column(0.0) }, |m| {
             if let Some(at) = m.segments(Id::new("export camera mode"), &Segments::new(CAMERA, &[FIXED, SCRIPTED, FOLLOW], modes.iter().position(|mode| *mode == camera.mode)).tips(&["", SCRIPTED_TIP, ""]).full()) {
                 send(acts, CameraSpec { mode: modes[at], ..camera.clone() });
             }

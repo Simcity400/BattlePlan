@@ -40,6 +40,7 @@ pub const DETAILS: &str = "Details";
 pub const REVEAL: &str = "Show In Folder";
 pub const SAVE_PARTIAL: &str = "Save The Finished Part";
 pub const SIZE: &str = "Size";
+pub const RESOLUTION: &str = "Resolution";
 pub const FRAMING: &str = "Framing";
 pub const TIME: &str = "Time";
 pub const SPEED_GROUP: &str = "Speed";
@@ -279,7 +280,7 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
         group(m, SIZE, |m| {
             creator::tiles(m, job, &mut edit);
             hair(m, true);
-            row(m, SIZE, None, |m| creator::size_choice(m, f, estimate.as_ref(), &mut edit));
+            row(m, RESOLUTION, None, |m| creator::size_choice(m, f, estimate.as_ref(), &mut edit));
             let custom = config.shape == Shape::View && !(config.size_limit.is_some() && config.auto_size);
             if custom {
                 hair(m, true);

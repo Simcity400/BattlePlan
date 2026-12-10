@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use app_state::app::{App, AppEvent, Location, MapPage, Section};
-use app_state::document::{Save, SaveEvent};
 use app_state::settings::{ChartMotion, FrameRate, Half, Motion, Settings, Theme, ThemeEvent};
 use scene_style::{Mode, SpaceRole, ThemeKind, TypeRole};
 use taffy::prelude::*;
@@ -570,10 +569,10 @@ fn page(m: &mut Menu<'_>, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &
     m.boxed(outer, |m| {
         let inner = Style { size: taffy::Size { width: percent(1.0), height: auto() }, max_size: taffy::Size { width: length(c.settings_max_width), height: auto() }, ..build::column(0.0) };
         m.boxed(inner, |m| {
-            if let Save::Failed { why, .. } = app.settings().state() {
-                let shown = chrome_controls::status::failure(crate::chrome::SETTINGS_NOT_SAVED, crate::chrome::TRY_AGAIN, why);
-                let press = m.status(egui::Id::new("settings not saved"), &shown);
-                acts.extend(kit_ui::status_act(press, &shown, || Some(Act::app(AppEvent::SettingsWrite(SaveEvent::Retry)))));
+            for (title, why, retry) in crate::chrome::failed_saves(app) {
+                let shown = chrome_controls::status::failure(title, crate::chrome::TRY_AGAIN, why);
+                let press = m.status(egui::Id::new(("failed save", title)), &shown);
+                acts.extend(kit_ui::status_act(press, &shown, || Some(Act::app(retry))));
                 m.space(c.settings_row_pad_x);
             }
             let compact = compact(&c, window);

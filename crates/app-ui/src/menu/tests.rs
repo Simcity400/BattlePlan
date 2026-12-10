@@ -468,3 +468,30 @@ fn a_tooltip_shows_when_the_first_pointer_move_of_a_session_lands_on_its_control
     }
     assert!(ctx.memory(|memory| memory.area_rect(id.with("hover tip"))).is_some(), "the very first move onto a control arms its tooltip");
 }
+
+#[test]
+fn pressing_a_control_or_opening_its_popover_takes_its_tooltip_away_until_the_pointer_comes_back() {
+    let (ctx, kit) = (ctx(), kit());
+    let button = egui::Rect::from_min_size(egui::pos2(200.0, 200.0), egui::vec2(40.0, 24.0));
+    let id = Id::new("opener button");
+    let tip = id.with("hover tip");
+    let frame = |time: f64, events: Vec<egui::Event>| {
+        ctx.run_ui(input(time, events), |ui| {
+            let response = ui.interact(button, id, egui::Sense::click());
+            let _ = crate::components::on_hover_tooltip(response, &kit, "Map Settings", true);
+        })
+        .textures_delta
+        .clear();
+        crate::menu::sheets(&ctx).iter().any(|sheet| sheet.id == tip)
+    };
+    let press = |pressed: bool| egui::Event::PointerButton { pos: button.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(0.0, Vec::new());
+    assert!(frame(0.1, vec![egui::Event::PointerMoved(button.center())]), "hovering shows the tooltip");
+    assert!(!frame(0.2, vec![press(true)]), "a press takes it away in the same frame");
+    assert!(!frame(0.3, vec![press(false)]));
+    assert!(!frame(0.4, vec![egui::Event::PointerMoved(button.center() + egui::vec2(2.0, 0.0))]), "and it stays away while the pointer stays");
+    frame(0.5, vec![egui::Event::PointerMoved(egui::pos2(10.0, 10.0))]);
+    assert!(frame(0.6, vec![egui::Event::PointerMoved(button.center())]), "coming back shows it again");
+    crate::components::popover_open(&ctx, Id::new("opened by the button"), Some(id));
+    assert!(!frame(0.7, Vec::new()), "a popover the control opened, by key or by click, hides its tooltip");
+}
