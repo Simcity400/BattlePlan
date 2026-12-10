@@ -71,8 +71,12 @@ struct Kit {
 
 impl Kit {
     fn new() -> Self {
+        Self::at(Scale::ONE)
+    }
+
+    fn at(scale: Scale) -> Self {
         widget_frame::install();
-        Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
+        Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), scale), styles: FamilyStyles::at(scale), text: MonoMeasure { em: 0.55 } }
     }
 
     fn cx(&self) -> Ctx<'_> {
@@ -2723,6 +2727,20 @@ fn a_rest_after_a_wheel_to_the_end_leaves_nothing_to_rebuild() {
         (KStep::Grow, vec![KPoke::Wheel(0.0, 1.0e6)]),
     ];
     kept_case(spec, &changes, false, (547.77527, 354.05402), 8461020793577417696).unwrap();
+}
+
+#[test]
+fn rows_tile_on_whole_pixels_at_a_fractional_scale() {
+    let kit = Kit::at(Scale::new(1.25).unwrap());
+    let names: Vec<(String, String)> = (0..12).map(|i| (format!("T{i:02}"), format!("Country {i}"))).collect();
+    let rows: Vec<_> = names.iter().enumerate().map(|(i, (tag, name))| (tag.as_str(), name.as_str(), known(100 - i as i64), known(1))).collect();
+    let d = draw(&kit, &scoreboard(10, &rows), None, &TableState::default(), body(900.0, 900.0));
+    let mut slots: Vec<(f32, f32)> = d.layout.placed.iter().filter(|p| !p.ghost).map(|p| (d.scene.transform(scene_marks::Key::of(("table", "line", &p.id))).expect("a placed row has a slot").translate.y, p.height)).collect();
+    slots.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(slots.len(), 12);
+    for pair in slots.windows(2) {
+        assert_eq!(pair[0].0 + pair[0].1, pair[1].0, "a row placed on a whole pixel ends where the next begins, so a pointer on the seam picks one row: {slots:?}");
+    }
 }
 
 fn tv(s: &str) -> TextValue {

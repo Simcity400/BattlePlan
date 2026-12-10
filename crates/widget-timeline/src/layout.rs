@@ -628,12 +628,11 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let geo = geometry_for(body, compact, any_outcome, (&entries, model.spec.0.placed), desired, cx);
     let extent = {
         let mut tops: Vec<(f32, f32)> = lines.iter().map(|l| (l.top, l.height)).collect();
-        let trim = widget_core::list::spans(&tops, extent, geo.viewport).tighten(0.0, cx.styles.frame.row_tighten);
-        let shrunk = widget_core::list::tightened(&mut tops, trim);
+        let (extent, _) = widget_core::list::stack(&mut tops, extent, geo.viewport, cx.styles.frame.row_tighten);
         for (line, (top, height)) in lines.iter_mut().zip(tops) {
             (line.top, line.height) = (top, height);
         }
-        extent - shrunk
+        extent
     };
     let mut prior = previous.filter(|p| p.body == body && p.layout.geo == geo).map(|p| Prior { model: p.model, layout: p.layout });
     let window = shown(model, state.zoom.as_ref());

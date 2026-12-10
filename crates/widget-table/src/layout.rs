@@ -530,7 +530,7 @@ fn live_end(model: &TableModel, lines: &[Line], i: usize) -> bool {
 fn geometry(model: &TableModel, o: &Ordered, range: std::ops::Range<usize>, pick: Option<&[u32]>, st: &TableStyle, (full, trim): (f32, f32), feed: &[f32]) -> Geometry {
     let lines = &o.lines[..range.end];
     let base = full - trim;
-    let height = |s: usize| feed.get(s).copied().unwrap_or_else(|| line_height(model, &lines[s], st, full)) - trim;
+    let height = |s: usize| widget_core::list::whole(feed.get(s).copied().unwrap_or_else(|| line_height(model, &lines[s], st, full))) - trim;
     let mut list: Vec<(u32, f32)> = match pick {
         None if !feed.is_empty() => range.clone().filter(|&s| (height(s) - base).abs() > f32::EPSILON).map(|s| ((s - range.start) as u32, height(s))).collect(),
         None => o.specials.iter().map(|&s| s as usize).filter(|s| range.contains(s)).map(|s| ((s - range.start) as u32, height(s))).collect(),
@@ -543,8 +543,8 @@ fn geometry(model: &TableModel, o: &Ordered, range: std::ops::Range<usize>, pick
             if live_end(model, lines, i) {
                 let local = local as u32;
                 match list.binary_search_by_key(&local, |s| s.0) {
-                    Ok(k) => list[k].1 += st.live_end_gap,
-                    Err(k) => list.insert(k, (local, base + st.live_end_gap)),
+                    Ok(k) => list[k].1 += widget_core::list::whole(st.live_end_gap),
+                    Err(k) => list.insert(k, (local, base + widget_core::list::whole(st.live_end_gap))),
                 }
             }
         }
@@ -686,7 +686,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     });
     let rows_top = y;
     let viewport = (body.y1 - rows_top).max(1.0);
-    let base = row_height(model, &state.choices, st);
+    let base = widget_core::list::whole(row_height(model, &state.choices, st));
     let heights = crate::feed::heights(model, &order, pane_w, state.choices.density(model), cx);
     let mut panes = Vec::with_capacity(pane_count);
     for p in 0..pane_count {
