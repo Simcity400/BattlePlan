@@ -849,7 +849,6 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let hidden = (shown < n).then(|| Shown::of(crate::facts::hidden(n - shown).look));
         let targets: Vec<ChartTarget> = entries.iter().take(shown).filter_map(|e| e.id.clone()).map(|id| ChartTarget::Legend(RowKey(id))).chain(folds.then_some(ChartTarget::LegendMore)).chain(unread_key.then_some(ChartTarget::Unread)).collect();
         let side_key = usize::from(keyed.is_some() && placed == LegendAt::Side);
-        let mut entries = entries;
         entries.extend(keyed);
         let cap = if state.legend_open { ((legend_space.1 / row_h).floor() as usize).max(1) } else { most + side_key };
         let h = rows(&entries).min(cap) as f32 * row_h;
