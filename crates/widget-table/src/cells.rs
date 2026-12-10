@@ -316,7 +316,15 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     let v = f.value.text();
     let mut right_edge = right;
     let mut tail = String::new();
-    if let Some(of) = &f.of {
+    let worded = v.look == Look::NotApplicable && f.of.as_ref().is_some_and(|of| {
+        let role = cc.figure_font();
+        let width = |s: &str| cc.cx.text.width(s, &cc.cx.ty(role));
+        width(&v.drawn) + width("/") + width(&of.text().drawn) > room
+    });
+    if worded {
+        cc.partial = true;
+    }
+    if let Some(of) = f.of.as_ref().filter(|_| !worded) {
         let o = of.text();
         let x = if o.look.is_missing() { cc.missing(Field::Of, o, true, left, right_edge) } else {
             let (role, ink) = (cc.figure_font(), cc.ink(st.tertiary_ink));

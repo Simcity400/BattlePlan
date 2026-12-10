@@ -170,6 +170,8 @@ fn each_operand_of_a_compound_cell_keeps_its_own_state() {
         }).collect();
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
         assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0 + 0.5), "at {width}, a worded part never overprints the whole beside it: {spans:?}");
+        let printed: Vec<String> = placed(&d, "d").all_marks().filter(|(tag, _)| usize::from(*tag) == of.index()).filter_map(|(_, m)| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect();
+        assert!(printed.is_empty() || printed.iter().any(|t| t == "None"), "at {width}, the word stays when the whole cannot sit beside it: {printed:?}");
     }
 }
 

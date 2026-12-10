@@ -1501,7 +1501,7 @@ proptest! {
         let state = TableState { choices: std::sync::Arc::new(choices.clone()), ..TableState::default() };
         let chosen = draw(&kit, &m, None, &state, body(3000.0, 4000.0));
         let shown: Vec<usize> = chosen.layout.fit.cols.iter().map(|c| c.column).collect();
-        prop_assert_eq!(&shown, &choices.visible(&m), "the columns shown are the chosen ones in the chosen order");
+        prop_assert_eq!(&shown, &crate::fit::kept(&m, &choices).0, "the columns shown are the chosen ones in the chosen order, less those holding nothing that applies or nothing recorded");
         prop_assert!(!shown.is_empty(), "the first column can never be hidden");
         for p in chosen.layout.placed.iter().filter(|p| p.kind == PlacedKind::Row) {
             let q = plain.layout.placed(&p.key).unwrap();
