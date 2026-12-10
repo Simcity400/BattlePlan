@@ -306,8 +306,11 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     }
     pen.shows(Field::Value, printed.shown);
     if columns.note > 0.0 && let Some((label, n)) = facts.note {
+        let room = columns.note.max(0.0);
         let f = text_of(n, label);
-        if let Some(shaped) = cx.fit_entire(&f.drawn, st.note_font, columns.note.max(0.0)) {
+        let shorter = facts.short_note.map(|s| text_of(s, label));
+        let fitted = cx.fit_entire(&f.drawn, st.note_font, room).or_else(|| shorter.as_ref().and_then(|s| cx.fit_entire(&s.drawn, st.note_font, room)));
+        if let Some(shaped) = fitted {
             let ink = if f.look.is_missing() { cx.ink(st.missing_ink) } else { cx.ink(st.note_ink) };
             let left = x1 - shaped.width;
             pen.text(left, 0.0, shaped, ink);

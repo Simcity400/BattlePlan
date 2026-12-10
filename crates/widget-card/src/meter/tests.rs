@@ -461,6 +461,29 @@ fn art_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
 }
 
 #[test]
+fn a_meter_note_shows_whole_then_its_short_form_and_is_never_cut() {
+    let kit = Kit::new();
+    let long = "13,023.75 / 16,250.00 decrypted of the cipher's whole threshold";
+    let drawn_note = |note: &str, short: Option<&str>| {
+        let mut b = MeterBuilder::new(1, "Progress", Format::Integer);
+        let mut r = b.meter("r", Who::named("Rail lines"), known(40), known(100)).note(text(note));
+        if let Some(short) = short {
+            r = r.short_note(text(short));
+        }
+        let _ = r;
+        let m = b.build().unwrap().into_model();
+        let d = draw(&kit, &m, 900.0, 120.0);
+        let texts: Vec<String> = placed(&d.layout, "r").row.marks.iter().filter_map(|mk| if let crate::meter::row::Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect();
+        assert!(texts.iter().all(|t| !t.contains('\u{2026}')), "a note is never cut: {texts:?}");
+        texts
+    };
+    assert!(drawn_note("+2 a day", Some("+2")).contains(&"+2 a day".to_owned()), "a note that fits shows whole, never its short form");
+    let fallback = drawn_note(long, Some("13K / 16.2K"));
+    assert!(fallback.contains(&"13K / 16.2K".to_owned()) && !fallback.iter().any(|t| t.starts_with("13,023")), "a note too wide shows its short form: {fallback:?}");
+    assert!(!drawn_note(long, None).iter().any(|t| t.starts_with("13,023")), "a note too wide with no short form is left to the hover");
+}
+
+#[test]
 fn every_missing_state_the_reading_can_report_changes_the_scene_and_a_partial_one_draws_plain() {
     let kit = Kit::new();
     let exact = |value: Value, max: Value, name: TextValue, at: Value, note: TextValue| {

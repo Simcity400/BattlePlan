@@ -133,10 +133,8 @@ fn note_of(status: &TextValue, amount: &Value, threshold: &Value, bonus_days: &V
             return Some(TextValue::Known(text));
         }
     }
-    amounts(amount, threshold, true).or_else(|| threshold.reason().cloned().map(TextValue::NotRecorded))
+    amounts(amount, threshold, false).or_else(|| threshold.reason().cloned().map(TextValue::NotRecorded))
 }
-
-const EXACT_PROGRESS: &str = "Exact Progress";
 
 fn amounts(amount: &Value, threshold: &Value, compact: bool) -> Option<TextValue> {
     amount.measured()?;
@@ -165,7 +163,7 @@ struct Row {
     status: TextValue,
     progress: Value,
     note: Option<TextValue>,
-    exact: Option<TextValue>,
+    short: Option<TextValue>,
     pct: Option<Fixed>,
     owner_sort: String,
     target_sort: String,
@@ -224,14 +222,14 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
         };
         let pct = progress.measured();
         let note = note_of(&status, &amount, &threshold, &bonus_days);
-        let exact = amounts(&amount, &threshold, false).filter(|exact| Some(exact) != note.as_ref());
+        let short = amounts(&amount, &threshold, true).filter(|short| Some(short) != note.as_ref());
         let seen = |c: usize| state.table.cell(at, c).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NO_SLOT)));
         let started = day_of(&seen(started_col));
         let broke = (bucket == Bucket::Broken).then(|| {
             let at = seen(broken_col);
             (at.measured().and_then(|h| i32::try_from(h.trunc()).ok()), day_of(&at))
         });
-        rows.push(Row { key: row.key.as_str().to_owned(), bucket, owner, owner_slot: from_slot, target, status, progress, note, exact, pct, owner_sort, target_sort, started, broke });
+        rows.push(Row { key: row.key.as_str().to_owned(), bucket, owner, owner_slot: from_slot, target, status, progress, note, short, pct, owner_sort, target_sort, started, broke });
     }
 
     let mut b = MeterBuilder::new(hour, "Decryption", Format::WholePercent);
@@ -286,8 +284,8 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
             if let Some(note) = &row.note {
                 meter = meter.note(note.clone());
             }
-            if let Some(exact) = &row.exact {
-                meter.fact(EXACT_PROGRESS, exact.clone());
+            if let Some(short) = &row.short {
+                meter.short_note(short.clone());
             }
         }
     }

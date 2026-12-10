@@ -19,6 +19,7 @@ pub mod col {
     pub const VALUE: &str = "value";
     pub const MAX: &str = "max";
     pub const NOTE: &str = "note";
+    pub const SHORT_NOTE: &str = "note:short";
     pub const TICK: &str = "tick:";
     pub const LABEL: &str = ":label";
     pub const FACT: &str = "fact:";
@@ -317,6 +318,7 @@ struct Pending {
     max: Value,
     sub: Option<TextValue>,
     note: Option<TextValue>,
+    short_note: Option<TextValue>,
     detail: Option<Text>,
     ticks: Vec<Threshold>,
     facts: Vec<(Arc<str>, TextValue)>,
@@ -362,6 +364,13 @@ impl MeterMut<'_> {
     pub fn note(mut self, text: TextValue) -> Self {
         if let Some((_, note, ..)) = self.meter() {
             *note = Some(text);
+        }
+        self
+    }
+
+    pub fn short_note(self, text: TextValue) -> Self {
+        if let Entry::Meter(m) = self.entry {
+            m.short_note = Some(text);
         }
         self
     }
@@ -471,7 +480,7 @@ impl MeterBuilder {
     }
 
     fn push(&mut self, key: &str, who: Who, pair: Option<Who>, value: Value, max: Value) -> MeterMut<'_> {
-        self.entries.push(Entry::Meter(Box::new(Pending { key: RowKey::from(key), who, pair, value, max, sub: None, note: None, detail: None, ticks: Vec::new(), facts: Vec::new(), chip: None })));
+        self.entries.push(Entry::Meter(Box::new(Pending { key: RowKey::from(key), who, pair, value, max, sub: None, note: None, short_note: None, detail: None, ticks: Vec::new(), facts: Vec::new(), chip: None })));
         MeterMut { entry: self.entries.last_mut().expect("just pushed") }
     }
 
@@ -482,6 +491,9 @@ impl MeterBuilder {
         columns[BASE.iter().position(|k| *k == col::VALUE).expect("value column")] = Column::new(col::VALUE, self.value.0.clone()).format(format.clone());
         columns[BASE.iter().position(|k| *k == col::MAX).expect("max column")] = Column::new(col::MAX, self.max_label.clone()).format(format.clone());
         columns.push(Column::new(col::NOTE, self.note_label.clone()));
+        if self.entries.iter().any(|e| matches!(e, Entry::Meter(m) if m.short_note.is_some())) {
+            columns.push(Column::new(col::SHORT_NOTE, self.note_label.clone()));
+        }
         for k in 0..ticks {
             columns.push(Column::new(col::tick(k), format!("Threshold {}", k + 1)).format(format.clone()));
             columns.push(Column::new(col::tick_label(k), col::tick_label(k)));
@@ -519,7 +531,7 @@ impl MeterBuilder {
                     key
                 }
                 Entry::Meter(boxed) => {
-                    let Pending { key, who, pair: p, value: v, max: m, sub: s, note, detail, ticks, facts, chip } = *boxed;
+                    let Pending { key, who, pair: p, value: v, max: m, sub: s, note, short_note, detail, ticks, facts, chip } = *boxed;
                     cells[name] = Cell::Text(who.name);
                     cells[art] = who.art.map_or(Cell::Empty, Cell::Art);
                     if let Some(p) = p {
@@ -528,6 +540,9 @@ impl MeterBuilder {
                     }
                     cells[sub] = text(s);
                     cells[NOTE_AT] = text(note);
+                    if let Some(short) = short_note {
+                        cells[at(col::SHORT_NOTE)] = Cell::Text(short);
+                    }
                     cells[action] = detail.map_or(Cell::Empty, |d| Cell::Text(TextValue::Known(d)));
                     match chip {
                         Some((line, said)) => {
