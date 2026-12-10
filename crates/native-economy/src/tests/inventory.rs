@@ -8,7 +8,7 @@ use widget_data::model::{Cell, RowKey};
 use widget_models::table::TableCell;
 
 use super::*;
-use crate::inventory::{DATASET, NO_LEVEL};
+use crate::inventory::DATASET;
 use crate::inventory_view::INVENTORY_VIEW;
 
 const MARKET_GONE: u32 = 10;
@@ -53,7 +53,7 @@ fn market_inventory_lists_each_sellers_items_with_design_names_icons_and_price_l
     assert_eq!(cell(h0, "100:1002", "amount"), &value(10, 0));
     assert!(says(cell(h0, "100:1002", "level"), "Price level 7 is not one this app knows"));
 
-    assert!(says(cell(h0, "100:1005", "level"), NO_LEVEL));
+    assert_eq!(cell(h0, "100:1005", "level"), &known("Normal"), "the game sells a design its seller lists no level for at the normal price level");
     assert_eq!(cell(h0, "100:1006", "amount"), &Cell::Value(widget_data::Value::Zero), "a listing of nothing is zero, not missing");
     assert_eq!(cell(h0, "100:1006", "level"), &known("Low"));
 
@@ -63,7 +63,7 @@ fn market_inventory_lists_each_sellers_items_with_design_names_icons_and_price_l
     assert_eq!(cell(h0, "101:1004", "name"), &known("Menn Directorate"));
 
     assert!(says(cell(h0, "999:1003", "name"), "Country 999 has no country link"));
-    assert!(says(cell(h0, "999:1003", "level"), NO_LEVEL), "a seller listing no levels has none for the item");
+    assert_eq!(cell(h0, "999:1003", "level"), &known("Normal"), "a seller listing no levels sells every item at the normal price level");
 
     assert_eq!(cell(at(&states, AMOUNT_CHANGE), "100:1001", "amount"), &value(150_000, 5));
     assert_eq!(cell(at(&states, RENAMED - 1), "100:1002", "equipment"), &known("Lancer"));
@@ -94,8 +94,8 @@ fn market_inventory_view_shows_seller_equipment_amount_and_level_sorted_by_amoun
     assert_eq!(keys[1..], ["item", "equipment", "amount", "level"]);
     assert_eq!(model.spec().sort, Some((u16::try_from(model.column("amount").unwrap()).unwrap(), Direction::Descending)));
     assert_eq!(model.len(), 8);
-    let at = model.rows().position(&RowKey::from("100:1005")).unwrap();
-    assert!(matches!(model.rows().cell(at, model.column("level").unwrap()), TableCell::Text(TextValue::NotRecorded(_), _)), "a missing level shows as missing");
+    let at = model.rows().position(&RowKey::from("100:1002")).unwrap();
+    assert!(matches!(model.rows().cell(at, model.column("level").unwrap()), TableCell::Text(TextValue::NotRecorded(_), _)), "a level the app does not know shows as not recorded");
     assert!(INVENTORY_VIEW.options.is_empty());
     for row in 0..model.len() {
         let info = model.rows().info(row);

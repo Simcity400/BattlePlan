@@ -24,6 +24,7 @@ pub mod produced_tree;
 pub mod produced_view;
 pub mod stockpile;
 pub mod stockpile_view;
+pub mod type_names;
 pub mod month_totals;
 pub mod months;
 pub mod months_view;
@@ -33,6 +34,7 @@ pub mod detail;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&spending::DATASET),
+    dataset::Registration::Chain(&type_names::DATASET),
     dataset::Registration::Chain(&repairs::DATASET),
     dataset::Registration::Chain(&construction::DATASET),
     dataset::Registration::Chain(&civilian_use::DATASET),
