@@ -25,7 +25,7 @@ const ROW_HEIGHT: f32 = 36.0;
 const DIMMED: f32 = 0.45;
 const CARD_GAP: f32 = 10.0;
 const CARD_LINE_GAP: f32 = 2.0;
-const STRONG_FIT: f32 = 0.9;
+const DOT: f32 = 10.0;
 
 const KEPT_FRAMES: u64 = 60;
 
@@ -93,6 +93,10 @@ struct Draw<'a> {
 
 fn text_width(ui: &Ui, font: &egui::FontId, text: &str) -> f32 {
     ui.ctx().fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x)
+}
+
+fn drawn_width(ui: &Ui, text: egui::RichText) -> f32 {
+    egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x
 }
 
 fn short(ui: &Ui, kit: &Kit, text: &str, width: f32) -> String {
@@ -347,11 +351,10 @@ impl Draw<'_> {
     }
 
     fn card_name(&mut self, ui: &mut Ui, name: &str, temporary: bool, width: f32) {
-        let font = self.kit.font(TypeRole::Body);
-        let strong = width * STRONG_FIT;
-        let shown = words::fitted_name(name, |text| text_width(ui, &font, text) <= strong);
+        let strong = |text: &str| self.kit.strong(text, TypeRole::Body, self.kit.c.overlay_ink);
+        let shown = words::fitted_name(name, |text| drawn_width(ui, strong(text)) <= width);
         let cut = shown != name;
-        let label = ui.add(egui::Label::new(self.kit.strong(shown, TypeRole::Body, self.kit.c.overlay_ink)).truncate());
+        let label = ui.add(egui::Label::new(strong(&shown)).truncate());
         let hover = match (temporary, cut) {
             (true, true) => Some(format!("{name}\n{}", words::NAMED_ON_SAVE)),
             (true, false) => Some(words::NAMED_ON_SAVE.to_owned()),
@@ -422,14 +425,24 @@ impl Draw<'_> {
         text_ui.spacing_mut().item_spacing.y = CARD_LINE_GAP;
         let room = text_rect.width();
         self.card_name(&mut text_ui, &card.name, card.temporary, room);
+        let state = self.kit.strong(card.state, TypeRole::Label, ColourRole::TextPrimary);
+        let beside = card.when.as_ref().map(|when| self.kit.text(format!("\u{b7} {when}"), TypeRole::Label, ColourRole::TextSecondary));
+        let below = beside.as_ref().filter(|beside| {
+            let gap = CARD_LINE_GAP * 2.0;
+            DOT + gap + drawn_width(&text_ui, state.clone()) + gap + drawn_width(&text_ui, (*beside).clone()) > room
+        });
+        let below = below.and(card.when.as_ref()).map(|when| self.kit.text(when, TypeRole::Label, ColourRole::TextSecondary));
         text_ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = CARD_LINE_GAP * 2.0;
             self.dot(ui, card.dot);
-            ui.label(self.kit.strong(card.state, TypeRole::Label, ColourRole::TextPrimary));
-            if let Some(when) = &card.when {
-                ui.label(self.kit.text(format!("\u{b7} {when}"), TypeRole::Label, ColourRole::TextSecondary));
+            ui.label(state);
+            if let Some(beside) = beside.filter(|_| below.is_none()) {
+                ui.label(beside);
             }
         });
+        if let Some(below) = below {
+            text_ui.label(below);
+        }
         if let Some(bytes) = card.size {
             text_ui.label(self.kit.text(format!("On Disk {}", words::size(bytes)), TypeRole::Label, ColourRole::TextSecondary)).on_hover_text(words::SIZE_ON_DISK);
         }

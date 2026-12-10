@@ -445,6 +445,7 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     scenes.push(("41-long-temporary-name-error", with_problem(long_temporary, words::dropped_hours(2, 2, "queue full at hour 59001232"))));
     scenes.push(("42-not-recording-long-name", panel_of(model(Snapshot { phase: Phase::NotRecording, ..long.clone() }))));
     scenes.push(("43-saved-long-name", panel_of(model(Snapshot { phase: Phase::Saved, ..long.clone() }))));
+    scenes.push(("44-not-recording-late-date", panel_of(model(Snapshot { phase: Phase::NotRecording, hour: Some(hour(1943, 9, 28) + 23), ..long.clone() }))));
     scenes.push(("tooltip-recording", Scene::Tooltip(tray::tooltip(&long))));
     scenes.push(("tooltip-question", Scene::Tooltip(tray::tooltip(&Snapshot { prompt: Some(Prompt { id: 1, quitting: true, discarding: false, session_key: 3 }), ..recording() }))));
     scenes.push(("tooltip-error", Scene::Tooltip(tray::tooltip(&Snapshot { problem: Some(words::dropped_hours(2, 2, "")), ..recording() }))));
