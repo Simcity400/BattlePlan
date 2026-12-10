@@ -17,6 +17,7 @@ pub const NO_PLAYER: &str = "No player's pause or speed command was seen making 
 pub const OBSERVER: &str = "The player was observing, with no country.";
 pub const EARLIER: &str = "This part of the recording was made before pause and speed commands were recorded, so the player who made this change is not known.";
 pub const SPEED_UNRECORDED: &str = "Game speed was not recorded in part of these seven days, so speed changes there are not listed; pauses are.";
+pub const UNROSTERED_PLAYER: &str = "The player who made this change was not on the recorded player roster.";
 pub const UNROSTERED: &str = "The player who made this change was not on the recorded player roster, so their country is not known.";
 const MISSED: u8 = 0;
 const SPEEDLESS: u8 = 1;
@@ -78,8 +79,8 @@ fn cells(hour: i32, at: &ClockChangeHour<'_>) -> Vec<Cell> {
         None if !at.controls => not_recorded(EARLIER),
         None => not_recorded(NO_PLAYER),
         Some(by) => match &by.name {
-            Ok(name) => Text::new(name.clone()).map_or_else(|_| not_recorded("The player's name is empty."), |name| Cell::Text(TextValue::Known(name))),
-            Err(why) => not_recorded(why),
+            Some(name) => Cell::Text(TextValue::Known(Text::new(name.label(by.key)).expect("a player label is never empty"))),
+            None => not_recorded(UNROSTERED_PLAYER),
         },
     };
     let word = Text::new(change.word()).expect("a change is named");

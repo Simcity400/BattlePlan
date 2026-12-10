@@ -86,9 +86,40 @@ pub struct Actor {
     pub country: u32,
     pub since_qpc: u64,
     pub at_qpc: u64,
-    pub user: Vec<u8>,
     pub name: Vec<u8>,
     pub tag: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlayerName {
+    Set(String),
+    NotSet,
+    Unreadable,
+}
+
+impl PlayerName {
+    pub fn of(recorded: &[u8]) -> Self {
+        match std::str::from_utf8(recorded) {
+            Ok(name) if !name.trim().is_empty() => Self::Set(name.to_owned()),
+            Ok(_) => Self::NotSet,
+            Err(_) => Self::Unreadable,
+        }
+    }
+
+    pub fn label(&self, player: i32) -> String {
+        match self {
+            Self::Set(name) => name.clone(),
+            Self::NotSet => format!("Player {player} (name not set)"),
+            Self::Unreadable => format!("Player {player} (name unreadable)"),
+        }
+    }
+
+    pub fn memory_bytes(&self) -> usize {
+        match self {
+            Self::Set(name) => name.capacity(),
+            Self::NotSet | Self::Unreadable => 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,20 +254,7 @@ impl Packet {
             return Err(invalid("invalid command packet interval"));
         }
         let raw = encode_batch(batch, from_qpc, to_qpc, Layout::Clock)?;
-        let raw_length =
-            u32::try_from(raw.len()).map_err(|_| invalid("command packet too large"))?;
-        if raw.len() > replay_frame::envelope::MAX_RECORD_BYTES {
-            return Err(invalid("command packet exceeds record bound"));
-        }
-        let compressed = if raw.len() > 1024 {
-            Some(zstd::bulk::compress(&raw, 3)?)
-        } else {
-            None
-        };
-        let (data, compressed) = match compressed {
-            Some(data) if data.len() < raw.len() => (data, true),
-            _ => (engine_allocation::copy_vec(&raw)?, false),
-        };
+        let (raw_length, compressed, data) = Self::store(&raw)?;
         Ok(Self {
             branch,
             capture,
@@ -253,22 +271,57 @@ impl Packet {
         })
     }
 
-    pub fn layout(&self) -> Layout {
-        self.layout
+    fn store(raw: &[u8]) -> io::Result<(u32, bool, Vec<u8>)> {
+        let raw_length =
+            u32::try_from(raw.len()).map_err(|_| invalid("command packet too large"))?;
+        if raw.len() > replay_frame::envelope::MAX_RECORD_BYTES {
+            return Err(invalid("command packet exceeds record bound"));
+        }
+        let compressed = if raw.len() > 1024 {
+            Some(zstd::bulk::compress(&raw, 3)?)
+        } else {
+            None
+        };
+        let (data, compressed) = match compressed {
+            Some(data) if data.len() < raw.len() => (data, true),
+            _ => (engine_allocation::copy_vec(raw)?, false),
+        };
+        Ok((raw_length, compressed, data))
     }
 
-    pub fn unpack(&self) -> io::Result<Batch> {
+    fn raw(&self) -> io::Result<std::borrow::Cow<'_, [u8]>> {
         if !self.compressed {
             if self.data.len() != self.raw_length as usize {
                 return Err(invalid("command packet length mismatch"));
             }
-            return decode_batch(&self.data, self.from_qpc, self.to_qpc, self.layout);
+            return Ok(std::borrow::Cow::Borrowed(&self.data));
         }
         let raw = zstd::bulk::decompress(&self.data, self.raw_length as usize)?;
         if raw.len() != self.raw_length as usize {
             return Err(invalid("command packet length mismatch"));
         }
-        decode_batch(&raw, self.from_qpc, self.to_qpc, self.layout)
+        Ok(std::borrow::Cow::Owned(raw))
+    }
+
+    fn canonical(mut self) -> io::Result<Self> {
+        if self.layout != Layout::Earlier {
+            return Ok(self);
+        }
+        let raw = self.raw()?;
+        let batch = decode_batch(&raw, self.from_qpc, self.to_qpc, self.layout)?;
+        let rewritten = encode_batch(&batch, self.from_qpc, self.to_qpc, self.layout)?;
+        if rewritten != *raw {
+            (self.raw_length, self.compressed, self.data) = Self::store(&rewritten)?;
+        }
+        Ok(self)
+    }
+
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    pub fn unpack(&self) -> io::Result<Batch> {
+        decode_batch(&self.raw()?, self.from_qpc, self.to_qpc, self.layout)
     }
 
     pub(crate) fn encoded_bytes(&self) -> io::Result<usize> {
@@ -388,7 +441,7 @@ impl Packet {
         {
             return Err(invalid("invalid command packet header"));
         }
-        Ok(value)
+        value.canonical()
     }
 }
 

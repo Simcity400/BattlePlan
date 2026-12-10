@@ -130,3 +130,50 @@ fn a_packet_written_before_spans_carried_speed_reads_as_written_and_keeps_its_by
     read.decode_into(&records.encode(replay_data::format::FormatVersion::CURRENT).unwrap()).unwrap();
     assert_eq!(read.controls, [control]);
 }
+
+#[test]
+fn an_actor_recorded_with_a_platform_account_name_decodes_without_it() {
+    let mut batch = Batch { actors: vec![super::test_support::actor(1, 10, 100)], ..Batch::default() };
+    batch.actors[0].name = b"Alpha".to_vec();
+    let current = super::encode_batch(&batch, 0, 0, Layout::Earlier).unwrap();
+    let slot = [&[0, 0, 0, 0, 5, 0, 0, 0][..], b"Alpha"].concat();
+    let at = current.windows(slot.len()).position(|window| window == slot).unwrap();
+    let older = [&current[..at], &16_u32.to_le_bytes(), b"platform-account", &current[at + 4..]].concat();
+    assert_eq!(super::decode_batch(&older, 0, 0, Layout::Earlier).unwrap(), batch);
+    assert_eq!(super::decode_batch(&current, 0, 0, Layout::Earlier).unwrap(), batch);
+}
+
+#[test]
+fn an_older_actor_whose_name_is_its_platform_account_name_decodes_with_no_name() {
+    let mut batch = Batch { actors: vec![super::test_support::actor(1, 10, 100)], ..Batch::default() };
+    batch.actors[0].name = b"account".to_vec();
+    let current = super::encode_batch(&batch, 0, 0, Layout::Earlier).unwrap();
+    let slot = [&[0, 0, 0, 0, 7, 0, 0, 0][..], b"account"].concat();
+    let at = current.windows(slot.len()).position(|window| window == slot).unwrap();
+    let older = [&current[..at], &7_u32.to_le_bytes(), b"account", &current[at + 4..]].concat();
+    batch.actors[0].name.clear();
+    assert_eq!(super::decode_batch(&older, 0, 0, Layout::Earlier).unwrap(), batch);
+}
+
+#[test]
+fn an_earlier_packet_holding_a_platform_account_name_is_written_back_without_it() {
+    use super::test_support::earlier_bytes;
+    let clean = earlier_bytes();
+    let slot = [&[0, 0, 0, 0, 5, 0, 0, 0][..], b"Vexil"].concat();
+    let at = clean.windows(slot.len()).position(|window| window == slot).unwrap();
+    let lengths = clean.windows(2).position(|window| window == [0x5f, 0x5f]).unwrap();
+    for (account, name) in [(&b"acct-name"[..], &b"Vexil"[..]), (&b"Vexil"[..], &b""[..])] {
+        let mut older = [&clean[..at], &(account.len() as u32).to_le_bytes(), account, &clean[at + 4..]].concat();
+        older[lengths] += account.len() as u8;
+        older[lengths + 1] += account.len() as u8;
+        let control = crate::control::ControlRecord::decode(&mut Decoder::new(&older)).unwrap();
+        let crate::control::ControlRecord::PlayerCommands { packet, .. } = &control else { unreachable!() };
+        assert_eq!(packet.unpack().unwrap().actors[0].name, name, "a name the game copied from the account reads as not set");
+        let mut written = Vec::new();
+        control.encode(&mut written).unwrap();
+        assert!(!written.windows(account.len()).any(|window| window == account), "the account name never reaches what this build writes");
+        if name == b"Vexil" {
+            assert_eq!(written, clean, "the packet is written back as the earlier encoder wrote it with no account name");
+        }
+    }
+}

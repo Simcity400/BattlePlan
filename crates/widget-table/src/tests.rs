@@ -366,6 +366,26 @@ fn a_narrow_table_compacts_its_least_important_figures_before_it_hides_a_column(
     assert!(said.contains(&"9,999,999".to_owned()), "the sorted figure stays exact while the others make room: {said:?}");
     let tip = tooltip(&large, &crowded.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
     assert!(tip.rows.iter().filter(|r| r.label.starts_with('V')).all(|r| matches!(&r.value, TipValue::Figure(f) if f == "9,999,999")), "the hover gives every exact figure: {:?}", tip.rows);
+    let mut t = TableBuilder::new(1);
+    let name = t.who("item", "Equipment").pinned().id();
+    let cols: Vec<_> = (0..4).map(|i| t.figure(&format!("v{i}"), &format!("V{i}"), Format::Integer).priority(i + 1).id()).collect();
+    t.sort(cols[0], Direction::Descending);
+    for i in 0..40 {
+        let mut r = t.row(&format!("r{i}")).who(name, Who::named("Light Tank")).value(cols[0], known(1_000 - i));
+        for c in &cols[1..] {
+            r = r.value(*c, known(if i < 30 { 1 } else { 9_999_999 }));
+        }
+    }
+    let long = t.build().unwrap().into_model();
+    let widths = |l: &TableLayout| l.fit.cols.iter().map(|c| (c.column, c.x, c.width)).collect::<Vec<_>>();
+    let top = draw(&kit, &long, None, &TableState::default(), body(at_rest * 0.9, 200.0)).layout;
+    assert!(top.fit.cols.iter().any(|c| c.compact), "the long table compacts too");
+    let mut bottom = TableState::default();
+    bottom.list.scroll = widget_core::Scroll::new(1_000_000.0);
+    let bottom = draw(&kit, &long, None, &bottom, body(at_rest * 0.9, 200.0)).layout;
+    assert!(bottom.scroll > 0.0);
+    assert_eq!(widths(&top), widths(&bottom), "compact figures far down the table give the column its room before they scroll into view");
+
     let tight = draw(&kit, &large, None, &TableState::default(), body(at_rest * 0.45, 200.0));
     assert!(!tight.layout.fit.hidden.is_empty(), "when compact figures are not enough, a column gives way");
     let said = texts(tight.layout.placed(&RowKey::from("A")).unwrap());
@@ -2511,7 +2531,7 @@ fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Resul
         }
         p.rebuild(&cx, Fades::NONE);
         for (i, poke) in step.pokes.iter().enumerate() {
-            let before = p.layout().zip(p.model()).map(|(l, m)| (l.scroll, widget_core::list::track(&l.rows(m)).end(), l.scroll_x, l.max_scroll_x));
+            let before = p.layout().zip(p.model()).map(|(l, m)| (l.scroll, widget_core::list::track(&l.rows(m)).end(), l.scroll_x, l.max_scroll_x, l.fit.clone()));
             match poke {
                 Poke::Key(nav) => {
                     p.key(&cx, *nav, Mods::default(), (k + i) as u64);
@@ -2537,7 +2557,10 @@ fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Resul
                 }
             }
             p.rebuild(&cx, Fades::NONE);
-            if let (Poke::Wheel(d), Some((scroll, room, scroll_x, room_x)), Some(l)) = (poke, before, p.layout()) {
+            if let (Poke::Wheel(d), Some((scroll, room, scroll_x, room_x, fit)), Some(l)) = (poke, before, p.layout()) {
+                if l.fit != fit {
+                    return Err(format!("step {k}: a wheel changed the columns from {:?} to {:?}", fit.cols, l.fit.cols));
+                }
                 let want = (scroll + d.y).clamp(0.0, room);
                 if l.scroll != want {
                     return Err(format!("step {k}: a wheel of {} from the shown {scroll} reached {} not {want}", d.y, l.scroll));
@@ -2660,6 +2683,46 @@ fn an_unchanged_step_after_a_wheel_past_the_end_rebuilds_nothing() {
         (KStep::Flip, vec![KPoke::Wheel(0.0, 1.0e6)]),
     ];
     kept_case(spec, &changes, false, (866.4529, 300.5839), 12653678487387617808).unwrap();
+}
+
+#[test]
+fn a_wheel_up_and_across_keeps_the_room_across_it_started_with() {
+    let spec = KSpec {
+        rows: vec![
+            KRow { id: 0, a: Value::NotRecorded(reason("Not recorded here")), b: Value::Zero, t: Value::Zero, name: " Aaaaa ".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 1, a: Value::Zero, b: known(9), t: Value::Pending(reason("Reading")), name: "sOpLQRv A  ".into(), parent: None, group: Some(0), total: false, reveal: Some(1026), open: true, hour: None, alias: 0, pane: 0, bar: Some(81) },
+        ],
+        hour: 1000, gaps: vec![(1034, 1051)], sorted: Some(false), grouped: false, ranks: 2, top: None, shape: 1, paned: true, followed: None, track_b: false, cols: vec!['a', 'b', 't'],
+    };
+    let changes = vec![
+        (KStep::DropColumn, vec![]),
+        (KStep::Shrink, vec![]),
+        (KStep::Grow, vec![]),
+        (KStep::Open(9149656959236422994), vec![]),
+        (KStep::Flip, vec![]),
+        (KStep::Bar(663781062603774271, Some(96)), vec![KPoke::Wheel(234.46721, -48.73456)]),
+        (KStep::Shrink, vec![]),
+        (KStep::Cells(vec![(6079832187406724583, Value::Pending(reason("Reading"))), (10211230855957508786, known(3942020)), (16030336884009234365, known(-2028511)), (16906008223622274527, Value::Pending(reason("Reading")))]), vec![]),
+        (KStep::Nothing, vec![]),
+        (KStep::Theme, vec![KPoke::Move(0.98441464, 0.41076398)]),
+        (KStep::Cells(vec![(11139898082206205811, known(-4022337)), (13943264565825833629, known(-3959142)), (5748078260612775999, Value::NotApplicable(reason("No navy"))), (9135975685519298063, known(-2420030))]), vec![KPoke::Key(3)]),
+    ];
+    kept_case(spec, &changes, true, (306.58963, 438.46863), 6353418026581028934).unwrap();
+}
+
+#[test]
+fn a_rest_after_a_wheel_to_the_end_leaves_nothing_to_rebuild() {
+    let spec = KSpec { rows: vec![], hour: 1000, gaps: vec![], sorted: Some(false), grouped: false, ranks: 1, top: Some(8), shape: 5, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't', 'x', 'o', 'p', 'n'] };
+    let changes = vec![
+        (KStep::Cells(vec![(758, Value::Pending(reason("Reading")))]), vec![]),
+        (KStep::Name(4416187345313248568, "LTzvZdVa".into()), vec![]),
+        (KStep::Grow, vec![KPoke::Move(0.2487701, 0.72619164)]),
+        (KStep::Remove(9409280095849169429), vec![]),
+        (KStep::Track(14211353024129662335, Value::NotRecorded(reason("Not recorded here"))), vec![]),
+        (KStep::Track(7094344093897789662, Value::NotApplicable(reason("No navy"))), vec![]),
+        (KStep::Grow, vec![KPoke::Wheel(0.0, 1.0e6)]),
+    ];
+    kept_case(spec, &changes, false, (547.77527, 354.05402), 8461020793577417696).unwrap();
 }
 
 fn tv(s: &str) -> TextValue {

@@ -68,6 +68,7 @@ pub const SHAPES: &[(&str, Shape, Carry)] = &[
     ("production.produced-models", Shape::Points, Carry::None),
     ("naval.sunk-classes", Shape::Total, Carry::None),
     ("players.apm", Shape::Total, Carry::Local),
+    ("players.player-apm", Shape::Total, Carry::Local),
     ("players.clock", Shape::Total, Carry::Local),
     ("players.clock-changes", Shape::Total, Carry::Local),
     ("politics.focus", Shape::Points, Carry::None),

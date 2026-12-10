@@ -146,7 +146,7 @@ fn clock_changes_name_the_state_after_them_and_only_the_player_whose_command_was
     let changes: Vec<_> = report
         .clock
         .iter()
-        .map(|change| (change.seconds_into_session, change.change.as_str(), change.player_key, change.player_name.as_deref(), change.country.as_deref()))
+        .map(|change| (change.seconds_into_session, change.change.as_str(), change.player_key, change.player.as_deref(), change.country.as_deref()))
         .collect();
     assert_eq!(
         changes,

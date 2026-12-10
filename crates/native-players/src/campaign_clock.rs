@@ -24,6 +24,7 @@ const LOOK: TableLook = TableLook {
     absent: "No campaign clock figure was recorded for this stretch.",
     missing: "The dataset holds no campaign clock",
     empty: "No Player Clock Entries",
+    hints: &[],
     noun: Some(("Stretch", "Stretches")),
 };
 

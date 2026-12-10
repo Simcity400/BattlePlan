@@ -31,7 +31,14 @@ pub struct TableLook {
     pub absent: &'static str,
     pub missing: &'static str,
     pub empty: &'static str,
+    pub hints: &'static [(&'static str, &'static str)],
     pub noun: Option<(&'static str, &'static str)>,
+}
+
+impl TableLook {
+    fn hint(&self, key: &str) -> Option<&'static str> {
+        self.hints.iter().find(|(column, _)| *column == key).map(|(_, hint)| *hint)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -100,7 +107,11 @@ impl Column {
     }
 }
 
-fn keyed<K>(column: ColumnMut<'_, K>, key: Option<Col<kind::Figure>>) -> Col<K> {
+fn keyed<K>(column: ColumnMut<'_, K>, key: Option<Col<kind::Figure>>, hint: Option<&str>) -> Col<K> {
+    let column = match hint {
+        Some(hint) => column.hint(hint),
+        None => column,
+    };
     match key {
         Some(key) => column.sort_by(key).id(),
         None => column.id(),
@@ -216,44 +227,44 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
             Shown::Figure(key_column) => {
                 let c = column(key_column)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, spec.format.clone()).bars().absent(absent.clone()), key)));
+                columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, spec.format.clone()).bars().absent(absent.clone()), key, look.hint(&spec.key))));
             }
             Shown::OutOf { value, of, label, tips } => {
                 let c = column(value)?;
                 let spec = &t.columns()[c];
-                let id = keyed(b.figure_as(&spec.key, label.unwrap_or(&spec.label), spec.format.clone(), Kind::OutOf).absent(absent.clone()), key);
+                let id = keyed(b.figure_as(&spec.key, label.unwrap_or(&spec.label), spec.format.clone(), Kind::OutOf).absent(absent.clone()), key, look.hint(&spec.key));
                 let tips = tips.iter().map(|tip| column(tip)).collect::<Result<_, _>>()?;
                 columns.push(Column::OutOf { value: c, of: column(of)?, tips, id });
             }
             Shown::Family(prefix) => {
                 for (c, spec) in t.columns().iter().enumerate().filter(|(_, spec)| spec.key.starts_with(prefix)) {
-                    columns.push(Column::Figure(c, b.figure(&spec.key, &spec.label, spec.format.clone()).bars().absent(absent.clone()).id()));
+                    columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, spec.format.clone()).bars().absent(absent.clone()), None, look.hint(&spec.key))));
                 }
             }
             Shown::Text(key_column) => {
                 let c = column(key_column)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Text(c, keyed(b.text(&spec.key, &spec.label), key)));
+                columns.push(Column::Text(c, keyed(b.text(&spec.key, &spec.label), key, look.hint(&spec.key))));
             }
             Shown::Status { key: key_column, running } => {
                 let c = column(key_column)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Status { at: c, running, id: keyed(b.status(&spec.key, &spec.label), key) });
+                columns.push(Column::Status { at: c, running, id: keyed(b.status(&spec.key, &spec.label), key, look.hint(&spec.key)) });
             }
             Shown::Date(key_column) => {
                 let c = column(key_column)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Date(c, keyed(b.date(&spec.key, &spec.label), key)));
+                columns.push(Column::Date(c, keyed(b.date(&spec.key, &spec.label), key, look.hint(&spec.key))));
             }
             Shown::Track(key_column) => {
                 let c = column(key_column)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Track(c, keyed(b.figure_as(&spec.key, &spec.label, spec.format.clone(), Kind::Track).absent(absent.clone()), key)));
+                columns.push(Column::Track(c, keyed(b.figure_as(&spec.key, &spec.label, spec.format.clone(), Kind::Track).absent(absent.clone()), key, look.hint(&spec.key))));
             }
             Shown::Who { name, art } => {
                 let c = column(name)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Who(c, t.column(art), keyed(b.who(&spec.key, &spec.label), key)));
+                columns.push(Column::Who(c, t.column(art), keyed(b.who(&spec.key, &spec.label), key, look.hint(&spec.key))));
             }
             Shown::Sorted { .. } => return Err(format!("{}: only a single shown column takes a sort key", look.missing)),
         }

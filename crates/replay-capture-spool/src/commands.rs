@@ -1,5 +1,5 @@
 use replay_recording::control::ControlRecord;
-use replay_recording::command_packet::{Actor, Category, ClockAction, Control, Origin, Span};
+use replay_recording::command_packet::{Actor, Category, ClockAction, Control, Origin, PlayerName, Span};
 use replay_data::codec::invalid_static as invalid;
 use serde::Serialize;
 use std::{
@@ -19,28 +19,26 @@ mod tests;
 pub mod test_support;
 
 pub fn player_id(timeline: &Timeline, actor: u64, history: &[Actor]) -> String {
-    let user = &history[0].user;
-    if user.is_empty() || history.iter().any(|observation| observation.user != *user) {
+    let name = &history[0].name;
+    let shared = timeline
+        .actors
+        .iter()
+        .any(|(&other, observations)| other != actor && observations.iter().any(|observation| observation.name == *name));
+    let unnamed = std::str::from_utf8(name).map_or(name.is_empty(), |text| text.trim().is_empty());
+    if unnamed || shared || history.iter().any(|observation| observation.name != *name) {
         return format!(
             "lifetime:{}:{}:{}:{actor}",
             timeline.session, timeline.capture, timeline.world
         );
     }
-    let mut id = String::with_capacity(5 + 2 * user.len());
-    id.push_str("user:");
-    for byte in user {
+    let mut id = String::with_capacity(5 + 2 * name.len());
+    id.push_str("name:");
+    for byte in name {
         write!(id, "{byte:02x}").unwrap();
     }
     id
 }
 
-pub fn player_name(observation: &Actor) -> Result<String, String> {
-    match std::str::from_utf8(&observation.name) {
-        Ok(name) if !name.trim().is_empty() => Ok(name.to_owned()),
-        Ok(_) => Err("Player name was not recorded.".into()),
-        Err(_) => Err("Player name is not valid UTF-8.".into()),
-    }
-}
 
 #[derive(Debug, Serialize)]
 pub struct PlayerSummary {
@@ -73,7 +71,7 @@ pub struct ClockReport {
     pub game_speed: Option<i32>,
     pub complete: bool,
     pub player_key: Option<i32>,
-    pub player_name: Option<String>,
+    pub player: Option<String>,
     pub country: Option<String>,
 }
 
@@ -503,9 +501,9 @@ pub fn index_with(
                 game_speed: change.speed.map(|speed| speed + 1),
                 complete: change.complete,
                 player_key: by.map(|(player, _)| player),
-                player_name: by
-                    .and_then(|(_, observed)| observed)
-                    .and_then(|actor| player_name(actor).ok()),
+                player: by.and_then(|(key, observed)| {
+                    observed.map(|actor| PlayerName::of(&actor.name).label(key))
+                }),
                 country: by
                     .and_then(|(_, observed)| observed)
                     .and_then(|actor| std::str::from_utf8(&actor.tag).ok())

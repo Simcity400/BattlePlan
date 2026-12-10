@@ -633,51 +633,33 @@ pub fn compare_players(
     links: &BTreeMap<u32, &CountryRow>,
     report: &mut Report,
 ) -> io::Result<()> {
-    let mut users = BTreeMap::<&[u8], Vec<&replay_data::rows::PlayerRow>>::new();
-    let mut keys = BTreeSet::new();
+    let mut live = BTreeMap::<i32, &replay_data::rows::PlayerRow>::new();
     for player in frame.complete::<tables::Players>()? {
-        if player.id == -1 || !keys.insert(player.id) {
+        if player.id == -1 || live.insert(player.id, player).is_some() {
             return Err(invalid("invalid or duplicate native player id"));
         }
         country_tag(player.country, links)?;
-        users.entry(&player.user).or_default().push(player);
     }
-    let mut saved_users = BTreeMap::<&[u8], Vec<&content_reader_save::Player>>::new();
+    let mut saved = BTreeMap::<i32, Vec<&content_reader_save::Player>>::new();
     for player in &save.players {
         if player.country != b"---" && !save.countries.contains_key(&player.country) {
             return Err(invalid("saved player has unknown country tag"));
         }
-        saved_users.entry(&player.user).or_default().push(player);
+        saved.entry(player.id).or_default().push(player);
     }
-    for (&user, players) in &users {
-        let label = format!("player user {:?}", String::from_utf8_lossy(user));
-        let saved = saved_users.remove(user).unwrap_or_default();
-        if saved.len() != 1 {
-            report.difference(format!("{label}.saved refreshed entries"), 1, saved.len());
-            continue;
-        }
-        let expected = saved[0];
-        if players.len() != 1 {
-            report.limitation("native save upsert collapses equal current user bytes; only one surviving entry can be checked, not every live player or live order", format!("{label}: {} live entries", players.len()));
-            let matches = players.iter().any(|actual| {
-                let tag = country_tag(actual.country, links)
-                    .ok()
-                    .flatten()
-                    .unwrap_or(b"---");
-                actual.id == expected.id
-                    && (actual.flags & 1 != 0) == expected.country_leader
-                    && tag == expected.country
-            });
-            if !matches {
-                report.difference(&label, "no live player matches saved survivor", expected);
+    let collapsed = !save.players.is_empty() && save.players.len() < live.len();
+    for (&id, &actual) in &live {
+        let label = format!("player {id}");
+        let entries = saved.remove(&id).unwrap_or_default();
+        let [expected] = entries[..] else {
+            if entries.is_empty() && collapsed {
+                report.limitation("the save keeps one entry per platform account, which is not recorded; a live player without a saved entry may share its account with another", &label);
+            } else {
+                report.difference(format!("{label}.saved entries"), 1, entries.len());
             }
             continue;
-        }
-        let actual = players[0];
+        };
         report.players += 1;
-        if actual.id != expected.id {
-            report.difference(format!("{label}.id"), actual.id, expected.id);
-        }
         let tag = country_tag(actual.country, links)?.unwrap_or(b"---");
         if tag != expected.country {
             report.difference(
@@ -694,8 +676,8 @@ pub fn compare_players(
             );
         }
     }
-    for (user, players) in saved_users {
-        report.limitation("saved header retains users absent from the current live roster; saved-only entries do not prove missing live players", format!("user {:?}: {} header entries", String::from_utf8_lossy(user), players.len()));
+    for (id, players) in saved {
+        report.limitation("saved header retains players absent from the current live roster; saved-only entries do not prove missing live players", format!("player {id}: {} header entries", players.len()));
     }
     let mut controller_countries = BTreeSet::new();
     for controller in frame.complete::<tables::HumanControllers>()? {
@@ -717,8 +699,8 @@ pub fn compare_players(
             saved_countries,
         );
     }
-    report.limitation("saved player header is refreshed by user-based upserts and is not an independent complete live-roster census", "Players");
-    report.limitation("save carries CHuman user, signed id, resolved country and leader bit only; display name, upper flag bits and raw country alias bits have no independent save representation", "Players");
+    report.limitation("saved player header is refreshed by upserts keyed on the platform account and is not an independent complete live-roster census", "Players");
+    report.limitation("save carries the platform account, signed id, resolved country and leader bit only; the account is not recorded, and display name, upper flag bits and raw country alias bits have no independent save representation", "Players");
     report.limitation("native signed controller counts are not serialized and are not universally equal to saved player entry counts", "HumanControllers");
     Ok(())
 }

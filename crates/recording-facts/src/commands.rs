@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use dataset::commands::{ActorTimeline, ClockChange, ClockControl, ClockPlayer, Commands, Counts, HourCounts, Observation, Placement, Placements, Span, TimelineInput};
+use dataset::commands::{ActorTimeline, ClockChange, ClockControl, ClockPlayer, Commands, Counts, HourCounts, Observation, Placement, Placements, PlayerName, Span, TimelineInput};
 use replay_recording::command_packet::Control;
 use recording::{Answers, Cell, ColumnId, Field, Generation, Line, Point, Reader, Scalar, Standing, Stood, TableId};
 pub use replay_capture_spool::commands::LinePiece;
@@ -85,7 +85,7 @@ pub fn timelines(index: &Index) -> Vec<TimelineInput> {
                             if let Some(series) = timeline.counts.get(&(actor, version)) {
                                 extract_counts(series, lo, hi, &mut counts);
                             }
-                            Observation { at_qpc: observation.at_qpc, end_qpc, country: observation.country, tag, name: spool::player_name(observation), counts }
+                            Observation { at_qpc: observation.at_qpc, end_qpc, country: observation.country, player: observation.player, tag, name: PlayerName::of(&observation.name), counts }
                         })
                         .collect();
                     ActorTimeline { actor, player_id, observations }
@@ -112,7 +112,7 @@ fn clock_change(timeline: &spool::Timeline, change: &spool::ClockChange) -> Cloc
         let observed = timeline.actors.get(&action.actor).and_then(|history| history[..history.partition_point(|actor| actor.at_qpc <= change.qpc)].last());
         ClockPlayer {
             key: action.player,
-            name: observed.map_or_else(|| Err(UNROSTERED.to_owned()), spool::player_name),
+            name: observed.map(|actor| PlayerName::of(&actor.name)),
             country: observed.map(|actor| actor.country),
         }
     });
@@ -129,8 +129,6 @@ fn clock_change(timeline: &spool::Timeline, change: &spool::ClockChange) -> Cloc
         by,
     }
 }
-
-const UNROSTERED: &str = "The player who made this change was not on the recorded player roster.";
 
 pub type Placer = dyn Fn(i32, i32, &[u32]) -> Placements + Send + Sync;
 

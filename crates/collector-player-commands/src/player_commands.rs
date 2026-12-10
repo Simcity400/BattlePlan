@@ -59,7 +59,6 @@ struct ActorEntry {
     country: u32,
     since_qpc: u64,
     at_qpc: u64,
-    user_len: usize,
     name_len: usize,
     tag_len: usize,
 }
@@ -303,10 +302,9 @@ impl Live {
                         .map_err(io::Error::other)?;
                     names = names.max(
                         player
-                            .user
-                            .len
-                            .checked_add(player.name.len)
-                            .and_then(|len| len.checked_add(tag.map_or(0, |tag| tag.len)))
+                            .name
+                            .map_or(0, |name| name.len)
+                            .checked_add(tag.map_or(0, |tag| tag.len))
                             .ok_or_else(engine_allocation::oom)?,
                     );
                 }
@@ -536,15 +534,10 @@ impl Live {
                     } else {
                         previous_actor
                     };
-                    let needed = player
-                        .user
-                        .len
-                        .checked_add(player.name.len)
-                        .ok_or("command player text overflow")?;
+                    let text_len = player.name.map_or(0, |name| name.len);
                     let tag =
                         native::country_tag(memory, self.base, producer.state, player.country)?;
-                    let text_len = needed;
-                    let needed = needed
+                    let needed = text_len
                         .checked_add(tag.map_or(0, |tag| tag.len))
                         .ok_or("command country tag length overflow")?;
                     self.name_demand.fetch_max(needed, Ordering::Relaxed);
@@ -554,10 +547,9 @@ impl Live {
                         .ok_or("command player allocation failed")?;
                     let bytes =
                         unsafe { std::slice::from_raw_parts_mut(reservation.bytes(), needed) };
-                    player.user.copy(memory, &mut bytes[..player.user.len])?;
-                    player
-                        .name
-                        .copy(memory, &mut bytes[player.user.len..text_len])?;
+                    if let Some(name) = player.name {
+                        name.copy(memory, &mut bytes[..text_len])?;
+                    }
                     if let Some(tag) = tag {
                         tag.copy(memory, &mut bytes[text_len..])?;
                     }
@@ -569,8 +561,7 @@ impl Live {
                         country: player.country,
                         since_qpc: since,
                         at_qpc: time,
-                        user_len: player.user.len,
-                        name_len: player.name.len,
+                        name_len: text_len,
                         tag_len: tag.map_or(0, |tag| tag.len),
                     }));
                     *slot = CachedPlayer {
@@ -1124,8 +1115,7 @@ pub struct Drain {
 }
 
 fn copy_actor(entry: ActorEntry, bytes: &[u8]) -> io::Result<Actor> {
-    let user_end = entry.user_len;
-    let name_end = user_end + entry.name_len;
+    let name_end = entry.name_len;
     let tag_end = name_end + entry.tag_len;
     Ok(Actor {
         id: entry.actor,
@@ -1133,8 +1123,7 @@ fn copy_actor(entry: ActorEntry, bytes: &[u8]) -> io::Result<Actor> {
         country: entry.country,
         since_qpc: entry.since_qpc,
         at_qpc: entry.at_qpc,
-        user: engine_allocation::copy_vec(&bytes[..user_end])?,
-        name: engine_allocation::copy_vec(&bytes[user_end..name_end])?,
+        name: engine_allocation::copy_vec(&bytes[..name_end])?,
         tag: engine_allocation::copy_vec(&bytes[name_end..tag_end])?,
     })
 }
@@ -1328,11 +1317,8 @@ impl Drain {
                 old.player == entry.player
                     && old.country == entry.country
                     && old.since_qpc == entry.since_qpc
-                    && old.user == bytes[..entry.user_len]
-                    && old.name == bytes[entry.user_len..entry.user_len + entry.name_len]
-                    && old.tag
-                        == bytes[entry.user_len + entry.name_len
-                            ..entry.user_len + entry.name_len + entry.tag_len]
+                    && old.name == bytes[..entry.name_len]
+                    && old.tag == bytes[entry.name_len..entry.name_len + entry.tag_len]
             }) {
                 continue;
             }
@@ -1833,7 +1819,6 @@ impl Drop for Hooks {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests {
-    use engine_native_politics::chuman;
     use super::*;
     use std::collections::BTreeMap;
     fn live() -> Live {
@@ -2668,6 +2653,7 @@ pub mod tests {
     #[test]
     fn a_roster_past_the_prepared_lanes_and_tables_commits_every_player_whole() {
         use engine_native_memory::msvc_string;
+        use engine_native_politics::chuman;
         let live = live();
         unsafe {
             (*live.producer.get()).active = false;
@@ -2677,22 +2663,25 @@ pub mod tests {
         let count = 12;
         let texts: Vec<(String, String)> = (0..count)
             .map(|index| {
-                if index % 2 == 0 {
+                if index == 0 {
+                    ("same".to_owned(), "same".to_owned())
+                } else if index % 2 == 0 {
                     (format!("u{index}"), format!("p{index}"))
                 } else {
                     (
-                        format!("user-name-{index:02}"),
+                        format!("account-name-{index:02}"),
                         format!("player-{index:02}"),
                     )
                 }
             })
             .collect();
         let mut block = vec![0_u8; count * engine_native_parts::chuman_layout::STRIDE];
-        for (index, (user, name)) in texts.iter().enumerate() {
+        const PLATFORM_USER: usize = 0x20;
+        for (index, (platform_user, name)) in texts.iter().enumerate() {
             let human = &mut block[index * engine_native_parts::chuman_layout::STRIDE..][..engine_native_parts::chuman_layout::STRIDE];
             human[..8].copy_from_slice(&(engine_native_parts::chuman_layout::VTABLE_RVA.0 as u64).to_le_bytes());
             human[chuman::PLAYER_KEY..][..4].copy_from_slice(&(index as i32 + 1).to_le_bytes());
-            for (at, text) in [(chuman::FIRST_STRING, user), (chuman::NAME, name)] {
+            for (at, text) in [(PLATFORM_USER, platform_user), (chuman::NAME, name)] {
                 let string = &mut human[at..][..msvc_string::STRIDE];
                 string[..text.len()].copy_from_slice(text.as_bytes());
                 string[msvc_string::LENGTH..][..8]
@@ -2725,18 +2714,12 @@ pub mod tests {
                 .batch
                 .actors
                 .iter()
-                .map(|actor| (actor.player, actor.user.clone(), actor.name.clone()))
+                .map(|actor| (actor.player, actor.name.clone()))
                 .collect::<Vec<_>>(),
             texts
                 .iter()
                 .enumerate()
-                .map(|(index, (user, name))| {
-                    (
-                        index as i32 + 1,
-                        user.clone().into_bytes(),
-                        name.clone().into_bytes(),
-                    )
-                })
+                .map(|(index, (account, name))| (index as i32 + 1, if account == name { Vec::new() } else { name.clone().into_bytes() }))
                 .collect::<Vec<_>>()
         );
         let producer = unsafe { &mut *live.producer.get() };
@@ -3058,23 +3041,21 @@ pub mod tests {
     }
 
     #[cfg(test)]
-    fn build_actor_update_burst_live() -> (Live, Vec<(i32, u32, Vec<u8>, Vec<u8>)>, u32) {
+    fn build_actor_update_burst_live() -> (Live, Vec<(i32, u32, Vec<u8>)>, u32) {
         let live = live();
         unsafe {
             (*live.producer.get()).active = false;
         }
         attempt_mode(&live, &Fixture::new(), 1, 100, 1).unwrap();
         let initial_actors = [
-            (1_u64, 1_i32, 1_u32, b"alpha-user".as_slice(), b"alpha-name".as_slice()),
-            (2_u64, 2_i32, 2_u32, b"bravo-user".as_slice(), b"bravo-name".as_slice()),
-            (3_u64, 3_i32, 3_u32, b"charlie-user".as_slice(), b"charlie-name".as_slice()),
+            (1_u64, 1_i32, 1_u32, b"alpha-name".as_slice()),
+            (2_u64, 2_i32, 2_u32, b"bravo-name".as_slice()),
+            (3_u64, 3_i32, 3_u32, b"charlie-name".as_slice()),
         ];
-        let publish_actor = |order: u64, actor: u64, player: i32, country: u32, user: &[u8], name: &[u8]| {
-            let needed = user.len() + name.len();
-            let mut reservation = live.metadata().reserve_bytes(needed).unwrap();
-            let bytes = unsafe { std::slice::from_raw_parts_mut(reservation.bytes(), needed) };
-            bytes[..user.len()].copy_from_slice(user);
-            bytes[user.len()..].copy_from_slice(name);
+        let publish_actor = |order: u64, actor: u64, player: i32, country: u32, name: &[u8]| {
+            let mut reservation = live.metadata().reserve_bytes(name.len()).unwrap();
+            let bytes = unsafe { std::slice::from_raw_parts_mut(reservation.bytes(), name.len()) };
+            bytes.copy_from_slice(name);
             reservation.publish(Metadata::Actor(ActorEntry {
                 order,
                 world: 1,
@@ -3083,13 +3064,12 @@ pub mod tests {
                 country,
                 since_qpc: 101,
                 at_qpc: 100 + order,
-                user_len: user.len(),
                 name_len: name.len(),
                 tag_len: 0,
             }));
         };
-        for &(actor, player, country, user, name) in &initial_actors {
-            publish_actor(2, actor, player, country, user, name);
+        for &(actor, player, country, name) in &initial_actors {
+            publish_actor(2, actor, player, country, name);
         }
         live.publish(Entry {
             order: 2,
@@ -3099,7 +3079,7 @@ pub mod tests {
             ..Entry::default()
         })
         .unwrap();
-        publish_actor(3, 1, 1, 9, b"alpha-user", b"alpha-renamed");
+        publish_actor(3, 1, 1, 9, b"alpha-renamed");
         live.publish(Entry {
             order: 3,
             world: 1,
@@ -3119,10 +3099,10 @@ pub mod tests {
         })
         .unwrap();
         let expected_actors = vec![
-            (1, 1, b"alpha-user".to_vec(), b"alpha-name".to_vec()),
-            (2, 2, b"bravo-user".to_vec(), b"bravo-name".to_vec()),
-            (3, 3, b"charlie-user".to_vec(), b"charlie-name".to_vec()),
-            (1, 9, b"alpha-user".to_vec(), b"alpha-renamed".to_vec()),
+            (1, 1, b"alpha-name".to_vec()),
+            (2, 2, b"bravo-name".to_vec()),
+            (3, 3, b"charlie-name".to_vec()),
+            (1, 9, b"alpha-renamed".to_vec()),
         ];
         let burst = 2 * live.events().len() as u32 + 3;
         for sequence in 0..burst {
@@ -3178,7 +3158,6 @@ pub mod tests {
                     (
                         actor.player,
                         actor.country,
-                        actor.user.clone(),
                         actor.name.clone(),
                     )
                 })

@@ -34,6 +34,7 @@ const TABLE_LOOK: TableLook = TableLook {
     absent: "The recording holds no agency reading for this country at this hour.",
     missing: "The dataset holds no intelligence agency readings",
     empty: "No Intelligence Agencies",
+    hints: &[],
     noun: None,
 };
 

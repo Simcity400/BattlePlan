@@ -105,11 +105,11 @@ fn sampled_text_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
 }
 
 fn dates_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
-    let mut forms: Vec<(Option<(bool, u8, i32)>, &widget_core::Value)> = Vec::new();
+    let mut forms: Vec<(Option<(Option<u32>, u8, i32)>, &widget_core::Value)> = Vec::new();
     for i in 0..model.rows.len() {
         let TableCell::Hour(v) = model.rows.cell(i, column) else { continue };
         let Some(hour) = v.measured().and_then(|f| i32::try_from(f.trunc()).ok()) else { continue };
-        let form = widget_core::date::clock(hour).map(|d| (d.day >= 10, d.month, d.year));
+        let form = widget_core::date::clock(hour).map(|d| (d.day.checked_ilog10(), d.month, d.year));
         if !forms.iter().any(|(f, _)| *f == form) {
             forms.push((form, v));
         }
@@ -123,7 +123,7 @@ fn first_word(name: &str) -> (&str, bool) {
     name.char_indices().filter(|(_, c)| c.is_whitespace()).map(|(i, _)| words(i)).find(|w| !w.is_empty()).map_or((name, false), |w| (w, true))
 }
 
-fn least_name_width(model: &TableModel, column: usize, rows: Option<&[usize]>, cx: &Ctx<'_>) -> f32 {
+fn least_name_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let name = |i: usize| match model.rows.cell(i, column) {
         TableCell::Text(tv, _) => tv.text().map(|t| first_word(t.as_str())),
@@ -131,15 +131,7 @@ fn least_name_width(model: &TableModel, column: usize, rows: Option<&[usize]>, c
         TableCell::Status(s) => s.word.text().map(|t| first_word(t.as_str())),
         _ => None,
     };
-    let all: Vec<usize>;
-    let rows = match rows {
-        Some(rows) => rows,
-        None => {
-            all = (0..model.rows.len()).collect();
-            &all
-        }
-    };
-    let mut lengths: Vec<(usize, usize)> = rows.iter().filter_map(|&i| name(i).map(|(w, cut)| (i, w.len() + usize::from(cut)))).filter(|&(_, n)| n > 0).collect();
+    let mut lengths: Vec<(usize, usize)> = (0..model.rows.len()).filter_map(|i| name(i).map(|(w, cut)| (i, w.len() + usize::from(cut)))).filter(|&(_, n)| n > 0).collect();
     let font = cx.ty(st.name_font);
     let drawn = |i: usize| name(i).map_or(0.0, |(w, cut)| if cut { cx.text.width(&format!("{w}\u{2026}"), &font) } else { cx.text.width(w, &font) });
     let widest = longest_indices(&mut lengths, cx.styles.frame.label_sample_count as usize).iter().map(|&(i, _)| drawn(i)).fold(0.0, f32::max);
@@ -195,11 +187,10 @@ fn flag_names_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     if widest > 0.0 { st.flag_w + st.flag_gap + widest } else { 0.0 }
 }
 
-fn widest_drawn(model: &TableModel, column: usize, drawn: Option<&[usize]>, cx: &Ctx<'_>) -> f32 {
+fn widest_placed(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let figure = cx.ty(st.figure_font);
-    let rows: Vec<usize> = drawn.map_or_else(|| (0..model.rows.len()).collect(), <[usize]>::to_vec);
-    let widest = rows
+    let widest = placed
         .iter()
         .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| cx.text.width(&item.text().drawn, &figure)))
         .fold(0.0, f32::max);
@@ -229,13 +220,12 @@ pub(crate) fn head_label<'a>(model: &'a TableModel, column: usize, room: f32, cx
     }
 }
 
-fn compact_width(model: &TableModel, column: usize, sorted: Option<usize>, drawn: Option<&[usize]>, cx: &Ctx<'_>) -> f32 {
+fn compact_width(model: &TableModel, column: usize, sorted: Option<usize>, placed: &[usize], cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let role = if sorted == Some(column) { TypeRole::FigureStrong } else { st.figure_font };
     let figure = cx.ty(role);
     let format = &model.columns()[column].format;
-    let rows: Vec<usize> = drawn.map_or_else(|| (0..model.rows.len()).collect(), <[usize]>::to_vec);
-    let widest = rows
+    let widest = placed
         .iter()
         .filter_map(|&row| {
             let facts = crate::facts::compose(model, row, column, None);
@@ -385,7 +375,7 @@ pub fn draws_bar(model: &TableModel, choices: &Choices, column: usize, sorted: O
     }
 }
 
-pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<&[usize]>, choices: &Choices, cx: &Ctx<'_>) -> Fit {
+pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize], choices: &Choices, cx: &Ctx<'_>) -> Fit {
     let st = &cx.styles.table;
     let (rank_w, markers) = rank_width(model, choices, cx);
     let candidates = choices.visible(model);
@@ -399,7 +389,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
         .map(|&c| {
             let fitted = natural_with(model, c, sorted, names(c), false, lane(c), cx);
             let w = match set(c) {
-                Some(w) if model.look(c).kind == Kind::Figure => w.max(fitted).max(widest_drawn(model, c, drawn, cx)),
+                Some(w) if model.look(c).kind == Kind::Figure => w.max(fitted).max(widest_placed(model, c, placed, cx)),
                 Some(w) if model.look(c).kind.numeric() => w.max(fitted),
                 Some(w) => w,
                 None => fitted,
@@ -426,7 +416,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
                 break;
             }
             let (c, w) = &mut shown[i];
-            *w = w.min(compact_width(model, *c, sorted, drawn, cx));
+            *w = w.min(compact_width(model, *c, sorted, placed, cx));
             compacted.push(*c);
         }
     }
@@ -469,7 +459,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
             .iter()
             .map(|&(c, _)| {
                 let named = shrinks(c) && (names(c) || model.look(c).kind != Kind::Who);
-                let name = if named { least_name_width(model, c, drawn, cx) + lane(c) } else { 0.0 };
+                let name = if named { least_name_width(model, c, cx) + lane(c) } else { 0.0 };
                 st.slim_width.max(name)
             })
             .collect();

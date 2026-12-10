@@ -26,7 +26,7 @@ fn commanded(branch: BranchId, session: u64, start: Hour, hour: Hour) -> Spooled
     let first = ordinal == 0;
     let batch = Batch {
         kinds: if first { vec![Kind { id: 1, token: 1, name: "move".into(), category: Category::Army }] } else { Vec::new() },
-        actors: if first { vec![Actor { id: 1, player: 1, country: 300, since_qpc: from_qpc, at_qpc: from_qpc, user: b"player".to_vec(), name: b"Player".to_vec(), tag: b"AAA".to_vec() }] } else { Vec::new() },
+        actors: if first { vec![Actor { id: 1, player: 1, country: 300, since_qpc: from_qpc, at_qpc: from_qpc, name: b"Player".to_vec(), tag: b"AAA".to_vec() }] } else { Vec::new() },
         departures: Vec::new(),
         events: (0..u64::try_from(hour.rem_euclid(3)).unwrap())
             .map(|at| Event { qpc: from_qpc + 10 + at, hour, actor: 1, player: 1, kind: 1, command_country: Some(300), origin: Origin::PlayerOrder, sequence: u32::try_from(at).unwrap(), paused: false })

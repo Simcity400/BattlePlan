@@ -11,10 +11,7 @@ pub(super) fn encode_batch(batch: &Batch, from: u64, to: u64, layout: Layout) ->
         names = engine_allocation::add(
             names,
             engine_allocation::add(
-                engine_allocation::add(
-                    engine_allocation::add(actor.user.len(), actor.name.len())?,
-                    actor.tag.len(),
-                )?,
+                engine_allocation::add(actor.name.len(), actor.tag.len())?,
                 64,
             )?,
         )?;
@@ -55,7 +52,7 @@ pub(super) fn encode_batch(batch: &Batch, from: u64, to: u64, layout: Layout) ->
         put_varint(&mut out, actor.country.into());
         put_varint(&mut out, actor.since_qpc.into());
         put_varint(&mut out, actor.at_qpc.into());
-        put_bytes(&mut out, &actor.user)?;
+        put_bytes(&mut out, &[])?;
         put_bytes(&mut out, &actor.name)?;
         put_bytes(&mut out, &actor.tag)?;
     }
@@ -232,8 +229,12 @@ pub(super) fn decode_batch(bytes: &[u8], from: u64, to: u64, layout: Layout) -> 
             country: narrow(input.varint()?)?,
             since_qpc: narrow(input.varint()?)?,
             at_qpc: narrow(input.varint()?)?,
-            user: input.bytes()?,
-            name: input.bytes()?,
+            name: {
+                let length = input.u32()? as usize;
+                let platform_user = input.take(length)?;
+                let name = input.bytes()?;
+                if name == platform_user { Vec::new() } else { name }
+            },
             tag: input.bytes()?,
         });
     }
