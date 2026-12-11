@@ -358,8 +358,8 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
         let level = level::level(sizing, &tree, &state.path, &memory, &room(named));
         let shown = level.parts.iter().filter(|s| matches!(s.piece, Piece::Row(_))).count();
         let c = Cx { model: sizing, state, cx, size, level: fit_small(level, rows, size) };
-        if shown > 1 && form_layout(&c, body).names_cut() {
-            named = shown - 1;
+        if shown > 1 && named > 1 && form_layout(&c, body).names_cut() {
+            named = named.min(shown) - 1;
         } else {
             break;
         }

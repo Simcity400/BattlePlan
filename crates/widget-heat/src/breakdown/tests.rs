@@ -873,3 +873,21 @@ fn a_ring_or_mosaic_names_only_the_parts_it_can_show_whole_at_its_size() {
         assert!(named(&laid(260.0, 150.0)).len() < colours, "{form:?}: the smallest tile names fewer parts than the ramp holds apart");
     }
 }
+
+#[test]
+fn rows_that_never_fold_into_other_do_not_keep_a_cramped_breakdown_asking_for_room() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    for form in [Form::Ring, Form::Mosaic, Form::Parts] {
+        let mut b = BreakdownBuilder::new(1, form, "Held", Format::Integer);
+        b.title("Reserve").unit("Men").whole(known(100));
+        b.part("a", plain("Infantry"), known(40));
+        b.part("b", plain("Cavalry"), known(20));
+        for (k, name) in ["Garrison", "Police", "Militia", "Guards", "Reserve"].iter().enumerate() {
+            b.part(&format!("rest{k}"), plain(name), known(8)).rest();
+        }
+        let m = b.build().unwrap();
+        let l = crate::breakdown::layout::layout(&m, None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, 120.0, 60.0), &cx);
+        assert!(!l.level.parts.is_empty(), "{form:?}: a breakdown too small for its rest rows still lays out");
+    }
+}
