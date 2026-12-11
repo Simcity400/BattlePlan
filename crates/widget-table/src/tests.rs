@@ -1324,6 +1324,27 @@ fn a_table_in_a_page_keeps_its_columns_at_their_content_and_a_top_n_shows_the_ro
     assert_eq!(said(&ranked).as_deref(), Some(format!("Top {n} Of 40 Countries \u{b7} Ranked By Score").as_str()), "a foot that is a note says how many the page shows before it");
     let tile = laid(noted(3, Some("Ranked By Score")), (560.0, 280.0));
     assert_eq!(said(&tile).as_deref(), Some("Ranked By Score"), "and in a tile it is the note alone, as before");
+    let scale = Scale::new(rules.stop).unwrap();
+    let held = Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), scale).type_capped(Scale::ONE, rules.title, rules.type_title), styles: FamilyStyles::at(scale), text: MonoMeasure { em: 0.55 } };
+    assert!(widget_core::natural::held(&held.cx()), "a body at the stop has its type held");
+    let mut t = TableBuilder::new(1);
+    let stat = t.who("stat", "Stat").pinned().id();
+    let subject = || crate::model::Subject { art: None, flag: Some(Art::new("flag:AAA", "AAA")), sub: Some("Invented Republic of Elsewhere".into()), short: Some("AAA".into()), mark: None };
+    let designs: Vec<_> = ["Invented Carbine Mk2", "Invented Carbine Mk1"].iter().enumerate().map(|(k, name)| t.figure(&format!("d{k}"), name, Format::Integer).subject(subject()).id()).collect();
+    for k in 0..3 {
+        let mut row = t.row(&format!("s{k}")).who(stat, Who::named(&format!("Stat {k}")));
+        for &d in &designs {
+            row = row.value(d, known(1));
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    let d = draw(&held, &m, None, &TableState::default(), body(1600.0, 860.0));
+    for &c in &designs {
+        let col = d.layout.fit.cols.iter().find(|col| col.column == c.index()).expect("each design shows");
+        let want = crate::fit::subject_want(&m, c.index(), &held.cx());
+        assert!(col.width + 0.5 >= want, "a held table still makes room for a heading's name and country whole: {} < {want}", col.width);
+    }
+    assert!(d.layout.fit.content < 0.8 * 1600.0, "and keeps the rest after its columns: {}", d.layout.fit.content);
 
 }
 
