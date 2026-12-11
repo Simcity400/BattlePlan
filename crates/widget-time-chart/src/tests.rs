@@ -178,7 +178,8 @@ fn a_whole_number_axis_keeps_whole_ticks_and_a_decimal_one_keeps_fractions() {
         let mut b = TimeChartBuilder::lines(H1936, H1936 + 1, "Divisions engaged", format.clone());
         b.line("GER", who("German Reich", 0)).readings([(H1936, known(level)), (H1936 + 1, known(level))]);
         let flat = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 722.0, 378.0);
-        assert_eq!(y_ticks(&flat.layout), vec![level as f64], "a domain of one value gets one labelled tick at that value, {format:?}");
+        let want = if level == 0 { vec![0.0] } else { vec![0.0, level as f64] };
+        assert_eq!(y_ticks(&flat.layout), want, "a series of one value labels that value and the zero its plot stands on, so a tall plot reads its scale, {format:?}");
     }
 }
 
