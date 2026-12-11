@@ -756,7 +756,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let p = model.answer(k, model.hour());
             let v = match (valued(p.clone(), Scale::Linear), &p) {
                 (Some((_, v)), _) => v,
-                (None, Some(Answer::Listed { .. })) if spec.form == Form::Lines => match last_drawn(model, k) {
+                (None, Some(Answer::Listed { .. } | Answer::Absent { .. })) if spec.form == Form::Lines => match last_drawn(model, k) {
                     Some(v) => v,
                     None => continue,
                 },

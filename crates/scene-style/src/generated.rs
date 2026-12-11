@@ -2645,7 +2645,7 @@ impl FrameStyle {
         fit_kept_count: 3,
         fit_spread_ratio: 1.5,
         fit_type_title_ratio: 1.5,
-        plot_keep_width: 560.0,
+        plot_keep_width: 400.0,
         column_max_width: 2400.0,
         icon_glyph_size: 15.0,
         icon_opacity: 0.8,
