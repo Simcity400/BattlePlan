@@ -1861,6 +1861,14 @@ impl Row<'_, '_> {
         self.marks.push(Mark::Text { axis, origin: Tween::new(Point::new(x.from, y), Point::new(x.to, y)), text, ink });
     }
 
+    fn stacked(&mut self, x: impl Fn(&ShapedText) -> f32, lines: Vec<ShapedText>, line: f32, ink: Color) {
+        let top = self.mid - f32::midpoint(line * lines.len() as f32, 0.0);
+        for (i, text) in lines.into_iter().enumerate() {
+            let y = baseline(top + line * i as f32, line, &text);
+            self.marks.push(Mark::Text { axis: None, origin: Tween::from(Point::new(x(&text).round(), y)), text, ink });
+        }
+    }
+
     fn plain(&mut self, x: f32, text: ShapedText, ink: Color) {
         let y = baseline(0.0, self.height, &text);
         self.marks.push(Mark::Text { axis: None, origin: Tween::from(Point::new(x.round(), y)), text, ink });
@@ -2002,7 +2010,12 @@ fn place(
             }
             let spoken_name = match who_name {
                 Some(f) => {
-                    if g.name_w > 0.0 {
+                    let line = cx.ty(st.name_font).line_height;
+                    let lines = if g.name_w > 0.0 { cx.wrap_within(&f.drawn, st.name_font, g.name_w, (height / line).floor() as usize) } else { Vec::new() };
+                    if !lines.is_empty() {
+                        r.stacked(|_| g.name_x, lines, line, if name_missing { muted } else { ink });
+                        r.shows(Field::Name, f.look);
+                    } else if g.name_w > 0.0 {
                         let shaped = cx.fit_words(&f.drawn, st.name_font, g.name_w).unwrap_or_else(|| cx.fit_label(&f.drawn, st.name_font, g.name_w));
                         r.plain(g.name_x, shaped, if name_missing { muted } else { ink });
                         r.shows(Field::Name, f.look);
@@ -2397,7 +2410,12 @@ fn place(
                     r.text(None, Tween::from(x0.round()), text, if of.look == Look::Zero { muted } else { ink }, (x0, x0 + w));
                     r.shows(Field::Theirs, of.look);
                 }
-                if let Some(n) = &oname {
+                let line = cx.ty(st.name_font).line_height;
+                let lines = oname.as_ref().map(|n| cx.wrap_within(&n.drawn, st.name_font, g.right_name_w, (height / line).floor() as usize)).unwrap_or_default();
+                if let Some(n) = oname.as_ref().filter(|_| !lines.is_empty()) {
+                    let end = g.right_name_x + g.right_name_w;
+                    r.stacked(|t| end - t.width, lines, line, if n.look.is_missing() { muted } else { ink });
+                } else if let Some(n) = &oname {
                     if let Some(shaped) = cx.fit_words(&n.drawn, st.name_font, g.right_name_w) {
                         r.plain(g.right_name_x + g.right_name_w - shaped.width, shaped, if n.look.is_missing() { muted } else { ink });
                     }

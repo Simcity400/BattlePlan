@@ -713,6 +713,24 @@ fn split_names_grow_whole_in_a_wide_frame_while_the_bars_keep_their_reading_widt
     assert!(tile.name_w <= st.split_name_max, "a tile keeps its name cap: {}", tile.name_w);
 }
 
+#[test]
+fn a_name_too_long_for_its_column_in_a_fitted_body_wraps_into_its_row_on_both_sides() {
+    let kit = Kit::new();
+    let scale = Scale::new(2.0).unwrap();
+    let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale).type_capped(Scale::ONE, kit.styles.frame.title_font, kit.styles.frame.fit_type_title_ratio);
+    let styles = FamilyStyles::at(scale);
+    let cx = Ctx::new(&tokens, &styles, &kit.text, 0);
+    let long = "Regional Defense Council of Aragon";
+    let mut b = BarsBuilder::opponents(1, "Equipment Destroyed", Format::Integer);
+    b.pair_row("r", Some((who(long, 1), known(1))), Some(("N", who(long, 2), known(98))));
+    let m = b.build().unwrap();
+    let l = Bars::layout(&m, None, &BarsState::default(), Rect::new(14.0, 50.0, 1662.0, 900.0), &cx);
+    let texts: Vec<String> = l.visible[0].marks.iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect();
+    let pieces: Vec<&String> = texts.iter().filter(|t| !t.is_empty() && long.contains(t.as_str())).collect();
+    assert_eq!(pieces.len(), 4, "each side's name takes two lines rather than a cut: {texts:?}");
+    assert_eq!(format!("{} {}", pieces[0], pieces[1]), long, "and reads whole: {texts:?}");
+}
+
 fn bar_rects(p: &crate::Placed) -> Vec<scene_marks::Tween<Rect>> {
     p.marks.iter().filter_map(|m| if let Mark::Bar { rect, .. } = m { Some(*rect) } else { None }).collect()
 }
@@ -2882,18 +2900,21 @@ fn a_pair_too_long_for_its_row_keeps_the_start_of_its_names_never_its_tags_and_i
     let drawn: Vec<String> = l
         .visible
         .iter()
-        .filter_map(|r| {
-            r.marks.iter().find_map(|mk| match mk {
-                Mark::Text { origin, text, .. } if (origin.from.x - l.geo.name_x).abs() < 2.0 => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
-                _ => None,
-            })
+        .map(|r| {
+            r.marks
+                .iter()
+                .filter_map(|mk| match mk {
+                    Mark::Text { origin, text, .. } if (origin.from.x - l.geo.name_x).abs() < 2.0 => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
         })
         .collect();
     assert_eq!(drawn.len(), 2);
     for (shown, full) in drawn.iter().zip(["Australia → Papua New Guinea", "Israel → Syria"]) {
-        assert!(full.starts_with(shown.trim_end_matches('\u{2026}')), "a pair keeps its names, shortened at the end if it must be, never its tags: {shown}");
+        assert!(shown == full || (shown.ends_with('\u{2026}') && full.starts_with(shown.trim_end_matches('\u{2026}'))), "a pair keeps its names, whole on the lines its row holds or shortened at the end, never its tags: {shown}");
     }
-    assert!(drawn[0].ends_with('\u{2026}'), "the long pair is shortened: {}", drawn[0]);
     assert_eq!(l.visible[0].spoken.name, "Australia → Papua New Guinea", "the full pair stays the accessible name");
     assert!(m.rows.column(crate::col::COUNTRY).is_none_or(|c| m.rows.cell(0, c).text().is_none()), "a short label is not a country to show");
 }

@@ -844,27 +844,6 @@ fn words(marks: &mut Vec<Mark>, (x, width, mid): (f32, f32, f32), t: &TextValue,
     (end, shown)
 }
 
-fn wrapped(cx: &Ctx<'_>, text: &str, role: scene_style::TypeRole, width: f32, most: usize) -> Vec<ShapedText> {
-    let style = cx.ty(role);
-    if most <= 1 || cx.text.width(text, &style) <= width {
-        return Vec::new();
-    }
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let (mut lines, mut line, mut at) = (Vec::new(), String::new(), 0);
-    while at < words.len() && lines.len() + 1 < most {
-        let longer = if line.is_empty() { words[at].to_owned() } else { format!("{line} {}", words[at]) };
-        if !line.is_empty() && cx.text.width(&longer, &style) > width {
-            lines.push(std::mem::take(&mut line));
-        } else {
-            line = longer;
-            at += 1;
-        }
-    }
-    let rest = std::iter::once(line.as_str()).chain(words[at..].iter().copied()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
-    let out: Vec<ShapedText> = lines.iter().map(String::as_str).chain(std::iter::once(rest.as_str())).filter_map(|l| cx.fit_words(l, role, width)).collect();
-    if out.len() <= 1 { Vec::new() } else { out }
-}
-
 fn stacked_text(marks: &mut Vec<Mark>, x: f32, (first_mid, line): (f32, f32), lines: Vec<ShapedText>, ink: Color, bar: f32) {
     for (i, text) in lines.into_iter().enumerate() {
         let mid = first_mid + line * i as f32;
@@ -955,7 +934,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     let sub_said = lane.sub.filter(|_| two).map(|s| said(s, facts::DETAIL)).filter(|f| !f.look.is_missing());
     let sub_x = x + if lane.sub_icon.is_some() && x + st.sub_icon_size <= right { st.sub_icon_size + st.pair_gap } else { 0.0 };
     let (name_line, sub_line) = (cx.ty(font).line_height, cx.ty(st.sub_font).line_height);
-    let sub_lines = sub_said.as_ref().map(|f| wrapped(cx, &f.drawn, st.sub_font, (right - sub_x).max(0.0), ((h - name_line) / sub_line).floor() as usize)).unwrap_or_default();
+    let sub_lines = sub_said.as_ref().map(|f| cx.wrap_within(&f.drawn, st.sub_font, (right - sub_x).max(0.0), ((h - name_line) / sub_line).floor() as usize)).unwrap_or_default();
     let (name_mid, sub_mid) = match sub_lines.len() {
         0 | 1 if two => (mid - st.name_rise, mid + st.sub_drop),
         0 | 1 => (mid, mid),
@@ -1034,7 +1013,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     if let (Some(o), Some(t)) = (geo.outcome, lane.outcome) {
         let f = said(t, facts::OUTCOME);
         let line = cx.ty(st.outcome_font).line_height;
-        let lines = if f.look.is_missing() { Vec::new() } else { wrapped(cx, &f.drawn, st.outcome_font, o.1 - o.0, (h / line).floor() as usize) };
+        let lines = if f.look.is_missing() { Vec::new() } else { cx.wrap_within(&f.drawn, st.outcome_font, o.1 - o.0, (h / line).floor() as usize) };
         if lines.is_empty() {
             let (_, shown) = words(&mut m, (o.0, o.1 - o.0, mid), t, facts::OUTCOME, st.outcome_font, cx.ink(st.outcome_ink), c);
             shows(&mut m, "outcome", shown);
