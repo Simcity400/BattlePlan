@@ -283,6 +283,8 @@ pub struct MarkerPlace {
     pub label: Option<ShapedText>,
     pub ink: Color,
     pub rule: Vec<(f32, f32, Color)>,
+    pub folded: Vec<RowKey>,
+    pub count: Option<ShapedText>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1180,24 +1182,45 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         mt.column(col::PAINT).unwrap_or_default(),
     );
     let text_opts = widget_core::format::FormatOptions::default();
-    let mut last_icon = f32::NEG_INFINITY;
+    let edge_gap = (st.marker_icon_gap - st.marker_icon).max(0.0);
+    let drawn_w = |a: &Art| {
+        let tag = (widget_core::art::missing(a, cx) && !a.short.is_empty()).then(|| cx.shape(&a.short, cx.styles.missing.tag_font, None).width).filter(|w| *w <= st.marker_icon + cx.styles.missing.gap);
+        tag.unwrap_or(0.0).max(st.marker_icon)
+    };
+    let mut last_right = f32::NEG_INFINITY;
+    let mut last_icon: Option<usize> = None;
     let mut label_end = f32::NEG_INFINITY;
     let (lo, hi) = domain.shown_at_rest();
     let y_px = |v: f32| if hi > lo { plot.y1 - (v - lo) / (hi - lo) * plot.height() } else { plot.y1 };
     let on_fill = |fill: Color| widget_core::ctx::readable_on(fill, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
-    let markers: Vec<MarkerPlace> = markers_all
-        .into_iter()
-        .filter_map(|m| {
+    let mut markers: Vec<MarkerPlace> = Vec::new();
+    for m in markers_all {
+        {
             let at = off(m.hour);
             if at < window.0 || at > window.1.min(head) {
-                return None;
+                continue;
             }
-            let row = mt.row_at(m.row)?;
+            let Some(row) = mt.row_at(m.row) else { continue };
             let px = plot.x0 + (at - window.0) * px_per_hour;
             let art = row.cells[art_c].art().cloned().filter(|_| !spec.ruled);
-            let icon = art.filter(|_| lane_h >= st.marker_lane && px - last_icon >= st.marker_icon_gap);
+            let wide = art.as_ref().map_or(st.marker_icon, drawn_w);
+            let lane = lane_h >= st.marker_lane;
+            if art.is_some() && lane && px - f32::midpoint(wide, 0.0) < last_right + edge_gap
+                && let Some(at) = last_icon
+            {
+                let into = &mut markers[at];
+                into.folded.push(row.key.clone());
+                let count = cx.shape(&format!("+{}", into.folded.len()), st.band_label_font, None);
+                let centre = into.hit.centre().x;
+                into.hit.x1 = into.hit.x1.max(centre + f32::midpoint(st.marker_icon, 0.0) + edge_gap + count.width);
+                last_right = last_right.max(into.hit.x1);
+                into.count = Some(count);
+                continue;
+            }
+            let icon = art.filter(|_| lane);
             if icon.is_some() {
-                last_icon = px;
+                last_right = px + f32::midpoint(wide, 0.0);
+                last_icon = Some(markers.len());
             }
             let size = if icon.is_some() { st.marker_icon } else if lane_h >= st.marker_lane { st.marker_tick } else { st.marker_tick_small };
             let title_shown = row.cells[title_c].text().map_or(Shown::Missing, |t| Shown::of(widget_core::format::format_text(t, &text_opts).look));
@@ -1227,12 +1250,14 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 let bare = if shown == Shown::Missing { colour } else { cx.ink(st.marker_mark) };
                 let rule = rule_inks(&fills, (plot.y0, plot.y1), bare, on_fill);
                 let ink = label.as_ref().map_or(colour, |t| fill_at(&fills, plot.y0 + st.rule_label_gap + f32::midpoint(t.ascent, 0.0)).map_or_else(|| cx.ink(st.marker_label_ink), on_fill));
-                return Some(MarkerPlace { key: row.key.clone(), hour: m.hour, at, icon: None, unshown: None, colour, shown, hit: Rect::new(px - half, plot.y0, px + half, plot.y1), ruled: true, label, ink, rule });
+                markers.push(MarkerPlace { key: row.key.clone(), hour: m.hour, at, icon: None, unshown: None, colour, shown, hit: Rect::new(px - half, plot.y0, px + half, plot.y1), ruled: true, label, ink, rule, folded: Vec::new(), count: None });
+                continue;
             }
+            let half = half.max(f32::midpoint(wide, 0.0));
             let hit = Rect::new(px - half, marker_lane.y0, px + half, marker_lane.y1);
-            Some(MarkerPlace { key: row.key.clone(), hour: m.hour, at, icon, unshown, colour, shown, hit, ruled: false, label: None, ink: colour, rule: Vec::new() })
-        })
-        .collect();
+            markers.push(MarkerPlace { key: row.key.clone(), hour: m.hour, at, icon, unshown, colour, shown, hit, ruled: false, label: None, ink: colour, rule: Vec::new(), folded: Vec::new(), count: None });
+        }
+    }
 
     let axis_band = Rect::new(plot.x0, axis_top, plot.x1, body.y1);
     let tick_font = cx.ty(st.tick_font);
@@ -1343,7 +1368,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         if same_ticks && b.axis_band == axis_band && b.origin == model.origin() && b.x_origin == x_origin && b.plot == plot {
             stamps.tlabels = b.stamps.tlabels;
         }
-        let drawn = |m: &MarkerPlace| (m.key.clone(), m.at, m.icon.clone(), m.colour, m.shown, m.hit.width(), m.hit.y0, m.hit.y1, m.label.as_ref().map(|t| t.width.to_bits()), m.ink, m.rule.clone());
+        let drawn = |m: &MarkerPlace| (m.key.clone(), m.at, m.icon.clone(), m.colour, m.shown, m.hit.width(), m.hit.y0, m.hit.y1, m.label.as_ref().map(|t| t.width.to_bits()), m.ink, (m.rule.clone(), m.folded.clone(), m.hit.x0.to_bits()));
         if b.markers.len() == markers.len() && b.markers.iter().map(drawn).eq(markers.iter().map(drawn)) && b.marker_gaps == marker_gaps && b.x_origin == x_origin && b.px_per_hour == px_per_hour {
             stamps.markers = b.stamps.markers;
         }
