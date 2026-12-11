@@ -1,0 +1,7 @@
+# 1440. The smallest type a reader must read is 11 to 12 points, raised only where it costs no row
+
+Axis ticks, a foot's words and a table's rank were drawn at 10 to 11 points, small on a 1x 1920 by 1080 screen. The scale's own tokens carry the change, never a size for one widget.
+
+`type-label` (axis ticks, units, a foot's words, not-recorded words, tooltip dates) is 12 points and `type-label-figure`, the foot's figure beside those words, 12 points; both keep their line heights, so no row grows. Raising everything at 10 or 11 points by one cost content: a legend in `type-label` wrapped to a second line and took a lane from Weather By Region, and a matrix's column heads in `type-label` and its compact cells in `type-micro` widened by a column, so Casualties Between Countries and Who Reads Whom showed one country fewer. Text that shares the room of the marks it keys or sits inside a mark therefore keeps its size under roles of its own: `type-key` (11 points) for legend names and a matrix's column heads, and `type-micro` (10 points) for text inside a mark (in-ring shares, timeline run labels, compact matrix cells, date chips). Rank numbers beside a row take `type-rank` at 11 points.
+
+The rule was measured over all 191 default widgets at the compact and default sizes on the audit recording, with one build whose design files were switched between the old and new sizes: every widget shows the same rows, list items, points, series and cells as before. A later change to these sizes is measured the same way.
