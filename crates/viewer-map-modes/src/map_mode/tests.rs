@@ -598,8 +598,12 @@ fn operatives_colour_the_selected_countrys_network_states_its_targets_control() 
         [0.4, 0.9, 0.3, 1.0]
     );
     assert_eq!(network_color(&defines, 0, false), [0.1, 0.1, 0.5, 0.2]);
-    let german = run(&frame, Some(0)).draw.unwrap().layer.unwrap();
+    assert_eq!(fill.quiet, None, "a country with networks paints them");
+    let german = run(&frame, Some(0));
+    assert_eq!(german.quiet, None, "a country with a network paints it");
+    let german = german.draw.unwrap().layer.unwrap();
     assert_eq!(german.styles.keys().copied().collect::<Vec<_>>(), [3]);
+    assert_eq!(run(&frame, Some(2)).quiet, Some(Quiet::Networks {}), "a country that holds no network has nothing for the mode to paint, and the recording says so");
     let refused = run(&frame, None);
     assert_eq!(
         refused.draw.unwrap().channels,
@@ -611,6 +615,8 @@ fn operatives_colour_the_selected_countrys_network_states_its_targets_control() 
         reason: "not recorded".into(),
     }
     .into();
+    let refused = run(&unavailable, Some(2));
+    assert_eq!(refused.quiet, None, "networks not recorded never read as no networks");
     let refused = run(&unavailable, Some(1));
     assert_eq!(
         refused.draw.unwrap().channels,
@@ -622,6 +628,35 @@ fn operatives_colour_the_selected_countrys_network_states_its_targets_control() 
             .iter()
             .any(|why| why.contains("IntelNetworks"))
     );
+}
+
+#[test]
+fn resistance_and_compliance_say_when_the_viewing_country_occupies_no_states() {
+    use replay_data::rows::StateResistanceRow;
+    let mut frame = frame();
+    frame.tables[TableId::States.index()] = TableView::Complete(TableRows::States(
+        [(1, 100), (2, 200), (3, 200)]
+            .into_iter()
+            .map(|(id, controller)| StateRow { id, controller, ..Default::default() })
+            .collect(),
+    ))
+    .into();
+    let resistance = |rows: Vec<StateResistanceRow>| TableView::Complete(TableRows::StateResistance(rows)).into();
+    let row = |state, country| StateResistanceRow { state, country, level: 40_000, compliance: 20_000, ..Default::default() };
+    let content = content(MapModes::default());
+    let run = |frame: &DecodedFrame, stock, selected| {
+        checked_fill(&MapMode::Stock(stock), &Inputs { content: &content, map: &map(), frame, selected, world: None, colour: None }).unwrap().quiet
+    };
+    frame.tables[TableId::StateResistance.index()] = resistance(vec![row(1, 0), row(2, 300), row(3, 0)]);
+    for stock in [Stock::Resistance, Stock::Compliance] {
+        assert_eq!(run(&frame, stock, Some(0)), Some(Quiet::Occupies {}), "{stock:?}: a country whose states are all its own has nothing for the mode to paint");
+        assert_eq!(run(&frame, stock, Some(1)), None, "{stock:?}: a country holding an occupied state paints it");
+    }
+    frame.tables[TableId::StateResistance.index()] = resistance(vec![row(2, 300)]);
+    assert_eq!(run(&frame, Stock::Resistance, Some(0)), Some(Quiet::Occupies {}), "a state with no occupation row in a table read whole is not occupied, as the recorder's occupation totals read it");
+    assert_eq!(run(&frame, Stock::Resistance, Some(1)), None);
+    frame.tables[TableId::StateResistance.index()] = TableView::Unavailable { reason: "not recorded".into() }.into();
+    assert_eq!(run(&frame, Stock::Resistance, Some(0)), None, "occupation not recorded never reads as none");
 }
 
 #[test]

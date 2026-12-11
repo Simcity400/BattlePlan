@@ -111,7 +111,7 @@ fn the_peace_log_holds_each_captured_settlement_once_with_its_terms_named_and_it
     let last = &page.rows[0].occurrence.children[0];
     assert_eq!(
         (shown(&last.cells[TERMS]), why(&last.cells[TERMS])),
-        (Some("State 13"), "State 13 is absent from the recording's content definitions".to_owned()),
+        (Some("State 13"), "This state is not in the recording's game content".to_owned()),
         "a state the content does not name is shown by its id, partial"
     );
 

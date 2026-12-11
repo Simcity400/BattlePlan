@@ -385,6 +385,18 @@ impl Header {
     }
 }
 
+fn map_tree(map: Option<&crate::access::MapTree<'_>>) -> Option<(Vec<(NodeId, Node)>, Option<egui::accesskit::Tree>, u32)> {
+    map.map(|map| (map.tree.nodes.clone(), map.tree.tree.clone(), map.scale.to_bits()))
+}
+
+fn map_tree_same(kept: Option<&(Vec<(NodeId, Node)>, Option<egui::accesskit::Tree>, u32)>, shown: Option<&crate::access::MapTree<'_>>) -> bool {
+    match (kept, shown) {
+        (Some((nodes, tree, scale)), Some(map)) => *scale == map.scale.to_bits() && *tree == map.tree.tree && *nodes == map.tree.nodes,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 fn spots_same(kept: &[crate::arrange::Spot], shown: &[crate::arrange::Spot], hover: Option<Pos2>) -> bool {
     kept.len() == shown.len()
         && kept.iter().zip(shown).all(|(kept, shown)| {
@@ -413,6 +425,7 @@ pub struct Inputs {
     announcement: Option<String>,
     recording: Option<usize>,
     export: (Option<(egui::TextureId, [u32; 2])>, Option<(u64, f64)>, Option<String>),
+    map_access: Option<(Vec<(NodeId, Node)>, Option<egui::accesskit::Tree>, u32)>,
 }
 
 impl Inputs {
@@ -444,7 +457,7 @@ impl Inputs {
             inspected,
             pointer: _,
             announcement: _,
-            map_access,
+            map_access: _,
             map_ring,
             details,
             aircraft: _,
@@ -459,7 +472,7 @@ impl Inputs {
             full_screen: _,
             agent,
         } = shown;
-        agent.is_none() && app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && updating.is_none() && pin_calendar.is_none() && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_access.is_none() && map_ring.is_none() && details.is_empty() && uses.is_empty() && inspected.is_none()
+        agent.is_none() && app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && updating.is_none() && pin_calendar.is_none() && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_ring.is_none() && details.is_empty() && uses.is_empty() && inspected.is_none()
     }
 
     pub fn of(shown: &Shown<'_>, frame: Frame) -> Self {
@@ -481,6 +494,7 @@ impl Inputs {
             announcement: shown.announcement.map(str::to_owned),
             recording: shown.recording.as_ref().map(|reader| reader.reader_id),
             export: (shown.export.preview, shown.export.counts, shown.export.encoder.map(str::to_owned)),
+            map_access: map_tree(shown.map_access.as_ref()),
         }
     }
 
@@ -506,6 +520,7 @@ impl Inputs {
             && self.announcement.as_deref() == shown.announcement
             && self.recording == shown.recording.as_ref().map(|reader| reader.reader_id)
             && self.export == (shown.export.preview, shown.export.counts, shown.export.encoder.map(str::to_owned))
+            && map_tree_same(self.map_access.as_ref(), shown.map_access.as_ref())
     }
 }
 

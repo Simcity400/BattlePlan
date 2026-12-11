@@ -229,7 +229,7 @@ impl MapMode {
     }
 }
 
-use map_display_data::landscape::{Draw, ModeFill, ModeLayer, Source, Style};
+use map_display_data::landscape::{Draw, ModeFill, ModeLayer, Quiet, Source, Style};
 pub const POLITICAL: [Source; 2] = [Source::Strategic, Source::Country];
 
 fn color4(defines: &Defines, section: &str, name: &str) -> io::Result<[f32; 4]> {
@@ -837,6 +837,7 @@ fn refusal(warnings: Vec<String>) -> ModeFill {
         draw: None,
         warnings,
         colour: None,
+        quiet: None,
     }
 }
 
@@ -852,6 +853,7 @@ fn stock_fill(stock: Stock, inputs: &Inputs) -> io::Result<ModeFill> {
     use Source::{Country, Empty, Mode, Strategic};
     let political = inputs.content.defines.country_channel;
     let mut warnings = Vec::new();
+    let mut quiet = None;
     let variant = |variant, warnings: &mut Vec<String>| -> io::Result<Draw> {
         let country = country_variant(variant, inputs, warnings)?;
         Ok(Draw {
@@ -896,9 +898,9 @@ fn stock_fill(stock: Stock, inputs: &Inputs) -> io::Result<ModeFill> {
         Stock::Players => variant(Variant::Players, &mut warnings)?,
         Stock::Ideology => variant(Variant::Ideology, &mut warnings)?,
         Stock::States => over_countries(states(inputs, &mut warnings)?),
-        Stock::Resistance => over_countries(occupation(false, inputs, &mut warnings)?),
-        Stock::Compliance => over_countries(occupation(true, inputs, &mut warnings)?),
-        Stock::Operatives => over_countries(operatives(inputs, &mut warnings)?),
+        Stock::Resistance => over_countries(occupation(false, inputs, &mut warnings, &mut quiet)?),
+        Stock::Compliance => over_countries(occupation(true, inputs, &mut warnings, &mut quiet)?),
+        Stock::Operatives => over_countries(operatives(inputs, &mut warnings, &mut quiet)?),
         Stock::Diplomacy => {
             let layer = diplomacy(inputs, &mut warnings)?;
             Draw {
@@ -967,6 +969,7 @@ fn stock_fill(stock: Stock, inputs: &Inputs) -> io::Result<ModeFill> {
         draw: Some(draw),
         warnings,
         colour: None,
+        quiet,
     })
 }
 
@@ -1264,13 +1267,13 @@ fn network_color(defines: &ModeDefines, strength: i64, quiet: bool) -> [f32; 4] 
     std::array::from_fn(|i| (to[i] - from[i]) * t + from[i])
 }
 
-fn operatives(inputs: &Inputs, warnings: &mut Vec<String>) -> io::Result<Option<ModeLayer>> {
+fn operatives(inputs: &Inputs, warnings: &mut Vec<String>, quiet: &mut Option<Quiet>) -> io::Result<Option<ModeLayer>> {
     let defines = &inputs.content.defines;
     let Some(selected) = inputs.selected else {
         warnings.push("The operatives map mode needs a viewing country".to_owned());
         return Ok(None);
     };
-    let Some(styles) = inputs
+    let Some((styles, none)) = inputs
         .content
         .styles
         .lock()
@@ -1279,6 +1282,7 @@ fn operatives(inputs: &Inputs, warnings: &mut Vec<String>) -> io::Result<Option<
     else {
         return Ok(None);
     };
+    *quiet = none.then_some(Quiet::Networks {});
     Ok(Some(ModeLayer {
         region_of: membership::plane(inputs, 1, &styles)?,
         styles,
@@ -1292,6 +1296,7 @@ fn occupation(
     compliance: bool,
     inputs: &Inputs,
     warnings: &mut Vec<String>,
+    quiet: &mut Option<Quiet>,
 ) -> io::Result<Option<ModeLayer>> {
     let mode = if compliance {
         "compliance"
@@ -1303,7 +1308,7 @@ fn occupation(
         warnings.push(format!("The {mode} map mode needs a viewing country"));
         return Ok(None);
     };
-    let Some(styles) = inputs
+    let Some((styles, none)) = inputs
         .content
         .styles
         .lock()
@@ -1312,6 +1317,7 @@ fn occupation(
     else {
         return Ok(None);
     };
+    *quiet = none.then_some(Quiet::Occupies {});
     Ok(Some(ModeLayer {
         region_of: membership::plane(inputs, 1, &styles)?,
         styles,

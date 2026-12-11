@@ -940,6 +940,10 @@ impl RaidIcons {
         }
     }
 
+    pub fn none_under_way(&self) -> bool {
+        self.built_for.is_some() && self.icons.is_empty() && self.report.warnings().is_empty()
+    }
+
     pub fn drawable_at(
         &self,
         branch: replay_data::BranchId,

@@ -674,7 +674,7 @@ pub(crate) mod tests {
         assert_eq!(shown(first, "KQA#0/goal/0", NAME).as_deref(), Some("Claim Land"));
         assert!(matches!(cell(first, "KQA#0/goal/0", TARGET_ART), Cell::Art(_)), "a held target has its flag");
         assert_eq!(shown(first, "KQA#0/goal/0", PLACE).as_deref(), Some("Upper Varn · Lowfen · State 13"), "a state by its custom name, else by its name in the recording's content, else by its id");
-        assert_eq!(why(first, "KQA#0/goal/0", PLACE), "State 13 is absent from the recording's content definitions", "a state the content does not name is partial");
+        assert_eq!(why(first, "KQA#0/goal/0", PLACE), "This state is not in the recording's game content", "a state the content does not name is partial");
         assert_eq!(number(first, "KQA#0/goal/0", EXPIRES), Some(i128::from(EXPIRY)));
         assert_eq!(number(first, "KQA#0/goal/0", AVAILABLE), Some(1), "a goal listed as unused is available");
         assert_eq!(number(first, "KQA#0/goal/0", AT_WAR), Some(0));

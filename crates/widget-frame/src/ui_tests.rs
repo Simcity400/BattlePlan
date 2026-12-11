@@ -2054,9 +2054,9 @@ fn a_widget_reports_each_dash_and_plain_partial_it_draws_to_the_recording_once_u
     assert_eq!(drawn, vec![widget_core::missing::DASH.to_owned(), "Arvenia".to_owned()], "a missing name is a dash and a partial one is plain");
     let mut met: Vec<(String, Vec<String>)> = recording.groups().into_iter().map(|g| (g.reason, g.data.into_iter().map(|(data, _)| data).collect())).collect();
     met.sort();
-    let both = || vec!["Name".to_owned(), "naval losses".to_owned()];
+    let both = || vec!["Army size".to_owned(), "Name".to_owned()];
     let expected: Vec<(String, Vec<String>)> = ["name read late at hour 1", "name read late at hour 2", "no name at hour 1", "no name at hour 2"].into_iter().map(|r| (r.to_owned(), both())).collect();
-    assert_eq!(met, expected, "each distinct reason once, under the widget's subject and the figure's label, and nothing after the recording is left");
+    assert_eq!(met, expected, "each distinct reason once, under the widget's title and the figure's label, and nothing after the recording is left");
 }
 
 struct Stilled;

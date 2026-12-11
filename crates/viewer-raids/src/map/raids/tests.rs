@@ -600,6 +600,12 @@ fn only_the_hours_own_raid_icons_are_drawn() {
         assert!(other.report.warnings()[0].contains("still being built"));
     }
     assert!(RaidIcons::carried(Arc::default(), 1, 40, 7).report.pending);
+    assert!(!icons.none_under_way(), "an hour with a raid icon has a raid to show");
+    let quiet = RaidIcons { built_for: Some((1, 40, 7)), ..RaidIcons::default() };
+    assert!(quiet.none_under_way(), "an hour read whole with no raid icon has none under way");
+    assert!(!RaidIcons::carried(Arc::new(quiet), 1, 41, 7).none_under_way(), "icons still being built for this hour claim nothing");
+    let withheld = RaidIcons { built_for: Some((1, 40, 7)), report: RaidReport { withheld: 1, ..RaidReport::default() }, ..RaidIcons::default() };
+    assert!(!withheld.none_under_way(), "a raid withheld from the icons is not none");
 }
 
 #[test]
