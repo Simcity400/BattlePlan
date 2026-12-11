@@ -181,13 +181,6 @@ pub(crate) struct Driver {
     parallel: bool,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct PreparedHour {
-    hour: i32,
-    fresh: bool,
-    resumed: bool,
-}
-
 impl Driver {
     pub(crate) fn new(registrations: &[Registration], facts: &Facts) -> Driver {
         Self::build(registrations, facts, true)
@@ -276,52 +269,6 @@ impl Driver {
         self.holders.gap();
         self.held = listings.map(|listings| (listings, statuses));
         Ok(())
-    }
-
-    pub(crate) fn prepare_hour(&mut self, hour: i32, first: bool, store: &Store) -> io::Result<PreparedHour> {
-        let rebuilt = first || self.inputs.is_none();
-        let mut resumed = false;
-        if rebuilt {
-            let mut inputs = StoreInputs::new(store, &self.tables);
-            self.before = vec![None; self.tables.len()];
-            if let Some((listings, statuses)) = self.held.take().filter(|_| !first) {
-                inputs.restore(store, &listings)?;
-                if statuses.len() != self.before.len() {
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the saved forms read {} input tables and this build reads {}", statuses.len(), self.before.len())));
-                }
-                self.before = statuses;
-                resumed = true;
-            }
-            self.inputs = Some(inputs);
-        }
-        if let Some(inputs) = self.inputs.as_mut() {
-            if resumed {
-                inputs.resumed_hour(store)?;
-            } else {
-                inputs.hour(store, rebuilt)?;
-            }
-            if let Some(map) = self.holder_tables {
-                let at = resuming(Hour::stored(hour, first, inputs.inputs(), store, &map, &self.before).projecting_with_masks(&self.holder_fields, &self.holder_field_masks), resumed);
-                self.holders.update(&at.input(0), &at.input(1), hour, &self.identities);
-            }
-        }
-        Ok(PreparedHour { hour, fresh: first, resumed })
-    }
-
-    pub(crate) fn step_dataset(&self, prepared: PreparedHour, index: usize, store: &Store, fold: &mut Folding) {
-        let Some(inputs) = self.inputs.as_ref() else { return };
-        let at = resuming(
-            Hour::stored(prepared.hour, prepared.fresh, inputs.inputs(), store, &self.maps[index], &self.before).projecting_with_masks(&self.fields[index], &self.field_masks[index]),
-            prepared.resumed,
-        );
-        let at = if self.lends[index] { at.lending(&self.holders) } else { at };
-        fold.hour(&at);
-    }
-
-    pub(crate) fn finish_hour(&mut self, store: &Store) {
-        if let Some(inputs) = self.inputs.as_ref() {
-            inputs.statuses(store, &mut self.before);
-        }
     }
 
     pub(crate) fn hour(&mut self, hour: i32, first: bool, store: &Store, folds: &mut [&mut Folding]) -> io::Result<()> {
