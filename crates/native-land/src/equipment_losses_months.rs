@@ -432,9 +432,10 @@ impl Fold for EquipmentMonths {
             (&reads, own),
             (&enemy, !own),
         ];
+        let moved = needed.iter().any(|&(input, wanted)| wanted && input.moved);
         for (input, wanted) in needed {
             if wanted && !input.complete() {
-                if !self.refused || input.moved {
+                if !self.refused || moved {
                     self.refuse(&input.refusal());
                 }
                 return;

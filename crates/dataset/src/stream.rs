@@ -366,6 +366,10 @@ pub trait Stream: Send {
         false
     }
 
+    fn takes_up_load_hour(&self) -> bool {
+        false
+    }
+
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let _ = out;
         false

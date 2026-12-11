@@ -31,7 +31,7 @@ const LOOKED: usize = 7;
 
 pub static TYPES: Descriptor = Descriptor {
     name: "production.produced-types",
-    version: 2,
+    version: 3,
     title: "Equipment types produced",
     shape: Shape::Table,
     key: "t#token: one row for every equipment type some country has a non-zero production total of in the branch (ProducedValues units or IC, refits counted)",
@@ -308,6 +308,10 @@ impl Fold for ProducedTypes {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        true
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {

@@ -27,7 +27,7 @@ const fn ic(key: &'static str, label: &'static str, meaning: &'static str) -> Co
 
 pub static MONTHS: Descriptor = Descriptor {
     name: "production.spending-months",
-    version: 2,
+    version: 3,
     title: "Production spending by month",
     shape: Shape::Series,
     key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the part (0 new, 1 refits, 2 repairs, 3 purpose not recorded, 4 converted)",
@@ -198,6 +198,7 @@ pub struct Counting {
     carried_all: Option<Arc<str>>,
     continued: Option<i64>,
     joining: bool,
+    repairs_counted: Option<i32>,
     rebuilding: bool,
     told: Scalars,
     told_last: Option<Option<Vec<u8>>>,
@@ -318,6 +319,7 @@ impl Counting {
             carried_all: None,
             continued: None,
             joining: false,
+            repairs_counted: None,
             rebuilding: false,
             told: Scalars::default(),
             told_last: None,
@@ -392,8 +394,9 @@ impl Counting {
         self.joining
     }
 
-    pub fn joined(&mut self, missed: bool) {
-        if missed || self.month.is_none() {
+    pub fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.repairs_counted = seam.load_hour_taken_up().then_some(seam.first);
+        if seam.missed() || self.month.is_none() {
             return;
         }
         if self.carried_all.is_none() {
@@ -764,7 +767,8 @@ impl Counting {
             self.holding_ver = holding_ver;
             self.tally_dirty = true;
         }
-        if self.scope == Scope::Dockyards && !rebuilding && self.count_repairs(&at.input(RATES)) {
+        let counted = self.repairs_counted.take() == Some(at.hour);
+        if self.scope == Scope::Dockyards && !rebuilding && !counted && self.count_repairs(&at.input(RATES)) {
             self.tally_dirty = true;
         }
         if let Some(why) = self.holding.refused() {
@@ -1059,8 +1063,12 @@ impl Stream for Months {
         self.out.import(handover::SERIES, records)
     }
 
+    fn takes_up_load_hour(&self) -> bool {
+        true
+    }
+
     fn joined(&mut self, seam: dataset::fold::Seam) {
-        self.counting.joined(seam.missed());
+        self.counting.joined(seam);
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

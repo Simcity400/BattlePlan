@@ -892,9 +892,11 @@ impl Fold for MonthTotals {
     fn hour(&mut self, at: &Hour<'_>) {
         let held = at.holders();
         let (links, orders, groups, manpower) = (at.input(2), at.input(3), at.input(4), at.input(5));
-        for input in [&links, &orders, &groups, &manpower] {
+        let checked = [&links, &orders, &groups, &manpower];
+        let moved = checked.iter().any(|input| input.moved);
+        for input in checked {
             if !input.complete() {
-                if !self.refused || input.moved {
+                if !self.refused || moved {
                     self.refuse(&input.refusal());
                 }
                 return;
