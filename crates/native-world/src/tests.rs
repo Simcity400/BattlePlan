@@ -1717,6 +1717,14 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
         said(chart.spec().empty.as_ref());
         let rows = table_fn(&table.options(rank).unwrap(), &state, &views::Population::default(), &views::Beside::new(table.beside(), &sides), 9).unwrap();
         assert_eq!(rows.rows().len(), 3, "the table always lists every scored country with the scores the game gives it");
+        let keys = ["total", "army", "navy", "air", "industry", "land"];
+        let zero = |key: &str| {
+            let i = keys.iter().position(|k| *k == key).unwrap();
+            raw[i] == 0 || key == "total" && raw[1..4].iter().all(|r| *r == 0)
+        };
+        for column in rows.columns().iter().filter(|c| keys.contains(&&*c.key)) {
+            assert_eq!(column.label.ends_with(" \u{d7}0"), zero(&column.key), "a column the campaign multiplies by 0 says so at its head, and only such a column: {} under {raw:?}", column.label);
+        }
         let sorted = rows.spec().sort.map(|(c, _)| rows.columns()[usize::from(c)].key.to_string());
         match zeroed {
             None => {
@@ -1724,7 +1732,8 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
                 assert_eq!(sorted.as_deref(), Some(by), "and its chosen ranking");
             }
             Some((words, offer)) => {
-                assert_eq!(rows.spec().end_note.as_deref(), Some(words), "the foot states the fact");
+                let ranked = offer.map(|o| format!("Ranked By {}", rows.columns().iter().find(|c| &*c.key == o).map(|c| c.label.trim_end_matches(" \u{d7}0").to_owned()).unwrap()));
+                assert_eq!(rows.spec().end_note.as_deref(), Some(ranked.as_deref().unwrap_or(words)), "the foot says what the table is ranked by while the chosen score is 0, or that every score is 0");
                 assert!(rows.spec().end_why.as_deref().is_some_and(|w| w.starts_with(&multiplier)), "and its note says why: {:?}", rows.spec().end_why);
                 let empty = rows.spec().empty.as_ref().map(|e| (e.message.to_string(), e.why.as_deref().is_some_and(|w| w.starts_with(&multiplier))));
                 assert_eq!(empty, Some((words.to_owned(), true)), "and so does the body if a top count leaves no row above 0");

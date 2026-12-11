@@ -32,7 +32,7 @@ const LOOKED: usize = 7;
 
 pub static TYPES: Descriptor = Descriptor {
     name: "production.produced-types",
-    version: 4,
+    version: 5,
     title: "Equipment types produced",
     shape: Shape::Table,
     key: "t#token: one row for every equipment type some country has a non-zero production total of in the branch (ProducedValues units or IC, refits counted)",
@@ -59,7 +59,7 @@ pub static DATASET: Dataset = Dataset {
     open: |instance, facts| Box::new(ProducedTypes::new(instance.params.get(REFITS.name) == Some("with"), Arc::clone(&facts.names), Arc::clone(&facts.definitions))),
 };
 
-const TYPE_NOT_RECORDED: &str = "Equipment type not recorded";
+const TYPE_NOT_RECORDED: &str = "Equipment Type Not Recorded";
 pub const MISSED_AT_LOAD: &str = crate::produced::MISSED_AT_LOAD;
 const UNITS_NOT_RECORDED: &str = "Some country's units of this type were not recorded";
 const NO_TYPE: u8 = 2;

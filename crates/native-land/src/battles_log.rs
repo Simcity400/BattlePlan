@@ -41,8 +41,8 @@ pub fn battle_key(occurrence: &Occurrence) -> Option<LandBattleKey> {
 }
 
 pub const ONGOING: &str = "Ongoing";
-pub const ATTACKER_WON: &str = "Attacker won";
-pub const DEFENDER_WON: &str = "Defender won";
+pub const ATTACKER_WON: &str = "Attacker Won";
+pub const DEFENDER_WON: &str = "Defender Won";
 pub const LOSSES_SO_FAR: &str = "Losses counted so far; actual losses may be higher. The game counts a side's losses only as its divisions leave the battle.";
 pub const IC_UNRECORDED: &str = "IC lost not recorded: a lost design has no recorded build cost, or the equipment lost was not read";
 const CASUALTIES_NOT_RECORDED: &str = "Casualties were not recorded for this battle";
@@ -60,7 +60,7 @@ const NO_PLACE: &str = "Battle province not recorded";
 
 pub static BATTLES_LOG: Descriptor = Descriptor {
     name: "land.battles-log",
-    version: 5,
+    version: 6,
     title: "Land battles",
     shape: Shape::Log,
     key: "One occurrence per land battle (combat, start_hour), born when first observed in LandBattles or LandBattleEnds and amended as casualties, sides, divisions and the outcome arrive; a battle seen only by its result takes its sides and division counts from the combat's opening roster and exits in LandCombatEdges, each division named for its owner in Divisions",
@@ -75,7 +75,7 @@ pub static BATTLES_LOG: Descriptor = Descriptor {
         ColumnSpec::new("defender-ic", CellKind::Value, "Defender industrial capacity lost in equipment, five decimals; a lower bound while ongoing").label("Defender IC").decimals(5),
         ColumnSpec::new("attacker-divisions", CellKind::Value, "The most attacker divisions in the battle at once; for a battle seen only by its result, those at its start when divisions may have joined after it").label("Attacker Divisions"),
         ColumnSpec::new("defender-divisions", CellKind::Value, "The most defender divisions in the battle at once; for a battle seen only by its result, those at its start when divisions may have joined after it").label("Defender Divisions"),
-        ColumnSpec::new("result", CellKind::Text, "Ongoing, Attacker won, Defender won, or not recorded with its reason").label("Result"),
+        ColumnSpec::new("result", CellKind::Text, "Ongoing, Attacker Won, Defender Won, or not recorded with its reason").label("Result"),
         ColumnSpec::new("country", CellKind::Value, "Every participating country's holder slot known at birth: the column a view filters on").indexed(),
         ColumnSpec::new("battle-key", CellKind::Text, "Canonical land battle key identifying the recorded combat incarnation (land:<combat>:<start> or land:<combat>:<start>:<written> for result-only ends)"),
         ColumnSpec::new("number", CellKind::Value, "How many battles on this line of history had been named at this battle's place when it was named, this one included (1 for the first); a place is the same when its name reads the same; fixed once named").label("Number"),

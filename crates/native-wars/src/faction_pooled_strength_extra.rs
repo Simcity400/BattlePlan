@@ -89,13 +89,13 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
         Some(Value::NotRecorded(why)) if members.is_empty() && why.as_str() == NO_RESEARCH_ROW => return Err(views::not_recorded(why.as_str().to_owned())),
         Some(v) => v,
     };
-    let mut b = BarsBuilder::race(hour, "Scientist base", Format::Number(NumberFormat::new(2)));
+    let mut b = BarsBuilder::race(hour, "Scientist Base", Format::Number(NumberFormat::new(2)));
     b.axis(AxisChoice::Off);
     let summary = format!("{} sharing", members.len());
     b.caption(faction.name, Some(&summary));
     b.section("sec:base", "Research Pool");
     let exact_base = exact_resource_readout(&base_val);
-    let mut base_row = b.row(&header_key, Who::unpainted(known_text("Scientist base")), base_val);
+    let mut base_row = b.row(&header_key, Who::unpainted(known_text("Scientist Base")), base_val);
     if let Some(readout) = exact_base {
         base_row = base_row.readout(readout);
     }

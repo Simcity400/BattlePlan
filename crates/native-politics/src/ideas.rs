@@ -60,7 +60,7 @@ const LEXICAL_IN: usize = 6;
 
 pub static IDEAS: Descriptor = Descriptor {
     name: "politics.ideas",
-    version: 2,
+    version: 3,
     title: "Ideas held over time",
     shape: Shape::History,
     key: "A run for every idea a holder slot held: key (slot << 32) | idea, the idea being the deterministic hash of its token that keys politics.idea-names; lane the holder slot; id character_id + 1 on hired advisors so character swaps split runs, else 0",
@@ -83,7 +83,7 @@ pub const DESCRIPTION: ColumnSpec = ColumnSpec::new("description", CellKind::Tex
 
 pub static NAMES: Descriptor = Descriptor {
     name: "politics.idea-names",
-    version: 2,
+    version: 3,
     title: "Idea names",
     shape: Shape::Table,
     key: "#<idea> for the canonical entry, plus <TAG>/<idea> or <TAG>/<idea>@<character> where the holding country's look, art or advisor character differs from the canonical row",
@@ -117,7 +117,7 @@ pub const HELD_BEFORE: ColumnSpec = ColumnSpec::new("held-before", CellKind::Val
 
 pub static ACTIVE: Descriptor = Descriptor {
     name: "politics.active-ideas",
-    version: 2,
+    version: 3,
     title: "Ideas held",
     shape: Shape::Table,
     key: "The holder's TAG#slot, then /<idea>, the deterministic hash of the idea's token that keys politics.idea-names: one row for every idea the country holds at the hour",
@@ -139,7 +139,7 @@ pub static ACTIVE_DATASET: Dataset = Dataset {
 
 pub static CATEGORIES: Descriptor = Descriptor {
     name: "politics.idea-categories",
-    version: 1,
+    version: 2,
     title: "Idea categories",
     shape: Shape::Table,
     key: "<category> for each political-screen idea category with slots, and <category>/<ordinal> for each authored slot in that category",
@@ -151,6 +151,7 @@ pub static CATEGORIES: Descriptor = Descriptor {
         ColumnSpec::new("character", CellKind::Value, "1 on character-advisor slots, 0 on ordinary idea slots; empty on category rows").label("Character Slot"),
         ColumnSpec::new("seats", CellKind::Value, "Number of authored seats in this slot on slot rows; empty on category rows").label("Seats"),
         ColumnSpec::new("order", CellKind::Value, "Declaration order within the recording's content").label("Order"),
+        dataset::NAME_NOTE,
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -190,6 +191,9 @@ pub const CAT_SLOT_NAME_AT: usize = 3;
 pub const CAT_CHARACTER_AT: usize = 4;
 pub const CAT_SEATS_AT: usize = 5;
 pub const CAT_ORDER_AT: usize = 6;
+pub const CAT_NOTE_AT: usize = 7;
+
+const UNNAMED_CATEGORY: &str = "Unnamed Idea Category";
 
 pub fn idea_of(token: &str) -> u32 {
     crate::parties::part_of(token.as_bytes())
@@ -2057,14 +2061,16 @@ impl Fold for IdeaCategoriesFold {
                 let mut row_id: u32 = 0;
                 let mut cat_order: i64 = 0;
                 for cat in cats.categories.iter().filter(|c| c.politics_tab && !c.hidden && !c.slots.is_empty()) {
+                    let named = self.names.grouping(&cat.token, UNNAMED_CATEGORY, "idea category");
                     let cells = vec![
-                        Cell::Text(self.names.text(&cat.token)),
+                        Cell::Text(named.name),
                         Cell::Empty,
                         Cell::Empty,
                         Cell::Empty,
                         Cell::Empty,
                         Cell::Empty,
                         Cell::Value(Value::known(Fixed::from(cat_order))),
+                        Cell::Text(named.note),
                     ];
                     self.shown.set(row_id, RowKey::new(cat.token.clone()), cells);
                     row_id = row_id.saturating_add(1);
@@ -2078,6 +2084,7 @@ impl Fold for IdeaCategoriesFold {
                             Cell::Value(Value::known(Fixed::from(i64::from(slot.character)))),
                             Cell::Value(Value::known(Fixed::from(i64::from(slot.seats.max(1))))),
                             Cell::Value(Value::known(Fixed::from(i64::try_from(slot_ord).unwrap_or(i64::MAX)))),
+                            Cell::Empty,
                         ];
                         self.shown.set(row_id, RowKey::new(format!("{}/{slot_ord}", cat.token)), cells);
                         row_id = row_id.saturating_add(1);

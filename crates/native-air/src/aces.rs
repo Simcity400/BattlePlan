@@ -16,7 +16,7 @@ pub const CALLSIGN: ColumnSpec = ColumnSpec::new("callsign", CellKind::Text, "Th
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The ace's owning country name at this hour, from the recording's identities").label("Country");
 pub const COUNTRY_TAG: ColumnSpec = ColumnSpec::new("country-tag", CellKind::Text, "The owning country's tag and holder slot (TAG#slot)").label("Country Tag");
 pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The owning country's flag handle").label("Flag");
-pub const WING: ColumnSpec = ColumnSpec::new("wing", CellKind::Text, "The assigned air wing's recorded name, or No wing when unassigned").label("Air Wing");
+pub const WING: ColumnSpec = ColumnSpec::new("wing", CellKind::Text, "The assigned air wing's recorded name, or No Wing when unassigned").label("Air Wing");
 pub const AIRCRAFT: ColumnSpec = ColumnSpec::new("aircraft", CellKind::Text, "The assigned wing's aircraft design names in equipment order, or None when unassigned").label("Aircraft");
 pub const AIRCRAFT_ART: ColumnSpec = ColumnSpec::new("aircraft-art", CellKind::Art, "The assigned wing's first aircraft equipment icon handle").label("Aircraft Icon");
 pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The first game hour in this stretch the ace appeared in AirAces (an upper bound of when it became an ace)").label("Ace Since").unit("Hour");
@@ -26,7 +26,7 @@ pub const KILLER: ColumnSpec = ColumnSpec::new("killer", CellKind::Text, "The ki
 
 pub static ACES: Descriptor = Descriptor {
     name: "air.aces",
-    version: 2,
+    version: 3,
     title: "Aces",
     shape: Shape::Table,
     key: "One row per recorded ace (ace#<id>) with name, portrait, callsign, country, assigned air wing, aircraft, first hour witnessed in this stretch, status, hour of death and killer",
@@ -71,7 +71,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(Aces::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.identities)), facts, DATASET.inputs),
 };
 
-pub const NO_WING: &str = "No wing";
+pub const NO_WING: &str = "No Wing";
 const NO_COUNTRY_LINK: &str ="This ace's country is not known at this hour";
 const UNPLACED_WHY: &str = "Some aces could not be placed on a country at this hour";
 const NO_WING_ROW: &str = "Assigned air wing is not recorded at this hour";

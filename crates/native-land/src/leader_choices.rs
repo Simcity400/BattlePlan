@@ -30,7 +30,7 @@ pub const COLUMNS: [ColumnSpec; 10] = [NAME, ART, COUNTRY, KIND, SERVING, SKILL,
 
 pub static LEADER_CHOICES: Descriptor = Descriptor {
     name: "land.leader-choices",
-    version: 4,
+    version: 5,
     title: "Commander choices",
     shape: Shape::Table,
     key: "One row per army or navy commander observed up to this hour, keyed by its recorded 64-bit leader reference, carrying its latest name, portrait, country tag, serving state and ranking figures",

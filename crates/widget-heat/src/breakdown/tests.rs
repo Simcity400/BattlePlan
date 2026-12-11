@@ -378,6 +378,26 @@ fn the_list_drops_figures_before_names_as_the_widget_narrows() {
     assert_eq!(texts(360.0), (Size::Medium, true, true, true));
     assert_eq!(texts(260.0), (Size::Compressed, true, true, false));
     assert_eq!(texts(200.0), (Size::Tiny, true, false, true));
+    let mut b = BreakdownBuilder::new(1, Form::Ring, "Spent", Format::Integer);
+    b.whole(known(100));
+    b.part("a", plain("Harbour Pontoon Ships"), known(55));
+    b.part("b", plain("Lighthouse Tenders"), known(45));
+    let long = b.build().unwrap();
+    for w in (200..=320).step_by(10).map(|w| w as f32) {
+        let p = panel(&kit, long.clone(), (w, 150.0));
+        let l = p.layout().unwrap();
+        for row in &l.list.as_ref().unwrap().rows {
+            let name = crate::breakdown::layout::key("name", &row.piece);
+            let said: Vec<String> = row.marks.iter().filter_map(|m| match m {
+                crate::breakdown::Mark::Text { key, text, .. } if *key == name => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+                _ => None,
+            }).collect();
+            for s in said.iter().filter(|s| !s.is_empty()) {
+                let whole = ["Harbour Pontoon Ships", "Lighthouse Tenders"].iter().any(|n| *n == s || s.strip_suffix('\u{2026}').is_some_and(|cut| n.starts_with(cut) && n[cut.len()..].starts_with(' ')));
+                assert!(whole, "at {w} px a part's name is cut inside a word: {s:?}");
+            }
+        }
+    }
 }
 
 #[test]

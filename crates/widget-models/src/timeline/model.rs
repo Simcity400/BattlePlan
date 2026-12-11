@@ -26,6 +26,7 @@ pub mod col {
     pub const DETAIL: &str = "detail";
     pub const SUBJECT: &str = "subject";
     pub const SUB_ICON: &str = "sub.icon";
+    pub const NOTE: &str = "note";
 
     pub const LANE: &str = "lane";
     pub const START: &str = "start";
@@ -47,7 +48,7 @@ pub mod col {
     }
 }
 
-pub const LANES: &[&str] = &[col::NAME, col::SUB, col::KIND, col::PARENT, col::OPENS, col::FLAG, col::ICON, col::SWATCH, col::PAIR, col::PAIR_FLAG, col::OUTCOME, col::BLANK, col::DETAIL, col::SUBJECT, col::SUB_ICON];
+pub const LANES: &[&str] = &[col::NAME, col::SUB, col::KIND, col::PARENT, col::OPENS, col::FLAG, col::ICON, col::SWATCH, col::PAIR, col::PAIR_FLAG, col::OUTCOME, col::BLANK, col::DETAIL, col::SUBJECT, col::SUB_ICON, col::NOTE];
 pub const RUNS: &[&str] = &[col::LANE, col::START, col::END, col::LABEL, col::PAINT, col::SHAPE, col::SINCE, col::UNTIL, col::ICON, col::TONE];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -67,6 +68,7 @@ pub enum L {
     Detail,
     Subject,
     SubIcon,
+    Note,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -808,6 +810,10 @@ impl LaneMut<'_> {
 
     pub fn blank(self, text: TextValue) -> Self {
         self.set(L::Blank, Cell::Text(text))
+    }
+
+    pub fn note(self, text: TextValue) -> Self {
+        self.set(L::Note, Cell::Text(text))
     }
 
     pub fn within(self, parent: &str) -> Self {

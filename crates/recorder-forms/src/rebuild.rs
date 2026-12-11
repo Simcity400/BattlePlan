@@ -12,7 +12,7 @@ use rayon::prelude::*;
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::{
     Cell as FCell, Codec, ColumnKind, Epoch, EpochEntry, Field, FileSink, FileWriter, FormShard, Hour, Lexicon, LexiconWriter, LogBlockEntry, LogRows,
-    RecordingFile, RunDir, RunId, ShardWriter, Sink, Standing, TableDir, TableId, Value as FValue,
+    RecordingFile, RunDir, RunId, ShardWriter, SharedShardSink, Sink, Standing, TableDir, TableId, Value as FValue,
 };
 use recording_writer::{FormTables, HourIn, RunBegin};
 use replay_columnar::manifest::Status;
@@ -38,45 +38,49 @@ const CELL_ABSENT: u8 = 3;
 
 const UNPLACED: u32 = u32::MAX;
 
-const HEAVY_FAMILIES: &[&str] = &[
-    "land.equipment-losses-months",
-    "land.losses-month-totals",
-    "land.leader-career",
-    "land.leader-commands",
-    "land.leader-command-names",
-    "land.service-record",
-    "land.division-choices",
-    "land.divisions",
-    "land.combats",
-    "wars.casualty-pairs",
-    "wars.casualty-breakdown",
-    "wars.casualty-totals",
-    "wars.contributions",
-    "wars.territory-transfers",
-    "wars.faction-names",
-    "production.spending-month-totals",
-    "production.spending",
-    "production.produced",
-    "production.produced-models",
-    "production.repairs",
-    "production.losses",
-    "production.lines",
-    "politics.power-spending",
-    "politics.idea-names",
-    "politics.focus",
-    "politics.active-ideas",
-    "economy.trade-totals",
-    "production.civilian-use",
-    "economy.lend-lease-totals",
-    "intelligence.raids",
-    "intelligence.decryption",
-    "air.aces",
-    "air.wings",
-    "naval.sunk-classes",
-    "naval.ships",
-    "world.countries",
-    "world.states",
-];
+fn is_dedicated_instance(dataset: &Recorded) -> bool {
+    match dataset.decl.name {
+        "production.losses"
+        | "land.equipment-losses-months"
+        | "land.losses-month-totals"
+        | "production.produced-models"
+        | "land.battle-details"
+        | "production.lines"
+        | "production.spending-month-totals"
+        | "land.leader-career"
+        | "wars.casualty-breakdown" => true,
+        "production.spending" => matches!(dataset.instance.params.get("scope"), None | Some("military" | "land")),
+        "politics.power-spending" => dataset.instance.params.get("currency") != Some("command"),
+        _ => false,
+    }
+}
+
+fn dedicated_priority(name: &str) -> usize {
+    match name {
+        "production.losses" => 100,
+        "land.equipment-losses-months" => 95,
+        "production.produced-models" => 90,
+        "land.battle-details" => 88,
+        "production.lines" => 86,
+        "production.spending" => 84,
+        "wars.casualty-breakdown" => 82,
+        "production.spending-month-totals" => 80,
+        "politics.power-spending" => 78,
+        "land.leader-career" => 76,
+        "land.losses-month-totals" => 74,
+        _ => 60,
+    }
+}
+
+fn dataset_weight(name: &str) -> usize {
+    match name {
+        "economy.trade-totals" | "economy.licence-totals" => 8,
+        "production.spending" | "production.produced" => 5,
+        "production.spending-months" | "economy.lend-lease-totals" | "research.tech" => 4,
+        "wars.casualty-pairs" | "wars.casualty-totals" | "wars.contributions" => 2,
+        _ => 1,
+    }
+}
 
 pub const UPDATING_RECORDING: &str = "Updating Recording";
 pub const CANCELLED_MESSAGE: &str = "recording update cancelled";
@@ -277,32 +281,47 @@ struct RunHandoff {
     checkpoints: HashMap<Hour, HashMap<String, DatasetCheckpoint>>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct CaptureNeed {
+    regular_uses: usize,
+    load_uses: usize,
+    writer: bool,
+}
+
 struct HandoffPlan {
-    capture_hours: HashMap<RunId, BTreeMap<Hour, usize>>,
+    capture_hours: HashMap<RunId, BTreeMap<Hour, CaptureNeed>>,
     child_plans: HashMap<RunId, ChildSeedPlan>,
     remaining_children: HashMap<RunId, usize>,
 }
 
 fn plan_handoffs(src: &RecordingFile, ordered_runs: &[RunDir]) -> HandoffPlan {
     let dirs_by_id: HashMap<RunId, &RunDir> = ordered_runs.iter().map(|dir| (dir.run, dir)).collect();
-    let mut capture_hours: HashMap<RunId, BTreeMap<Hour, usize>> = HashMap::new();
+    let mut capture_hours: HashMap<RunId, BTreeMap<Hour, CaptureNeed>> = HashMap::new();
     let mut child_plans: HashMap<RunId, ChildSeedPlan> = HashMap::new();
     let mut remaining_children: HashMap<RunId, usize> = HashMap::new();
     for dir in ordered_runs {
         let Some(join) = dir.start.join.filter(|join| join.carried) else { continue };
         let Some(&parent_dir) = dirs_by_id.get(&join.parent) else { continue };
         let read = (join.hour - 1).min(parent_dir.through);
-        if read >= parent_dir.start.first {
-            *capture_hours.entry(join.parent).or_default().entry(read).or_default() += 1;
-        }
         let mut load_hour_follows = false;
         if parent_dir.through == dir.start.first && read != dir.start.first {
             let parent_counters = branch_links::run_counters(src, parent_dir, dir.start.first);
             let child_counters = branch_links::run_counters(src, dir, dir.start.first);
             if parent_counters.zip(child_counters).is_some_and(|(p, c)| branch_links::follows(&p, &c)) {
                 load_hour_follows = true;
-                *capture_hours.entry(join.parent).or_default().entry(dir.start.first).or_default() += 1;
             }
+        }
+        if read >= parent_dir.start.first {
+            let need = capture_hours.entry(join.parent).or_default().entry(read).or_default();
+            need.regular_uses += 1;
+            if !load_hour_follows {
+                need.load_uses += 1;
+            }
+            need.writer = true;
+        }
+        if load_hour_follows {
+            let need = capture_hours.entry(join.parent).or_default().entry(dir.start.first).or_default();
+            need.load_uses += 1;
         }
         child_plans.insert(dir.run, ChildSeedPlan { parent: join.parent, read, parent_through: parent_dir.through, load_hour_follows });
         *remaining_children.entry(join.parent).or_default() += 1;
@@ -386,7 +405,7 @@ pub fn rebuild_to_memory(src: &RecordingFile, facts: &Facts, options: &RebuildOp
     Ok((writer.into_sink(), report))
 }
 
-fn rebuild_into_writer<S: Sink>(
+fn rebuild_into_writer<S: Sink + Send>(
     src: &RecordingFile,
     writer: &mut FileWriter<S>,
     facts: &Facts,
@@ -447,13 +466,14 @@ fn rebuild_into_writer<S: Sink>(
     let facts = Facts { names: Arc::new(Names::default()), identities: Arc::new(Identities::default()), ..facts.clone() };
 
     let parallel_runs = !stale.any_branch_carried && !stale.groups.is_empty() && ordered_runs.len() > 1 && stale.groups.len() <= 8;
+    let cfg = RunRebuildConfig { facts: &facts, stale: &stale, chunk_hours, codec, tracker: &tracker };
     if parallel_runs {
         let empty_capture = BTreeMap::new();
         let built: Vec<(RunDir, Vec<FormShard>, Option<Vec<u8>>)> = ordered_runs
             .into_par_iter()
             .map(|dir| {
                 check_cancelled(tracker.cancel_flag())?;
-                let (shards, extra_lexicon, _) = rebuild_run(src, &dir, None, &empty_capture, &facts, &stale, chunk_hours, codec, &tracker)?;
+                let (shards, extra_lexicon, _) = rebuild_run(src, &dir, None, false, &empty_capture, &cfg, None)?;
                 Ok((dir, shards, extra_lexicon))
             })
             .collect::<io::Result<Vec<_>>>()?;
@@ -474,6 +494,7 @@ fn rebuild_into_writer<S: Sink>(
         for dir in ordered_runs {
             check_cancelled(tracker.cancel_flag())?;
             let child_plan = plan.child_plans.get(&dir.run);
+            let drop_parent_after_seed = child_plan.is_some_and(|cp| plan.remaining_children.get(&cp.parent).copied().unwrap_or(0) <= 1);
             let parent_seed = child_plan.and_then(|cp| handoffs.get_mut(&cp.parent).map(|h| (cp, h)));
             let capture_at = plan.capture_hours.get(&dir.run).unwrap_or(&empty_capture);
             let (shards, extra_lexicon, handoff) = if stale.groups.is_empty() {
@@ -481,7 +502,9 @@ fn rebuild_into_writer<S: Sink>(
                 tracker.advance_hours(run_hours);
                 (Vec::new(), None, None)
             } else {
-                rebuild_run(src, &dir, parent_seed, capture_at, &facts, &stale, chunk_hours, codec, &tracker)?
+                writer.with_shared_sink(|shared_sink| {
+                    rebuild_run(src, &dir, parent_seed, drop_parent_after_seed, capture_at, &cfg, Some(shared_sink))
+                })?
             };
             if let Some(cp) = child_plan
                 && let Some(left) = plan.remaining_children.get_mut(&cp.parent)
@@ -1049,40 +1072,61 @@ enum WorkerKind {
     Engaged(Box<EngagedForm>),
 }
 
-struct ShardWorker {
+struct ShardWorker<'a> {
     kind: WorkerKind,
     run_id: RunId,
     branch: u64,
     store: Store,
     tables: Vec<WorkerTable>,
-    writer: ShardWriter,
-    capture_at: BTreeMap<Hour, usize>,
+    writer: ShardWriter<'a>,
+    capture_at: BTreeMap<Hour, CaptureNeed>,
     captured: HashMap<Hour, HashMap<String, DatasetCheckpoint>>,
     seeded_ok: HashMap<String, bool>,
 }
 
-impl ShardWorker {
-    fn capture_hour(&mut self, hour: Hour, uses: usize, facts: &Facts) -> io::Result<()> {
-        let WorkerKind::Datasets { datasets, .. } = &self.kind else { return Ok(()) };
+impl<'a> ShardWorker<'a> {
+    fn capture_hour(&mut self, hour: Hour, need: CaptureNeed, facts: &Facts, drop_live: bool) -> io::Result<()> {
+        let WorkerKind::Datasets { datasets, .. } = &mut self.kind else { return Ok(()) };
         let entry = self.captured.entry(hour).or_default();
         let mut replay_names: Vec<String> = Vec::new();
         let mut replay_regs: Vec<Registration> = Vec::new();
         let mut replay_folds: Vec<Folding> = Vec::new();
         let mut replay_counts: Vec<usize> = Vec::new();
-        for dataset in datasets {
+        for dataset in datasets.iter_mut() {
             if dataset.carry.is_none() {
+                if drop_live {
+                    dataset.fold = Folding::Off;
+                    dataset.writer = Writer::Withheld;
+                }
                 continue;
             }
-            let writer = snapshot_writer(dataset, self.run_id);
-            if dataset.withheld.is_some() || matches!(dataset.fold, Folding::Off) {
+            let fold_uses = if dataset.fold.takes_up_load_hour() { need.load_uses } else { need.regular_uses };
+            if fold_uses == 0 && !need.writer {
+                if drop_live {
+                    dataset.fold = Folding::Off;
+                    dataset.writer = Writer::Withheld;
+                }
+                continue;
+            }
+            let writer = if need.writer { snapshot_writer(dataset, self.run_id) } else { WriterSnapshot::None };
+            if fold_uses == 0 || dataset.withheld.is_some() || matches!(dataset.fold, Folding::Off) {
+                if drop_live {
+                    dataset.fold = Folding::Off;
+                    dataset.writer = Writer::Withheld;
+                }
                 entry.insert(dataset.name.clone(), DatasetCheckpoint { fold: FoldSnapshot::None, writer });
                 continue;
             }
             if dataset.fold.reach() == Some(1) {
-                if let Some(kept) = dataset.fold.kept() {
+                let kept = dataset.fold.kept();
+                if drop_live {
+                    dataset.fold = Folding::Off;
+                    dataset.writer = Writer::Withheld;
+                }
+                if let Some(kept) = kept {
                     let mut ok = true;
                     let start = replay_folds.len();
-                    for _ in 0..uses {
+                    for _ in 0..fold_uses {
                         let mut fold = Folding::open(dataset.registration, &dataset.instance, facts);
                         if fold.import_kept(&kept).is_err() {
                             ok = false;
@@ -1093,7 +1137,7 @@ impl ShardWorker {
                     }
                     if ok {
                         replay_names.push(dataset.name.clone());
-                        replay_counts.push(uses);
+                        replay_counts.push(fold_uses);
                         entry.insert(dataset.name.clone(), DatasetCheckpoint { fold: FoldSnapshot::None, writer });
                     } else {
                         replay_regs.truncate(start);
@@ -1104,7 +1148,12 @@ impl ShardWorker {
                     entry.insert(dataset.name.clone(), DatasetCheckpoint { fold: FoldSnapshot::None, writer });
                 }
             } else {
-                let fold = match dataset.fold.records() {
+                let records = dataset.fold.records();
+                if drop_live {
+                    dataset.fold = Folding::Off;
+                    dataset.writer = Writer::Withheld;
+                }
+                let fold = match records {
                     Some(records) => FoldSnapshot::Whole(records),
                     None => FoldSnapshot::None,
                 };
@@ -1470,7 +1519,7 @@ impl ShardWorker {
             if hour < run_through
                 && let Some(&uses) = self.capture_at.get(&hour)
             {
-                self.capture_hour(hour, uses, facts)?;
+                self.capture_hour(hour, uses, facts, false)?;
             }
         }
         Ok(())
@@ -1488,7 +1537,7 @@ impl ShardWorker {
             }
         }
         if let Some(&uses) = self.capture_at.get(&through) {
-            self.capture_hour(through, uses, facts)?;
+            self.capture_hour(through, uses, facts, true)?;
         }
         let shard = self.writer.finish(through)?;
         Ok((shard, self.seeded_ok, self.captured))
@@ -1519,57 +1568,78 @@ fn engaged_raw_tables() -> Vec<(RecordedTable, Vec<usize>, bool)> {
 }
 
 fn partition_datasets(datasets: Vec<Recorded>) -> Vec<Vec<Recorded>> {
-    if datasets.len() <= 32 {
+    let target = (rayon::current_num_threads().max(4) * 7 / 2).clamp(24, 56);
+    if datasets.len() <= target {
         return datasets.into_iter().map(|d| vec![d]).collect();
     }
-    let mut heavy: Vec<Vec<Recorded>> = Vec::new();
-    let mut light: Vec<Recorded> = Vec::new();
+    let mut singletons: Vec<(usize, Vec<Recorded>)> = Vec::new();
+    let mut rest: Vec<Recorded> = Vec::new();
     for dataset in datasets {
-        if HEAVY_FAMILIES.contains(&dataset.decl.name) {
-            heavy.push(vec![dataset]);
+        if is_dedicated_instance(&dataset) {
+            singletons.push((1000 + dedicated_priority(dataset.decl.name), vec![dataset]));
         } else {
-            light.push(dataset);
+            rest.push(dataset);
         }
     }
-    if !light.is_empty() {
-        fn light_key(d: &Recorded) -> (usize, usize, &str) {
-            let primary = d
+    if !rest.is_empty() {
+        fn affinity_key(d: &Recorded) -> (usize, usize, &str, &str) {
+            let specific = d
                 .registration
                 .inputs()
                 .iter()
                 .map(|i| i.table)
-                .find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames))
+                .find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames | RecordedTable::CountryLinks | RecordedTable::Countries));
+            let primary = specific
+                .or_else(|| d.registration.inputs().iter().map(|i| i.table).find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames)))
                 .map_or(usize::MAX, RecordedTable::index);
-            (primary, d.registration.inputs().len(), d.name.as_str())
+            (primary, d.registration.inputs().len(), d.decl.name, d.name.as_str())
         }
-        light.sort_by(|a, b| light_key(a).cmp(&light_key(b)));
-        let buckets = 32usize.min(light.len());
-        let per = light.len().div_ceil(buckets);
-        let mut iter = light.into_iter();
-        while let Some(first) = iter.next() {
-            let mut group = Vec::with_capacity(per);
-            group.push(first);
-            for _ in 1..per {
-                let Some(next) = iter.next() else { break };
-                group.push(next);
+        rest.sort_by(|a, b| affinity_key(a).cmp(&affinity_key(b)));
+        let rem_buckets = target.saturating_sub(singletons.len()).max(8).min(rest.len());
+        let total_weight: usize = rest.iter().map(|d| dataset_weight(d.decl.name)).sum();
+        let goal = total_weight.div_ceil(rem_buckets).max(1);
+        let mut grouped: Vec<(usize, Vec<Recorded>)> = Vec::with_capacity(rem_buckets);
+        let mut cur: Vec<Recorded> = Vec::new();
+        let mut cur_w = 0usize;
+        let mut left_items = rest.len();
+        for dataset in rest {
+            let w = dataset_weight(dataset.decl.name);
+            let buckets_left = rem_buckets.saturating_sub(grouped.len() + 1);
+            if !cur.is_empty() && buckets_left > 0 && (cur_w >= goal || (cur_w + w > goal && cur_w * 2 >= goal) || left_items <= buckets_left) {
+                grouped.push((cur_w, std::mem::take(&mut cur)));
+                cur_w = 0;
             }
-            heavy.push(group);
+            cur.push(dataset);
+            cur_w += w;
+            left_items -= 1;
         }
+        if !cur.is_empty() {
+            grouped.push((cur_w, cur));
+        }
+        singletons.extend(grouped);
     }
-    heavy
+    singletons.sort_by(|a, b| b.0.cmp(&a.0));
+    singletons.into_iter().map(|(_, group)| group).collect()
 }
 
-fn rebuild_run(
+struct RunRebuildConfig<'a> {
+    facts: &'a Facts,
+    stale: &'a StaleForms,
+    chunk_hours: usize,
+    codec: Option<Codec>,
+    tracker: &'a ProgressTracker,
+}
+
+fn rebuild_run<'a>(
     src: &RecordingFile,
     dir: &RunDir,
     parent_seed: Option<(&ChildSeedPlan, &mut RunHandoff)>,
-    capture_at: &BTreeMap<Hour, usize>,
-    facts: &Facts,
-    stale: &StaleForms,
-    chunk_hours: usize,
-    codec: Option<Codec>,
-    tracker: &ProgressTracker,
+    drop_parent_after_seed: bool,
+    capture_at: &BTreeMap<Hour, CaptureNeed>,
+    cfg: &RunRebuildConfig<'_>,
+    shared_sink: Option<&'a (dyn SharedShardSink + 'a)>,
 ) -> io::Result<(Vec<FormShard>, Option<Vec<u8>>, Option<RunHandoff>)> {
+    let RunRebuildConfig { facts, stale, chunk_hours, codec, tracker } = *cfg;
     let source_lexicon = src.lexicon(dir).map_err(io::Error::from)?;
     let shared_lexicon = Arc::new(Mutex::new(LexiconWriter::resumed(&source_lexicon)));
     let branch = dir.start.branch.unwrap_or(u64::from(dir.run.0));
@@ -1602,15 +1672,17 @@ fn rebuild_run(
     let rebuild_engaged = stale.groups.contains(engagement_fold::form::NAME);
 
     let mut buckets = partition_datasets(stale_datasets);
-    let mut shard_writers: Vec<ShardWriter> = (0..buckets.len())
-        .map(|_| {
-            let sw = ShardWriter::new(dir.run, dir.start.clone(), Arc::clone(&shared_lexicon));
-            match codec {
-                Some(c) => sw.with_codec(c),
-                None => sw,
-            }
-        })
-        .collect();
+    let make_shard_writer = || -> ShardWriter<'a> {
+        let sw = match shared_sink {
+            Some(sink) => ShardWriter::streaming(dir.run, dir.start.clone(), Arc::clone(&shared_lexicon), sink),
+            None => ShardWriter::new(dir.run, dir.start.clone(), Arc::clone(&shared_lexicon)),
+        };
+        match codec {
+            Some(c) => sw.with_codec(c),
+            None => sw,
+        }
+    };
+    let mut shard_writers: Vec<ShardWriter<'a>> = (0..buckets.len()).map(|_| make_shard_writer()).collect();
 
     let mut carried_locs: Vec<(usize, usize)> = Vec::new();
     for (b_idx, (group, sw)) in buckets.iter_mut().zip(&mut shard_writers).enumerate() {
@@ -1742,6 +1814,10 @@ fn rebuild_run(
                 }
                 bucket_seeded_ok[b].insert(name, ok);
             }
+            if drop_parent_after_seed {
+                parent.checkpoints.clear();
+                parent.seeded_ok.clear();
+            }
         }
         (Some(_), _) => {
             for &(b_idx, d_idx) in &carried_locs {
@@ -1790,7 +1866,7 @@ fn rebuild_run(
     }
     let table_to_stream: HashMap<RecordedTable, usize> = union_tables.iter().enumerate().map(|(i, (t, ..))| (*t, i)).collect();
 
-    let mut workers: Vec<ShardWorker> = Vec::with_capacity(buckets.len() + usize::from(rebuild_engaged));
+    let mut workers: Vec<ShardWorker<'a>> = Vec::with_capacity(buckets.len() + usize::from(rebuild_engaged));
     for (((group, driver), sw), seeded_ok) in buckets.into_iter().zip(drivers).zip(shard_writers).zip(bucket_seeded_ok) {
         let store = make_store(driver.tables(), first);
         let tables = driver
@@ -1820,11 +1896,7 @@ fn rebuild_run(
         });
     }
     if rebuild_engaged {
-        let sw = ShardWriter::new(dir.run, dir.start.clone(), Arc::clone(&shared_lexicon));
-        let mut sw = match codec {
-            Some(c) => sw.with_codec(c),
-            None => sw,
-        };
+        let mut sw = make_shard_writer();
         let mut engaged = EngagedForm::default();
         {
             let (reg, rw) = sw.run_with_forms();
@@ -1846,17 +1918,20 @@ fn rebuild_run(
                 log_appended: 0,
             })
             .collect();
-        workers.push(ShardWorker {
-            kind: WorkerKind::Engaged(Box::new(engaged)),
-            run_id: dir.run,
-            branch,
-            store,
-            tables,
-            writer: sw,
-            capture_at: BTreeMap::new(),
-            captured: HashMap::new(),
-            seeded_ok: HashMap::new(),
-        });
+        workers.insert(
+            0,
+            ShardWorker {
+                kind: WorkerKind::Engaged(Box::new(engaged)),
+                run_id: dir.run,
+                branch,
+                store,
+                tables,
+                writer: sw,
+                capture_at: BTreeMap::new(),
+                captured: HashMap::new(),
+                seeded_ok: HashMap::new(),
+            },
+        );
     }
 
     let mut streams: Vec<TableStream> = union_tables
@@ -1923,6 +1998,7 @@ fn rebuild_run(
         chunk_first = chunk_last + 1;
     }
 
+    drop(streams);
     check_cancelled(cancel)?;
     let finished: Vec<(FormShard, HashMap<String, bool>, HashMap<Hour, HashMap<String, DatasetCheckpoint>>)> = workers
         .into_par_iter()

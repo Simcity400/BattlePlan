@@ -482,13 +482,13 @@ fn air_losses_carry_across_a_load() {
     assert_eq!(lines.at(9, part_key(0, TAKEN_PART)), Held::Value(1_000_000), "the line goes on from the carried total");
 
     let missed = states(&loaded_losses(Load::Missed), Registration::Chain(&losses::DATASET), &instance);
-    let unread = format!("May miss anything in an hour not recorded on {}", format_day(4));
+    let unread = format!("An hour on {} was not recorded, so anything in it is not counted", format_day(4));
     assert_eq!(taken(&missed[&9]), Cell::Value(Value::partial(Fixed::new(900_000, 5).unwrap(), dataset::rows::reason(&unread), Bound::AtLeast)), "hours missed at the load make the carried losses a lower bound that names them");
 
     let partial = loaded_losses(Load::PartialFirstHour);
     let read = states(&partial, Registration::Chain(&losses::DATASET), &instance);
     assert_eq!(taken(&read[&4]), Cell::Value(Value::known(Fixed::new(500_000, 5).unwrap())), "before the load every event was read");
-    let in_part = format!("May miss anything in an hour read only in part on {}", format_day(5));
+    let in_part = format!("An hour on {} was read only in part, so anything in it may not be counted", format_day(5));
     assert_eq!(taken(&read[&9]), Cell::Value(Value::partial(Fixed::new(1_000_000, 5).unwrap(), dataset::rows::reason(&in_part), Bound::AtLeast)), "a run that starts an hour after its parent's last read misses that hour's update, so the losses from it on are a lower bound naming it");
     assert_eq!(series(&partial, Registration::Chain(&losses::DATASET), &instance).at(9, part_key(0, TAKEN_PART)), Held::AtLeast(1_000_000, Arc::from(in_part.as_str())), "and so is the line");
 }
@@ -569,7 +569,7 @@ fn air_losses_after_a_load_at_the_parents_last_hour_say_they_may_miss_what_was_d
         next.take(&mut Vec::new());
         if let Some(series) = next.series() { series.take(&mut Vec::new()); }
     }
-    let paused = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", format_day(4));
+    let paused = format!("Anything in the hour of the load on {}, or done while the game was paused there, was not recorded", format_day(4));
     assert_eq!(cell(next.shown(), "KRR#0", TAKEN_COL.key), &Cell::Value(Value::partial(Fixed::new(900_000, 5).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)), "handed the parent's state of the hour before, the run does not count what the parent counted in the hour of the load, and the bound names that hour and the pause there with the load's date");
 }
 
@@ -606,6 +606,6 @@ fn air_losses_handed_the_parents_reading_of_the_load_hour_count_it_and_may_miss_
         next.take(&mut Vec::new());
         if let Some(series) = next.series() { series.take(&mut Vec::new()); }
     }
-    let paused = format!("May miss anything done while the game was paused at the load on {}", format_day(4));
+    let paused = format!("Anything done while the game was paused at the load on {} was not recorded", format_day(4));
     assert_eq!(cell(next.shown(), "KRR#0", TAKEN_COL.key), &Cell::Value(Value::partial(Fixed::new(1_000_000, 5).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)), "handed the parent's reading of the hour of the load, the run counts what the parent counted there, as an unbroken run would, and the bound names only the pause at the load");
 }

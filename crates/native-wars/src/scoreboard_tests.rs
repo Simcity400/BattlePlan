@@ -225,13 +225,13 @@ fn the_scoreboard_s_equipment_produced_carries_across_a_load() {
     let produced = |campaign: Campaign, hour: i32| cell(&dataset_fixtures::states(&campaign, registration, &defaults(registration))[&hour], "KQA#0", "produced").cloned();
     let at_least = |total: i64, why: &str| Some(Cell::Value(Value::partial(Fixed::from(total), dataset::rows::reason(why), widget_data::Bound::AtLeast)));
     let day = widget_data::date::format_day;
-    let first_hour = format!("May miss anything in an hour read only in part on {}", day(5));
+    let first_hour = format!("An hour on {} was read only in part, so anything in it may not be counted", day(5));
     assert_eq!(
         [4, 9].map(|hour| produced(loaded(false), hour)),
         [Some(known(50)), at_least(100, &first_hour)],
         "the branch's total so far is carried on, and a run that starts the hour after its parent's last misses the update its first read follows"
     );
-    let missed = format!("May miss anything in an hour not recorded on {}; {first_hour}", day(4));
+    let missed = format!("An hour on {} was not recorded, so anything in it is not counted. {first_hour}", day(4));
     assert_eq!(produced(loaded(true), 9), at_least(90, &missed), "hours missed at the load make the carried total a lower bound naming them");
     assert_eq!(produced(loaded(false), 7), at_least(80, &first_hour), "each hour of the new run adds to the carried total");
 }
@@ -252,7 +252,7 @@ fn the_scoreboard_handed_the_parents_reading_of_the_load_hour_counts_it() {
         cell(&state, "KQA#0", "produced").cloned()
     };
     assert_eq!(produced(4), Some(known(100)), "handed the parent's reading of the hour of the load, the branch counts every hour an unbroken run would");
-    let load_hour = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", widget_data::date::format_day(4));
+    let load_hour = format!("Anything in the hour of the load on {}, or done while the game was paused there, was not recorded", widget_data::date::format_day(4));
     assert_eq!(
         produced(3),
         Some(Cell::Value(Value::partial(Fixed::from(90), dataset::rows::reason(&load_hour), widget_data::Bound::AtLeast))),

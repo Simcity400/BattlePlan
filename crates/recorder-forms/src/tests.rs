@@ -2782,14 +2782,14 @@ fn a_run_that_starts_at_its_parents_last_hour_counts_what_the_parent_read_there_
     let (written, _) = written_across_a_load(&facts, &raw, &follows, None);
     assert_eq!(
         air_losses_taken(&written),
-        bound(1_000_000, format!("May miss anything done while the game was paused at the load on {day}")),
+        bound(1_000_000, format!("Anything done while the game was paused at the load on {day} was not recorded")),
         "the save carries what the parent read in the hour of the load, so the run is handed that reading and counts every hour an unbroken run would"
     );
     let behind = taken_up_across_a_load(39);
     let (written, _) = written_across_a_load(&facts, &raw, &behind, None);
     assert_eq!(
         air_losses_taken(&written),
-        bound(900_000, format!("May miss anything in the hour of the load on {day}, or done while the game was paused there")),
+        bound(900_000, format!("Anything in the hour of the load on {day}, or done while the game was paused there, was not recorded")),
         "a counter the run reads behind the parent's shows the save was made before the parent read that hour, so the run takes the hour before and says it may miss the hour of the load"
     );
     for stop in 4..=7 {

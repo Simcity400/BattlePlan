@@ -19,6 +19,8 @@ use crate::score_multipliers::{self, SCORE_MULTIPLIERS};
 const MULTIPLIERS: Read = Read { dataset: &SCORE_MULTIPLIERS, params: &[] };
 const EVERY_COUNTRY: &str = "Every Country Scores 0";
 const BY_PARTS: [&str; 3] = ["army", "navy", "air"];
+const TIMES_ZERO: &str = "\u{d7}0";
+const RANKED_BY: &str = "Ranked By";
 
 struct Measure {
     key: &'static str,
@@ -45,10 +47,9 @@ struct Zeroed {
     live: Option<&'static str>,
 }
 
-fn zeroed(beside: &Beside<'_>, by: &str) -> Option<Zeroed> {
+fn zero_cause(beside: &Beside<'_>, by: &str) -> Option<String> {
     let Some(views::Side::Read(state)) = beside.of(&SCORE_MULTIPLIERS) else { return None };
     let zero = |key: &str| score_multipliers::zero(state, key);
-    let total_zero = |by_parts: bool| zero("total") || by_parts && BY_PARTS.into_iter().all(zero);
     let cause = match by {
         "total" if zero("total") => "the total score".to_owned(),
         "total" if BY_PARTS.into_iter().all(zero) => "army, navy and air scores".to_owned(),
@@ -56,9 +57,13 @@ fn zeroed(beside: &Beside<'_>, by: &str) -> Option<Zeroed> {
         part if zero(part) => format!("{part} scores"),
         _ => return None,
     };
+    Some(format!("This campaign multiplies {cause} by 0"))
+}
+
+fn zeroed(beside: &Beside<'_>, by: &str) -> Option<Zeroed> {
+    let why = zero_cause(beside, by)?;
     let shown = measure(by);
-    let why = format!("This campaign multiplies {cause} by 0");
-    let live = MEASURES.iter().find(|m| m.key != by && if m.key == "total" { !total_zero(true) } else { !zero(m.key) });
+    let live = MEASURES.iter().find(|m| m.key != by && zero_cause(beside, m.key).is_none());
     let pick = live.map(|m| Pick::new(RANK_BY.name, m.key, m.rank));
     Some(Zeroed { empty: Empty::because(shown.zero, &why).offering(pick), live: live.map(|m| m.key) })
 }
@@ -340,13 +345,15 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     for &(key, label, hint) in &COLUMNS {
         let at = t.column(key).ok_or_else(|| TABLE_MISSING.to_owned()).map_err(views::not_recorded)?;
         let format = t.columns()[at].format.clone();
-        let hint = match zero.as_ref().and_then(|z| z.empty.why()).filter(|_| key == sort_key) {
-            Some(why) => format!("{hint} {why}"),
+        let times_zero = zero_cause(beside, key);
+        let hint = match &times_zero {
+            Some(why) => format!("{hint} {why}."),
             None => hint.to_owned(),
         };
-        let column = b.figure(key, label, format).hint(&hint).bars().absent(absent.clone());
+        let marked = |label: &str| if times_zero.is_some() { format!("{label} {TIMES_ZERO}") } else { label.to_owned() };
+        let column = b.figure(key, &marked(label), format).hint(&hint).bars().absent(absent.clone());
         let column = match key {
-            "total" => column.short("Score"),
+            "total" => column.short(&marked("Score")),
             "army" => column.priority(2),
             "navy" => column.priority(3),
             _ if key == sort_key || Some(key) == live => column,
@@ -359,7 +366,8 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     let sort_col = cols.iter().find(|(_, k, _)| *k == shown_by).map(|(_, _, id)| *id).ok_or_else(|| TABLE_MISSING.to_owned()).map_err(views::not_recorded)?;
     b.sort(sort_col, Direction::Descending);
     if let Some(zero) = &zero {
-        b.end_note(zero.empty.label()).empty(zero.empty.label(), zero.empty.why());
+        let ranked = live.map(|key| format!("{RANKED_BY} {}", measure(key).label));
+        b.end_note(ranked.as_deref().unwrap_or(zero.empty.label())).empty(zero.empty.label(), zero.empty.why());
         if let Some(why) = zero.empty.why() {
             b.end_why(why);
         }

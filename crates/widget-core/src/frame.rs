@@ -6,7 +6,7 @@ use crate::ctx::{Ctx, baseline};
 use crate::icons::Icon;
 use crate::out::Out;
 
-pub use widget_data::frame::{BACK_TO, Drill, Foot, InView, SHOWN, Scope, TOTAL, Total, count_words, counted_scope, part_not_recorded, said_scope};
+pub use widget_data::frame::{BACK_TO, Drill, Foot, InView, NOT_RECORDED_KEY, SHOWN, Scope, TOTAL, Total, count_words, counted_scope, not_recorded, part_not_recorded, part_reasons, said_scope};
 
 pub const MORE_PATH: &str = "\u{2026}";
 const SEPARATOR: &str = " \u{203a} ";
@@ -19,17 +19,18 @@ pub struct FootContent<'a> {
     pub scope: Option<&'a Scope>,
     pub total: Option<&'a Total>,
     pub part: Option<&'a str>,
+    pub dash: Option<&'a str>,
 }
 
 impl FootContent<'_> {
     fn rows(&self) -> usize {
-        let left = self.scope.is_some() || self.part.is_some();
+        let left = self.scope.is_some() || self.part.is_some() || self.dash.is_some();
         let last = self.path.is_some() || left || self.total.is_some();
         usize::from(last) + usize::from(self.path.is_some() && left)
     }
 
     pub fn left(&self) -> Option<Scope> {
-        said_scope(self.scope, self.part, self.total)
+        said_scope(self.scope, self.dash, self.part, self.total)
     }
 }
 
@@ -87,15 +88,27 @@ fn scoped<T: Hash + Clone>(out: &mut Out<T>, scope: &Scope, rect: Rect, cx: &Ctx
     let f = &cx.styles.frame;
     let room = rect.width().max(0.0);
     let full = cx.fit_label(&scope.text, f.foot_font, room);
-    let marked = full.truncated.then(|| widget_data::frame::unsaid_part(&scope.text)).flatten();
-    let (t, dot) = match marked {
-        Some(own) => (cx.fit_label(own, f.foot_font, (room - f.foot_dot_size - f.foot_word_gap).max(0.0)), room >= f.foot_dot_size),
-        None => (full, false),
+    let keyed = widget_data::frame::keyed(&scope.text);
+    let marked = full.truncated && (keyed.dash || keyed.part);
+    let dot = marked && keyed.part && room >= f.foot_dot_size;
+    let dot_w = if dot { f.foot_dot_size + f.foot_word_gap } else { 0.0 };
+    let key = (marked && keyed.dash).then(|| cx.fit_label(NOT_RECORDED_KEY, f.foot_font, (room - dot_w).max(0.0))).filter(|k| !k.truncated && k.width > 0.0);
+    let key_w = key.as_ref().map_or(0.0, |k| k.width);
+    let t = if marked {
+        let gap = if key.is_some() { f.foot_word_gap } else { 0.0 };
+        cx.fit_label(keyed.own, f.foot_font, (room - dot_w - key_w - gap).max(0.0))
+    } else {
+        full
     };
-    if t.width <= 0.0 && !dot {
+    if t.width <= 0.0 && !dot && key.is_none() {
         return None;
     }
     let mut end = rect.x0 + t.width;
+    if let Some(k) = key {
+        let x = if t.width > 0.0 { end + f.foot_word_gap } else { rect.x0 };
+        out.b.text(Key::of(("frame", "scope", "key")), Point::new(x.round(), baseline(rect.y0, rect.height(), &k)), &k, cx.ink(f.foot_ink));
+        end = x + k.width;
+    }
     if dot {
         let x = if t.width > 0.0 { end + f.foot_word_gap } else { rect.x0 };
         warning_dot(out, Key::of(("frame", "scope", "dot")), x, rect, f, cx);

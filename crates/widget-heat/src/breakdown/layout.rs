@@ -481,7 +481,7 @@ pub fn foot_from(model: &BreakdownModel, state: &BreakdownState, level: &Level) 
         spec.since.as_ref().map(|(date, why)| Scope { text: format!("{SINCE} {date}"), note: Some(why.to_string()) })
     };
     let share = drilled.then(|| drilled_share(model, level)).flatten().map(facts::share_text);
-    Foot { scope, total: Some(total), share, part: None }
+    Foot { scope, total: Some(total), share, part: None, dash: None }
 }
 
 pub const SINCE: &str = "Since";
@@ -698,7 +698,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
             x = ar.x1 + st.art_gap;
         }
         let name_room = (right_edge - st.value_gap - x).max(0.0);
-        let t = if flagged { cx.fit_name(&s.shown.name, font, (name_room - dot_room).max(0.0), true) } else { cx.fit_label(&s.shown.name, font, (name_room - dot_room).max(0.0)) };
+        let t = cx.fit_name(&s.shown.name, font, (name_room - dot_room).max(0.0), flagged);
         let unnamed = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::unnamed).is_some();
         let name_ink = if unnamed { ink.tertiary } else if s.sub { ink.secondary } else { ink.primary };
         let nw = t.width;

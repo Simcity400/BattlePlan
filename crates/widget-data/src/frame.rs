@@ -25,6 +25,7 @@ impl Drill {
 pub const TOTAL: &str = "Total";
 const TOTAL_NOT_RECORDED: &str = "Not Recorded";
 pub const PART_NOT_RECORDED: &str = "Part Not Recorded";
+pub const NOT_RECORDED_KEY: &str = "\u{2014} Not Recorded";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Total {
@@ -76,12 +77,30 @@ pub struct Foot {
     pub total: Option<Total>,
     pub share: Option<String>,
     pub part: Option<std::sync::Arc<str>>,
+    pub dash: Option<std::sync::Arc<str>>,
 }
 
 pub fn part_not_recorded<'a>(shown: impl IntoIterator<Item = &'a crate::Value>) -> Option<std::sync::Arc<str>> {
+    part_reasons(shown.into_iter().filter_map(|value| match value {
+        crate::Value::Partial { reason, .. } => Some(reason),
+        _ => None,
+    }))
+}
+
+pub fn part_reasons<'a>(met: impl IntoIterator<Item = &'a crate::Reason>) -> Option<std::sync::Arc<str>> {
+    let mut reasons: Vec<&crate::Reason> = Vec::new();
+    for reason in met {
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
+    }
+    (!reasons.is_empty()).then(|| reasons.iter().map(|r| r.as_str()).collect::<Vec<_>>().join("\n").into())
+}
+
+pub fn not_recorded<'a>(shown: impl IntoIterator<Item = &'a crate::Value>) -> Option<std::sync::Arc<str>> {
     let mut reasons: Vec<&crate::Reason> = Vec::new();
     for value in shown {
-        if let crate::Value::Partial { reason, .. } = value
+        if let crate::Value::NotRecorded(reason) = value
             && !reasons.contains(&reason)
         {
             reasons.push(reason);
@@ -90,11 +109,20 @@ pub fn part_not_recorded<'a>(shown: impl IntoIterator<Item = &'a crate::Value>) 
     (!reasons.is_empty()).then(|| reasons.iter().map(|r| r.as_str()).collect::<Vec<_>>().join("\n").into())
 }
 
-pub fn unsaid_part(text: &str) -> Option<&str> {
-    if text == PART_NOT_RECORDED {
-        return Some("");
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keyed<'a> {
+    pub own: &'a str,
+    pub dash: bool,
+    pub part: bool,
+}
+
+pub fn keyed(text: &str) -> Keyed<'_> {
+    fn strip<'t>(text: &'t str, key: &str) -> Option<&'t str> {
+        if text == key { Some("") } else { text.strip_suffix(key).and_then(|t| t.strip_suffix(" \u{b7} ")) }
     }
-    text.strip_suffix(PART_NOT_RECORDED).and_then(|t| t.strip_suffix(" \u{b7} "))
+    let (own, part) = strip(text, PART_NOT_RECORDED).map_or((text, false), |own| (own, true));
+    let (own, dash) = strip(own, NOT_RECORDED_KEY).map_or((own, false), |own| (own, true));
+    Keyed { own, dash, part }
 }
 
 pub fn counted_scope(scope: Option<&Scope>, counted: Option<&Scope>) -> Option<Scope> {
@@ -111,19 +139,20 @@ pub fn counted_scope(scope: Option<&Scope>, counted: Option<&Scope>) -> Option<S
     }
 }
 
-pub fn said_scope(scope: Option<&Scope>, part: Option<&str>, total: Option<&Total>) -> Option<Scope> {
+pub fn said_scope(scope: Option<&Scope>, dash: Option<&str>, part: Option<&str>, total: Option<&Total>) -> Option<Scope> {
     let part = part.filter(|_| total.is_none_or(|t| t.lower().is_none()));
-    match (scope, part) {
-        (scope, None) => scope.cloned(),
-        (None, Some(why)) => Some(Scope { text: PART_NOT_RECORDED.to_owned(), note: Some(why.to_owned()) }),
-        (Some(scope), Some(why)) => {
-            let note = match &scope.note {
-                Some(own) => std::iter::once(own.as_str()).chain(why.lines().filter(|line| !own.lines().any(|o| o == *line))).collect::<Vec<_>>().join("\n"),
-                None => why.to_owned(),
-            };
-            Some(Scope { text: format!("{} \u{b7} {PART_NOT_RECORDED}", scope.text), note: Some(note) })
+    let keys: Vec<(&str, &str)> = dash.map(|why| (NOT_RECORDED_KEY, why)).into_iter().chain(part.map(|why| (PART_NOT_RECORDED, why))).collect();
+    if keys.is_empty() {
+        return scope.cloned();
+    }
+    let text = scope.map(|s| s.text.as_str()).into_iter().chain(keys.iter().map(|(key, _)| *key)).collect::<Vec<_>>().join(" \u{b7} ");
+    let mut lines: Vec<&str> = scope.and_then(|s| s.note.as_deref()).map(|own| own.lines().collect()).unwrap_or_default();
+    for line in keys.iter().flat_map(|(_, why)| why.lines()) {
+        if !lines.contains(&line) {
+            lines.push(line);
         }
     }
+    Some(Scope { text, note: Some(lines.join("\n")) })
 }
 
 impl Foot {
@@ -144,7 +173,7 @@ impl Foot {
     }
 
     pub fn rows(&self) -> usize {
-        usize::from(self.scope.is_some() || self.total.is_some() || self.part.is_some())
+        usize::from(self.scope.is_some() || self.total.is_some() || self.part.is_some() || self.dash.is_some())
     }
 }
 
@@ -489,18 +518,29 @@ mod tests {
         assert_eq!(note.as_deref(), Some(format!("{gaps}\nTwo days unread").as_str()), "each reason once, in the order met");
 
         let scope = Scope { text: "Top 10 By Damage Inflicted \u{b7} 1\u{2013}6 Shown".into(), note: None };
-        let said = said_scope(Some(&scope), note.as_deref(), None).unwrap();
+        let said = said_scope(Some(&scope), None, note.as_deref(), None).unwrap();
         assert_eq!(said.text, "Top 10 By Damage Inflicted \u{b7} 1\u{2013}6 Shown \u{b7} Part Not Recorded", "said once, after the scope, in the Total's words");
         assert_eq!(said.note.as_deref(), note.as_deref(), "with the reason on the foot's note");
-        assert_eq!(said_scope(None, Some(gaps), None), Some(Scope { text: "Part Not Recorded".into(), note: Some(gaps.into()) }), "a foot with nothing else to say still says it");
-        assert_eq!(said_scope(Some(&scope), None, None), Some(scope.clone()), "and says nothing when every shown figure is whole");
+        assert_eq!(said_scope(None, None, Some(gaps), None), Some(Scope { text: "Part Not Recorded".into(), note: Some(gaps.into()) }), "a foot with nothing else to say still says it");
+        assert_eq!(said_scope(Some(&scope), None, None, None), Some(scope.clone()), "and says nothing when every shown figure is whole");
 
         let total = |value| Total { value, format: crate::Format::Integer, unit: None, out: None };
-        assert_eq!(said_scope(Some(&scope), Some(gaps), Some(&total(bound))), Some(scope.clone()), "a Total that already says it is not repeated");
-        assert!(said_scope(Some(&scope), Some(gaps), Some(&total(crate::Value::known(crate::Fixed::integer(9))))).is_some_and(|s| s.text.ends_with("Part Not Recorded")), "a whole Total does not say it for the rows");
+        assert_eq!(said_scope(Some(&scope), None, Some(gaps), Some(&total(bound.clone()))), Some(scope.clone()), "a Total that already says it is not repeated");
+        assert!(said_scope(Some(&scope), None, Some(gaps), Some(&total(crate::Value::known(crate::Fixed::integer(9))))).is_some_and(|s| s.text.ends_with("Part Not Recorded")), "a whole Total does not say it for the rows");
 
         let noted = Scope { text: "Since 1 Jan 1936".into(), note: Some(format!("Counted from the first save\n{gaps}")) };
-        assert_eq!(said_scope(Some(&noted), Some(gaps), None).and_then(|s| s.note), noted.note, "a reason the scope's note already gives is not given twice");
+        assert_eq!(said_scope(Some(&noted), None, Some(gaps), None).and_then(|s| s.note), noted.note, "a reason the scope's note already gives is not given twice");
+
+        let unread = "This country is in no war at this hour";
+        let dashes = super::not_recorded(&whole);
+        assert_eq!(dashes.as_deref(), Some("Not read"), "a reading drawn as a dash is keyed, and only such a reading");
+        assert_eq!(super::not_recorded([&whole[0], &bound, &whole[3]]), None, "a figure, a bound and a reading that does not apply draw no dash");
+        let keyed = said_scope(Some(&scope), Some(unread), note.as_deref(), None).unwrap();
+        assert_eq!(keyed.text, "Top 10 By Damage Inflicted \u{b7} 1\u{2013}6 Shown \u{b7} \u{2014} Not Recorded \u{b7} Part Not Recorded", "a dash in the tile is keyed in its foot, beside the part key");
+        assert_eq!(keyed.note.as_deref(), Some(format!("{unread}\n{gaps}\nTwo days unread").as_str()), "with every reason once on the foot's note");
+        assert_eq!(said_scope(Some(&scope), Some(unread), Some(gaps), Some(&total(bound))).map(|s| s.text), Some("Top 10 By Damage Inflicted \u{b7} 1\u{2013}6 Shown \u{b7} \u{2014} Not Recorded".to_owned()), "a bounded Total says the part, never the dash");
+        assert_eq!(super::keyed(&keyed.text), super::Keyed { own: "Top 10 By Damage Inflicted \u{b7} 1\u{2013}6 Shown", dash: true, part: true }, "a cut foot keeps its keys apart from its own words");
+        assert_eq!(super::keyed(super::NOT_RECORDED_KEY), super::Keyed { own: "", dash: true, part: false });
     }
 
     #[test]

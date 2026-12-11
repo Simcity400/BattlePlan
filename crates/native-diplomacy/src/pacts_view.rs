@@ -187,6 +187,11 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     }
 
     let kind_labels = Labels::from(beside, &PACT_KINDS);
+    let kind_note = |kind: u32| -> Option<TextValue> {
+        let Some(Side::Read(state)) = beside.of(&PACT_KINDS) else { return None };
+        let t = &state.table;
+        t.cell(t.position(&widget_data::model::RowKey::new(format!("#{kind}")))?, t.column(dataset::NAME_NOTE.key)?).text().cloned()
+    };
     let mut kinds: Vec<(u32, TextValue, Option<Paint>)> = grouped
         .keys()
         .map(|&kind| {
@@ -222,6 +227,9 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         let active = entries.values().filter(|partner_runs| partner_runs.iter().any(|r| r.end.is_none())).count();
         let kind_key = format!("kind:{kind}");
         let mut group = b.group(&kind_key, kind_name.clone()).opens(true);
+        if let Some(note) = kind_note(kind) {
+            group = group.note(note);
+        }
         if let Ok(sub) = Text::new(format!("{active} in force")) {
             group = group.sub(TextValue::Known(sub));
         }
@@ -331,7 +339,7 @@ pub static DEFAULT: View = View {
 mod tests {
     use std::sync::Arc;
 
-    use dataset::{NAME, PAINT, State};
+    use dataset::State;
     use dataset::stream::Decoder;
     use dataset::stream_out::HistoryOut;
     use game_model::diplomacy::{EMBARGO, GUARANTEE, NON_AGGRESSION_PACT};
@@ -390,11 +398,13 @@ mod tests {
         countries.push(RowKey::from("KQB#2"), vec![known("Bexmark"), Cell::Paint(Paint::Series(2)), Cell::Art(Art::new("flag/KQB", "KQB")), known("KQB")]).unwrap();
         countries.push(RowKey::from("KQC#3"), vec![known("Zedland"), Cell::Paint(Paint::Series(3)), Cell::Art(Art::new("flag/KQC", "KQC")), known("KQC")]).unwrap();
 
-        let mut kinds = Table::new(vec![Column::new(NAME.key, NAME.label), Column::new(PAINT.key, PAINT.label)]);
-        kinds.push(RowKey::new(format!("#{NON_AGGRESSION_PACT}")), vec![known("Non-Aggression Pact"), Cell::Paint(Paint::Series(0))]).unwrap();
-        kinds.push(RowKey::new(format!("#{GUARANTEE}")), vec![known("Guarantee"), Cell::Paint(Paint::Series(1))]).unwrap();
-        kinds.push(RowKey::new(format!("#{EMBARGO}")), vec![known("Trade Embargo"), Cell::Paint(Paint::Series(5))]).unwrap();
-        kinds.push(RowKey::from("#999001"), vec![Cell::Text(TextValue::NotRecorded(Reason::new("Relation mod_treaty: not supported").unwrap())), Cell::Paint(Paint::Series(9))]).unwrap();
+        let mut kinds = Table::new(PACT_KINDS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        let named = || Cell::Text(TextValue::NotApplicable(Reason::new("The game names this").unwrap()));
+        let unnamed = "The game has no name for this kind of agreement; its key is ZQ_GUARANTEE_KEY";
+        kinds.push(RowKey::new(format!("#{NON_AGGRESSION_PACT}")), vec![known("Non-Aggression Pact"), Cell::Paint(Paint::Series(0)), named()]).unwrap();
+        kinds.push(RowKey::new(format!("#{GUARANTEE}")), vec![known("Guarantee"), Cell::Paint(Paint::Series(1)), known(unnamed)]).unwrap();
+        kinds.push(RowKey::new(format!("#{EMBARGO}")), vec![known("Trade Embargo"), Cell::Paint(Paint::Series(5)), named()]).unwrap();
+        kinds.push(RowKey::from("#999001"), vec![Cell::Text(TextValue::NotRecorded(Reason::new("Relation mod_treaty: not supported").unwrap())), Cell::Paint(Paint::Series(9)), named()]).unwrap();
 
         let sides = [Side::Read(Arc::new(State::new(countries))), Side::Read(Arc::new(State::new(kinds)))];
         let beside = Beside::new(DEFAULT.beside(), &sides);
@@ -421,6 +431,9 @@ mod tests {
         assert!(emb_in < emb_out, "embargoes list incoming before outgoing");
 
         assert_eq!(kind_of(&model.lanes.rows()[guar_out]), Some(Kind::Heading));
+        let note_of = |kind: u32| model.lanes.cell(model.lanes.position(&RowKey::new(format!("kind:{kind}"))).unwrap(), L::Note.at()).clone();
+        assert_eq!(note_of(GUARANTEE), known(unnamed), "a kind the game has no name for carries its key on the heading's hover");
+        assert!(matches!(note_of(EMBARGO), Cell::Text(TextValue::NotApplicable(_))), "a kind the game names carries no note to show");
 
         let nap_lane = format!("pact:{NON_AGGRESSION_PACT}:mut:2");
         let start_at = widget_models::timeline::RUNS.iter().position(|c| *c == widget_models::timeline::col::START).unwrap();
