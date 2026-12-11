@@ -3200,7 +3200,8 @@ fn kept_case(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size
                     prop_assert_eq!(r.groups_kept, r.groups, "step {}: an unchanged step keeps every group", k);
                 }
                 KStep::Beta(..) if !track_b && fitted(&report.layouts.0) == fitted(&report.layouts.1) => {
-                    prop_assert!(r.groups - r.groups_kept <= 2, "step {}: one changed cell that keeps the columns' fit redraws at most its row's paint and nodes: {} of {} groups drawn", k, r.groups - r.groups_kept, r.groups);
+                    let foot = usize::from(report.feet.0 != report.feet.1);
+                    prop_assert!(r.groups - r.groups_kept <= 2 + foot, "step {}: one changed cell that keeps the columns' fit redraws at most its row's paint and nodes, and the foot only when the foot's words change (a dash or a part read in part appearing or going): {} of {} groups drawn, foot changed {}", k, r.groups - r.groups_kept, r.groups, foot == 1);
                 }
                 _ => {}
             }
@@ -4463,4 +4464,37 @@ fn a_flag_column_never_prints_a_countrys_tag_in_place_of_its_name() {
     let said = |k: &str| marks_of(d.layout.placed(&RowKey::from(k)).unwrap(), country.index()).into_iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(glyphs(text)) } else { None }).collect::<Vec<_>>();
     assert!(said("a").is_empty(), "a flag whose only words are its tag stands alone: {:?}", said("a"));
     assert_eq!(said("b"), ["Korrland"], "a flag whose country's name is held is named");
+}
+
+#[test]
+fn a_cell_turning_not_recorded_in_a_paned_top_one_table_redraws_no_more_than_a_rebuild_needs() {
+    let nr = |w: &str| Value::NotRecorded(reason(w));
+    let partial = |units: i128, why: &str, bound: Bound| Value::partial(Fixed::new(units, 0).unwrap(), reason(why), bound);
+    let row = |id: usize, a: Value, b: Value, t: Value, name: &str, group: Option<u8>, reveal: Option<i32>, open: bool, parent: Option<usize>, hour: Option<i32>, alias: u8, pane: u8, bar: Option<i128>| KRow { id, a, b, t, name: name.into(), parent, group, total: false, reveal, open, hour, alias, pane, bar };
+    let spec = KSpec {
+        rows: vec![
+            row(0, Value::Zero, Value::Zero, Value::Zero, "", None, Some(1001), false, None, None, 0, 0, None),
+            row(1, Value::Zero, Value::Pending(reason("Reading")), Value::NotApplicable(reason("No navy")), "", None, None, false, None, None, 0, 0, None),
+            row(2, Value::Zero, known(4), nr("Not recorded here"), "h", Some(2), Some(1055), true, None, None, 0, 0, Some(51)),
+            row(3, known(4_083_081), partial(307, "partial", Bound::Partial), known(-2_043_830), "", None, None, true, None, None, 0, 1, Some(44)),
+            row(4, known(-2_329_216), partial(504, "2 days unread", Bound::AtLeast), known(1_755_289), "", Some(3), Some(1020), false, None, None, 0, 1, None),
+            row(5, Value::Zero, known(-3_107_590), known(-1_189_570), "R HZAWDYB", Some(2), Some(1045), false, None, None, 0, 1, None),
+            row(6, known(4_398_691), Value::Zero, Value::NotApplicable(reason("No navy")), "ZCo Fx JXmn", Some(3), Some(1038), false, Some(7), Some(1007), 1, 0, None),
+        ],
+        hour: 1000, gaps: vec![], sorted: None, grouped: false, ranks: 1, top: Some(1), shape: 0, paned: true, followed: None, track_b: false, cols: vec!['a', 'b', 't', 'x', 'o', 'p', 'n'],
+    };
+    let changes = vec![
+        (KStep::Beta(4_831_266_448_766_526_455, nr("Not recorded here")), vec![]),
+        (KStep::Total(12_513_226_235_177_850_012), vec![]),
+        (KStep::Cells(vec![(14_667_399_203_203_892_050, Value::partial(Fixed::new(254, 0).unwrap(), reason("partial"), Bound::Partial))]), vec![KPoke::Wheel(0.0, 1_000_000.0)]),
+        (KStep::Append(1), vec![]),
+        (KStep::Track(3_748_569_362_654_293_418, Value::Zero), vec![]),
+        (KStep::Add(13_673_188_469_047_324_469, Value::Pending(reason("Reading"))), vec![]),
+        (KStep::Bar(12_714_797_841_675_235_835, Some(73)), vec![KPoke::Wheel(-47.653_435, 288.363_37)]),
+        (KStep::Nothing, vec![]),
+        (KStep::Regroup(3_489_559_251_077_331_504, None), vec![]),
+        (KStep::Repane(16_707_375_695_447_363_034), vec![]),
+        (KStep::Resize(620.962, 463.4967), vec![]),
+    ];
+    kept_case(spec, &changes, false, (669.702_76, 172.301_77), 1_617_629_089_054_075_340).unwrap();
 }
