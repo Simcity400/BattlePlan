@@ -57,7 +57,7 @@ fn part_words(key: &str) -> Option<String> {
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "naval.losses",
-    version: 3,
+    version: 4,
     title: "Naval losses by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded naval loss totals; the series is keyed by (slot << 32) | part, part = attribution * 3 + kind (attribution 0 lost, 1 sunk by; kind 0 ships, 1 convoys, 2 both)",
@@ -787,6 +787,10 @@ impl Fold for NavalLosses {
         self.tracker.reset();
         self.seen_holders = u64::MAX;
         self.refuse(why);
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        true
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {

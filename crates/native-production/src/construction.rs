@@ -24,7 +24,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(SPENT);
 
 pub static CONSTRUCTION: Descriptor = Descriptor {
     name: "production.construction",
-    version: 2,
+    version: 3,
     title: "Construction spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), new buildings or repairs (TAG#slot/new, TAG#slot/repair) and the building type under each (TAG#slot/new/type)",
@@ -449,6 +449,10 @@ impl Fold for Construction {
         let settled = self.shown.settle();
         self.settle_kept();
         settled
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        true
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {

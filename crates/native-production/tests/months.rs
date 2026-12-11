@@ -512,3 +512,36 @@ fn a_months_spending_carries_across_an_adjacent_load() {
     assert_eq!(ic(&states[&19], &format!("s0/m{jan}/new")), Some(20_000));
     assert_eq!(ic(&states[&19], &format!("s0/m{jan}/refit")), Some(5_000));
 }
+
+fn loaded_at_the_parents_last_hour() -> Campaign {
+    let recording = dataset::testing::recording_runs(&[(0, 10), (9, 11)], |s, run, ordinal| {
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR)]);
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }]);
+        snapshot(s, TableId::VariantDefinitions, &[variant(SKIFF, EquipmentDomain::Naval), variant(FIGHTER, EquipmentDomain::Air)]);
+        let spent = (i64::from(ordinal) + i64::from(run == 0)) * 1_000;
+        snapshot(s, TableId::ProductionTotals, &[line(KRR, SKIFF, OutputPurpose::New, spent)]);
+        snapshot(s, TableId::ProductionCountryTotals, &[ProductionCountryTotalRow { country: KRR, spent: Recorded::Value(1), ..Default::default() }]);
+        let since = if run == 0 { 0 } else { 9 };
+        snapshot(s, TableId::ProductionCoverage, &[ProductionCoverageRow { country: ProductionCoverageRow::RUN, source: ProductionCoverageRow::LINES, observation_since: Some(since), ..Default::default() }]);
+        snapshot(s, TableId::DockyardRepairRates, &[DockyardRepairRateRow { country: KRR, part: DockyardRepairRateRow::TOTAL, rate: Recorded::Value(240_000), ..Default::default() }]);
+    });
+    Campaign { recording, stretches: vec![(0, 0, 9), (1, 9, 19)], span: Span::new(0, 19).unwrap(), facts: Facts::default(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn a_months_spending_handed_the_parents_reading_of_the_load_hour_counts_it_and_its_repairs_once() {
+    let campaign = loaded_at_the_parents_last_hour();
+    let jan = month_index(0);
+    let key = |part| part_key(0, part);
+    let running = |handed: i32| dataset_fixtures::across_a_load(&campaign, Registration::Stream(&DATASET), &instance("dockyards"), (0, 0), (1, 9, 19), handed).series;
+    let taken = running(9);
+    assert_eq!(taken.get(&key(NEW)), Some(&Held::Value(20_000)), "handed the parent's reading of the hour of the load, the month counts every hour an unbroken run would");
+    assert_eq!(taken.get(&key(REPAIR)), Some(&Held::Value(200_000)), "and the run does not add again the repairs the parent summed in that hour");
+    let before = running(8);
+    assert_eq!(before.get(&key(NEW)), Some(&Held::Value(19_000)), "handed the hour before, the spending the parent counted in the hour of the load is lost");
+    assert_eq!(before.get(&key(REPAIR)), Some(&Held::Value(200_000)), "while repairs, summed from the rate the run reads again, count that hour once");
+    let totals = |handed: i32| dataset_fixtures::across_a_load(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance("dockyards"), (0, 0), (1, 9, 19), handed).state.expect("a table");
+    assert_eq!(ic(&totals(9), &format!("s0/m{jan}/new")), Some(20_000), "the month totals count it as the months do");
+    assert_eq!(ic(&totals(8), &format!("s0/m{jan}/new")), Some(19_000));
+}

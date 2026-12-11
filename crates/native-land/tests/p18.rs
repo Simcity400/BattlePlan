@@ -6,7 +6,7 @@ use dataset::army::{ARMY, Groups, Part};
 use dataset::level::LEVELS;
 use dataset::stream::Reading;
 use dataset::stream_out::SeriesOut;
-use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::testing::{Campaign, holder, recording, snapshot, snapshot_in_part};
 use dataset::{Facts, Registration, State};
 use native_land::army_parts_view;
 use native_land::losses_months::{self, AIR_PART, GROUND_PART, LOSSES_MONTHS, NAVY_PART, month_bucket};
@@ -536,6 +536,36 @@ fn land_losses_month_totals_keeps_each_month_the_combat_log_held_by_source_and_a
     assert_eq!(at.table.rows().len(), 5, "the three army-group rows and MNN's two months, as by source");
     assert_eq!(named(name_at(at, &format!("s0/m{jan}/{northern}"))), Some("Northern Group".to_owned()));
     assert!(matches!(name_at(at, &format!("s0/m{jan}/unresolved")), Some(TextValue::NotRecorded(_))), "the unread army group has no name, never a guess");
+}
+
+#[test]
+fn a_month_fold_refused_says_why_this_hour_after_an_input_that_refused_it_earlier_comes_back() {
+    let recording = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100)]);
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }]);
+        if hour != 4 {
+            snapshot(synthetic, TableId::OrdersGroups, &[OrdersGroupRow { handle: 1u64 << 32 | 1, country: 100, ..OrdersGroupRow::default() }]);
+        }
+        snapshot(synthetic, TableId::CombatLogGroups, &[CombatLogGroupRow { country: 100, group: 1u64 << 32 | 1, ordinal: 0 }]);
+        let manpower = [CombatLogManpowerRow { country: 100, group: 1, ordinal: 0, reason: 0, date: 2, losses_0: 10, losses_1: 0, losses_2: 0 }];
+        let months = [CombatLogMonthRow { country: 100, group: 1, kind: 0, ordinal: 0, date: 2, ..CombatLogMonthRow::default() }];
+        if (4..=5).contains(&hour) {
+            snapshot_in_part(synthetic, TableId::CombatLogManpower, &manpower);
+            snapshot_in_part(synthetic, TableId::CombatLogMonths, &months);
+        } else {
+            snapshot(synthetic, TableId::CombatLogManpower, &manpower);
+            snapshot(synthetic, TableId::CombatLogMonths, &months);
+        }
+    });
+    let campaign = Campaign { facts: Facts::default(), recording, stretches: vec![(0, 0, 7)], span: Span::new(0, 7).unwrap(), witnessed: BTreeMap::new() };
+    let in_part = format!("This was {}", widget_data::missing::AT_HOUR_IN_PART);
+    let totals = dataset_fixtures::states(&campaign, Registration::Chain(&losses_month_totals::DATASET), &LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.defaults()));
+    let equipment = dataset_fixtures::states(&campaign, Registration::Chain(&equipment_losses_months::DATASET), &EQUIPMENT_LOSSES_MONTHS.instance(EQUIPMENT_LOSSES_MONTHS.defaults()));
+    for (name, states) in [("manpower", &totals), ("equipment", &equipment)] {
+        assert_eq!(states[&4].missing.as_deref(), Some(format!("This was {}", widget_data::missing::AT_HOUR_NOT_RECORDED).as_str()), "{name}: the army orders not recorded refuse the hour");
+        assert_eq!(states[&5].missing.as_deref(), Some(in_part.as_str()), "{name}: once the orders are read again, the combat log read only in part is why, as a run started at this hour says");
+    }
 }
 
 fn campaign_slice(campaign: &Campaign, through: i32) -> Slice {
