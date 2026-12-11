@@ -364,22 +364,31 @@ pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entrie
                 }
                 continue;
             }
-            if e.hidden {
-                out.b.rect(k, sw, &outline_in(cx, hidden_ink, radius));
+            let dash = e.dash.or((e.pattern == Pattern::Stroke).then_some((0.0, 0.0)));
+            let (fill, lines) = if e.hidden {
+                (Some(outline_in(cx, hidden_ink, radius)), None)
             } else if e.hatched {
-                out.b.hatch(k, sw, &hatch(cx, radius));
+                (None, Some(hatch(cx, radius)))
             } else if e.pattern == Pattern::Hatched {
-                out.b.hatch(k, sw, &hatch_in(cx, e.colour, radius));
+                (None, Some(hatch_in(cx, e.colour, radius)))
             } else if e.pattern == Pattern::Striped {
-                out.b.rect(k, sw, &swatch(e.colour, radius, cx));
-                out.b.hatch(k.child("stripes"), sw, &stripes(cx, radius));
+                (Some(swatch(e.colour, radius, cx)), Some(stripes(cx, radius)))
             } else if e.pattern == Pattern::Outlined {
-                out.b.rect(k, sw, &outline_in(cx, e.colour, radius));
-            } else if let Some(dash) = e.dash.or((e.pattern == Pattern::Stroke).then_some((0.0, 0.0))) {
+                (Some(outline_in(cx, e.colour, radius)), None)
+            } else if dash.is_some() {
+                (None, None)
+            } else {
+                (Some(swatch(e.colour, radius, cx)), None)
+            };
+            if let Some(fill) = &fill {
+                out.b.rect(k, sw, fill);
+            }
+            if let Some(lines) = &lines {
+                out.b.hatch(if fill.is_some() { k.child("stripes") } else { k }, sw, lines);
+            }
+            if let Some(dash) = dash.filter(|_| fill.is_none() && lines.is_none()) {
                 let y = f32::midpoint(sw.y0, sw.y1);
                 out.b.dashed(k, (Point::new(sw.x0, y), Point::new(sw.x1, y)), cx.stroke(StrokeRole::Series), e.colour, dash, 0.0);
-            } else {
-                out.b.rect(k, sw, &swatch(e.colour, radius, cx));
             }
             let tx = sw.x1 + l.swatch_gap;
             x = match cx.fit_words(&e.label, l.font, (rect.x1 - tx).max(0.0)) {
