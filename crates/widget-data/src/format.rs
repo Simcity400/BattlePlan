@@ -797,12 +797,12 @@ pub fn shorter_forms(value: Fixed, format: &Format) -> Vec<String> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Shared {
     decimals: Option<u8>,
-    compact: bool,
+    compact: Option<u8>,
 }
 
 impl Shared {
     pub fn compacted(&self) -> bool {
-        self.compact
+        self.compact.is_some()
     }
 }
 
@@ -838,29 +838,40 @@ fn shown_decimals(value: Fixed, format: &Format) -> usize {
     format_shown(value, format).ok().and_then(|shown| shown.split_once('.').map(|(_, fraction)| fraction.chars().take_while(char::is_ascii_digit).count())).unwrap_or(0)
 }
 
+fn compacted(parts: &Parts) -> Option<(i32, char, usize)> {
+    let digits = parts.decimal.whole_digits();
+    let (exp, _, letter) = COMPACT_TIERS.into_iter().find(|(_, least, _)| parts.compacts && digits >= *least)?;
+    let decimals = match digits - exp as usize {
+        3.. => 0,
+        2 => 1,
+        _ => 2,
+    };
+    Some((exp, letter, decimals))
+}
+
+fn needed(decimal: &Decimal, decimals: usize) -> usize {
+    decimal.cut(decimals).fraction.trim_end_matches('0').len()
+}
+
 pub fn shared_form(values: impl IntoIterator<Item = Fixed>, format: &Format, compact: bool) -> Shared {
     let mut decimals = 0;
-    let mut reaches = false;
+    let mut compact_decimals: Option<usize> = None;
     for value in values {
         decimals = decimals.max(shown_decimals(value, format));
-        reaches |= parts(value, format).is_some_and(|p| p.compacts && p.decimal.whole_digits() >= 4);
+        if let Some(parts) = parts(value, format)
+            && let Some((exp, _, most)) = compacted(&parts)
+        {
+            let need = needed(&parts.decimal.clone().shifted(-exp), most);
+            compact_decimals = Some(compact_decimals.map_or(need, |held| held.max(need)));
+        }
     }
-    Shared { decimals: parts(Fixed::ZERO, format).filter(|p| p.trims).map(|_| decimals as u8), compact: compact && reaches }
+    Shared { decimals: parts(Fixed::ZERO, format).filter(|p| p.trims).map(|_| decimals as u8), compact: compact_decimals.filter(|_| compact).map(|d| d as u8) }
 }
 
 pub fn format_shared(value: Fixed, format: &Format, shared: &Shared) -> Result<String, FormatError> {
     let Some(parts) = parts(value, format).filter(|_| !value.is_zero()) else { return format_shown(value, format) };
-    let digits = parts.decimal.whole_digits();
-    let tier = COMPACT_TIERS.into_iter().find(|(_, least, _)| digits >= *least).filter(|_| shared.compact && parts.compacts);
-    let (decimal, decimals, suffix) = match tier {
-        Some((exp, _, letter)) => {
-            let decimals = match digits - exp as usize {
-                3.. => 0,
-                2 => 1,
-                _ => 2,
-            };
-            (parts.decimal.shifted(-exp), decimals, format!("{letter}{}", parts.suffix))
-        }
+    let (decimal, decimals, suffix) = match shared.compact.zip(compacted(&parts)) {
+        Some((wanted, (exp, letter, most))) => (parts.decimal.clone().shifted(-exp), usize::from(wanted).min(most), format!("{letter}{}", parts.suffix)),
         None => match shared.decimals.filter(|_| parts.trims) {
             Some(decimals) => (parts.decimal, usize::from(decimals), parts.suffix),
             None => return format_shown(value, format),

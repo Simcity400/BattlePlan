@@ -422,7 +422,7 @@ fn a_figure_column_prints_every_row_at_one_precision_and_one_compaction() {
     let name = crate::fit::natural(&model, 1, Some(2), &cx);
     let narrow = draw(&kit, &model, None, &TableState::default(), body(name + at_rest * 0.6, 300.0)).layout;
     let compact = [shown(&narrow, "A"), shown(&narrow, "B"), shown(&narrow, "C")];
-    assert_eq!(compact, [vec!["24.6K".to_owned()], vec!["16.9K".to_owned()], vec!["8.00K".to_owned()]], "a compacted column compacts every row to three significant digits");
+    assert_eq!(compact, [vec!["24.6K".to_owned()], vec!["16.9K".to_owned()], vec!["8.0K".to_owned()]], "a compacted column gives every row the decimals the others need, up to three significant digits");
 }
 
 #[test]

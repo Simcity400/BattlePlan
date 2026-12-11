@@ -921,6 +921,7 @@ fn a_set_of_figures_shown_together_shares_one_precision_and_one_compaction() {
     assert_eq!(print(&[60.37, 43.0], &Format::RecordedPercent(1), false), ["60.3%", "43.0%"], "a recorded percentage keeps its game precision for every row");
     assert_eq!(print(&[1_037_319.0, 842_674.0, 17_900.0, 8_000.0, 12.0], &Format::Integer, true), ["1.03M", "842K", "17.9K", "8.00K", "12"], "a compacted set gives every figure from a thousand up three significant digits, zeros kept, and leaves smaller ones whole");
     assert_eq!(print(&[13_023.75, 16_250.0], &Format::Amount, true), ["13.0K", "16.2K"], "13K and 16.2K become one precision");
+    assert_eq!(print(&[1_000.0, 2_000.0], &Format::Integer, true), ["1K", "2K"], "round figures need no decimals, so none is padded");
     assert_eq!(print(&[850.0, 12.5], &Format::Amount, true), ["850.0", "12.5"], "nothing reaches a thousand, so nothing is compacted");
     assert_eq!(print(&[1_500.0, -2_250.0], &Format::Number(number(0).signed()), true), ["+1.50K", "\u{2212}2.25K"], "signs survive a shared compaction");
     assert_eq!(print(&[0.5, 0.25], &Format::Percent2, false), ["0.50%", "0.25%"], "a fixed format keeps its own precision");
