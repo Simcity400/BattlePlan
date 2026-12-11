@@ -391,6 +391,7 @@ fn casualty_pairs_are_a_running_total_a_function_of_the_recording_and_pinned() {
     assert_eq!(stored(registration, Variant { ids: 9000, ..ORDINARY }), stored(registration, ORDINARY), "pairs are keyed by slot and deterministic ordinal, so other ids store the same bytes");
     let ordinary = campaign(ORDINARY);
     dataset_fixtures::shapes::property(&ordinary, registration, &defaults(registration), 16).unwrap();
+    dataset_fixtures::read_again_at_a_load(&ordinary, registration, &defaults(registration), (0, 0), 30, 40);
 }
 
 #[test]
