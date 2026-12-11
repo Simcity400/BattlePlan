@@ -880,7 +880,7 @@ fn raw_births(on: &OnReader, registration: Registration, instance: &Instance, lo
 fn raw_counted(on: &OnReader, name: &str, lit_hours: &[(i32, i32)], filter: &dataset::log::Filter, generation: &Generation) -> Result<Option<u64>, Refusal> {
     let [value] = filter.values() else { return Ok(None) };
     let (reader, line) = (on.reader(), on.line());
-    let counts = reader.form(&format!("{name}{}", recorder_forms::COUNTS)).ok_or_else(|| refused(forms::FILTER_NOT_STORED, format!("{name} is read through a filter, and the recording keeps no count of its occurrences by the value filtered on")))?;
+    let counts = recorder_forms::back::companion_of(reader, &format!("{name}{}", recorder_forms::COUNTS)).map_err(refusal)?.ok_or_else(|| refused(forms::FILTER_NOT_STORED, format!("{name} is read through a filter, and the recording keeps no count of its occurrences by the value filtered on")))?;
     let mut through: Vec<(recording::RunId, i32)> = Vec::new();
     for stretch in line.stretches.iter() {
         let Some(last) = lit_hours.iter().filter(|&&(first, last)| first <= stretch.last && last >= stretch.first).map(|&(_, last)| last.min(stretch.last)).max() else { continue };

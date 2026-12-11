@@ -65,7 +65,7 @@ impl Reading {
                 }),
                 Base::Series(_) | Base::History { .. } => None,
             },
-            Found::Nothing | Found::Outside | Found::Gap(_) | Found::Failed(_) | Found::NotOverTime(_) | Found::NotShown(_) => None,
+            Found::Nothing | Found::Outside | Found::Gap(_) | Found::Failed(_) | Found::NotOverTime(_) | Found::NotShown(_) | Found::NotUpToDate(_) => None,
         }
     }
 }

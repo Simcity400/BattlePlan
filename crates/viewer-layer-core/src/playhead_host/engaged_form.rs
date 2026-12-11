@@ -15,7 +15,7 @@ pub struct EngagedForm {
 
 impl EngagedForm {
     pub fn of(reader: &Reader) -> Option<Self> {
-        let form = reader.form(form::NAME)?;
+        let form = reader.form(form::NAME, form::VERSION).current()?;
         Some(Self { history: Arc::new(History::recorded()), form })
     }
 

@@ -685,7 +685,7 @@ where
 
 
     fn refused_beside(&self, reason: &str) -> Option<Body> {
-        self.refused.iter().flatten().find(|body| matches!(body, Body::NotShown { detail } | Body::NotOverTime { detail } if reason.contains(detail.as_str()))).cloned()
+        self.refused.iter().flatten().find(|body| matches!(body, Body::NotShown { detail } | Body::NotOverTime { detail } | Body::NotUpToDate { reason: detail } if reason.contains(detail.as_str()))).cloned()
     }
 
     fn clear(&mut self) {
@@ -1193,7 +1193,7 @@ where
                         Err(_) => self.keep_drawn(&decision, &mut built),
                     }
                 }
-                (Body::NotRecorded { .. } | Body::OutsideRecording { .. } | Body::Failed { .. } | Body::Unavailable { .. } | Body::NotOverTime { .. } | Body::NotShown { .. }, _) => {
+                (Body::NotRecorded { .. } | Body::OutsideRecording { .. } | Body::Failed { .. } | Body::Unavailable { .. } | Body::NotOverTime { .. } | Body::NotShown { .. } | Body::NotUpToDate { .. }, _) => {
                     self.clear();
                     (decision.body.clone(), decision.chip, decision.generation)
                 }

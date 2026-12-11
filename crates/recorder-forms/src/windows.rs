@@ -14,7 +14,7 @@ use dataset::{Facts, Instance, Registration};
 use widget_data::{Fixed, TextValue, Value};
 use recording::{At, Cell, ColumnId, Field, FormId, Generation, Keys, Line, LogAt, Moves, Reader, Refusal, RunId, Scalar, Standing, Standings, Stood, Stretch, TableId};
 
-use crate::back::{names_resolve, refused, unwritten};
+use crate::back::{companion_of, form_of, names_resolve, refused};
 use crate::decl::Decl;
 use crate::logs::{AMENDED, CHILD_FIRST_CELL, CHILD_HOUR, CHILD_PARENT, FIRST_CELL, ID, INDEX, fields, index_of};
 use crate::named::{Columns, Naming, naming_of};
@@ -85,8 +85,8 @@ pub struct LogForm {
 pub fn log_form(reader: &Reader, decl: &'static Decl, registration: Registration, instance: &Instance, facts: &Facts) -> Result<LogForm, Refusal> {
     names_resolve(decl, registration)?;
     let name = form_name(instance);
-    let index = reader.form(&name).ok_or_else(|| unwritten(registration, &format!("the recording holds no form named {name}")))?;
-    let children = reader.form(&format!("{name}{CHILDREN}")).ok_or_else(|| unwritten(registration, &format!("the recording holds no form named {name}{CHILDREN}")))?;
+    let index = form_of(reader, registration, &name)?;
+    let children = form_of(reader, registration, &format!("{name}{CHILDREN}"))?;
     let descriptor = registration.descriptor();
     let fields = fields(descriptor, decl);
     let named = naming_of(registration.name()).map(|naming| {
@@ -97,8 +97,8 @@ pub fn log_form(reader: &Reader, decl: &'static Decl, registration: Registration
     let key_at = crate::logs::keyed(decl).then(|| crate::logs::key_field(&fields));
     let child_fields = crate::logs::child_fields(descriptor, decl);
     let child_key_at = crate::logs::names_children(decl).then(|| crate::logs::key_field(&child_fields));
-    let amended = reader.form(&format!("{name}{}", recording::AMENDED));
-    let counts = reader.form(&format!("{name}{}", crate::COUNTS));
+    let amended = companion_of(reader, &format!("{name}{}", recording::AMENDED))?;
+    let counts = companion_of(reader, &format!("{name}{}", crate::COUNTS))?;
     let numbering = named.as_ref().and_then(|(naming, ..)| Numbering::of(naming, descriptor));
     Ok(LogForm { name: decl.name, index, children, amended, counts, fields, child_fields, key_at, child_key_at, named, numbering, facts: facts.clone(), decl, descriptor })
 }
@@ -753,8 +753,7 @@ fn apply_children(reader: &Reader, line: &Line, generation: &Generation, form: &
 }
 
 pub fn span_form(reader: &Reader, registration: Registration, instance: &Instance) -> Result<FormId, Refusal> {
-    let name = form_name(instance);
-    reader.form(&name).ok_or_else(|| unwritten(registration, &format!("the recording holds no form named {name}")))
+    form_of(reader, registration, &form_name(instance))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -985,7 +984,7 @@ pub fn series_form(reader: &Reader, registration: Registration, instance: &Insta
         true => format!("{}{}", form_name(instance), crate::SERIES),
         false => form_name(instance),
     };
-    let form = reader.form(&name).ok_or_else(|| unwritten(registration, &format!("the recording holds no form named {name}")))?;
+    let form = form_of(reader, registration, &name)?;
     Ok((form, name))
 }
 
@@ -1229,7 +1228,7 @@ pub fn series_timeline_with(
         *slot_cursor = Some(held_cursor);
         return Ok(timeline.out);
     }
-    let gone = reader.form(&format!("{name}{}", recording::GONE)).map(TableId::Form);
+    let gone = companion_of(reader, &format!("{name}{}", recording::GONE))?.map(TableId::Form);
     let held_gone: Vec<bool> = match gone {
         Some(gone) => {
             let mut batch = reader.batch(generation);

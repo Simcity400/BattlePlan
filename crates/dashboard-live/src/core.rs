@@ -143,6 +143,7 @@ pub enum Found {
     Failed(String),
     NotOverTime(String),
     NotShown(String),
+    NotUpToDate(String),
 }
 
 fn gapped(gap: &Gap) -> Body {
@@ -210,6 +211,7 @@ pub enum Answer {
     Failed(String),
     NotOverTime(String),
     NotShown(String),
+    NotUpToDate(String),
     Retried,
 }
 
@@ -341,7 +343,7 @@ impl Source {
             }
             None => {}
         }
-        let failed = answer.is_some_and(|a| matches!(a.answer, Answer::Failed(_) | Answer::NotOverTime(_) | Answer::NotShown(_)));
+        let failed = answer.is_some_and(|a| matches!(a.answer, Answer::Failed(_) | Answer::NotOverTime(_) | Answer::NotShown(_) | Answer::NotUpToDate(_)));
         if (failed || self.verdict_for(hour, generation).is_some())
             && let Some(old) = self.picture.take_if(|r| r.generation != generation)
         {
@@ -803,7 +805,7 @@ impl Engine {
         let read = |hour: i32| match source.answer(hour).map(|a| &a.answer) {
             None | Some(Answer::Retried | Answer::Nothing) => Err(Exact::Waiting(hour)),
             Some(Answer::Failed(why)) => Err(Exact::Failed(why.clone())),
-            Some(Answer::Outside | Answer::Gap(_) | Answer::NotOverTime(_) | Answer::NotShown(_)) => Ok(false),
+            Some(Answer::Outside | Answer::Gap(_) | Answer::NotOverTime(_) | Answer::NotShown(_) | Answer::NotUpToDate(_)) => Ok(false),
             Some(Answer::Reading(r)) if !r.is_exact() || r.generation != generation => Err(Exact::Waiting(hour)),
             Some(Answer::Reading(r)) => Ok(r.picture()),
         };
@@ -873,6 +875,7 @@ impl Engine {
             Found::Failed(why) => Answer::Failed(why),
             Found::NotOverTime(detail) => Answer::NotOverTime(detail),
             Found::NotShown(detail) => Answer::NotShown(detail),
+            Found::NotUpToDate(reason) => Answer::NotUpToDate(reason),
         };
         if let Answer::Reading(r) = &answer
             && r.picture()
@@ -907,7 +910,7 @@ impl Engine {
         }
         let cadence = self.cadence.unwrap_or(Cadence { stride: 1, hour: 0, slot: 0, next: None, fraction: 0.0 });
         let (hour, generation) = (source.at(cadence.slot, cadence.hour), self.generation);
-        let failed = |why: String| widget_data::body::Failure { reason: Some(why.clone()), detail: why };
+        let failed = |why: String| widget_data::body::Failure { reason: None, detail: why };
         let waiting = Decision {
             body: Body::Waiting,
             chip: TimeChip::Reading { hour, spinner: true },
@@ -930,6 +933,7 @@ impl Engine {
             Some(Answer::Failed(why)) => return broken(failed(why.clone()), &waiting),
             Some(Answer::NotOverTime(detail)) => return Decision { body: Body::NotOverTime { detail: detail.clone() }, chip: TimeChip::Reading { hour, spinner: false }, generation: Some(generation), ..waiting },
             Some(Answer::NotShown(detail)) => return Decision { body: Body::NotShown { detail: detail.clone() }, chip: TimeChip::Reading { hour, spinner: false }, generation: Some(generation), ..waiting },
+            Some(Answer::NotUpToDate(reason)) => return Decision { body: Body::NotUpToDate { reason: reason.clone() }, chip: TimeChip::Reading { hour, spinner: false }, generation: Some(generation), ..waiting },
             _ => {}
         }
         match source.verdict_for(hour, generation) {
@@ -995,9 +999,10 @@ impl Engine {
         };
         let failed = |failure: widget_data::body::Failure| settled(Body::Failed { failure, retry: widget_data::body::Retry::Local });
         match source.answer(hour).map(|a| &a.answer) {
-            Some(Answer::Failed(why)) => return failed(widget_data::body::Failure { reason: Some(why.clone()), detail: why.clone() }),
+            Some(Answer::Failed(why)) => return failed(widget_data::body::Failure { reason: None, detail: why.clone() }),
             Some(Answer::NotOverTime(detail)) => return settled(Body::NotOverTime { detail: detail.clone() }),
             Some(Answer::NotShown(detail)) => return settled(Body::NotShown { detail: detail.clone() }),
+            Some(Answer::NotUpToDate(reason)) => return settled(Body::NotUpToDate { reason: reason.clone() }),
             Some(Answer::Outside) => return dash(),
             Some(Answer::Gap(gap)) => return settled(gapped(gap)),
             _ => {}
@@ -1058,7 +1063,7 @@ impl Engine {
             return base(0, fixed_chip, Body::OutsideRecording { covers }, Some(0));
         };
         let playback = (source.bind == TimeBind::Campaign).then(|| self.cadence.map(|c| c.hour)).flatten();
-        let failed = |why: String| widget_data::body::Failure { reason: Some(why.clone()), detail: why };
+        let failed = |why: String| widget_data::body::Failure { reason: None, detail: why };
         let waiting = Decision {
             body: Body::Waiting,
             chip: TimeChip::Reading { hour, spinner: true },
@@ -1083,6 +1088,7 @@ impl Engine {
             Some(Answer::Failed(why)) => return broken(failed(why.clone())),
             Some(Answer::NotOverTime(detail)) => return base(hour, fixed_chip, Body::NotOverTime { detail: detail.clone() }, Some(0)),
             Some(Answer::NotShown(detail)) => return base(hour, fixed_chip, Body::NotShown { detail: detail.clone() }, Some(0)),
+            Some(Answer::NotUpToDate(reason)) => return base(hour, fixed_chip, Body::NotUpToDate { reason: reason.clone() }, Some(0)),
             _ => {}
         }
         match source.verdict_for(hour, 0) {

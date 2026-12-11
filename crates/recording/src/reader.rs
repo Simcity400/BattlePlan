@@ -27,6 +27,23 @@ impl Default for Limits {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stored {
+    Current(FormId),
+    Stale,
+    Undeclared,
+    Absent,
+}
+
+impl Stored {
+    pub fn current(self) -> Option<FormId> {
+        match self {
+            Stored::Current(form) => Some(form),
+            Stored::Stale | Stored::Undeclared | Stored::Absent => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReaderMemory {
     pub directory: u64,
@@ -205,11 +222,18 @@ impl Reader {
         Asker::kept(Arc::downgrade(&self.inner))
     }
 
-    pub fn form(&self, name: &str) -> Option<FormId> {
-        self.inner.source.runs().iter().flat_map(|run| &run.tables).find_map(|table| match table.table {
+    pub fn form(&self, name: &str, version: u32) -> Stored {
+        let held = self.inner.source.runs().iter().flat_map(|run| &run.tables).find_map(|table| match table.table {
             TableId::Form(form) | TableId::Carry(form) if &*table.title == name => Some(form),
             TableId::Recorded(_) | TableId::Form(_) | TableId::Carry(_) => None,
-        })
+        });
+        let declared = self.file().map(|file| file.root().forms.iter().find(|decl| decl.name == name));
+        match (held, declared) {
+            (_, Some(Some(decl))) if decl.derived && decl.version != version => Stored::Stale,
+            (_, Some(None)) => Stored::Undeclared,
+            (Some(form), _) => Stored::Current(form),
+            (None, _) => Stored::Absent,
+        }
     }
 
     pub fn log_amended(&self, line: &Line, table: TableId, hours: std::ops::RangeInclusive<Hour>) -> bool {

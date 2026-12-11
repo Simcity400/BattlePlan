@@ -328,6 +328,7 @@ fn handed(found: Option<&Found>) -> String {
         Some(Found::Failed(why)) => format!("a failure: {why}"),
         Some(Found::NotOverTime(why)) => format!("not held over time: {why}"),
         Some(Found::NotShown(why)) => format!("not shown: {why}"),
+        Some(Found::NotUpToDate(why)) => format!("not up to date: {why}"),
         Some(Found::Outside) => "outside the recording".to_owned(),
         Some(Found::Nothing) => "nothing".to_owned(),
         None => "no answer".to_owned(),
@@ -1583,6 +1584,21 @@ fn a_dataset_this_recording_cannot_give_is_refused_plainly_never_as_a_failure_to
         let request = engine.frame(&crate::cadence::Clock { position: 100.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 }).requests.remove(0);
         assert!(engine.deliver(crate::core::Delivery { request, found: Found::NotShown(kept.clone()) }).accepted());
         assert_eq!(engine.decide(source, false).body, widget_core::Body::NotShown { detail: kept }, "{instance} says plainly what the recording cannot show");
+    }
+    let registration = catalogue::dataset("air.bombing").expect("air.bombing is catalogued");
+    let instance = registration.descriptor().instance(registration.descriptor().defaults());
+    let damaged = Arc::<str>::from("air.bombing's form does not read back: BadText");
+    let stale = recorder_forms::back::refused(recorder_forms::back::NOT_CURRENT, recorder_forms::back::NOT_UPDATED.to_owned());
+    for (refusal, face) in [
+        (crate::on_reader::refusal(stale), widget_core::Body::NotUpToDate { reason: recorder_forms::back::NOT_UPDATED.to_owned() }),
+        (Refusal::Refused { name: "damaged", detail: Arc::clone(&damaged) }, widget_core::Body::Failed { failure: widget_data::body::Failure { reason: None, detail: damaged.to_string() }, retry: widget_data::body::Retry::Local }),
+    ] {
+        let found = crate::live::refusal_found(refusal.clone()).unwrap_or_else(|| panic!("{refusal:?} reaches the widget"));
+        let mut engine = crate::core::Engine::new();
+        let source = engine.source(instance.clone(), None);
+        let request = engine.frame(&crate::cadence::Clock { position: 100.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 }).requests.remove(0);
+        assert!(engine.deliver(crate::core::Delivery { request, found }).accepted());
+        assert_eq!(engine.decide(source, false).body, face, "analytics this version has not prepared are the app's own state, and a read that fails keeps its internal message behind Details");
     }
 }
 

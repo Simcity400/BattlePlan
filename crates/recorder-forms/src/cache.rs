@@ -1,5 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
+use std::sync::OnceLock;
 
+use recording::{Reader, Stored};
 use recording_format::{FormDecl, FormKind, RecordingFile};
 
 use crate::decl::{self, Shape};
@@ -75,6 +77,24 @@ pub fn expected_groups() -> Vec<FormGroup> {
         branch_carried: false,
     });
     groups
+}
+
+pub fn version_of(form: &str) -> Option<u32> {
+    static VERSIONS: OnceLock<HashMap<String, u32>> = OnceLock::new();
+    let versions = VERSIONS.get_or_init(|| {
+        expected_groups()
+            .into_iter()
+            .flat_map(|group| {
+                let version = group.version;
+                group.mandatory.into_iter().chain(group.optional).map(move |name| (name, version))
+            })
+            .collect()
+    });
+    versions.get(form).copied()
+}
+
+pub fn stored(reader: &Reader, form: &str) -> Stored {
+    version_of(form).map_or(Stored::Absent, |version| reader.form(form, version))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

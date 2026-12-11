@@ -317,7 +317,7 @@ pub fn read_log(logs: &Logs, descriptor: &'static dataset::Descriptor, hour: i32
         dashboard_live::Found::Reading { .. } => Err(NOT_A_LOG.to_owned()),
         dashboard_live::Found::Nothing | dashboard_live::Found::Outside => Err(game_model::battle_link::BATTLE_NOT_RECORDED_AT_HOUR.to_owned()),
         dashboard_live::Found::Gap(gap) => Err(gap.reason.to_string()),
-        dashboard_live::Found::Failed(why) | dashboard_live::Found::NotOverTime(why) | dashboard_live::Found::NotShown(why) => Err(why),
+        dashboard_live::Found::Failed(why) | dashboard_live::Found::NotOverTime(why) | dashboard_live::Found::NotShown(why) | dashboard_live::Found::NotUpToDate(why) => Err(why),
     }
 }
 

@@ -167,8 +167,8 @@ fn notices(recorded: &Recorded) -> Vec<Notice> {
 }
 
 pub const ANALYTICS_THIS_SESSION: &str = "This recording is read-only, so BattlePlan updates its analytics each time it opens. Make the file writable to keep the update.";
-pub const ANALYTICS_STILL_RECORDING: &str = "This recording is still open for recording, so its analytics are as an earlier version of BattlePlan prepared them. They update when it is opened after the recorder has finished it.";
-pub const ANALYTICS_NOT_UPDATED: &str = "BattlePlan could not update this recording's analytics, so they are as an earlier version prepared them. Opening it again tries once more.";
+pub const ANALYTICS_STILL_RECORDING: &str = "This recording is still open for recording, so BattlePlan has not updated its analytics, and views that need them say so. They update when it is opened after the recorder has finished it.";
+pub const ANALYTICS_NOT_UPDATED: &str = "BattlePlan could not update this recording's analytics, so views that need them say so. Opening it again tries once more.";
 
 fn analytics(views: &replay::campaign::recorded::Views) -> Option<&'static str> {
     use replay::campaign::recorded::Views;
