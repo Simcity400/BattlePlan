@@ -17,6 +17,7 @@ const DECISION_STATE: &str = "a state can join this decision's title scope, and 
 const NO_ACTOR: &str = "no country held the deciding country at this hour";
 const NO_TARGET: &str = "no country held the decision's target at this hour";
 const NO_AIM: &str = "this record does not keep what the decision was taken on";
+const NO_SCOPES: &str = "this row does not keep the scopes its event fired with";
 
 pub(crate) fn scopes(rows: &In<'_>, column: usize, at: u32) -> Option<Vec<EventFeedScope>> {
     if !rows.recorded(column, at) {
@@ -111,6 +112,10 @@ pub(crate) fn decision_key(hour: i32, decision: DecisionScope) -> NameKey {
     };
     let scopes = if decision.highlights { vec![scope(owner, 0, 1), scope(target, 1, 2), highlighted()] } else { vec![scope(owner, 0, 1), scope(target, 1, 1)] };
     key(hour, &Occurrence { scopes })
+}
+
+pub(crate) fn unscoped_key(hour: i32) -> NameKey {
+    key(hour, &Occurrence { scopes: vec![OccurrenceScope { holds: Holds::Unproven(Arc::from(NO_SCOPES)), root: 0, from: 0, prev: 0, names: None }] })
 }
 
 pub(crate) fn country_key(hour: i32, slot: Option<u32>) -> NameKey {

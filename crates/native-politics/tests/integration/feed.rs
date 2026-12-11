@@ -923,6 +923,55 @@ fn politics_feed_records_decision_failed_aborted_lifecycle_and_window_art() {
     let win = row(&page, "Event window");
     assert!(matches!(&win.cells[column::ART], Cell::Art(art) if art.handle.as_ref() == "sprite/1/0/GFX_synth_win_pic"));
     assert_eq!(words(&detail(win, "Option not offered")[column::EVENT]).as_deref(), Some("Evacuate the shore"));
+
+    let tagged = Campaign {
+        recording: camp.recording.clone(),
+        stretches: camp.stretches.clone(),
+        span: camp.span,
+        facts: Facts { names: Arc::new(Names::with_source(Arc::new(Tagged))), scripted: Arc::new(dataset::Scripted::with_source(Arc::new(AtTheHour))), ..camp.facts.clone() },
+        witnessed: BTreeMap::new(),
+    };
+    let mut baked = dataset_fixtures::log(&tagged, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
+    let page = baked.page(1, all());
+    let win = row(&page, "Event window");
+    assert_eq!(words(&detail(win, "Option not offered")[column::EVENT]).as_deref(), Some("Evacuate the Vossic shore"), "an option the window did not offer names a fixed tag at the window's hour");
+}
+
+const TAGGED_OPTION: &str = "Evacuate the [VOS.GetAdjective] shore";
+
+struct Tagged;
+
+impl dataset::NameSource for Tagged {
+    fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+        match key {
+            "synth_news_tide.b" => Err(format!("localisation {key} holds the scripted expression \"{TAGGED_OPTION}\"")),
+            "synth_news_tide.t" => Ok(Some("The Great Tide".to_owned())),
+            _ => Ok(None),
+        }
+    }
+
+    fn format(&self, key: &str, _: &[(&str, dataset::Arg<'_>)]) -> Result<Option<String>, String> {
+        self.lookup(key)
+    }
+
+    fn elided(&self, key: &str, _: &[(&str, dataset::Arg<'_>)]) -> Option<String> {
+        (key == "synth_news_tide.b").then(|| content_reader_localisation::localisation::elide_scripted(TAGGED_OPTION)).flatten()
+    }
+
+    fn scripted(&self, key: &str, _: &[(&str, dataset::Arg<'_>)]) -> Option<String> {
+        (key == "synth_news_tide.b").then(|| TAGGED_OPTION.to_owned())
+    }
+
+    fn digest(&self, _: &mut definitions::Hasher) {}
+}
+
+struct AtTheHour;
+
+impl dataset::ScriptedSource for AtTheHour {
+    fn expand(&self, scope: dataset::Scope<'_>, _: i32, key: &str, text: &str) -> Result<String, String> {
+        let dataset::Scope::Occurrence(_) = scope else { return Err(format!("{key} was not given an hour to be named at")) };
+        Ok(text.replace("[VOS.GetAdjective]", "Vossic"))
+    }
 }
 
 #[test]
