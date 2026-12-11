@@ -42,7 +42,7 @@ const COLUMNS: [ColumnSpec; 13] = {
 
 pub static SPENDING: Descriptor = Descriptor {
     name: "production.spending",
-    version: 4,
+    version: 5,
     title: "Production spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), its first level (TAG#slot/source or purpose), the equipment type under it (TAG#slot/first/type) and the design under that (TAG#slot/first/type/design)",
@@ -116,6 +116,7 @@ const MISSED: u8 = handover::OWN + 4;
 const UNCOUNTED: u8 = handover::OWN + 5;
 const JOINED: u8 = 0;
 const STALE: u8 = 1;
+const UNREAD: u8 = 2;
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let key = key?;
@@ -572,12 +573,20 @@ impl Spending {
         self.lines.contains_key(&id) || self.country_spent.contains_key(&id) || self.banked_countries.contains_key(&id) || self.banked.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).next().is_some()
     }
 
+    fn refuse_read(&mut self, why: &str) {
+        self.missed.insert(STALE, ());
+        self.refuse(why);
+    }
+
+    fn holds_unread(&self) -> bool {
+        self.missed.contains_key(&STALE) || self.missed.contains_key(&UNREAD)
+    }
+
     fn refuse(&mut self, why: &str) {
         self.shown.clear();
         self.keyed.clear();
         self.lines.clear();
         self.country_spent.clear();
-        self.missed.insert(STALE, ());
         self.emitted.clear();
         self.unplaced.clear();
         self.linked.clear();
@@ -774,6 +783,7 @@ impl Spending {
         let mut slots: BTreeSet<u32> = BTreeSet::new();
         let mut all_ids: BTreeSet<u32> = self.lines.keys().chain(self.country_spent.keys()).copied().collect();
         self.missed.remove(&STALE);
+        self.missed.remove(&UNREAD);
         all_ids.extend(self.banked.keys().map(|&(id, _, _)| id).chain(self.banked_countries.keys().copied()));
         for id in all_ids {
             slots.extend(self.place(holders, &links, id));
@@ -798,13 +808,13 @@ impl Fold for Spending {
         let changed = self.designs.changes(at, held);
         if let Some(why) = holders.holding().refused() {
             let why = why.to_owned();
-            return self.refuse(&why);
+            return self.refuse_read(&why);
         }
         for input in [TOTALS, COUNTRIES, COVERAGE] {
             let read = at.input(input);
             if !read.complete() {
                 let why = read.refusal();
-                return self.refuse(&why);
+                return self.refuse_read(&why);
             }
         }
         let (totals, countries, coverage) = (at.input(TOTALS), at.input(COUNTRIES), at.input(COVERAGE));
@@ -906,6 +916,7 @@ impl Fold for Spending {
             return;
         }
         self.missed.remove(&STALE);
+        self.missed.remove(&UNREAD);
         let links = at.input(LINKS);
         for id in dirty_ids {
             dirty_slots.extend(self.place(holders, &links, id));
@@ -920,6 +931,7 @@ impl Fold for Spending {
     }
 
     fn gap(&mut self, why: &str) {
+        self.missed.insert(UNREAD, ());
         self.refuse(why);
     }
 
@@ -958,6 +970,7 @@ impl Fold for Spending {
             self.banked_countries.insert(id, banked);
         }
         let stale = self.missed.remove(&STALE).is_some();
+        self.missed.remove(&UNREAD);
         if self.uncounted.restarted(seam, stale) {
             self.missed.insert(JOINED, ());
         }
@@ -1013,7 +1026,7 @@ impl Fold for Spending {
     }
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        let held = !self.missed.contains_key(&STALE) || (self.held.export_packed(HELD, out, put_line) && self.held_countries.export_packed(HELD_COUNTRIES, out, put_spent));
+        let held = !self.holds_unread() || (self.held.export_packed(HELD, out, put_line) && self.held_countries.export_packed(HELD_COUNTRIES, out, put_spent));
         held && self.banked.export_packed(BANKED, out, put_line) && self.banked_countries.export_packed(BANKED_COUNTRIES, out, put_spent) && self.missed.export_packed(MISSED, out, put_missed) && self.uncounted.export_packed(UNCOUNTED, out)
     }
 
@@ -1025,7 +1038,7 @@ impl Fold for Spending {
         self.banked_countries.import_packed(BANKED_COUNTRIES, records, spent_of)?;
         self.missed.import_packed(MISSED, records, missed_of)?;
         self.uncounted.import_packed(UNCOUNTED, records)?;
-        self.kept_held = self.missed.contains_key(&STALE);
+        self.kept_held = self.holds_unread();
         Ok(())
     }
 
@@ -1033,7 +1046,7 @@ impl Fold for Spending {
         let banked = self.banked.changed_packed(BANKED, out, put_line);
         let banked_countries = self.banked_countries.changed_packed(BANKED_COUNTRIES, out, put_spent);
         let missed = self.missed.changed_packed(MISSED, out, put_missed) & self.uncounted.changed_packed(UNCOUNTED, out);
-        let held = self.missed.contains_key(&STALE);
+        let held = self.holds_unread();
         let was = std::mem::replace(&mut self.kept_held, held);
         if !(banked && banked_countries && missed) {
             return false;

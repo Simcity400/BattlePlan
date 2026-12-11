@@ -560,10 +560,11 @@ fn spending_construction_and_repairs_carry_their_totals_across_a_load() {
     assert_eq!((value(&repaired[&5], "KRR#0"), value(&repaired[&9], "KRR#0")), (&ic(60_000), &ic(100_000)), "repairs sum every hour of the branch, across the load");
 
     let missed = loaded_campaign(true);
+    let late = format!("May miss anything in an hour not recorded on {}; {first_hour}", widget_data::date::format_day(5));
     let whole = value(&scope(&missed, "military")[&9], "KRR#0").clone();
-    assert!(matches!(&whole, Value::Partial { value, bound: Bound::AtLeast, .. } if *value == Fixed::from_i64(540_000, 5).unwrap()) && says(&whole, &format!("May miss anything in an hour not recorded on {}", widget_data::date::format_day(5))) && says(&whole, "read only in part"), "hours missed at the load make the carried total a lower bound naming them: {whole:?}");
+    assert_eq!(whole, lower(540_000, &late), "hours missed at the load make the carried total a lower bound naming them, and the parent's last hour, read whole before the gap, is not one of them");
     let built = value(&states(&missed, &construction::DATASET, &[])[&9], "KRR#0").clone();
-    assert!(matches!(&built, Value::Partial { bound: Bound::AtLeast, .. }) && says(&built, "read only in part"), "{built:?}");
+    assert_eq!(built.reason().map(|why| &**why), Some(late.as_str()), "{built:?}");
     let repaired = states(&missed, &repairs::DATASET, &[]);
     assert!(matches!(value(&repaired[&9], "KRR#0/~unattributed"), Value::Partial { value, .. } if *value == Fixed::from_i64(90_000, 5).unwrap()), "the hours missed at the load are not counted, and the rest of the branch is");
     assert!(value(&repaired[&9], "KRR#0/~unrecorded").reason().is_some(), "and the missed hours are named as a part");

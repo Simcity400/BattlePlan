@@ -24,7 +24,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(SPENT);
 
 pub static CONSTRUCTION: Descriptor = Descriptor {
     name: "production.construction",
-    version: 4,
+    version: 5,
     title: "Construction spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), new buildings or repairs (TAG#slot/new, TAG#slot/repair) and the building type under each (TAG#slot/new/type)",
@@ -69,6 +69,7 @@ const MISSED: u8 = handover::OWN + 2;
 const UNCOUNTED: u8 = handover::OWN + 3;
 const JOINED: u8 = 0;
 const STALE: u8 = 1;
+const UNREAD: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Spent {
@@ -186,12 +187,20 @@ impl Construction {
         }
     }
 
+    fn refuse_read(&mut self, why: &str) {
+        self.missed.insert(STALE, ());
+        self.refuse(why);
+    }
+
+    fn holds_unread(&self) -> bool {
+        self.missed.contains_key(&STALE) || self.missed.contains_key(&UNREAD)
+    }
+
     fn refuse(&mut self, why: &str) {
         self.shown.clear();
         self.keyed.clear();
         self.emitted.clear();
         self.unplaced.clear();
-        self.missed.insert(STALE, ());
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.refused = true;
@@ -318,6 +327,7 @@ impl Construction {
             }
         }
         self.missed.remove(&STALE);
+        self.missed.remove(&UNREAD);
         self.emitted.clear();
         self.unplaced.clear();
         let before: Vec<Id> = self.shown.ids().collect();
@@ -358,12 +368,12 @@ impl Fold for Construction {
         let holders = at.holders();
         if let Some(why) = holders.holding().refused() {
             let why = why.to_owned();
-            return self.refuse(&why);
+            return self.refuse_read(&why);
         }
         let spend = at.input(SPEND);
         if !spend.complete() {
             let why = spend.refusal();
-            return self.refuse(&why);
+            return self.refuse_read(&why);
         }
         let rebuild_all = self.refused
             || std::mem::take(&mut self.reread)
@@ -427,6 +437,7 @@ impl Fold for Construction {
             }
         }
         self.missed.remove(&STALE);
+        self.missed.remove(&UNREAD);
         for slot in dirty_slots {
             self.emit_slot(at, slot);
         }
@@ -434,6 +445,7 @@ impl Fold for Construction {
     }
 
     fn gap(&mut self, why: &str) {
+        self.missed.insert(UNREAD, ());
         self.refuse(why);
     }
 
@@ -465,6 +477,7 @@ impl Fold for Construction {
             self.banked.insert(key, banked);
         }
         let stale = self.missed.remove(&STALE).is_some();
+        self.missed.remove(&UNREAD);
         if self.uncounted.restarted(seam, stale) {
             self.missed.insert(JOINED, ());
         }
@@ -503,7 +516,7 @@ impl Fold for Construction {
     }
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        let held = !self.missed.contains_key(&STALE) || self.held.export_packed(HELD, out, put_held);
+        let held = !self.holds_unread() || self.held.export_packed(HELD, out, put_held);
         held && self.banked.export_packed(BANKED, out, put_held) && self.missed.export_packed(MISSED, out, put_missed) && self.uncounted.export_packed(UNCOUNTED, out)
     }
 
@@ -513,14 +526,14 @@ impl Fold for Construction {
         self.banked.import_packed(BANKED, records, held_of)?;
         self.missed.import_packed(MISSED, records, missed_of)?;
         self.uncounted.import_packed(UNCOUNTED, records)?;
-        self.kept_held = self.missed.contains_key(&STALE);
+        self.kept_held = self.holds_unread();
         Ok(())
     }
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let banked = self.banked.changed_packed(BANKED, out, put_held);
         let missed = self.missed.changed_packed(MISSED, out, put_missed) & self.uncounted.changed_packed(UNCOUNTED, out);
-        let held = self.missed.contains_key(&STALE);
+        let held = self.holds_unread();
         let was = std::mem::replace(&mut self.kept_held, held);
         if !(banked && missed) {
             return false;
