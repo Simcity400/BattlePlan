@@ -456,7 +456,7 @@ fn division_equipment_lists_each_type_the_divisions_hold_or_need_with_its_design
     assert_eq!(text(cell(h1, "s0/t7/v1001", "parent")).as_deref(), Some("s0/t7"));
     assert!(matches!(cell(h1, "s0/t7/v1001", "art"), Cell::Art(_)));
     assert_eq!(value(cell(h1, "s0/t7/v1002", "held")), &whole(2_345));
-    assert_eq!(text(cell(h1, "s0/unclassified", "name")).as_deref(), Some("Unclassified equipment"));
+    assert_eq!(text(cell(h1, "s0/unclassified", "name")).as_deref(), Some("Unclassified Equipment"));
     assert!(why(cell(h1, "s0/unclassified", "needed")).contains("Need not recorded"), "an unrecorded need is missing, never zero");
     assert!(why(cell(h1, "s0/unclassified", "short")).contains("Need not recorded"));
     assert!(why(cell(h1, "s0/unclassified/vnone", "name")).contains("names no equipment design"));

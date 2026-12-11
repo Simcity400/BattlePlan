@@ -12,9 +12,9 @@ pub const HISTORY_CUSTOM: i32 = 16;
 pub const HISTORY_NAVAL_COMBAT: i32 = 23;
 pub const HISTORY_NAVAL_COMBAT_EXCELLED: i32 = 24;
 
-pub const BATTLE_TITLE: &str = "Land battle";
+pub const BATTLE_TITLE: &str = "Land Battle";
 pub const STATUS_AWARDED: &str = "Awarded";
-pub const STATUS_TOOK_PART: &str = "Took part";
+pub const STATUS_TOOK_PART: &str = "Took Part";
 pub const STATUS_CITED: &str = "Cited";
 
 pub const EXP_LEVEL_PREFIX: &str = "UNIT_LEVEL_";

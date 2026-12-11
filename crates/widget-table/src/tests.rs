@@ -773,6 +773,7 @@ fn a_reading_that_does_not_apply_says_its_columns_word_and_a_column_holding_noth
         let r = t.row(key).who(name, Who::named(deal)).value(terms, term).value(cooldown, Value::NotApplicable(reason("Not on cooldown"))).value(stats, Value::NotRecorded(reason(unheld))).value(width, known(5)).blank(rank).parent("all");
         if key == "a" { r.mark(logo, MarkCell::Art(Art::new("logo:a", "A"))) } else { r.blank(logo) };
     }
+    t.row("sum").who(name, Who::named("Every Deal Summed")).value(terms, Value::NotApplicable(reason("A summary has no terms"))).value(cooldown, Value::NotApplicable(reason("A summary has no cooldown"))).value(stats, Value::NotRecorded(reason(unheld))).value(width, known(7)).blank(logo).blank(rank).total();
     t.row("a1").who(name, Who::named("Ceded State")).value(terms, known(1)).value(cooldown, Value::NotApplicable(reason("Not on cooldown"))).value(stats, Value::NotRecorded(reason(unheld))).value(width, known(2)).blank(logo).blank(rank).parent("a");
     let m = t.build().unwrap().into_model();
     let state = TableState { open: std::sync::Arc::new([(RowKey::from("all"), true)].into_iter().collect()), ..TableState::default() };
@@ -789,6 +790,8 @@ fn a_reading_that_does_not_apply_says_its_columns_word_and_a_column_holding_noth
     assert_eq!(cell_of(conference, column("Priority")).spoken, "Default", "and a mark column that names its word says it, and is not hidden though no row has a mark");
     let group = d.layout.placed(&RowKey::from("all")).unwrap();
     assert!(texts(group).iter().all(|t| t != "No Terms" && t != "\u{2014}"), "a group heading draws no cell that does not apply to it: {:?}", texts(group));
+    let summed = d.layout.placed(&RowKey::from("sum")).unwrap();
+    assert!(texts(summed).iter().all(|t| t != "No Terms" && t != "None"), "a total row, the table's own heading, draws no cell that does not apply to it either: {:?}", texts(summed));
     let laid: Vec<usize> = d.layout.fit.cols.iter().map(|c| c.column).collect();
     assert!(!laid.contains(&column("Cooldown")) && d.layout.fit.hidden.contains(&column("Cooldown")), "a column nothing applies to is hidden and counted: {laid:?}");
     assert_eq!(d.layout.more.as_ref().map(|m| m.count), Some(1), "in the hidden-columns note");

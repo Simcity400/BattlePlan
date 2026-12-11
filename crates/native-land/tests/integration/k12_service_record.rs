@@ -450,6 +450,24 @@ fn with_a_country_followed_the_record_starts_on_its_most_decorated_division_befo
 }
 
 #[test]
+fn the_start_ranks_medals_then_a_serving_division_then_the_longer_record_then_the_roster() {
+    use division_choices::{COUNTRY, MEDALS, RECORD, SERVING};
+    let choices = |rows: &[(&str, i64, i64, i64)]| {
+        let mut t = Table::new(vec![Column::new(COUNTRY.key, COUNTRY.label), Column::new(MEDALS.key, MEDALS.label), Column::new(SERVING.key, SERVING.label), Column::new(RECORD.key, RECORD.label)]);
+        for &(key, medals, serving, record) in rows {
+            t.push(RowKey::from(key), vec![Cell::Text(TextValue::Known(Text::new("KRR").unwrap())), Cell::Value(whole(i128::from(medals))), Cell::Value(whole(i128::from(serving))), Cell::Value(whole(i128::from(record)))]).unwrap();
+        }
+        State::new(t)
+    };
+    let start = |rows: &[(&str, i64, i64, i64)]| division_choices::most_decorated_of("KRR", &choices(rows), &Beside::NONE);
+    let picks = |key: &str| Ok(views::Followed::Row(vec![key.to_owned()]));
+    assert_eq!(start(&[("1", 0, 0, 1), ("2", 2, 0, 1), ("3", 1, 1, 9)]), picks("2"), "most medals first, gone or not");
+    assert_eq!(start(&[("1", 0, 0, 9), ("2", 0, 1, 1)]), picks("2"), "on a tie, a division serving at the hour before one that is gone");
+    assert_eq!(start(&[("1", 0, 1, 1), ("2", 0, 1, 6)]), picks("2"), "then the longer record");
+    assert_eq!(start(&[("1", 0, 1, 3), ("2", 0, 1, 3)]), picks("1"), "then roster order");
+}
+
+#[test]
 fn division_choices_is_a_function_of_the_recording_and_pinned() {
     let campaign = service_record_campaign();
     let choices_reg = Registration::Chain(&division_choices::DATASET);

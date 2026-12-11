@@ -303,7 +303,7 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
     let mut tips: &'a [TipLine] = &[];
     let word = Some(inapplicable(look));
     let cell = model.rows().cell(row, column);
-    let heading = !cell.applies() && model.heading(row);
+    let heading = !cell.applies() && (model.heading(row) || model.rows().info(row).total);
     let shape = match cell {
         _ if heading => Shape::Blank,
         TableCell::Blank if look.kind == Kind::Mark => {

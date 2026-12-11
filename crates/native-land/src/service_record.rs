@@ -48,7 +48,7 @@ pub const KIND_REMOVED: &str = "removed";
 
 pub static SERVICE_RECORD: Descriptor = Descriptor {
     name: "land.service-record",
-    version: 3,
+    version: 4,
     title: "Division service record",
     shape: Shape::Log,
     key: "One occurrence for every recorded battle participation, history career entry, medal award, creation or removal of a division, indexed by division id for all, career and awards filtering",
@@ -57,7 +57,7 @@ pub static SERVICE_RECORD: Descriptor = Descriptor {
         ColumnSpec::new("kind", CellKind::Text, "Entry kind (battle, career, award, created, removed); indexed by division id on non-award entries for career filtering").label("Kind").indexed(),
         ColumnSpec::new("art", CellKind::Art, "The entry's artwork (medal sprite and frame, land battle icon, or division counter); indexed by division id on award entries for awards filtering").label("Art").indexed(),
         ColumnSpec::new("date", CellKind::Value, "The game hour the entry occurred").label("Date"),
-        ColumnSpec::new("title", CellKind::Text, "The entry's title (Land battle, medal name, career event description, First seen, or Division removed)").label("Entry"),
+        ColumnSpec::new("title", CellKind::Text, "The entry's title (Land Battle, medal name, career event description, First Seen, or Division Removed)").label("Entry"),
         ColumnSpec::new("status", CellKind::Text, "The entry's status (Awarded, Took part, Cited, or removal cause)").label("Status"),
         ColumnSpec::new("owner", CellKind::Value, "The division owner's holder slot at the entry's observation hour").label("Country"),
         ColumnSpec::new("other", CellKind::Value, "The opposing, killing, or target country's holder slot when recorded").label("Other"),
@@ -325,7 +325,7 @@ fn entry_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Optio
                 [NameKey::Id(priority), NameKey::Bytes(unit), NameKey::Id(custom)] => template::counter(*priority as i64, unit, *custom as i64).map_or(Cell::Empty, Cell::Art),
                 _ => return None,
             };
-            let title = if *created != 0 { template::known(CREATED_LABEL) } else { template::known("Division removed") };
+            let title = if *created != 0 { template::known(CREATED_LABEL) } else { template::known("Division Removed") };
             [art, Cell::Text(title), place(query)?]
         }
         _ => return None,

@@ -1138,13 +1138,7 @@ impl Dashboard {
         }
         self.updating_by_role = updating_by_role;
         let waits: Vec<Waiting> = waiting.iter().map(|(_, wait)| *wait).collect();
-        if self.bar_occupied {
-            self.read = None;
-            self.note = None;
-        } else {
-            self.read = widget_core::page_read::PageRead::step(self.read.take(), &waits);
-            self.note = self.read.as_ref().and_then(|read| read.note(&waits));
-        }
+        (self.read, self.note) = widget_core::page_read::settle(self.read.take(), &waits, self.bar_occupied);
         let mut flipped_updating = false;
         for at in 0..self.widgets.len() {
             let reading_quiet = self.read.as_ref().is_some_and(|read| waiting.iter().any(|(held, wait)| *held == at && read.quiets(wait.read)));

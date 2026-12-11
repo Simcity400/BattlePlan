@@ -26,7 +26,7 @@ The sites read, in every crates/**/*.rs outside test code (tests/ and benches/ f
   buttons, menu items, picker entries, search fields and the placeholder of a menu field, the head
   of a catalogue card's match line, a table's counted end note, a widget's empty state, a breakdown
   part's name (a `PartSpec` or a `Part::named`), and a short label of two to five words the app itself writes into a cell with
-  `known_text`, never a key or a sentence) and of every
+  `known_text` or `template::known`, never a key or a sentence) and of every
   `.unit(...)`, the `empty` state of a `TableLook`, and the name a `WidgetInfo::labeled` gives a
   button; in the crates of TABLES also a status's `.action(...)` and `.quantity(...)`;
 - in every crate, the status names of ALWAYS: the title of a `Status::new` or `Status::failed`, the
@@ -97,6 +97,7 @@ CALLS = {
     ("PartSpec", "new"): (1,),
     ("Part", "named"): (2,),
     (None, "known_text"): (0,),
+    ("template", "known"): (0,),
 }
 CRATE_CALLS = {
     "recorder-app": {
@@ -120,13 +121,13 @@ ALWAYS = {
     ("status", "failure"): (0, 1),
     (".", "show_pill"): (0,),
 }
-CELL_WORDS = frozenset(("known_text label",))
+CELL_WORDS = frozenset(("known_text label", "known label"))
 NAMED_WHEN = {("WidgetInfo", "labeled"): (2, "Button")}
 PENDING = {}
 TABLES = frozenset(("app-ui",))
 NAMED = frozenset(("label", "title"))
 OWNED = ("into", "to_owned", "to_string")
-SITE = re.compile(r"\bStatus\s*::\s*(?:new|failed)\b|\bstatus\s*::\s*failure\b|\.(?:show_pill|action|quantity)\s*\(|\bWidgetInfo\s*::\s*labeled\b|&\s*\[\s*\(|\b(?:OptionSpec|View|StaticPreset|Choices)\s*\{|::\s*Choice\s*\{|\bbetween\s*\(|\bColumnSpec\s*::\s*new\b|\bstruct\s+\w+\s*\{|\bconst\s+fn\b|\bcommit_label\b|\bColumn\s*::\s*new\b|\bNamed\s*::\s*button\b|\b(?:unset_entry|butterfly|section|figure|stock|unit|counted)\s*\(|\bMenuItem\s*::\s*new\b|\b(?:EmptyState|PickerConfig)\s*\{|\.field(?:_with)?\s*\(|\bPartSpec\s*::\s*new\b|\bPart\s*::\s*named\b|\bknown_text\s*\(")
+SITE = re.compile(r"\bStatus\s*::\s*(?:new|failed)\b|\bstatus\s*::\s*failure\b|\.(?:show_pill|action|quantity)\s*\(|\bWidgetInfo\s*::\s*labeled\b|&\s*\[\s*\(|\b(?:OptionSpec|View|StaticPreset|Choices)\s*\{|::\s*Choice\s*\{|\bbetween\s*\(|\bColumnSpec\s*::\s*new\b|\bstruct\s+\w+\s*\{|\bconst\s+fn\b|\bcommit_label\b|\bColumn\s*::\s*new\b|\bNamed\s*::\s*button\b|\b(?:unset_entry|butterfly|section|figure|stock|unit|counted)\s*\(|\bMenuItem\s*::\s*new\b|\b(?:EmptyState|PickerConfig)\s*\{|\.field(?:_with)?\s*\(|\bPartSpec\s*::\s*new\b|\bPart\s*::\s*named\b|\bknown_text\s*\(|\btemplate\s*::\s*known\s*\(")
 CHOICE_OWNERS = ("OptionKind", "Plain")
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 WORD = re.compile(r"[^\s/-]+")

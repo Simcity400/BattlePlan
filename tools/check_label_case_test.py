@@ -90,9 +90,11 @@ fn kind() -> TextValue { known_text("leader") }
 fn why() -> TextValue { known_text("Grouped as this country's own war overview groups its wars.") }
 const TYPE_PART: &str = "Kind type not recorded";
 fn part() -> Part { Part::named(2, "~type", TYPE_PART, None) }
-fn named(name: &str) -> Part { Part::named(3, "~any", name, None) }"""
+fn named(name: &str) -> Part { Part::named(3, "~any", name, None) }
+fn removed() -> TextValue { template::known("Division removed") }
+fn kind() -> TextValue { template::known("battle") }"""
         found = [(site, label) for _, site, label, _ in lc.refusals(words)]
-        self.assertEqual(found, [("new label", "Ours and friends"), ("known_text label", "No wing"), ("named label", "Kind type not recorded")], "a part's name and a short word the app writes into a cell are labels; a cell's key or sentence is not")
+        self.assertEqual(found, [("new label", "Ours and friends"), ("known_text label", "No wing"), ("named label", "Kind type not recorded"), ("known label", "Division removed")], "a part's name and a short word the app writes into a cell are labels; a cell's key or sentence is not")
         found = [label for _, _, label, _ in lc.refusals('fn f(w: &mut Writer) { w.section("facts", "facts"); }', calls=False)]
         self.assertEqual(found, [])
         self.assertTrue(lc.product(Path("crates/native-land/src/view.rs")))
