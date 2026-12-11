@@ -463,6 +463,49 @@ fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_sca
 }
 
 #[test]
+fn two_panes_sit_side_by_side_only_with_their_headings_whole_and_otherwise_stack() {
+    let model = sides(true);
+    for scale in [1.0f32, 1.5] {
+        let kit = Kit::at(Scale::new(scale).unwrap());
+        let (mut beside, mut stacked) = (false, false);
+        for w in (200..=700).step_by(10).map(|w| w as f32 * scale) {
+            let d = draw(&kit, &model, None, &TableState::default(), body(w, 160.0 * scale));
+            let l = &d.layout;
+            let [a, b] = l.panes.as_slice() else { panic!("two panes") };
+            assert_eq!(l.max_scroll_x, 0.0, "at {scale}x and {w} px the columns scroll sideways");
+            for head in &l.heads {
+                let label = &*model.columns()[head.column].label;
+                let col = l.fit.cols.iter().find(|c| c.column == head.column).unwrap();
+                if col.names || model.look(head.column).kind != Kind::Who {
+                    assert_eq!(glyphs(&head.text), label, "at {scale}x and {w} px a heading is cut");
+                }
+            }
+            let titles: Vec<String> = d.scene.semantics().iter().filter(|n| n.role == Role::Label).map(|n| n.name.clone()).collect();
+            if l.stacked {
+                stacked = true;
+                assert_eq!((a.x, b.x, a.width), (0.0, 0.0, w), "at {scale}x and {w} px stacked panes take the whole width");
+                assert!(b.geo.lead >= a.geo.extent() + kit.styles.table.pane_title_height, "at {scale}x and {w} px the second pane starts below the first and its title");
+                assert_eq!(l.heads.len(), l.fit.cols.len(), "at {scale}x and {w} px stacked panes share one row of headings");
+                assert!(l.extent > l.viewport, "at {scale}x and {w} px the stacked panes are taller than the body, so it scrolls");
+                assert!(titles.iter().any(|t| t == "Littoral Harbour Council of Vessin"), "at {scale}x and {w} px the first pane's title is drawn: {titles:?}");
+                assert!(!beside, "at {scale}x and {w} px panes stack though a narrower body held them side by side");
+                let mut down = TableState::default();
+                down.list.scroll = widget_core::Scroll::new(1_000_000.0);
+                let end = draw(&kit, &model, None, &down, body(w, 160.0 * scale));
+                let titles: Vec<String> = end.scene.semantics().iter().filter(|n| n.role == Role::Label).map(|n| n.name.clone()).collect();
+                assert!(titles.iter().any(|t| t == "Nationalist Spain"), "at {scale}x and {w} px scrolled to the end, the second pane's title is drawn: {titles:?}");
+                assert!(end.layout.placed(&RowKey::from("ITA")).is_some(), "at {scale}x and {w} px the second pane's rows are reached by scrolling");
+            } else {
+                beside = true;
+                assert!(b.x >= a.x + a.width, "at {scale}x and {w} px the panes sit side by side");
+                assert_eq!(titles.len(), 2, "at {scale}x and {w} px both pane titles are drawn: {titles:?}");
+            }
+        }
+        assert!(beside && stacked, "at {scale}x the panes both stack and sit side by side somewhere between 200 and 700");
+    }
+}
+
+#[test]
 fn a_status_cell_keeps_its_figure_and_gives_up_words_first() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);
@@ -4151,6 +4194,47 @@ fn a_pictures_column_gives_way_before_a_sorted_heading_is_clipped() {
         let head = l.heads.iter().find(|h| h.column == spent.index()).unwrap();
         assert_eq!(glyphs(&head.text), "Spent", "at {w} px the sorted heading is cut");
         assert!(l.fit.cols.iter().any(|c| c.column == item.index()), "at {w} px the names are kept");
+    }
+}
+
+#[test]
+fn a_picture_in_a_name_cell_gives_way_before_a_sorted_heading_is_clipped_and_a_flag_never_does() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let item = t.who("item", "Equipment").pinned().width(crate::model::Width::Cut).id();
+    let lines = t.figure_as("lines", "Factories", Format::Integer, Kind::OutOf).id();
+    let made = t.figure("made", "Produced", Format::Integer).unit("Units").priority(1).id();
+    t.sort(lines, Direction::Descending).media_rows();
+    for (k, n, sub, of) in [("a", "Brennwagen Mk 4", "Basic Heavy Tank", 53), ("b", "Feldkanone Model 1", "Support Equipment", 12), ("c", "Sturmgewehr Type 2", "Infantry Equipment", 30)] {
+        t.row(k).who(item, Who::named(n).sub(TextValue::Known(Text::new(sub).unwrap())).art(Art::new(format!("equipment/1/{k}"), k))).figure(lines, crate::model::Figure { of: Some(known(of)), ..crate::model::Figure::of(known(of - 8)) }).value(made, known(400));
+    }
+    let m = t.build().unwrap().into_model();
+    let mut folded = false;
+    for w in (180..=320).step_by(10).map(|w| w as f32) {
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 300.0));
+        let l = &d.layout;
+        let head = l.heads.iter().find(|h| h.column == lines.index()).unwrap();
+        let col = l.fit.cols.iter().find(|c| c.column == item.index()).unwrap();
+        if l.max_scroll_x > 0.0 || glyphs(&head.text) != "Factories" {
+            assert!(!col.pictures, "at {w} px the sorted heading is cut while the pictures beside the names could give way");
+            continue;
+        }
+        let arts = l.placed(&RowKey::from("a")).unwrap().all_marks().filter(|(_, m)| matches!(m, Mark::Art { .. })).count();
+        assert_eq!(arts, usize::from(col.pictures), "at {w} px the row draws its picture exactly when the column keeps them");
+        folded |= !col.pictures;
+    }
+    assert!(folded, "somewhere between 180 and 320 px the pictures give way and the heading stays whole");
+    let mut t = TableBuilder::new(1);
+    let giver = t.who("giver", "Giver").pinned().id();
+    let sent = t.figure("sent", "Lend-Lease Sent", Format::Integer).id();
+    t.sort(sent, Direction::Descending);
+    for (k, n) in [("ARA", "Littoral Harbour Council of Vessin"), ("MAR", "Duchy of Marrowfen")] {
+        t.row(k).who(giver, Who::named(n).art(Art::new(format!("{}{k}", widget_core::art::FLAG_PREFIX), k))).value(sent, known(24_000));
+    }
+    let flags = t.build().unwrap().into_model();
+    for w in [160.0, 200.0, 240.0, 300.0] {
+        let l = draw(&kit, &flags, None, &TableState::default(), body(w, 300.0)).layout;
+        assert!(l.fit.cols.iter().all(|c| c.pictures), "at {w} px a column of flags keeps them");
     }
 }
 

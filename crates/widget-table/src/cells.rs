@@ -493,8 +493,12 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     let mut x = left;
     if let Some(w) = who {
         if let Some(a) = &w.art {
-            let (aw, ah) = if cc.model.spec().media { (st.media_art_w, st.media_art_h) } else { (st.flag_w, st.flag_h) };
-            x += cc.art(x, aw, ah, a, Field::Art(0), &facts.art) + st.flag_gap;
+            if cc.col.pictures || a.is_flag() {
+                let (aw, ah) = if cc.model.spec().media { (st.media_art_w, st.media_art_h) } else { (st.flag_w, st.flag_h) };
+                x += cc.art(x, aw, ah, a, Field::Art(0), &facts.art) + st.flag_gap;
+            } else {
+                cc.partial = true;
+            }
         } else if facts.kind == Kind::Who && w.paint.is_some() {
             let s = st.status_dot;
             let colour = cc.paint(w.paint).map_or(cc.ink(st.measure_mark), |p| p.resolve(cc.cx.tokens));
