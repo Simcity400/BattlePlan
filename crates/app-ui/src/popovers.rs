@@ -676,28 +676,38 @@ fn row_entry<'a>(row: &'a views::choices::Listed, label: &'a str, selected: bool
     }
 }
 
+fn view_rows<'a>(views: &'a [(ViewRef, String, Icon)], placement: &Placement, drawn: Option<&widget_core::ViewDrawn>) -> Vec<(&'a ViewRef, MenuItem<'a>)> {
+    let shown = drawn.map(|d| d.view).filter(|id| views.iter().any(|(view, ..)| &*view.view == *id)).unwrap_or(&placement.view.view);
+    views
+        .iter()
+        .map(|(view, label, icon)| {
+            let item = MenuItem::new(label).icon(*icon).checked(&*view.view == shown);
+            let item = match drawn.and_then(|d| d.refused(&view.view)) {
+                Some(why) => item.hint(why).disabled(true),
+                None => item,
+            };
+            (view, item)
+        })
+        .collect()
+}
+
 fn view_menu(m: &mut Menu<'_>, placement: &Placement, drawn: Option<&widget_core::ViewDrawn>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     m.caption(popover_name(Popover::View));
     let mut enabled_ids = Vec::new();
     let mut focus_target = None;
     let views = own_views(&placement.view.kind);
-    let shown = drawn.map(|d| d.view).filter(|id| views.iter().any(|(view, ..)| &*view.view == *id)).unwrap_or(&placement.view.view);
-    for (other, label, icon) in views {
-        let checked = &*other.view == shown;
-        let why = drawn.and_then(|d| d.refused(&other.view));
-        let response = m.item(&MenuItem::new(&label).icon(icon).checked(checked).disabled(why.is_some()));
-        if let Some(why) = why {
-            m.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
-            crate::components::reason_tip(response, &m.kit, why);
+    for (other, item) in view_rows(&views, placement, drawn) {
+        let response = m.item(&item);
+        if item.disabled {
             continue;
         }
         enabled_ids.push(response.id);
-        if focus_target.is_none() || checked {
+        if focus_target.is_none() || item.checked {
             focus_target = Some(response.clone());
         }
         if response.clicked() {
-            if !checked && other != placement.view {
-                acts.push(set(Change::View(other)));
+            if !item.checked && *other != placement.view {
+                acts.push(set(Change::View(other.clone())));
             }
             m.scope.close();
         }
@@ -2120,6 +2130,26 @@ pub(crate) mod tests {
         assert_eq!(held(1, 3), [], "a middle page holds nothing");
         assert_eq!(held(0, 1), [(PageAction::MoveUp, None), (PageAction::MoveDown, None), (PageAction::Delete, Some(KEEP_ONE_PAGE))], "the only page keeps Delete held with its reason for the hover");
         assert_eq!(page_menu(0, 3, "")[0].1.key, Some(app_state::keys::RENAME_KEY), "Rename shows its key");
+    }
+
+    #[test]
+    fn the_view_menu_ticks_the_form_drawn_and_holds_a_form_that_cannot_be_drawn_with_its_reason() {
+        let view = app_state::layout::ViewRef { kind: "political-power-spending-breakdown".into(), view: "ring".into() };
+        let placement = crate::catalogue::build().placement(&view, PlacementId(1), None).expect("the ring is catalogued");
+        let views = own_views(&view.kind);
+        let rows = |drawn: Option<&widget_core::ViewDrawn>| view_rows(&views, &placement, drawn).into_iter().map(|(v, item)| (v.view.to_string(), item.checked, item.disabled.then_some(item.hint).flatten())).collect::<Vec<_>>();
+        fn state<'a>(rows: &[(String, bool, Option<&'a str>)], id: &str) -> (bool, Option<&'a str>) {
+            rows.iter().find(|(v, ..)| v == id).map(|(_, checked, why)| (*checked, *why)).unwrap_or_else(|| panic!("{id} is offered: {rows:?}"))
+        }
+        let saved = rows(None);
+        assert_eq!((state(&saved, "ring"), state(&saved, "parts")), ((true, None), (false, None)), "with nothing said of the drawing, the saved choice is ticked");
+        let why = "Too many small parts to show as a ring at this size.";
+        let fell = widget_core::ViewDrawn { view: "parts", refused: vec![("ring", why)] };
+        let fell = rows(Some(&fell));
+        assert_eq!(state(&fell, "parts"), (true, None), "the form drawn is ticked");
+        assert_eq!(state(&fell, "ring"), (false, Some(why)), "the saved form that cannot be drawn is held, its reason kept for the hover and a screen reader");
+        assert_eq!(state(&fell, "mosaic"), (false, None), "a form that can be drawn stays offered");
+        assert_eq!(placement.view, view, "the saved choice is kept, so the ring comes back when its parts allow");
     }
 
     #[test]
