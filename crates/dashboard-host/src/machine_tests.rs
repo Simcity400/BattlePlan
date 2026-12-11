@@ -861,7 +861,7 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
                 Some(Found::Failed(why)) => Some(why.clone()),
                 _ => None,
             };
-            if why.is_none() || failure.reason != why || Some(&failure.detail) != why.as_ref() || *retry != Retry::Local || s.chip != Some(TimeChip::Reading { hour, spinner: false }) || !undrawn {
+            if why.is_none() || failure.reason.is_some() || Some(&failure.detail) != why.as_ref() || *retry != Retry::Local || s.chip != Some(TimeChip::Reading { hour, spinner: false }) || !undrawn {
                 return Err(format!("failed at {hour} ({failure:?}, {retry:?}, {:?}) from {told:?}", s.chip));
             }
         }
