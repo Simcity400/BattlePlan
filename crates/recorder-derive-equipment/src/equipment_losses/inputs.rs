@@ -11,7 +11,7 @@ use replay_columnar::{
 use replay_data::{
     format::FormatVersion,
     rows::{
-        CombatLogEquipmentRow, CombatLogMonthRow, CombatLogStateRow, CountryLinkRow, CountryRow, DivisionCensusRow, EquipmentDestructionRow, LendLeaseEquipmentRow, PlayerRow, RowCodec, SimulationFeatureRow, SunkConvoyRow, SunkShipEntry,
+        CombatLogEquipmentRow, CombatLogMonthRow, CombatLogStateRow, CountryLinkRow, LocalPlayerRow, CountryRow, DivisionCensusRow, EquipmentDestructionRow, LendLeaseEquipmentRow, PlayerRow, RowCodec, SimulationFeatureRow, SunkConvoyRow, SunkShipEntry,
         SunkShipsRow, TableId,
     },
 };
@@ -32,6 +32,7 @@ pub(super) const LEND_AMOUNT: [usize; 1] = columns::<LendLeaseEquipmentRow, 1>([
 pub(super) const CENSUS: [usize; 2] = columns::<DivisionCensusRow, 2>(["grouped", "ungrouped"]);
 pub(super) const GATE: [usize; 2] = columns::<CombatLogStateRow, 2>(["viewing_country_raw", "prune_observed"]);
 pub(super) const PLAYER_COUNTRY: [usize; 1] = columns::<PlayerRow, 1>(["country"]);
+pub(super) const LOCAL_COUNTRIES: [usize; 2] = columns::<LocalPlayerRow, 2>(["country", "observer_country"]);
 pub(super) const FEATURES: [usize; 1] = columns::<SimulationFeatureRow, 1>(["dlc_mask"]);
 
 fn row<R: RowCodec>(hour: &Hour<'_>, table: TableId, slot: u32, mask: u64) -> io::Result<R> {
@@ -215,6 +216,12 @@ pub(super) fn players(hour: &Hour<'_>) -> Option<Vec<u32>> {
     }
     let view = hour.table(TableId::Players);
     view.rows().map(|slot| unsigned(&view, PLAYER_COUNTRY[0], slot)).collect()
+}
+
+pub(super) fn local_player(hour: &Hour<'_>) -> Option<Option<u32>> {
+    let (view, slot) = single(hour, TableId::LocalPlayer)?;
+    let row = LocalPlayerRow { country: unsigned(&view, LOCAL_COUNTRIES[0], slot)?, observer_country: unsigned(&view, LOCAL_COUNTRIES[1], slot)? };
+    Some(row.viewing_country())
 }
 
 pub(super) fn feature_mask(hour: &Hour<'_>) -> Option<u32> {
