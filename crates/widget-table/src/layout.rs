@@ -1703,6 +1703,19 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     }
 }
 
+fn label_reach(g: &Step<'_, '_>, row: usize, ci: usize, x0: f32) -> f32 {
+    let st = &g.cx.styles.table;
+    let Some(n) = g.fit.cols.get(ci + 1) else { return x0 + g.fit.room };
+    let shift = if n.pinned { 0.0 } else { g.scroll_x };
+    let (a, b) = n.inner(st.cell_pad_x);
+    if !n.end {
+        return x0 + a - shift;
+    }
+    let facts = crate::facts::compose(g.model, row, n.column, None);
+    let drawn = facts.item(Field::Value).map_or(0.0, |v| g.cx.text.width(&v.text().drawn, &g.cx.ty(TypeRole::FigureStrong)));
+    x0 + b - shift - drawn
+}
+
 fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> CellOut {
     let cx = g.cx;
     let st = &cx.styles.table;
@@ -1769,6 +1782,9 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     let kind = model.look(c.column).kind;
     if info.band.is_some() && kind != Kind::Who {
         return CellOut { column: c.column, pinned: c.pinned, marks: Vec::new(), areas: vec![(TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect)], spoken: None, art: Vec::new(), partial: true };
+    }
+    if kind == Kind::Who && info.total && !c.names {
+        cc.x1 = cc.x1.max(label_reach(g, row, ci, x0) - st.cell_pad_x);
     }
     if kind == Kind::Who && (r.hovered || r.focused) {
         cc.x1 = (cc.x1 - actions_width(model, row, cx)).max(cc.x0);

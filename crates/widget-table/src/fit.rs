@@ -35,6 +35,7 @@ impl Col {
 pub struct Fit {
     pub cols: Vec<Col>,
     pub rank_w: f32,
+    pub rank_folded: bool,
     pub markers: bool,
     pub content: f32,
     pub pinned_w: f32,
@@ -498,7 +499,8 @@ pub(crate) fn kept(model: &TableModel, choices: &Choices) -> (Vec<usize>, Vec<us
 
 fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize], choices: &Choices, cx: &Ctx<'_>) -> Fit {
     let st = &cx.styles.table;
-    let (rank_w, markers) = rank_width(model, choices, cx);
+    let (ranked, markers) = rank_width(model, choices, cx);
+    let rank = std::cell::Cell::new(ranked);
     let (candidates, idle, folded) = kept(model, choices);
     let identity = candidates.first().copied();
     let tree = candidates.iter().copied().find(|&c| model.look(c).kind != Kind::Mark);
@@ -520,13 +522,13 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
         })
         .collect();
     let edges = st.row_margin_x + st.row_margin_x;
-    let total = |list: &[(usize, f32)]| rank_w + edges + list.iter().map(|(_, w)| w).sum::<f32>();
+    let total = |list: &[(usize, f32)]| rank.get() + edges + list.iter().map(|(_, w)| w).sum::<f32>();
     let pad2 = st.cell_pad_x + st.cell_pad_x;
-    let wish = rank_w + edges + widths.iter().map(|&(c, w)| {
+    let wish = ranked + edges + widths.iter().map(|&(c, w)| {
         let l = model.look(c);
         if l.grow && l.kind.text_like() && set(c).is_none() { w.max((desired_content(model, c, cx) + pad2).ceil()) } else { w }
     }).sum::<f32>();
-    let floor = rank_w + edges + widths.iter().map(|&(c, w)| if model.look(c).width == Width::Cut && set(c).is_none() { w.min(st.text_width) } else { w }).sum::<f32>();
+    let floor = ranked + edges + widths.iter().map(|&(c, w)| if model.look(c).width == Width::Cut && set(c).is_none() { w.min(st.text_width) } else { w }).sum::<f32>();
     let natural = if wish <= width { wish } else { floor };
     let mut shown = widths;
     let shrinks = |c: usize| model.look(c).kind.text_like() && set(c).is_none();
@@ -615,6 +617,9 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
             .collect();
         let over = total(&sized) - width;
         squeezed |= give_way(&mut sized, &heads_least, over);
+        if total(&sized) > width {
+            rank.set(0.0);
+        }
         let country = crate::choices::country_column(model);
         if total(&sized) > width {
             for (c, w) in &mut sized {
@@ -699,6 +704,8 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
     let n = sized.len();
     let scrolls = total(&sized) > width;
     let room = width;
+    let rank_w = rank.get();
+    let markers = markers && rank_w > 0.0;
     let mut x = rank_w;
     let mut pinned_w = rank_w;
     let mut pinning = true;
@@ -721,5 +728,5 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
         cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, names: names(c) && !flags_only.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) });
         x += width;
     }
-    Fit { cols, rank_w, markers, content: x, pinned_w, hidden, folded, squeezed, terse: false, natural, room: width }
+    Fit { cols, rank_w, rank_folded: ranked > 0.0 && rank_w == 0.0, markers, content: x, pinned_w, hidden, folded, squeezed, terse: false, natural, room: width }
 }

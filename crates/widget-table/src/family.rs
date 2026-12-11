@@ -463,8 +463,10 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     let title = info.tip_title.as_ref().map_or_else(|| name.drawn.clone(), ToString::to_string);
     let mut rows = Vec::new();
     let placed = l.placed(key);
-    if l.fit.rank_w > 0.0 && info.parent.is_none() && !info.total && let Some(why) = l.order.unranked.as_deref() {
+    if (l.fit.rank_w > 0.0 || l.fit.rank_folded) && info.parent.is_none() && !info.total && let Some(why) = l.order.unranked.as_deref() {
         rows.extend(facts::rank_row(0, Some(why)));
+    } else if l.fit.rank_folded {
+        rows.extend(placed.and_then(|p| facts::rank_row(p.rank, None)));
     }
     let out = |column: usize| placed.and_then(|p| p.outs.iter().find(|o| o.column == column));
     let mut adds = info.hour.is_some() || !matches!(out(crate::model::INFO + 1), Some(o) if !o.partial);

@@ -397,6 +397,10 @@ fn sides(country: bool) -> TableModel {
             r.country(tag);
         }
     }
+    let mut r = t.row("total").pane(right).total().who(name, Who::named("Share of the war"));
+    for c in &cols {
+        r = r.value(*c, Value::NotApplicable(reason("Already a share")));
+    }
     t.build().unwrap().into_model()
 }
 
@@ -404,9 +408,10 @@ fn sides(country: bool) -> TableModel {
 fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_scale() {
     let tagged = sides(true);
     let untagged = sides(false);
+    let read = scoreboard(1, &[("GER", "German Reich", known(293), known(120)), ("FRA", "France", known(180), known(90)), ("LUX", "Luxembourg", known(3), known(1))]);
     for scale in [1.0f32, 1.5, 1.75] {
         let kit = Kit::at(Scale::new(scale).unwrap());
-        for (m, w) in [(&tagged, 380.0), (&tagged, 400.0), (&tagged, 540.0), (&tagged, 600.0), (&untagged, 380.0), (&untagged, 600.0), (&five(), 220.0), (&five(), 250.0), (&five(), 300.0), (&five(), 360.0)] {
+        for (m, w) in [(&tagged, 380.0), (&tagged, 400.0), (&tagged, 540.0), (&tagged, 600.0), (&untagged, 380.0), (&untagged, 600.0), (&read, 170.0), (&five(), 170.0), (&five(), 190.0), (&five(), 220.0), (&five(), 250.0), (&five(), 300.0), (&five(), 360.0)] {
             let w = w * scale;
             let d = draw(&kit, m, None, &TableState::default(), body(w, 300.0));
             let l = &d.layout;
@@ -432,7 +437,18 @@ fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_sca
             for n in d.scene.semantics().iter().filter(|n| matches!(n.role, Role::ColumnHeader | Role::Label)) {
                 assert!(!meets(n.bounds), "at {scale}x and {w} px the box {:?} of {:?} for assistive technology meets the chip at {:?}", n.bounds, n.name, more.rect);
             }
-            if m.rows.len() == 3 && m.rows.info(0).country.is_some() {
+            if l.fit.rank_folded {
+                let first = l.placed.iter().find(|p| p.kind == PlacedKind::Row && !p.ghost).expect("a row");
+                let tip = tooltip(m, l, &TableTarget::Row(first.key.clone())).expect("a row whose rank folded has a card");
+                assert!(tip.rows.iter().any(|r| r.label == "Rank"), "at {scale}x and {w} px a folded rank, or why it is withheld, is not on the row's card: {:?}", tip.rows);
+            }
+            if m.rows.info(0).country.is_some() {
+                assert_eq!(l.max_scroll_x, 0.0, "at {scale}x and {w} px a table of countries scrolls while its rank or names can still give way");
+            }
+            if let Some(total) = l.placed(&RowKey::from("total")) {
+                assert!(texts(total).iter().any(|t| t.starts_with("Share")), "at {scale}x and {w} px the total row loses its label: {:?}", texts(total));
+            }
+            if m.rows.len() == 4 && m.rows.info(0).country.is_some() {
                 let sorted = l.heads.iter().find(|h| h.sorted.is_some()).unwrap();
                 assert_eq!(glyphs(&sorted.text), "Participation", "at {scale}x and {w} px the sorted heading is cut while the names can still fold to their flags");
                 assert_eq!(l.max_scroll_x, 0.0, "at {scale}x and {w} px the shown columns scroll while the names can still fold");
