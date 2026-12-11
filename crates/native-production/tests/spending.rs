@@ -534,7 +534,7 @@ fn spending_and_repairs_carried_across_a_load_that_gave_the_country_a_new_object
     let campaign = Campaign { recording, stretches: vec![(0, 0, 5), (1, 6, 9)], span: Span::new(0, 9).unwrap(), ..loaded_campaign(false) };
     let military = &scope(&campaign, "military")[&9];
     assert_eq!((military.population.unplaced, military.population.refused.as_ref()), (0, None), "the earlier object's link names the country's slot");
-    assert_eq!(value(military, "KRR#0/land/t7/v1001"), &ic(640_000), "the total banked by the earlier object carries on under the country");
+    assert_eq!(value(military, "KRR#0/land/t7/v1001").measured(), ic(640_000).measured(), "the total banked by the earlier object carries on under the country");
     let repaired = &states(&campaign, &repairs::DATASET, &[])[&9];
     assert_eq!((repaired.population.unplaced, value(repaired, "KRR#0")), (0, &ic(100_000)), "repairs sum every hour of the branch whichever object the game gave the country");
 }
@@ -561,9 +561,9 @@ fn spending_construction_and_repairs_carry_their_totals_across_a_load() {
 
     let missed = loaded_campaign(true);
     let whole = value(&scope(&missed, "military")[&9], "KRR#0").clone();
-    assert!(matches!(&whole, Value::Partial { value, bound: Bound::AtLeast, .. } if *value == Fixed::from_i64(540_000, 5).unwrap()) && says(&whole, &format!("May miss anything in an hour not recorded on {}", widget_data::date::format_day(5))) && says(&whole, &first_hour), "hours missed at the load make the carried total a lower bound naming them: {whole:?}");
+    assert!(matches!(&whole, Value::Partial { value, bound: Bound::AtLeast, .. } if *value == Fixed::from_i64(540_000, 5).unwrap()) && says(&whole, &format!("May miss anything in an hour not recorded on {}", widget_data::date::format_day(5))) && says(&whole, "read only in part"), "hours missed at the load make the carried total a lower bound naming them: {whole:?}");
     let built = value(&states(&missed, &construction::DATASET, &[])[&9], "KRR#0").clone();
-    assert!(matches!(&built, Value::Partial { bound: Bound::AtLeast, .. }) && says(&built, &first_hour), "{built:?}");
+    assert!(matches!(&built, Value::Partial { bound: Bound::AtLeast, .. }) && says(&built, "read only in part"), "{built:?}");
     let repaired = states(&missed, &repairs::DATASET, &[]);
     assert!(matches!(value(&repaired[&9], "KRR#0/~unattributed"), Value::Partial { value, .. } if *value == Fixed::from_i64(90_000, 5).unwrap()), "the hours missed at the load are not counted, and the rest of the branch is");
     assert!(value(&repaired[&9], "KRR#0/~unrecorded").reason().is_some(), "and the missed hours are named as a part");
