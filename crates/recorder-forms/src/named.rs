@@ -118,6 +118,8 @@ const FEED: &str = "This recording does not hold this event's date, item or deta
 const SPENT: &str = "This recording does not hold this spending's category, kind or item";
 const BUILT: &str = "This recording does not hold this spending's source, purpose or item";
 const LINE: &str = "This recording does not hold this production line's design, type, category or organisation";
+const CONVERSION: &str = "This recording does not hold this conversion's designs, type or category";
+const REFIT: &str = "This recording does not hold this refit's designs, type or category";
 const PRODUCED_TYPE: &str = "This recording does not hold this equipment type's name or picture";
 const PRODUCED_MODEL: &str = "This recording does not hold this design's or its type's name or picture";
 const LICENSED_DESIGN: &str = "This recording does not hold this licensed design's name or picture";
@@ -324,6 +326,8 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("production.civilian-use", None, CIVILIAN_PART), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::PAINT.key], native_production::civilian_use::named),
     resolved(naming("air.bombing", country(owner_or_part, BOMBED, Part::Key, When::Asked, true), BOMBED), Some(dataset::NAME.key), &PARTS, native_air::bombing::named),
     resolved(naming("production.lines", None, LINE), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key, "equipment", "factory", "category", "category-art", "category-key", "mio-art", "mio"], native_production::lines::named),
+    resolved(naming("production.conversions", None, CONVERSION), Some("to"), &native_production::conversions::NAMED_COLUMNS, native_production::conversions::named),
+    resolved(naming("naval.refit-history", None, REFIT), Some("to"), &native_naval::refit_history::NAMED_COLUMNS, native_naval::refit_history::named),
     resolved(naming("production.produced-types", None, PRODUCED_TYPE), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key, "factory", "category", "category-art", "category-key", "type-key"], native_production::produced_types::named),
     resolved(
         naming("production.produced-models", country(country_or_model, PRODUCED_MODEL, Part::Last, When::Asked, true), PRODUCED_MODEL),
@@ -420,7 +424,7 @@ fn unnamed(tag: &str) -> [Cell; 3] {
     Identity::unknown(tag, COUNTRY_UNNAMED).cells()
 }
 
-const UNNAMED_WHYS: &[&str] = &[ACE, BOMBED, BREAKDOWN_PARTS, BUILT, CAPITULATED, CIVILIAN_PART, COMMAND, CONSTRUCTION, COUNTRY_UNNAMED, DECISION, DIVISION, EQUIPMENT_PART, EVENT, FACTION_NAME, FACTION_RULE, FEED, FOCUS, IDEA, LAND_LOG_PLACE, LAND_PLACE, LEADER, LICENSED_DESIGN, LINE, MARKET, MONTH_PART, OPERATION, PEACE, PRODUCED_MODEL, PRODUCED_TYPE, PROJECT, RAID, SEA_DETAIL_PLACE, SEA_PLACE, SERVICE, SINKING, SPENT, TECHNOLOGY, UNPLACED, UNRESOLVED, WAR_LABEL];
+const UNNAMED_WHYS: &[&str] = &[ACE, BOMBED, BREAKDOWN_PARTS, BUILT, CAPITULATED, CIVILIAN_PART, COMMAND, CONSTRUCTION, CONVERSION, COUNTRY_UNNAMED, DECISION, DIVISION, EQUIPMENT_PART, EVENT, FACTION_NAME, FACTION_RULE, FEED, FOCUS, IDEA, LAND_LOG_PLACE, LAND_PLACE, LEADER, LICENSED_DESIGN, LINE, MARKET, MONTH_PART, OPERATION, PEACE, PRODUCED_MODEL, PRODUCED_TYPE, PROJECT, RAID, REFIT, SEA_DETAIL_PLACE, SEA_PLACE, SERVICE, SINKING, SPENT, TECHNOLOGY, UNPLACED, UNRESOLVED, WAR_LABEL];
 
 pub fn unresolved(reason: &str) -> bool {
     UNNAMED_WHYS.contains(&reason)

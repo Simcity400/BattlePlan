@@ -165,7 +165,7 @@ fn said_as_drawn(kit: &Kit, m: &TimeChartModel, hour: i32) -> Result<(), String>
                 }
                 _ => want.drawn.clone(),
             };
-            if shown != widget_core::Shown::of(want.look) || printed(&e.value) != label {
+            if shown != widget_core::Shown::of(want.look) || widget_core::format::unpadded(&printed(&e.value)) != widget_core::format::unpadded(&label) {
                 return Err(format!("{key:?}: end label {:?} drawn {shown:?}, reading {want:?}", printed(&e.value)));
             }
         }

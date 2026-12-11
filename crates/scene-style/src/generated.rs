@@ -3111,8 +3111,6 @@ pub struct LegendStyle {
     pub side_width: f32,
     pub wide_min: f32,
     pub missing_swatch_mark: ColourRole,
-    pub art_width: f32,
-    pub art_height: f32,
 }
 
 impl LegendStyle {
@@ -3133,8 +3131,6 @@ impl LegendStyle {
         side_width: 132.0,
         wide_min: 460.0,
         missing_swatch_mark: ColourRole::Missing,
-        art_width: 20.0,
-        art_height: 14.0,
     };
 
     fn at(d: &Self, scale: Scale) -> Self {
@@ -3155,13 +3151,11 @@ impl LegendStyle {
             side_width: scale.px(d.side_width),
             wide_min: scale.px(d.wide_min),
             missing_swatch_mark: d.missing_swatch_mark,
-            art_width: scale.px(d.art_width),
-            art_height: scale.px(d.art_height),
         }
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("legend", &["rowHeight", "entryGap", "swatch", "swatchGap", "swatchRadius", "swatchRadiusMax", "wrapMinHeight", "foldRowCount", "foldTipCount", "unitMaxRatio", "font", "ink", "hiddenInk", "sideWidth", "wideMin", "missingSwatchMark", "artWidth", "artHeight"])?;
+        let t = r.family("legend", &["rowHeight", "entryGap", "swatch", "swatchGap", "swatchRadius", "swatchRadiusMax", "wrapMinHeight", "foldRowCount", "foldTipCount", "unitMaxRatio", "font", "ink", "hiddenInk", "sideWidth", "wideMin", "missingSwatchMark"])?;
         Ok(Self {
             row_height: t.real("rowHeight")?,
             entry_gap: t.real("entryGap")?,
@@ -3179,8 +3173,6 @@ impl LegendStyle {
             side_width: t.real("sideWidth")?,
             wide_min: t.real("wideMin")?,
             missing_swatch_mark: t.colour("missingSwatchMark")?,
-            art_width: t.real("artWidth")?,
-            art_height: t.real("artHeight")?,
         })
     }
 }
@@ -5104,8 +5096,6 @@ pub struct BreakdownStyle {
     pub swatch_gap: f32,
     pub flag_w: f32,
     pub flag_h: f32,
-    pub art_w: f32,
-    pub art_h: f32,
     pub art_gap: f32,
     pub value_gap: f32,
     pub share_width: f32,
@@ -5216,8 +5206,6 @@ impl BreakdownStyle {
         swatch_gap: 7.0,
         flag_w: 20.0,
         flag_h: 13.0,
-        art_w: 40.0,
-        art_h: 20.0,
         art_gap: 6.0,
         value_gap: 14.0,
         share_width: 34.0,
@@ -5328,8 +5316,6 @@ impl BreakdownStyle {
             swatch_gap: scale.px(d.swatch_gap),
             flag_w: scale.px(d.flag_w),
             flag_h: scale.px(d.flag_h),
-            art_w: scale.px(d.art_w),
-            art_h: scale.px(d.art_h),
             art_gap: scale.px(d.art_gap),
             value_gap: scale.px(d.value_gap),
             share_width: scale.px(d.share_width),
@@ -5419,7 +5405,7 @@ impl BreakdownStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("breakdown", &["wideMin", "mediumMin", "compressedMin", "barHeight", "barRadius", "barGap", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "dimOpacity", "bracketHeight", "bracketGap", "rowHeight", "subRowHeight", "subIndent", "swatch", "swatchRadius", "swatchGap", "flagW", "flagH", "artW", "artH", "artGap", "valueGap", "shareWidth", "unitsGap", "nameMin", "dotSize", "dotGap", "nameFont", "openNameFont", "valueFont", "subValueFont", "shareFont", "footFont", "outsideHeight", "ringWide", "ringMedium", "ringCompressed", "ringGrowMax", "ringHeightRatio", "ringThickness", "outerWidth", "outerGap", "ringListGap", "sectorGap", "ringLift", "holeFigureFont", "holeNameFont", "mosaicGap", "mosaicChildGap", "mosaicRadius", "mosaicChildRadius", "groupHeight", "groupMinW", "groupMinH", "tilePad", "tileLineGap", "tileNameFont", "tileValueFont", "groupFont", "legendBottom", "detailGap", "detailHeadHeight", "detailRowHeight", "detailHeadFont", "detailFont", "detailFigureFont", "efficiencyWidth", "efficiencyHeight", "pairHeight", "pairBarHeight", "backSize", "openPartsCount", "smallLevelCount", "minSubRowCount", "tipPartsCount", "tileNameMinCount", "opensRatio", "closesRatio", "shadeRatios", "detailNoteRatio", "detailRoomRatio", "detailNameMin", "efficiencyGap", "pairFigureGap", "fitSlack", "hoverBandOutset", "tileMin", "tileTopRatio", "ringBandRatio", "holeFillRatio", "holeNameDropRatio", "hoverBand", "primaryInk", "secondaryInk", "tertiaryInk", "otherMark", "trackGround", "rule", "warnMark", "leftMark", "rightMark", "goodInk", "badInk", "fillInkDark", "fillInkLight"])?;
+        let t = r.family("breakdown", &["wideMin", "mediumMin", "compressedMin", "barHeight", "barRadius", "barGap", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "dimOpacity", "bracketHeight", "bracketGap", "rowHeight", "subRowHeight", "subIndent", "swatch", "swatchRadius", "swatchGap", "flagW", "flagH", "artGap", "valueGap", "shareWidth", "unitsGap", "nameMin", "dotSize", "dotGap", "nameFont", "openNameFont", "valueFont", "subValueFont", "shareFont", "footFont", "outsideHeight", "ringWide", "ringMedium", "ringCompressed", "ringGrowMax", "ringHeightRatio", "ringThickness", "outerWidth", "outerGap", "ringListGap", "sectorGap", "ringLift", "holeFigureFont", "holeNameFont", "mosaicGap", "mosaicChildGap", "mosaicRadius", "mosaicChildRadius", "groupHeight", "groupMinW", "groupMinH", "tilePad", "tileLineGap", "tileNameFont", "tileValueFont", "groupFont", "legendBottom", "detailGap", "detailHeadHeight", "detailRowHeight", "detailHeadFont", "detailFont", "detailFigureFont", "efficiencyWidth", "efficiencyHeight", "pairHeight", "pairBarHeight", "backSize", "openPartsCount", "smallLevelCount", "minSubRowCount", "tipPartsCount", "tileNameMinCount", "opensRatio", "closesRatio", "shadeRatios", "detailNoteRatio", "detailRoomRatio", "detailNameMin", "efficiencyGap", "pairFigureGap", "fitSlack", "hoverBandOutset", "tileMin", "tileTopRatio", "ringBandRatio", "holeFillRatio", "holeNameDropRatio", "hoverBand", "primaryInk", "secondaryInk", "tertiaryInk", "otherMark", "trackGround", "rule", "warnMark", "leftMark", "rightMark", "goodInk", "badInk", "fillInkDark", "fillInkLight"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             medium_min: t.real("mediumMin")?,
@@ -5442,8 +5428,6 @@ impl BreakdownStyle {
             swatch_gap: t.real("swatchGap")?,
             flag_w: t.real("flagW")?,
             flag_h: t.real("flagH")?,
-            art_w: t.real("artW")?,
-            art_h: t.real("artH")?,
             art_gap: t.real("artGap")?,
             value_gap: t.real("valueGap")?,
             share_width: t.real("shareWidth")?,

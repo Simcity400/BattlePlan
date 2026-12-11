@@ -430,13 +430,12 @@ fn bars(w: &'static Widget, mix: bool, options: &Options, state: &State, populat
         (false, true) => Bind { ranks: true, ..views::common::countries(Bind::new(Measure::RaceParts { value: Arc::from("value"), parts }), options) },
         (false, false) => Bind { ranks: true, ..views::common::countries(Bind::race("value"), options) },
     };
-    let arts: Vec<(Arc<str>, widget_data::Art)> = r.level.parts.iter().zip(&keys).filter_map(|(p, key)| Some((Arc::clone(key), p.art.clone()?))).collect();
-    let (own_parts, part_art) = if designs(&r) { (Some(arts), Vec::new()) } else { (None, arts) };
+    let own_parts = designs(&r).then(|| r.level.parts.iter().zip(&keys).filter_map(|(p, key)| Some((Arc::clone(key), p.art.clone()?))).collect());
     let kept = widget_data::drill::Kept { opened, colours: merged(&kept, colours) };
     let facts = HOVER_FACTS.iter().filter(|key| table.column(key).is_some()).map(|key| Arc::from(*key)).collect();
     let secondary = (!mix && table.column(BESIDE).is_some()).then(|| (Some(Arc::from(SAID)), Some(Arc::from(BESIDE))));
     let (readout, readout_note) = secondary.unwrap_or_default();
-    let bind = Bind { unit: Some(Arc::clone(&r.unit)), format: Some(Format::Integer), detail: Some(Arc::from(DETAIL)), own_parts, part_art, kept: Some(kept), facts, readout, readout_note, ..bind };
+    let bind = Bind { unit: Some(Arc::clone(&r.unit)), format: Some(Format::Integer), detail: Some(Arc::from(DETAIL)), own_parts, kept: Some(kept), facts, readout, readout_note, ..bind };
     let Population { refused, unplaced, breakdown } = population.clone();
     let model = widget_models::bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_models::bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())?;
     with_drill(model, &r, &keys)

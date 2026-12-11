@@ -2316,10 +2316,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
         b.subject(tag);
     }
     if let Some(empty) = &lines.empty {
-        match empty.why() {
-            Some(why) => b.empty_because(empty.label(), why),
-            None => b.empty(empty.label()),
-        };
+        b.empty_state(empty.clone());
     } else if lines.top.is_some() {
         b.empty("No Country Above Zero");
     } else {

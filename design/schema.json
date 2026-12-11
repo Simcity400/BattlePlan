@@ -393,9 +393,7 @@
    "hiddenInk",
    "sideWidth",
    "wideMin",
-   "missingSwatchMark",
-   "artWidth",
-   "artHeight"
+   "missingSwatchMark"
   ],
   "missing": [
    "stubWidth",
@@ -879,8 +877,6 @@
    "swatchGap",
    "flagW",
    "flagH",
-   "artW",
-   "artH",
    "artGap",
    "valueGap",
    "shareWidth",

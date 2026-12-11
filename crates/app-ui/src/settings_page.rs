@@ -332,17 +332,25 @@ fn nav(m: &mut Menu<'_>, app: &App, at: Section, height: f32, acts: &mut Vec<Act
 fn result_line(m: &mut Menu<'_>, entry: &SettingEntry, query: &str) {
     let c = m.kit.c;
     let title = entry.title;
-    match marked(title, query) {
-        Some((from, to)) => {
-            if from > 0 {
-                m.text(&title[..from], c.nav_parent_font, c.row_ink);
+    let pad = m.kit.space(SpaceRole::Xs);
+    let lines = Style { flex_wrap: FlexWrap::Wrap, gap: taffy::Size { width: length(c.nav_row_gap), height: length(0.0) }, padding: build::pad(0.0, pad), ..build::grow(build::row(0.0)) };
+    m.boxed(lines, |m| {
+        m.boxed(Style { flex_wrap: FlexWrap::Wrap, flex_grow: 1.0, flex_shrink: 1.0, min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::row(0.0) }, |m| match marked(title, query) {
+            Some((from, to)) => {
+                for (run, font) in [(&title[..from], c.nav_parent_font), (&title[from..to], c.nav_parent_current_font), (&title[to..], c.nav_parent_font)] {
+                    for word in run.split_inclusive(' ') {
+                        m.text(word, font, c.row_ink);
+                    }
+                }
             }
-            m.text(&title[from..to], c.nav_parent_current_font, c.row_ink);
-            m.label(&title[to..], c.nav_parent_font, c.row_ink, false);
-        }
-        None => m.label(title, c.nav_parent_font, c.row_ink, false),
-    }
-    m.text(page_label(entry.section), c.nav_detail_font, c.quiet_ink);
+            None => {
+                for word in title.split_inclusive(' ') {
+                    m.text(word, c.nav_parent_font, c.row_ink);
+                }
+            }
+        });
+        m.wrapped(page_label(entry.section), c.nav_detail_font, c.quiet_ink);
+    });
 }
 
 fn map_children(m: &mut Menu<'_>, at: Section, acts: &mut Vec<Act>) {

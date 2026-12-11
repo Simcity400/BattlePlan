@@ -1064,8 +1064,9 @@ fn clicking_a_timeline_run_label_seeks_to_that_run() {
     texts.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
     let bar = |run: &str| placed.runs.iter().zip(placed.runs.iter().skip(1)).find_map(|(own, mk)| match (own, mk) {
         (Mark::Own(Some(TimelineTarget::Run(_, k))), Mark::Rect { rect, .. }) if k == &run_key("l", run) => Some(l.to_panel(placed, rect.from, true)),
+        (Mark::Own(Some(TimelineTarget::Run(_, k))), Mark::Line { ends, .. }) if k == &run_key("l", run) => Some(l.to_panel(placed, Rect::new(ends.from.0.x, ends.from.0.y, ends.from.1.x, ends.from.1.y), true)),
         _ => None,
-    }).unwrap();
+    }).unwrap_or_else(|| panic!("run {run} draws a bar or, shorter than a tick, a line"));
     let point_on = |(origin, text): &(Point, scene_marks::ShapedText)| {
         let at = l.to_panel(placed, Rect::new(origin.x, origin.y, origin.x, origin.y), true);
         Point::new(at.x0 + text.glyphs[0].x as f32 + 2.0, at.y0 - f32::midpoint(0.0, text.ascent))

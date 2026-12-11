@@ -559,7 +559,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
         Command {
             name: "recording info",
             group: Group::Library,
-            summary: "Describes one recording: format, campaign, game build, mod stack, DLC, sessions and recorded span.",
+            summary: "Describes one recording: format, campaign, game build, mod stack, DLC, sessions, recorded span and whether its analytics are up to date.",
             effect: Effect::Read,
             confirm: Confirm::Never,
             runs: Runs::SessionOptional,
@@ -570,6 +570,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 ("game", obj(&[("build", s()), ("language", s())])), ("modStack", arr(obj(&[("id", s()), ("name", s()), ("version", s())]))),
                 ("dlc", strings()), ("captureMode", s()), ("sessions", arr(obj(&[("id", int()), ("build", s())]))),
                 ("span", opt(obj(&[("first", time()), ("last", time())]))), ("branches", int()), ("mainBranch", opt(int())), ("contentVerified", boolean()),
+                ("analytics", obj(&[("state", json!({ "enum": ["current", "thisSessionOnly", "stillRecording", "notUpdated"] })), ("reason?", s()), ("error?", s())])),
             ]),
             errors: errors!(RECORDING_ERRORS, SESSION_ERRORS),
             notes: "",

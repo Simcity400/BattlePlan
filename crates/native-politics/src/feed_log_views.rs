@@ -19,6 +19,7 @@ pub const EVENT_DETAIL: &str = "politics:event";
 pub const DECISION_DETAIL: &str = "politics:decision";
 pub const VIEW: &str = "View";
 pub const SINCE_FIRED: &str = "Since Fired";
+pub const EXPIRES: &str = "Expires";
 const UNDER_A_DAY: &str = "Under a day";
 const NOT_A_READING: &str = "The log holds no reading here";
 const HOURS_PER_DAY: i64 = 24;
@@ -184,6 +185,54 @@ fn token_tip(cell: &Cell) -> Option<TipLine> {
         Cell::Text(token @ TextValue::Known(_)) => Some(TipLine::text("Content Identity", token.clone())),
         _ => None,
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChoiceState {
+    Chosen { at: i32 },
+    Awaiting { due: Option<i32> },
+    Expired { at: i32 },
+    Offers(TextValue),
+}
+
+fn int_hour(cell: Option<&Cell>) -> Option<i32> {
+    match cell {
+        Some(Cell::Int(at)) => i32::try_from(*at).ok(),
+        _ => None,
+    }
+}
+
+pub fn choice_state(cells: &[Cell], hour: i32) -> ChoiceState {
+    let resolved = int_hour(cells.get(choice::RESOLVED));
+    match (text(&cells[choice::OPTION]), resolved) {
+        (TextValue::NotApplicable(why), _) if why.as_str() == feed_logs::AWAITING => match int_hour(cells.get(choice::EXPIRES)) {
+            Some(due) if feed_logs::past_due(i64::from(due), i64::from(hour)) => ChoiceState::Offers(TextValue::NotRecorded(reason(feed_logs::UNSEEN_END))),
+            due => ChoiceState::Awaiting { due },
+        },
+        (TextValue::NotApplicable(why), Some(at)) if why.as_str() == feed_logs::EXPIRED => ChoiceState::Expired { at },
+        (TextValue::Known(_) | TextValue::Partial { .. }, Some(at)) => ChoiceState::Chosen { at },
+        (TextValue::NotRecorded(why), Some(at)) if why.as_str() == feed_logs::NO_OPTION => ChoiceState::Chosen { at },
+        (other, _) => ChoiceState::Offers(other),
+    }
+}
+
+pub fn choice_words(state: &ChoiceState, option: TextValue) -> TextValue {
+    match state {
+        ChoiceState::Awaiting { .. } => known(feed_logs::AWAITING),
+        ChoiceState::Expired { .. } => known(feed_logs::EXPIRED),
+        ChoiceState::Offers(value) => value.clone(),
+        ChoiceState::Chosen { .. } => option,
+    }
+}
+
+pub fn expiry(due: i32, hour: i32) -> String {
+    let left = day_of(due) - day_of(hour);
+    let when = match left {
+        left if left < 0 => "at the next daily check".to_owned(),
+        0 => "today".to_owned(),
+        left => format!("in {}", days_text(left)),
+    };
+    format!("{} \u{b7} {when}", format_day(due))
 }
 
 fn lettered(letter: &Cell, option: TextValue) -> TextValue {
@@ -388,19 +437,23 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
         let mut parties = Vec::new();
         parties.extend(who(&labels, &cells[choice::RECEIVER]));
         parties.extend(who(&labels, &cells[choice::SENDER]));
-        let chosen = match &cells[choice::RESOLVED] {
-            Cell::Int(at) => Some(i32::try_from(*at).unwrap_or(when)),
-            _ => None,
+        let state = choice_state(cells, hour);
+        let picked = choice_words(&state, text(&cells[choice::OPTION]));
+        let timing = |at: i32, what: &str| {
+            let days = day_of(at) - day_of(when);
+            let after = if days > 0 { days_text(days) } else { "same day".to_owned() };
+            TipLine::text("Timing", known(&format!("{} \u{2192} {what} {} \u{b7} {after}", format_day(when), format_day(at))))
         };
-        let picked = text(&cells[choice::OPTION]);
-        let mut tips = match (chosen, &picked) {
-            (Some(at), _) => {
-                let days = day_of(at) - day_of(when);
-                let after = if days > 0 { days_text(days) } else { "same day".to_owned() };
-                vec![TipLine::text("Timing", known(&format!("{} \u{2192} chosen {} \u{b7} {after}", format_day(when), format_day(at))))]
+        let mut tips = match &state {
+            ChoiceState::Chosen { at } => vec![timing(*at, "chosen")],
+            ChoiceState::Expired { at } => vec![timing(*at, "expired")],
+            ChoiceState::Awaiting { due } => {
+                let mut tips = vec![TipLine::text(SINCE_FIRED, known(&since(when, hour)))];
+                tips.extend(due.map(|due| TipLine::text(EXPIRES, known(&expiry(due, hour)))));
+                tips
             }
-            (None, TextValue::NotApplicable(_)) => vec![TipLine::text(SINCE_FIRED, known(&since(when, hour)))],
-            (None, _) => Vec::new(),
+            ChoiceState::Offers(TextValue::NotApplicable(_)) => Vec::new(),
+            ChoiceState::Offers(_) => vec![TipLine::text(SINCE_FIRED, known(&since(when, hour)))],
         };
         tips.extend(token_tip(&cells[choice::TOKEN]));
         let r = t
@@ -410,15 +463,15 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             .who(name, Who::new(text(&cells[choice::NAME])))
             .who(kind, who_item(text(&cells[choice::KIND]), art_of(&cells[choice::ART]).filter(|_| artwork)))
             .flags(country, parties)
-            .text(option, lettered(&cells[choice::LETTER], picked.clone()))
+            .text(option, lettered(&cells[choice::LETTER], picked))
             .text(description, text(&cells[choice::DESCRIPTION]))
             .action(view, VIEW)
             .detail(EVENT_DETAIL, &subject(row, page.ask.filter.as_ref()))
             .tips(tips);
-        let r = match (chosen, &picked) {
-            (Some(at), _) => r.at(resolved, at),
-            (None, TextValue::NotRecorded(why)) => r.date(resolved, Value::NotRecorded(why.clone())),
-            (None, _) => r,
+        let r = match (&state, &cells[choice::RESOLVED]) {
+            (ChoiceState::Chosen { at } | ChoiceState::Expired { at }, _) => r.at(resolved, *at),
+            (_, Cell::Value(absent)) => r.date(resolved, absent.clone()),
+            _ => r,
         };
         if !o.children.is_empty() {
             r.branch();

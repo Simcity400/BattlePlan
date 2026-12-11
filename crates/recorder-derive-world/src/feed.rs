@@ -502,7 +502,7 @@ impl Writer for Feed {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn tables(&self) -> &'static [Output] {

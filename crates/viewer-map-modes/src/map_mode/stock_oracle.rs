@@ -3,6 +3,7 @@ pub(super) fn stock_fill(stock: Stock, inputs: &Inputs) -> io::Result<ModeFill> 
     use Source::{Country, Empty, Mode, Strategic};
     let political = inputs.content.defines.country_channel;
     let mut warnings = Vec::new();
+    let mut quiet = None;
     let variant = |variant, warnings: &mut Vec<String>| -> io::Result<Draw> {
         let country = country_variant(variant, inputs, warnings)?;
         Ok(Draw {
@@ -46,9 +47,9 @@ pub(super) fn stock_fill(stock: Stock, inputs: &Inputs) -> io::Result<ModeFill> 
         Stock::Players => variant(Variant::Players, &mut warnings)?,
         Stock::Ideology => variant(Variant::Ideology, &mut warnings)?,
         Stock::States => over_countries(states(inputs, &mut warnings)?),
-        Stock::Resistance => over_countries(occupation(false, inputs, &mut warnings)?),
-        Stock::Compliance => over_countries(occupation(true, inputs, &mut warnings)?),
-        Stock::Operatives => over_countries(operatives(inputs, &mut warnings)?),
+        Stock::Resistance => over_countries(occupation(false, inputs, &mut warnings, &mut quiet)?),
+        Stock::Compliance => over_countries(occupation(true, inputs, &mut warnings, &mut quiet)?),
+        Stock::Operatives => over_countries(operatives(inputs, &mut warnings, &mut quiet)?),
         Stock::Diplomacy => {
             let layer = diplomacy(inputs, &mut warnings)?;
             Draw {
@@ -117,6 +118,7 @@ pub(super) fn stock_fill(stock: Stock, inputs: &Inputs) -> io::Result<ModeFill> 
         draw: Some(draw),
         warnings,
         colour: None,
+        quiet,
     })
 }
 
@@ -623,7 +625,7 @@ fn network_color(defines: &ModeDefines, strength: i64, quiet: bool) -> [f32; 4] 
     std::array::from_fn(|i| (to[i] - from[i]) * t + from[i])
 }
 
-fn operatives(inputs: &Inputs, warnings: &mut Vec<String>) -> io::Result<Option<ModeLayer>> {
+fn operatives(inputs: &Inputs, warnings: &mut Vec<String>, quiet: &mut Option<Quiet>) -> io::Result<Option<ModeLayer>> {
     let defines = &inputs.content.defines;
     let Some(selected) = inputs.selected else {
         warnings.push("The operatives map mode needs a viewing country".to_owned());
@@ -642,6 +644,9 @@ fn operatives(inputs: &Inputs, warnings: &mut Vec<String>) -> io::Result<Option<
         .iter()
         .map(|state| (state.id, state.controller))
         .collect::<HashMap<_, _>>();
+    if !networks.iter().any(|row| row.local_strength_raw > 0 && countries.slot(row.owner_country) == Some(selected)) {
+        *quiet = Some(Quiet::Networks {});
+    }
     let mut styles = BTreeMap::new();
     let mut unknown_states = 0;
     for row in networks {
@@ -696,6 +701,7 @@ fn occupation(
     compliance: bool,
     inputs: &Inputs,
     warnings: &mut Vec<String>,
+    quiet: &mut Option<Quiet>,
 ) -> io::Result<Option<ModeLayer>> {
     let mode = if compliance {
         "compliance"
@@ -756,6 +762,9 @@ fn occupation(
         warnings.push(format!(
             "The {mode} map mode leaves {missing} controlled states unfilled without a StateResistance row"
         ));
+    }
+    if !owned.iter().any(|state| by_state.get(state).is_some_and(|row| row.country as i32 > 0)) {
+        *quiet = Some(Quiet::Occupies {});
     }
     warnings.push(format!(
         "The {mode} map mode shows the recording's sampled StateResistance values"

@@ -178,7 +178,7 @@ const INPUTS: [Input; 18] = [
 
 pub static FEED_LOG: Descriptor = Descriptor {
     name: "politics.feed",
-    version: 3,
+    version: 4,
     title: "Event feed",
     shape: Shape::Log,
     key: "One occurrence for every dated event the recording holds or derives of the kinds the feed lists: native war, peace, annexation, release, state and guarantee events, country or news events fired, options chosen, decisions, event windows, nuclear strikes, war starts, capitulations, inferred peace (amended when a late native peace arrives), faction joins and departures, subject relations and finished special projects; its child rows are the event's recorded details",
@@ -1629,7 +1629,7 @@ impl Feed {
         } else if kind == code::EVENT_OPTION {
             let fired = occurrence::event_key(date, occurrence::scopes(events, f.scopes, at).as_deref(), &self.holding);
             details.push(Detail::named(date, "Chosen option", code(words::OPTION, [feed_logs::option_key(token.as_deref(), n(f.option)), fired.clone()])));
-            (code(words::EVENT, [optional(token.as_deref()), fired]), [actor, Party::Nobody])
+            (code(words::EVENT, [optional(token.as_deref()), fired]), [target, Party::Nobody])
         } else {
             let fired = occurrence::event_key(date, occurrence::scopes(events, f.scopes, at).as_deref(), &self.holding);
             if let Some(token) = &token {
