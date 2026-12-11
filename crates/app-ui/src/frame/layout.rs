@@ -312,6 +312,18 @@ impl Builder<'_> {
         self.inked_ghost(ctl, size, round, (icon, Ink::Quiet), glyph)
     }
 
+    fn action(&self, ctl: Ctl, icon: Icon, word: Option<&str>) -> El {
+        let c = self.c;
+        match word {
+            Some(word) => el(
+                Style { size: tall(c.bar_ghost_size), padding: pad(c.bar_chip_pad_left, c.bar_chip_pad_right, 0.0, 0.0), flex_shrink: 0.0, ..row(c.bar_chip_gap) },
+                Kind::Control(ctl, Skin::plain(Hover::Fill, c.bar_ghost_radius)),
+                vec![self.icon(icon, c.bar_icon_size, Ink::Quiet), self.text(word, c.bar_chip_font, Ink::Quiet)],
+            ),
+            None => self.ghost(ctl, c.bar_ghost_size, false, icon, c.bar_icon_size),
+        }
+    }
+
     fn inked_ghost(&self, ctl: Ctl, size: f32, round: bool, (icon, ink): (Icon, Ink), glyph: f32) -> El {
         let skin = Skin::plain(Hover::Fill, if round { self.round(size) } else { self.c.bar_ghost_radius });
         el(centred(size, size), Kind::Control(ctl, skin), vec![self.icon(icon, glyph, ink)])
@@ -597,7 +609,7 @@ impl Builder<'_> {
                 Tool::Mute if bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true)) => Icon::VolumeOff,
                 _ => super::tool_icon(tool),
             };
-            right.push(self.ghost(Ctl::Tool(tool), c.bar_ghost_size, false, icon, c.bar_icon_size));
+            right.push(self.action(Ctl::Tool(tool), icon, (!fold.bare).then(|| super::action_word(bar, Ctl::Tool(tool)))));
         }
         if fold.tools > 0 || fold.aircraft {
             right.push(self.ghost(Ctl::More, c.bar_ghost_size, false, Icon::More, c.bar_icon_size));
@@ -616,12 +628,14 @@ impl Builder<'_> {
         match bar.page_actions {
             super::PageActions::None => {}
             super::PageActions::View => {
-                actions.push(self.ghost(Ctl::Edit, c.bar_ghost_size, false, Icon::Edit, c.bar_icon_size));
-                actions.push(self.ghost(Ctl::ExportPage, c.bar_ghost_size, false, Icon::Upload, c.bar_icon_size));
+                for (ctl, icon) in [(Ctl::Edit, Icon::Edit), (Ctl::ExportPage, Icon::Upload)] {
+                    actions.push(self.action(ctl, icon, (!fold.bare).then(|| super::action_word(bar, ctl))));
+                }
             }
             super::PageActions::Arranging { dirty, .. } => {
-                actions.push(self.ghost(Ctl::AddWidget, c.bar_ghost_size, false, Icon::Plus, c.bar_icon_size));
-                actions.push(self.ghost(Ctl::ResetLayout, c.bar_ghost_size, false, Icon::Undo, c.bar_icon_size));
+                for (ctl, icon) in [(Ctl::AddWidget, Icon::Plus), (Ctl::ResetLayout, Icon::Undo)] {
+                    actions.push(self.action(ctl, icon, (!fold.bare).then(|| super::action_word(bar, ctl))));
+                }
                 actions.push(el(Style { size: sq(self.hairline(), c.bar_sep_height), margin: edge(c.bar_sep_margin_left, c.bar_sep_margin_left, 0.0, 0.0), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]));
                 actions.push(el(
                     Style { size: tall(c.bar_chip_height), padding: pad(c.bar_chip_pad_left, c.bar_chip_pad_right, 0.0, 0.0), ..row(c.bar_chip_gap) },
@@ -761,6 +775,7 @@ fn docked_width(side: &super::Side) -> f32 {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Fold {
+    pub bare: bool,
     pub tools: usize,
     pub aircraft: bool,
 }
@@ -812,8 +827,12 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
     let mut aircraft_folded = false;
     let mut fold = Fold::default();
     let list = model.bar.tools.as_ref().map(super::Tools::list).unwrap_or_default();
+    if deficit(&items, c) >= 1.0 {
+        fold.bare = true;
+        (items, contents) = shell(&b, model, size, fold);
+    }
     if deficit(&items, c) >= 1.0 && (list.len() > 1 || model.bar.aircraft.is_some()) {
-        fold = Fold { tools: list.len().saturating_sub(1), aircraft: false };
+        fold.tools = list.len().saturating_sub(1);
         (items, contents) = shell(&b, model, size, fold);
         if deficit(&items, c) >= 1.0 && model.bar.aircraft.is_some() {
             fold.aircraft = true;
@@ -1428,6 +1447,35 @@ mod tests {
         }
         assert_eq!(narrow.folded.as_slice(), &all[1..], "at 800 px only Map Settings stays; every other tool folds into More Map Tools");
         assert!(narrow.find(Ctl::Tool(Tool::Settings)).is_some());
+    }
+
+    #[test]
+    fn the_bar_s_actions_say_their_words_together_when_they_all_fit_and_fold_to_icons_together_when_not() {
+        let worded = |l: &Laid, ctls: &[Ctl]| ctls.iter().map(|ctl| label_of(l, *ctl).map(|(text, _)| text)).collect::<Vec<_>>();
+        let page = [Ctl::Edit, Ctl::ExportPage];
+        let wide = laid(&model(Location::Analytics, 3, 3, false), (1920.0, 1080.0), &Scroll::default());
+        assert_eq!(worded(&wide, &page), [Some(crate::arrange::EDIT.to_owned()), Some(super::super::input::EXPORT_PAGE.to_owned())], "at 1920 px Edit Layout and Export Page say their words");
+        let edit = wide.rect_of(Ctl::Edit).expect("edit");
+        let (_, word) = label_of(&wide, Ctl::Edit).expect("a word");
+        assert!(word.x0 >= edit.x0 && word.x1 <= edit.x1, "the word lies inside its control, so it takes the click: {word:?} {edit:?}");
+        let map = model(Location::Map, 3, 3, false);
+        let tools: Vec<Ctl> = map.bar.tools.as_ref().expect("map tools").list().into_iter().map(Ctl::Tool).collect();
+        let roomy = laid(&map, (2600.0, 1080.0), &Scroll::default());
+        assert!(worded(&roomy, &tools).iter().all(Option::is_some), "with room the map's tools say their words too");
+        for (model, ctls) in [(model(Location::Analytics, 3, 3, false), page.to_vec()), (map, tools)] {
+            for width in (700..=2600).step_by(20) {
+                let l = laid(&model, (width as f32, 1080.0), &Scroll::default());
+                let shown: Vec<Ctl> = ctls.iter().copied().filter(|ctl| l.find(*ctl).is_some()).collect();
+                let words = worded(&l, &shown);
+                assert!(words.iter().all(Option::is_some) || words.iter().all(Option::is_none), "{width}: the set is worded together or not at all: {words:?}");
+                assert!(words.iter().all(Option::is_none) || (l.folded.is_empty() && l.find(Ctl::More).is_none()), "{width}: words are dropped before any tool folds into More");
+                if let (Some(first), Some(speed)) = (shown.first().and_then(|ctl| l.rect_of(*ctl)), l.rect_of(Ctl::Speed)) {
+                    assert!(first.x0 >= speed.x1, "{width}: the actions never slide under play and speed");
+                }
+            }
+        }
+        let narrow = laid(&model(Location::Analytics, 3, 3, false), (800.0, 900.0), &Scroll::default());
+        assert_eq!(worded(&narrow, &page), [None, None], "at 800 px both are icons");
     }
 
     #[test]

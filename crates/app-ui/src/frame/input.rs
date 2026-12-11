@@ -219,10 +219,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             n.value = bar.transport.as_ref().map(|t| t.speed.clone());
             n.expanded = bar.transport.as_ref().map(|t| t.speed_open);
         }),
-        Ctl::Edit => Named::button(crate::arrange::EDIT),
-        Ctl::ExportPage => Named::button(EXPORT_PAGE),
-        Ctl::AddWidget => Named::button(crate::arrange::ADD_WIDGET),
-        Ctl::ResetLayout => Named::button(crate::arrange::CONFIRM_RESET),
+        Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout => Named::button(super::action_word(bar, ctl)),
         Ctl::Discard => Named::button(crate::arrange::DISCARD),
         Ctl::Done => Named::button(crate::arrange::DONE),
         Ctl::DoneMenu => Named::button(SAVE_OPTIONS).with(|n| n.expanded = Some(kit_ui::popover_is_open(ctx, done_menu_id()))),
@@ -247,9 +244,8 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             }
         }),
         Ctl::Date => Named::button(SHOW_PLAYHEAD).with(|n| n.value = model.timeline.as_ref().and_then(date_value)),
-        Ctl::Tool(Tool::Mute) if bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true)) => Named::button(crate::chrome::UNMUTE),
-        Ctl::Tool(Tool::PopOut) if bar.tools.as_ref().is_some_and(|tools| tools.popout == Some(true)) => Named::button(crate::map::BRING_BACK).with(|n| n.selected = Some(true)),
-        Ctl::Tool(tool) => Named::button(tool_name(tool)).with(|n| {
+        Ctl::Tool(Tool::PopOut) if bar.tools.as_ref().is_some_and(|tools| tools.popout == Some(true)) => Named::button(super::action_word(bar, ctl)).with(|n| n.selected = Some(true)),
+        Ctl::Tool(tool) => Named::button(super::action_word(bar, ctl)).with(|n| {
             if let (Tool::Camera(at), Some(tools)) = (tool, &bar.tools) {
                 n.selected = tools.camera.map(|(mode, _)| mode == at);
             }

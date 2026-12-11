@@ -326,6 +326,20 @@ impl Tools {
     }
 }
 
+pub fn action_word(bar: &Bar, ctl: Ctl) -> &'static str {
+    let tools = bar.tools.as_ref();
+    match ctl {
+        Ctl::Edit => crate::arrange::EDIT,
+        Ctl::ExportPage => input::EXPORT_PAGE,
+        Ctl::AddWidget => crate::arrange::ADD_WIDGET,
+        Ctl::ResetLayout => crate::arrange::CONFIRM_RESET,
+        Ctl::Tool(Tool::Mute) if tools.is_some_and(|tools| tools.muted == Some(true)) => crate::chrome::UNMUTE,
+        Ctl::Tool(Tool::PopOut) if tools.is_some_and(|tools| tools.popout == Some(true)) => crate::map::BRING_BACK,
+        Ctl::Tool(tool) => input::tool_name(tool),
+        _ => "",
+    }
+}
+
 pub fn tool_icon(tool: Tool) -> Icon {
     match tool {
         Tool::Settings => Icon::Settings,
