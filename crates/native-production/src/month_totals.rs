@@ -32,7 +32,7 @@ pub const COLUMNS: [ColumnSpec; 4] = [SLOT, MONTH, PART, AMOUNT];
 
 pub static MONTH_TOTALS: Descriptor = Descriptor {
     name: "production.spending-month-totals",
-    version: 3,
+    version: 4,
     title: "Production spending of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month the branch has read and part, and one row per slot and month with an empty part that says whether the whole month is recorded",
@@ -358,8 +358,12 @@ impl Fold for MonthTotals {
         Ok(())
     }
 
+    fn takes_up_load_hour(&self) -> bool {
+        true
+    }
+
     fn joined(&mut self, seam: dataset::fold::Seam) {
-        self.counting.joined(seam.missed());
+        self.counting.joined(seam);
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

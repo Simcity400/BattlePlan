@@ -87,7 +87,7 @@ pub const COLUMNS: [ColumnSpec; 25] = [
 
 pub static LEADER_CAREER: Descriptor = Descriptor {
     name: "land.leader-career",
-    version: 2,
+    version: 3,
     title: "Commander career snapshot",
     shape: Shape::Table,
     key: "One leader row per army or navy commander serving at the hour keyed by its 64-bit reference, plus held trait rows (<ref>/t/<ordinal>) and trait-training rows (<ref>/x/<ordinal>)",
@@ -1069,6 +1069,10 @@ impl Fold for LeaderCareerFold {
         self.keyed.settle();
         self.bank.settle();
         self.shown.settle()
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        true
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {

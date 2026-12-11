@@ -822,3 +822,32 @@ fn construction_spending_drills_from_a_building_type_into_its_projects() {
     assert!(repaired.len() == 1 && repaired[0].contains(&"Repairing".to_owned()), "repairs drill into the projects that repair it: {repaired:?}");
     assert_eq!(projects(&child_key(&new, "railway")).len(), 1, "a railway drills into its lines");
 }
+
+fn loaded_at_the_parents_last_hour() -> Campaign {
+    let recording = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |s, run, ordinal| {
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR)]);
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..Default::default() }]);
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 7, literal: b"zq_rifle_kit".to_vec() }, LexicalTokenRow { token: 11, literal: b"zq_plant_civil".to_vec() }]);
+        snapshot(s, TableId::VariantDefinitions, &[variant(RIFLE, EquipmentDomain::Land, 7, "Zarvel")]);
+        let spent = 100_000 * (i64::from(ordinal) + i64::from(run == 0));
+        snapshot(s, TableId::ProductionTotals, &[line(KRR, RIFLE, OutputPurpose::New, Recorded::Value(spent))]);
+        snapshot(s, TableId::ProductionCountryTotals, &[ProductionCountryTotalRow { country: KRR, spent: Recorded::Value(spent), spent_without_refits: Recorded::Value(spent), ..Default::default() }]);
+        snapshot(s, TableId::ProductionCoverage, &[coverage(ProductionCoverageRow::LINES, None), coverage(ProductionCoverageRow::ROCKET, None)]);
+        snapshot(s, TableId::ConstructionSpend, &[spend(0, false, false, 11, Some(spent), 0)]);
+    });
+    Campaign { recording, stretches: vec![(0, 0, 4), (1, 4, 9)], span: Span::new(0, 9).unwrap(), ..loaded_campaign(false) }
+}
+
+#[test]
+fn spending_and_construction_handed_the_parents_reading_of_the_load_hour_count_it() {
+    let campaign = loaded_at_the_parents_last_hour();
+    for (dataset, params, key) in [(&spending::DATASET, &[("scope", "military")][..], "KRR#0/land/t7/v1001"), (&construction::DATASET, &[][..], "KRR#0/new/b11")] {
+        let descriptor = dataset.descriptor;
+        let instance = descriptor.instance(descriptor.params(params.iter().copied()).unwrap());
+        let at = |handed: i32| dataset_fixtures::across_a_load(&campaign, Registration::Chain(dataset), &instance, (0, 0), (1, 4, 9), handed).state.expect("a table");
+        assert_eq!(value(&at(4), key), &ic(1_000_000), "{}: handed the parent's reading of the hour of the load, the branch counts every hour an unbroken run would", descriptor.name);
+        assert_eq!(value(&at(3), key), &ic(900_000), "{}: handed the hour before, the spending the parent counted in the hour of the load is lost, as the run counts again from zero", descriptor.name);
+    }
+}
