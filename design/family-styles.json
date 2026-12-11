@@ -1189,6 +1189,14 @@
    "opacity": "hoverMarkOpacity"
   },
   "trackGround": "bar-track",
+  "emptyMark": {
+   "role": "text-tertiary",
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
+  },
   "ownMark": "text-tertiary",
   "partialMark": "warning"
  },

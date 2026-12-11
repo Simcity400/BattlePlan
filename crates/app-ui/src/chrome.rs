@@ -636,7 +636,7 @@ impl Chrome {
                 let overlay_shown = crate::overlay::Shown { app, transport: model.bar.transport.as_ref(), timeline: model.timeline.as_ref(), camera: crate::overlay::Shown::camera_of(shown.map), pop_out: false, map_inputs: &shown.map_inputs };
                 overlay.show(&ctx, &kit, &overlay_shown, &mut acts);
             }
-            crate::menu::host::cover(&ctx);
+            crate::menu::host::cover(&ctx, kit.ink(kit.c.scrim_light_band));
             crate::menu::modal::after_frame(&ctx);
         });
         self.model = Some(model);
@@ -802,7 +802,7 @@ impl Chrome {
                 let overlay_shown = crate::overlay::Shown { app: shown.app, transport: transport.as_ref(), timeline: timeline.as_ref(), camera: crate::overlay::Shown::camera_of(shown.map), pop_out: true, map_inputs: &shown.map_inputs };
                 overlay.show(&ctx, &kit, &overlay_shown, &mut acts);
             }
-            crate::menu::host::cover(&ctx);
+            crate::menu::host::cover(&ctx, kit.ink(kit.c.scrim_light_band));
         });
         self.menus = crate::menu::sheets(&self.ctx);
         self.kept = None;

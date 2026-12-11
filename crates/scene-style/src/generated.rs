@@ -1148,6 +1148,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "heatMatrix.nameInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatMatrix.mutedInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatMatrix.hoverMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
+        Pairing { name: "heatMatrix.emptyMark", ink: Ink::Role(ColourRole::TextTertiary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatMatrix.ownMark", ink: Ink::Role(ColourRole::TextTertiary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "heatMatrix.partialMark", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "heatLanes.dateChipInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControl, 1.0)])], opacity: 1.0 },
@@ -5577,6 +5578,7 @@ pub struct HeatMatrixStyle {
     pub fill_ink_light: ColourRole,
     pub hover_mark: ColourRole,
     pub track_ground: ColourRole,
+    pub empty_mark: ColourRole,
     pub own_mark: ColourRole,
     pub partial_mark: ColourRole,
 }
@@ -5633,6 +5635,7 @@ impl HeatMatrixStyle {
         fill_ink_light: ColourRole::FillInkLight,
         hover_mark: ColourRole::TextPrimary,
         track_ground: ColourRole::BarTrack,
+        empty_mark: ColourRole::TextTertiary,
         own_mark: ColourRole::TextTertiary,
         partial_mark: ColourRole::Warning,
     };
@@ -5689,13 +5692,14 @@ impl HeatMatrixStyle {
             fill_ink_light: d.fill_ink_light,
             hover_mark: d.hover_mark,
             track_ground: d.track_ground,
+            empty_mark: d.empty_mark,
             own_mark: d.own_mark,
             partial_mark: d.partial_mark,
         }
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "nameGrowWidth", "cellMax", "cellGrowMax", "rowHeight", "rowGrowHeight", "rowMin", "rowMinTiny", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "marginGap", "marginMaxWidth", "figureDigits", "ownDot", "removeSize", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "hoverMarkOpacity", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "selectedBand", "selectedEdge", "selectedEdgeMark", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "hoverMark", "trackGround", "ownMark", "partialMark"])?;
+        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "nameGrowWidth", "cellMax", "cellGrowMax", "rowHeight", "rowGrowHeight", "rowMin", "rowMinTiny", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "marginGap", "marginMaxWidth", "figureDigits", "ownDot", "removeSize", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "hoverMarkOpacity", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "selectedBand", "selectedEdge", "selectedEdgeMark", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "hoverMark", "trackGround", "emptyMark", "ownMark", "partialMark"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             medium_min: t.real("mediumMin")?,
@@ -5747,6 +5751,7 @@ impl HeatMatrixStyle {
             fill_ink_light: t.colour("fillInkLight")?,
             hover_mark: t.colour("hoverMark")?,
             track_ground: t.colour("trackGround")?,
+            empty_mark: t.colour("emptyMark")?,
             own_mark: t.colour("ownMark")?,
             partial_mark: t.colour("partialMark")?,
         })
