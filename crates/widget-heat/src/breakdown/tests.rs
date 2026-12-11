@@ -433,6 +433,34 @@ fn every_view_draws_the_same_parts_and_a_ring_names_them_beside_the_dial() {
 }
 
 #[test]
+fn a_ring_label_sits_wholly_inside_its_band_and_over_every_sector() {
+    let kit = Kit::new();
+    let st = &kit.styles.breakdown;
+    let mut checked = 0;
+    for size in [(340.0, 170.0), (380.0, 175.0), (420.0, 190.0), (640.0, 320.0)] {
+        let mut m = (*spending(10, 640, 300, 360)).clone();
+        m.spec.0.form = Form::Ring;
+        m.spec.0.labels = true;
+        let p = panel(&kit, Valid::new(m).unwrap(), size);
+        let l = p.layout().unwrap();
+        let Some(dial) = l.dial else { continue };
+        let (centre, r1) = (dial.centre(), dial.width() / 2.0 - st.outer_width - st.outer_gap);
+        let last_sector = l.picture.iter().rposition(|m| matches!(m, crate::breakdown::Mark::Sector { .. })).unwrap_or(0);
+        for (at, m) in l.picture.iter().enumerate() {
+            let crate::breakdown::Mark::Text { key, text, origin, .. } = m else { continue };
+            if ![row("land"), row("air")].iter().any(|p| *key == crate::breakdown::layout::key("arc label", p)) {
+                continue;
+            }
+            checked += 1;
+            assert!(at > last_sector, "at {size:?} a label is drawn over every sector, never under the outer ring");
+            let corners = [(origin.x, origin.y - text.ascent), (origin.x + text.width, origin.y - text.ascent), (origin.x, origin.y + text.descent), (origin.x + text.width, origin.y + text.descent)];
+            assert!(corners.iter().all(|(x, y)| (x - centre.x).hypot(y - centre.y) <= r1 + 1.0), "at {size:?} a label stays inside its band: {corners:?} beyond {r1} of {centre:?}");
+        }
+    }
+    assert!(checked > 0, "some size draws its labels");
+}
+
+#[test]
 fn a_mosaic_lays_the_largest_part_top_left_whatever_the_recordings_order() {
     let kit = Kit::new();
     let mut b = BreakdownBuilder::new(1, Form::Mosaic, "Used", Format::Integer);
