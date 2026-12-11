@@ -79,6 +79,21 @@ impl Token {
         }
     }
 
+    fn fill_sparse(&mut self) {
+        if !self.text.is_empty() {
+            return;
+        }
+        let byte = match self.kind {
+            Kind::Equals => b'=',
+            Kind::Less => b'<',
+            Kind::Greater => b'>',
+            Kind::Open => b'{',
+            Kind::Close => b'}',
+            _ => return,
+        };
+        self.text.push(byte);
+    }
+
     fn shown(&self) -> String {
         match self.kind {
             Kind::End => "the end of the file".into(),
@@ -655,13 +670,21 @@ fn read_scoped<S: Copy>(
     dispatch: &mut dyn FnMut(S, &Field<'_>) -> Shape<S>,
 ) -> Read {
     content_reader_parser::parse_counts::parse(std::any::type_name::<S>(), bytes);
-    let mut reader = Reader::new(lex_with(bytes, mode, false, true));
+    let lexed = lex_with(bytes, mode, false, true);
+    let bom_offset = bytes.len() - lexed.source.as_ref().map_or(bytes.len(), |src| src.bytes.len());
+    let mut reader = Reader::new(lexed);
     reader.names = names;
     reader.effect_scope = scope;
     let items = match top {
         Top::File(node) => reader.file(node, dispatch),
         Top::Persistent(node) => reader.object_with_notes(node, dispatch, true),
     };
+    if bom_offset > 0 {
+        for (start, end) in &mut reader.item_spans {
+            *start += bom_offset;
+            *end += bom_offset;
+        }
+    }
     if let Some(cause) = &mut reader.unsettled {
         for note in reader.misreads.iter().filter(|note| note.count.is_some()) {
             cause.what.push_str(&format!("; {note}"));
@@ -1142,6 +1165,14 @@ impl<'n> Reader<'n> {
             }
             self.broken = false;
         }
+        if !self.stopped
+            && self.unsettled.is_none()
+            && self.peek().kind == Kind::End
+            && let Some(ref src) = self.source
+            && let Some(last) = self.item_spans.last_mut()
+        {
+            last.1 = src.bytes.len();
+        }
         items
     }
 
@@ -1280,6 +1311,8 @@ impl<'n> Reader<'n> {
                 );
             }
         }
+        self.key.fill_sparse();
+        self.value.fill_sparse();
         let shape = dispatch(
             schema,
             &Field {
@@ -1438,9 +1471,9 @@ impl<'n> Reader<'n> {
                 }
                 Value::Block(items)
             }
-            Shape::ObjectIfOpen(_) => Value::Scalar(value.text.clone()),
+            Shape::ObjectIfOpen(_) => Value::Scalar(value.bytes().to_vec()),
             Shape::Object(_) | Shape::Twice(_) => unreachable!("handled above"),
-            Shape::ListIfOpen if !opens => Value::Scalar(value.text.clone()),
+            Shape::ListIfOpen if !opens => Value::Scalar(value.bytes().to_vec()),
             Shape::List | Shape::ListIfOpen => {
                 if !opens {
                     self.misread(
@@ -1473,7 +1506,7 @@ impl<'n> Reader<'n> {
                     self.skip_current_block();
                     Value::Block(Vec::new())
                 } else {
-                    Value::Scalar(value.text.clone())
+                    Value::Scalar(value.bytes().to_vec())
                 }
             }
             Shape::Skip => {
@@ -1481,7 +1514,7 @@ impl<'n> Reader<'n> {
                     self.skip_reported();
                     Value::Block(Vec::new())
                 } else {
-                    Value::Scalar(value.text.clone())
+                    Value::Scalar(value.bytes().to_vec())
                 }
             }
             Shape::Body(schema) if opens => Value::Block(self.object(schema, dispatch)),
@@ -1591,7 +1624,7 @@ impl<'n> Reader<'n> {
                     self.unknown_scopes.pop();
                     Value::Block(items)
                 } else {
-                    Value::Scalar(value.text.clone())
+                    Value::Scalar(value.bytes().to_vec())
                 }
             }
             Shape::Statements(node) => Value::Block(self.statements(node, dispatch)),
@@ -1611,7 +1644,7 @@ impl<'n> Reader<'n> {
             Shape::Expression => self.math_expression(),
             Shape::LimitedBody(schema) => Value::Block(self.limited_body(schema, key, dispatch)),
             Shape::ScriptedKey if opens => Value::Block(self.scripted_key()),
-            Shape::ScriptedKey => Value::Scalar(value.text.clone()),
+            Shape::ScriptedKey => Value::Scalar(value.bytes().to_vec()),
             Shape::TechnologyEquipment => Value::Block(self.raw_list(true, false, false)),
             Shape::Color => self.color(key),
             Shape::StopFile => {
@@ -1626,14 +1659,14 @@ impl<'n> Reader<'n> {
                     self.skip_reported();
                 }
                 self.stopped = true;
-                Value::Scalar(value.text.clone())
+                Value::Scalar(value.bytes().to_vec())
             }
             Shape::SkipBreak => {
                 if self.current.kind == Kind::Open {
                     self.skip();
                 }
                 self.broken = true;
-                Value::Scalar(value.text.clone())
+                Value::Scalar(value.bytes().to_vec())
             }
             Shape::Unsettled(why) => {
                 self.unsettled = Some(Misread {
@@ -1654,7 +1687,7 @@ impl<'n> Reader<'n> {
                     ),
                 );
                 self.broken = true;
-                Value::Scalar(value.text.clone())
+                Value::Scalar(value.bytes().to_vec())
             }
         }
     }
@@ -1679,7 +1712,7 @@ impl<'n> Reader<'n> {
             }
             self.current = first.clone();
             let assigned = first.kind != Kind::Open && self.peek().operator();
-            let (key, value) = if assigned {
+            let (mut key, mut value) = if assigned {
                 self.key = first.clone();
                 self.advance();
                 self.operator = self.resolve(self.current()).as_operator();
@@ -1698,6 +1731,8 @@ impl<'n> Reader<'n> {
                 self.operator = Operator::Equals;
                 (self.key.clone(), first)
             };
+            key.fill_sparse();
+            value.fill_sparse();
             self.value = value.clone();
             let operator = self.operator;
             let shape = dispatch(
@@ -1712,9 +1747,10 @@ impl<'n> Reader<'n> {
                 },
             );
             let contents = self.apply(shape, &key, &value, dispatch);
+            let key_quoted = key.kind == Kind::Quoted;
             items.push(Item {
-                key: assigned.then_some(key.text),
-                key_quoted: key.kind == Kind::Quoted,
+                key: assigned.then(|| key.into_bytes()),
+                key_quoted,
                 operator,
                 kind: value.kind,
                 value: contents,
@@ -1905,7 +1941,7 @@ impl<'n> Reader<'n> {
                     untraced(field)
                 });
                 items.push(Item {
-                    key: Some(token.text.clone()),
+                    key: Some(token.bytes().to_vec()),
                     key_quoted: false,
                     operator: Operator::Equals,
                     kind: value.kind,
@@ -2042,9 +2078,10 @@ impl<'n> Reader<'n> {
                 Shape::Trigger
             };
             let contents = self.apply(shape, &key, &value, &mut |_: bool, field| untraced(field));
+            let key_quoted = key.kind == Kind::Quoted;
             items.push(Item {
-                key: Some(key.text),
-                key_quoted: key.kind == Kind::Quoted,
+                key: Some(key.into_bytes()),
+                key_quoted,
                 operator,
                 kind: value.kind,
                 value: contents,
@@ -2168,7 +2205,7 @@ impl<'n> Reader<'n> {
                     ),
                 );
             }
-            return Value::Scalar(current.text);
+            return Value::Scalar(current.into_bytes());
         }
         if current.kind != Kind::Open {
             self.misread(
@@ -2179,7 +2216,7 @@ impl<'n> Reader<'n> {
                     current.shown()
                 ),
             );
-            return Value::Scalar(current.text);
+            return Value::Scalar(current.into_bytes());
         }
         let mut components = Vec::new();
         let next = |reader: &mut Self| {
@@ -2224,7 +2261,7 @@ impl<'n> Reader<'n> {
                 key_quoted: false,
                 operator: Operator::Equals,
                 kind: token.kind,
-                value: Value::Scalar(token.text),
+                value: Value::Scalar(token.into_bytes()),
             });
         }
         Value::Block(components)

@@ -390,6 +390,7 @@ pub struct LazyNames {
     spans: BTreeMap<Vec<u8>, (usize, usize, usize)>,
     files: Vec<Option<content_reader_layers::content::Bytes>>,
     key_names: Option<Arc<KeyNameProducts>>,
+    tables: Option<content_reader_script::ExecutableTables>,
     cache: RwLock<HashMap<Vec<u8>, Arc<Entry>>>,
 }
 
@@ -420,7 +421,9 @@ impl LazyNames {
         let &(file_idx, start, end) = self.spans.get(name)?;
         let bytes = self.files.get(file_idx)?.as_ref()?;
         let key_names = self.key_names.as_ref()?;
-        let parsed = read_file(&bytes[start..end], key_names);
+        let parsed = content_reader_script::scope_tables(self.tables.clone(), || {
+            read_file(&bytes[start..end], key_names)
+        });
         let entry = parsed
             .entries
             .into_iter()
@@ -460,6 +463,7 @@ pub fn lazy_names(layers: &ResolvedLayers) -> io::Result<LazyNames> {
     }
     let mut names = LazyNames {
         key_names: Some(key_names),
+        tables: content_reader_script::current_tables(),
         files: vec![None; paths.len()],
         ..LazyNames::default()
     };
@@ -853,12 +857,20 @@ mod tests {
             "defined_text = { name = Overwritten text = { trigger = { always = yes } localization_key = FINAL_KEY } }",
         )
         .unwrap();
+        std::fs::write(
+            sloc.join("05_eof_seed.txt"),
+            "defined_text = { name = EofSeed text = { random_list = { seed = X ",
+        )
+        .unwrap();
         let layers = ResolvedLayers::from_folders(&[(&dir, &[][..])]).unwrap();
         let eager = names(&layers).unwrap();
-        let lazy = lazy_names(&layers).unwrap();
+        let lazy = Arc::new(lazy_names(&layers).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(lazy.unknown, eager.unknown);
         assert_eq!(lazy.warnings, eager.warnings);
+        let lazy_bg = Arc::clone(&lazy);
+        let from_other_thread = std::thread::spawn(move || lazy_bg.get(b"Alpha")).join().unwrap();
+        assert_eq!(from_other_thread.as_deref(), eager.entries.get(b"Alpha".as_slice()));
         for (key, expected) in &eager.entries {
             assert!(lazy.contains_key(key), "missing key {:?}", String::from_utf8_lossy(key));
             let got = lazy.get(key).expect("entry materialized");

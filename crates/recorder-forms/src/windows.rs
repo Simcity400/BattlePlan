@@ -555,14 +555,27 @@ pub fn scan_index_filtered(
     hour: i32,
     keep_col: usize,
     keep: impl Fn(&widget_data::model::Cell) -> bool,
-) -> Result<Vec<Occurrence>, Refusal> {
+) -> Result<Option<Vec<Occurrence>>, Refusal> {
     let index = TableId::Form(form.index);
-    let births = {
+    let head = line.stretches.first().map_or(hour, |stretch| stretch.first);
+    let (births, standings) = {
         let mut batch = reader.batch(generation);
         batch.follow(recording::Follow::Own);
-        let slot = batch.carried(&at_of(reader, line, hour), form.index);
-        batch.run(None).take(slot)?
+        let s_births = batch.carried(&at_of(reader, line, hour), form.index);
+        let s_standings = batch.standings(line, index, head..=hour);
+        let mut answers = batch.run(None);
+        (answers.take(s_births)?, answers.take(s_standings)?)
     };
+    if !matches!(births.standing, Standing::Complete) {
+        return Ok(None);
+    }
+    for run in &standings.runs {
+        if light(form.name, &run.stood)?.is_some()
+            || matches!(run.stood, Stood::Held { standing: Standing::Truncated { .. }, .. })
+        {
+            return Ok(None);
+        }
+    }
     let recording::Carried::Log { rows: births } = births.body else { return Err(damaged(form.name, "a log form read back as a table")) };
     let keep_field = form.fields.get(keep_col).copied().flatten();
     let mut out = Vec::new();
@@ -595,7 +608,7 @@ pub fn scan_index_filtered(
             start = end;
         }
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask) -> Result<LogCursor, Refusal> {

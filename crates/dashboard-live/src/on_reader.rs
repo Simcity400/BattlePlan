@@ -279,7 +279,7 @@ impl OnReader {
         hour: i32,
         keep_col: usize,
         keep: impl Fn(&widget_data::model::Cell) -> bool,
-    ) -> Result<Vec<dataset::log::Occurrence>, Refusal> {
+    ) -> Result<Option<Vec<dataset::log::Occurrence>>, Refusal> {
         let Route::Form(decl) = back::route(registration) else {
             return Err(refused(NOT_LIVE, format!("{} has no stored log form", registration.name())));
         };

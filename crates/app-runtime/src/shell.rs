@@ -358,7 +358,10 @@ impl OwnedFollowed {
 struct StartupPrewarm {
     placements: Vec<app_state::layout::Placement>,
     catalogue: app_state::layout::Catalogue,
+    shown_role: Role,
     followed: OwnedFollowed,
+    joins: app_state::session::Joins,
+    notes: app_state::session::CampaignNotes,
     launch_branch: Option<u64>,
     launch_hour: Option<i32>,
     size: [u32; 2],
@@ -366,7 +369,10 @@ struct StartupPrewarm {
     sidebar_width: f32,
     grid: app_state::layout::GridMetrics,
     want_groups: bool,
+    art_folders: Option<(PathBuf, PathBuf, PathBuf, io::Guard)>,
 }
+
+type PrewarmedArt = (crate::art::Set, Result<Arc<dyn crate::art::Loader>, String>, u64);
 
 pub struct Prewarmed {
     branch: u64,
@@ -374,31 +380,57 @@ pub struct Prewarmed {
     countries: Option<(Arc<[crate::header::Country]>, (i32, i32))>,
     groups: Option<crate::groups::Held>,
     deliveries: Vec<(Instance, i32, Option<views::Scope>, dashboard_engine::Found)>,
+    art_loader: Option<PrewarmedArt>,
 }
 
 fn prewarm_analytics(reader: &Arc<Reader>, recording: &Recording, role: Role, prewarm: StartupPrewarm) -> Option<Prewarmed> {
+    let saved = prewarm.notes.of(&recording.id);
+    if saved.is_some_and(|s| s.joins != prewarm.joins) {
+        return None;
+    }
     let branch = prewarm
         .launch_branch
         .and_then(|id| recording.branches.iter().find(|b| b.id == id))
+        .or_else(|| saved.and_then(|s| s.branch).and_then(|id| recording.branches.iter().find(|b| b.id == id)))
         .or_else(|| app_state::session::default_branch(&recording.branches))?;
     let hour = prewarm
         .launch_hour
+        .or_else(|| saved.and_then(|s| s.place.as_ref().map(|p| p.hour)))
         .map(|h| h.clamp(branch.extent.first, branch.extent.last))
         .unwrap_or(branch.extent.first);
     let extent = timeline::Span::new(branch.extent.first, branch.extent.last)?;
+    let followed_owned = saved
+        .and_then(|s| s.place.as_ref().and_then(|p| p.header.as_ref()))
+        .map(|pick| OwnedFollowed::Country(pick.tag.clone(), pick.slot))
+        .unwrap_or(prewarm.followed);
+
+    let load_art = |art_folders: Option<(PathBuf, PathBuf, PathBuf, io::Guard)>| -> Option<PrewarmedArt> {
+        let (game, user, cache, guard) = art_folders?;
+        let set = crate::art::Set { recording: reader.path(), game: Some(game.clone()), user: Some(user.clone()) };
+        let revision = reader.revision();
+        let started = platform::meter::thread_cpu_ns();
+        let result = match guard.check(&cache).err().or_else(|| crate::revision::follow(&set.recording, &revision).err()) {
+            Some(why) => Err(why),
+            None => Ok(reader.native().scoped(|| crate::art::read_native(reader.native().recorded(), &game, &user, &cache))),
+        };
+        let cpu_ns = platform::meter::thread_cpu_ns().saturating_sub(started);
+        Some((set, result, cpu_ns))
+    };
 
     let countries_handle = reader.countries(branch.id).ok();
     let Ok(live) = reader.live(branch.id) else {
-        let (countries_res, groups_res) = std::thread::scope(|scope| {
+        let (countries_res, groups_res, art_loader) = std::thread::scope(|scope| {
             let t_groups = prewarm.want_groups.then(|| {
                 let r_groups = Arc::clone(reader);
                 scope.spawn(move || r_groups.groups(branch.id))
             });
+            let t_art = prewarm.art_folders.map(|art_folders| scope.spawn(move || load_art(Some(art_folders))));
             let countries = countries_handle.map(|c| (Arc::from(c.at(hour)), c.valid_range(hour)));
             let groups = t_groups.and_then(|t| t.join().ok());
-            (countries, groups)
+            let art_loader = t_art.and_then(|t| t.join().ok()).flatten();
+            (countries, groups, art_loader)
         });
-        return Some(Prewarmed { branch: branch.id, hour, countries: countries_res, groups: groups_res, deliveries: Vec::new() });
+        return Some(Prewarmed { branch: branch.id, hour, countries: countries_res, groups: groups_res, deliveries: Vec::new(), art_loader });
     };
 
     let ppp = prewarm.ppp.max(0.5);
@@ -426,12 +458,13 @@ fn prewarm_analytics(reader: &Arc<Reader>, recording: &Recording, role: Role, pr
         let present = holders_empty || countries_handle.as_ref().is_none_or(|c| c.has_tag(tag, hour));
         (tag.to_owned(), None, present)
     };
-    let followed = |_placement: &app_state::layout::Placement| prewarm.followed.as_ref();
-    let (groups_res, countries_res, deliveries) = std::thread::scope(|scope| {
+    let followed = |_placement: &app_state::layout::Placement| followed_owned.as_ref();
+    let (groups_res, countries_res, deliveries, art_loader) = std::thread::scope(|scope| {
         let t_countries = countries_handle.as_ref().map(|c| {
             let c = Arc::clone(c);
             scope.spawn(move || (Arc::from(c.at(hour)), c.valid_range(hour)))
         });
+        let t_art = prewarm.art_folders.map(|art_folders| scope.spawn(move || load_art(Some(art_folders))));
         let groups_res = prewarm.want_groups.then(|| reader.groups(branch.id));
         let groups_fn = |_placement: &app_state::layout::Placement| (groups_res.as_ref(), hour);
         let (effective_options, _, unavailable, waiting) = crate::export::presented(&prewarm.catalogue, &prewarm.placements, &followed, player_tag.as_deref(), &lookup, &groups_fn, false);
@@ -439,7 +472,11 @@ fn prewarm_analytics(reader: &Arc<Reader>, recording: &Recording, role: Role, pr
         let mut engine_placements = Vec::new();
         let mut times = Vec::new();
         for placement in &prewarm.placements {
-            if matches!(placement.reads, app_state::layout::Reads::Role(other) if other != role) {
+            let placement_role = match placement.reads {
+                app_state::layout::Reads::Shown => prewarm.shown_role,
+                app_state::layout::Reads::Role(other) => other,
+            };
+            if placement_role != role {
                 continue;
             }
             if crate::catalogue::is_map(&placement.view) || unavailable.contains_key(&placement.id) || waiting.contains(&placement.id) {
@@ -505,16 +542,18 @@ fn prewarm_analytics(reader: &Arc<Reader>, recording: &Recording, role: Role, pr
             }
         }
         let countries_res = t_countries.and_then(|t| t.join().ok());
-        (groups_res, countries_res, deliveries)
+        let art_loader = t_art.and_then(|t| t.join().ok()).flatten();
+        (groups_res, countries_res, deliveries, art_loader)
     });
 
-    Some(Prewarmed { branch: branch.id, hour, countries: countries_res, groups: groups_res, deliveries })
+    Some(Prewarmed { branch: branch.id, hour, countries: countries_res, groups: groups_res, deliveries, art_loader })
 }
 
 pub enum Done {
     Opened { role: Role, token: Token, result: Result<Box<(Recording, Arc<Reader>, Option<Prewarmed>)>, String> },
     IdeaPresets { key: (Role, usize), presets: Vec<app_state::layout::PresetEntry> },
-    FeedCounts { key: (Role, usize, u64), result: Result<Arc<[(Arc<str>, u64)]>, String> },
+    FeedCounts { key: (Role, usize, u64), result: Result<Option<Arc<[(Arc<str>, u64)]>>, String> },
+    CachesReleased,
     Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<Vec<Entry>, String> },
     Edited { token: Token, result: Result<app_state::library::Finished, String> },
     Flags(Result<app_state::library::Flags, String>),
@@ -793,9 +832,11 @@ pub struct Shell {
     rects_cache: Option<(u64, scene_marks::Rect, u32, Option<(app_state::layout::PlacementId, app_state::layout::Rect)>, BTreeMap<app_state::layout::PlacementId, scene_marks::Rect>)>,
     presets_loaded: Option<(Role, usize)>,
     presets_asked: Option<(Role, usize)>,
+    caches_released: std::collections::HashSet<usize>,
     feed_counts_asked: Option<(Role, usize, u64)>,
     startup_listing: bool,
-    prewarmed: Option<(Role, u64, Vec<(Instance, i32, Option<views::Scope>, dashboard_engine::Found)>)>,
+    prewarmed: BTreeMap<Role, (u64, Vec<(Instance, i32, Option<views::Scope>, dashboard_engine::Found)>)>,
+    prewarmed_art: Option<PrewarmedArt>,
     protected_key: Option<(u64, u64)>,
     readers_rev: u64,
     menu_empty: bool,
@@ -1229,23 +1270,41 @@ impl Shell {
                     if let Some(previous) = opening.insert(role, entry) {
                         previous.cancel.store(true, std::sync::atomic::Ordering::Release);
                     }
-                    let prewarm = (initial_analytics && app.campaigns().shown_role().unwrap_or(Role(0)) == role).then(|| {
-                        let placements = app.pages().placements().to_vec();
+                    let shown_role = app.campaigns().shown_role().unwrap_or(Role(0));
+                    let placements = app.pages().placements();
+                    let role_used = role == shown_role || placements.iter().any(|p| app.role_for(p.reads) == role);
+                    let prewarm = (initial_analytics && role_used).then(|| {
+                        let placements = placements.to_vec();
                         let catalogue = app.pages().catalogue().clone();
-                        let want_groups = placements.iter().any(|p| crate::groups::wants(&catalogue, p));
+                        let want_groups = placements.iter().any(|p| app.role_for(p.reads) == role && crate::groups::wants(&catalogue, p));
                         let sidebar = &app.settings().value().sidebar;
                         let sidebar_width = if sidebar.shown { f32::from(sidebar.width) } else { 0.0 };
+                        let art_folders = (role == shown_role)
+                            .then(|| {
+                                let game = effective_folders.game.clone().or_else(|| auto_detected.game.clone())?;
+                                let user = effective_folders.user.clone().or_else(|| auto_detected.user.clone())?;
+                                let guard = io::Guard(
+                                    crate::publish::Protection::of(vec![path.clone()], &app.in_use(), app.session())
+                                        .asking(app.asked_folders(), app.session(), &folders.roots),
+                                );
+                                Some((game, user, folders.content_cache.clone(), guard))
+                            })
+                            .flatten();
                         StartupPrewarm {
                             placements,
                             catalogue,
+                            shown_role,
                             followed: OwnedFollowed::from(app.followed(role)),
-                            launch_branch: launch_target.and_then(|l| l.branch),
-                            launch_hour: launch_target.and_then(|l| l.hour),
+                            joins: joins.clone(),
+                            notes: app.notes().value().clone(),
+                            launch_branch: (role == shown_role).then(|| launch_target.and_then(|l| l.branch)).flatten(),
+                            launch_hour: (role == shown_role).then(|| launch_target.and_then(|l| l.hour)).flatten(),
                             size,
                             ppp,
                             sidebar_width,
                             grid,
                             want_groups,
+                            art_folders,
                         }
                     });
                     pool.run(
@@ -1465,9 +1524,11 @@ impl Shell {
             rects_cache: None,
             presets_loaded: None,
             presets_asked: None,
+            caches_released: std::collections::HashSet::new(),
             feed_counts_asked: None,
             startup_listing,
-            prewarmed: None,
+            prewarmed: BTreeMap::new(),
+            prewarmed_art: None,
             protected_key: None,
             readers_rev: 0,
             menu_empty: true,
@@ -2330,7 +2391,11 @@ impl Shell {
         if analytics && let Some(sample) = sample {
             self.dashboard_pass(&sample, dt);
             if !self.first_frame_drawn && let Some((_, reader)) = self.country_scope() {
+                let art_rev = widget_core::ArtAtlas::revision(&self.art);
                 self.art_pass(&reader);
+                if widget_core::ArtAtlas::revision(&self.art) != art_rev {
+                    self.refresh_dashboard_art(&sample);
+                }
             }
             if self.dashboard.stats.models > 0 {
                 dashboard_base::stamps::first("first model built");
@@ -2380,7 +2445,8 @@ impl Shell {
         self.restyle(input.pixels_per_point);
         self.passes.end(Pass::Draw);
         let frame_cpu_ns = self.passes.frame_ns();
-        self.prewarmed = None;
+        self.prewarmed.clear();
+        self.prewarmed_art = None;
         self.first_frame_drawn = true;
         dashboard_base::stamps::first("first frame drawn");
         self.follow_dev_session();
@@ -2484,6 +2550,7 @@ impl Shell {
                         && let Some((_, branch)) = self.app.campaigns().shown()
                     {
                         self.presets_asked = Some(key);
+                        self.caches_released.insert(Arc::as_ptr(&reader) as usize);
                         let branch_id = branch.id;
                         let reader_bg = Arc::clone(&reader);
                         self.pool.run(
@@ -2501,6 +2568,27 @@ impl Shell {
             self.presets_asked = None;
             self.app.set_recording_presets(Vec::new());
         }
+        if self.first_frame_drawn && !self.first_pictures_pending() {
+            let live_ptrs: std::collections::HashSet<usize> = self.readers.values().map(|r| Arc::as_ptr(r) as usize).collect();
+            self.caches_released.retain(|ptr| live_ptrs.contains(ptr));
+            let pending_release: Vec<Arc<Reader>> = self
+                .readers
+                .values()
+                .filter(|r| self.caches_released.insert(Arc::as_ptr(r) as usize))
+                .cloned()
+                .collect();
+            if !pending_release.is_empty() {
+                self.pool.run(
+                    move || {
+                        for reader in pending_release {
+                            reader.release_content_caches();
+                        }
+                        Done::CachesReleased
+                    },
+                    |_| Done::CachesReleased,
+                );
+            }
+        }
         let feed_counts = match self.app.frames() {
             app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::Settings, .. } => self
                 .app
@@ -2511,8 +2599,8 @@ impl Shell {
                     let role = self.app.role_for(placed.reads);
                     let reader = self.readers.get(&role).map(Arc::clone)?;
                     let (_, branch) = self.app.campaigns().slot(role).and_then(app_state::session::Slot::shown)?;
-                    if let Some(counts) = reader.cached_feed_kind_counts(branch.id) {
-                        return Some(counts);
+                    if let Some(cached) = reader.cached_feed_kind_counts(branch.id) {
+                        return cached.ok().flatten();
                     }
                     let key = (role, Arc::as_ptr(&reader) as usize, branch.id);
                     if self.feed_counts_asked != Some(key) {
@@ -2799,8 +2887,22 @@ impl Shell {
         if self.app.page() != Location::Analytics {
             return false;
         }
-        let dashboard = &self.dashboard;
-        dashboard.shown().is_none() || (0..dashboard.widgets().len()).any(|at| !dashboard.widgets()[at].hidden && matches!(dashboard.body(at), None | Some(widget_core::Body::Loading { .. } | widget_core::Body::Waiting)))
+        let Some(sample) = crate::measure::playhead(self) else {
+            return true;
+        };
+        let hour = sample.hour();
+        let census = crate::measure::census(self, |shown| shown == hour);
+        census.visible() == 0 || census.pending() > 0
+    }
+
+    fn refresh_dashboard_art(&mut self, sample: &playback_clock::Sample) {
+        let clock = self.dashboard.clock(sample, frame_rate(self.app.settings().value(), self.display_rate));
+        let collected = self.collected();
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).collecting(&collected);
+        let pool = dashboard_engine::Pool { text: &*self.text, art: &self.art };
+        if let Err(why) = self.dashboard.update(&cx, pool, &clock, 0.0, scene_marks::Fades::NONE, 0.0, self.look.reduced, u64::MAX, &mut self.renderer) {
+            self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
+        }
     }
 
     fn art_pass(&mut self, reader: &Arc<Reader>) {
@@ -2821,6 +2923,7 @@ impl Shell {
             }
         }
         let set = crate::art::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
+        let preloaded = self.prewarmed_art.take().filter(|(warm_set, ..)| *warm_set == set);
         if let Some(set) = self.art.show(Some(set)) {
             let token = self.art.token();
             if set.game.is_none() || set.user.is_none() {
@@ -2830,6 +2933,24 @@ impl Shell {
                     &mut self.renderer,
                     &queue,
                 ) {
+                    self.post(About::Fact(FLAGS.into()), why, Dismissal::ByUser);
+                }
+            } else if let Some((_, result, cpu_ns)) = preloaded {
+                let queue = self.gpu.queue().clone();
+                if let Some(why) = self.art.reply(crate::art::Done::Read { token, result, cpu_ns }, &mut self.renderer, &queue) {
+                    self.post(About::Fact(FLAGS.into()), why, Dismissal::ByUser);
+                }
+            } else if !self.first_frame_drawn && self.held_pool.is_none() {
+                let (cache, guard, revision) = (self.folders.content_cache.clone(), self.guard(), reader.revision());
+                let started = platform::meter::thread_cpu_ns();
+                let result = match (&set.game, &set.user, guard.check(&cache).err().or_else(|| crate::revision::follow(&set.recording, &revision).err())) {
+                    (_, _, Some(why)) => Err(why),
+                    (Some(game), Some(user), None) => Ok(reader.native().scoped(|| crate::art::read_native(reader.native().recorded(), game, user, &cache))),
+                    (_, _, None) => Err(crate::art::NO_GAME_FOLDER.to_owned()),
+                };
+                let cpu_ns = platform::meter::thread_cpu_ns().saturating_sub(started);
+                let queue = self.gpu.queue().clone();
+                if let Some(why) = self.art.reply(crate::art::Done::Read { token, result, cpu_ns }, &mut self.renderer, &queue) {
                     self.post(About::Fact(FLAGS.into()), why, Dismissal::ByUser);
                 }
             } else {
@@ -2856,13 +2977,26 @@ impl Shell {
         self.art.register(&mut self.renderer, &queue);
         if let Some(loader) = self.art.loader() {
             let token = self.art.token();
-            for (handle, size) in wanted {
-                let (loader, failed) = (Arc::clone(&loader), Arc::clone(&handle));
-                self.pool.run(move || {
+            if !self.first_frame_drawn && self.held_pool.is_none() && !wanted.is_empty() {
+                let loaded = content_reader_layers::parallel::map(&wanted, |(handle, size)| {
                     let started = platform::meter::thread_cpu_ns();
-                    let result = crate::art::dispatch(&*loader, &handle, size);
-                    Done::Art(crate::art::Done::Loaded { token, handle, size, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
-                }, move |why| Done::Art(crate::art::Done::Loaded { token, handle: failed, size, result: Err(dashboard_base::flags::Unavailable::new(why)), cpu_ns: 0 }));
+                    let result = crate::art::dispatch(&*loader, handle, *size);
+                    (Arc::clone(handle), *size, result, platform::meter::thread_cpu_ns().saturating_sub(started))
+                });
+                for (handle, size, result, cpu_ns) in loaded {
+                    if let Some(why) = self.art.reply(crate::art::Done::Loaded { token, handle, size, result, cpu_ns }, &mut self.renderer, &queue) {
+                        self.post(About::Fact(FLAGS.into()), why, Dismissal::ByUser);
+                    }
+                }
+            } else {
+                for (handle, size) in wanted {
+                    let (loader, failed) = (Arc::clone(&loader), Arc::clone(&handle));
+                    self.pool.run(move || {
+                        let started = platform::meter::thread_cpu_ns();
+                        let result = crate::art::dispatch(&*loader, &handle, size);
+                        Done::Art(crate::art::Done::Loaded { token, handle, size, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
+                    }, move |why| Done::Art(crate::art::Done::Loaded { token, handle: failed, size, result: Err(dashboard_base::flags::Unavailable::new(why)), cpu_ns: 0 }));
+                }
             }
         }
     }
@@ -3555,7 +3689,29 @@ impl Shell {
     fn compared_asks(&mut self, clock: &dashboard_engine::Clock) -> Vec<u64> {
         let mut waits = Vec::new();
         let speed = if clock.playing { clock.speed } else { 0.0 };
-        for crate::dashboard::Compared { role, branch, asks } in self.dashboard.compared(clock) {
+        for crate::dashboard::Compared { role, branch, mut asks } in self.dashboard.compared(clock) {
+            if let Some((warm_branch, warm_list)) = self.prewarmed.get_mut(&role)
+                && *warm_branch == branch
+            {
+                let mut hit = Vec::new();
+                let mut miss = Vec::new();
+                for (instance, request) in asks.asks {
+                    if let Some(pos) = warm_list.iter().position(|(inst, h, win, _)| *inst == instance && *h == request.hour && *win == request.window) {
+                        let (_, _, _, found) = warm_list.swap_remove(pos);
+                        hit.push(Delivery { request, found });
+                    } else {
+                        miss.push((instance, request));
+                    }
+                }
+                if !hit.is_empty() {
+                    self.dashboard.arrived(asks.generation, hit);
+                    self.dashboard.offer();
+                }
+                asks.asks = miss;
+            }
+            if asks.asks.is_empty() {
+                continue;
+            }
             let Some(reader) = self.readers.get(&role).map(Arc::clone) else { continue };
             waits.extend(self.ask_live(&reader, branch, asks.generation, &asks.wanted, asks.asks, clock.position.floor() as i32, speed));
         }
@@ -3907,8 +4063,7 @@ impl Shell {
             if let Some(mut asks) = self.dashboard.asks(&clock) {
                 dashboard_base::stamps::first("first ask sent");
                 let (branch_id, generation, wanted) = (branch.id, asks.generation, asks.wanted);
-                if let Some((warm_role, warm_branch, warm_list)) = self.prewarmed.as_mut()
-                    && *warm_role == role
+                if let Some((warm_branch, warm_list)) = self.prewarmed.get_mut(&role)
                     && *warm_branch == branch_id
                 {
                     let mut hit = Vec::new();
@@ -7354,7 +7509,10 @@ impl Shell {
                             self.groups.insert(role, (Arc::downgrade(&reader), warmed.branch, groups));
                         }
                         if !warmed.deliveries.is_empty() {
-                            self.prewarmed = Some((role, warmed.branch, warmed.deliveries));
+                            self.prewarmed.insert(role, (warmed.branch, warmed.deliveries));
+                        }
+                        if let Some(art_loader) = warmed.art_loader {
+                            self.prewarmed_art = Some(art_loader);
                         }
                     }
                 } else {
@@ -7378,12 +7536,16 @@ impl Shell {
                     self.redraw = true;
                 }
             }
-            Done::FeedCounts { key, result: _ } => {
+            Done::FeedCounts { key, result } => {
                 if self.feed_counts_asked == Some(key) {
                     self.feed_counts_asked = None;
                 }
+                if let Err(why) = result {
+                    self.post(About::Fact("Event feed counts".into()), why, Dismissal::ByUser);
+                }
                 self.redraw = true;
             }
+            Done::CachesReleased => {}
             Done::Opened { role, token, result: Err(why) } => {
                 if self.opening.get(&role).is_some_and(|entry| entry.token == token) {
                     self.opening.remove(&role);

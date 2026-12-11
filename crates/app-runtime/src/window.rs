@@ -1077,6 +1077,9 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 shown_window = true;
                 let _ = proxy.send_event(Back::Show);
             }
+        } else if !shown_window && matches!(action, SurfaceAction::Skip) {
+            shown_window = true;
+            let _ = proxy.send_event(Back::Show);
         }
         let recycled = if turned != Turn::DeviceLost { shell.take_recycled_gpu() } else { None };
         match turned {

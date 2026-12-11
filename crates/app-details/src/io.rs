@@ -26,7 +26,7 @@ pub struct Reader {
     pub choices: std::collections::BTreeMap<u64, u64>,
     countries: Mutex<Option<(u64, Result<Arc<crate::header::Countries>, String>)>>,
     idea_presets: Mutex<Option<(u64, Vec<app_state::layout::PresetEntry>)>>,
-    feed_counts: Mutex<Option<(u64, Arc<[(Arc<str>, u64)]>)>>,
+    feed_counts: Mutex<Option<(u64, Result<Option<Arc<[(Arc<str>, u64)]>>, String>)>>,
     pub unheld: Arc<unheld::Unheld>,
     native: crate::native::Native,
 }
@@ -139,40 +139,44 @@ impl Reader {
             .map(|(_, presets)| presets.clone())
     }
 
-    pub fn cached_feed_kind_counts(&self, branch: u64) -> Option<Arc<[(Arc<str>, u64)]>> {
+    pub fn cached_feed_kind_counts(&self, branch: u64) -> Option<Result<Option<Arc<[(Arc<str>, u64)]>>, String>> {
         self.feed_counts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .filter(|(held, _)| *held == branch)
-            .map(|(_, counts)| Arc::clone(counts))
+            .map(|(_, counts)| counts.clone())
     }
 
-    pub fn feed_kind_counts(&self, branch: u64) -> Result<Arc<[(Arc<str>, u64)]>, String> {
+    pub fn feed_kind_counts(&self, branch: u64) -> Result<Option<Arc<[(Arc<str>, u64)]>>, String> {
         off_frame();
         if let Some(counts) = self.cached_feed_kind_counts(branch) {
-            return Ok(counts);
+            return counts;
         }
-        let live = self.native.live(branch)?;
-        let on = live.reader();
-        let Some(span) = on.span() else {
-            let empty = native_politics::feed_view::count_occurrences(std::iter::empty());
-            *self.feed_counts.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, Arc::clone(&empty)));
-            return Ok(empty);
-        };
-        let instance = native_politics::feed::FEED_LOG.instance(native_politics::feed::FEED_LOG.defaults());
-        let rows = on
-            .scan_log_index_filtered(
-                dataset::Registration::Stream(&native_politics::feed::DATASET),
-                &instance,
-                span.last(),
-                native_politics::feed::column::KIND,
-                native_politics::feed_view::is_shown_kind,
-            )
-            .map_err(|refusal| format!("{refusal:?}"))?;
-        let counted = native_politics::feed_view::count_occurrences(rows.iter());
-        *self.feed_counts.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, Arc::clone(&counted)));
-        Ok(counted)
+        let result = (|| -> Result<Option<Arc<[(Arc<str>, u64)]>>, String> {
+            let live = self.native.live(branch)?;
+            let on = live.reader();
+            let Some(span) = on.span() else {
+                return Ok(Some(native_politics::feed_view::count_occurrences(std::iter::empty())));
+            };
+            let instance = native_politics::feed::FEED_LOG.instance(native_politics::feed::FEED_LOG.defaults());
+            let rows = on
+                .scan_log_index_filtered(
+                    dataset::Registration::Stream(&native_politics::feed::DATASET),
+                    &instance,
+                    span.last(),
+                    native_politics::feed::column::KIND,
+                    native_politics::feed_view::is_shown_kind,
+                )
+                .map_err(|refusal| match refusal {
+                    dashboard_live::Refusal::Refused { detail, .. } => detail.to_string(),
+                    dashboard_live::Refusal::Gap(gap) => gap.reason.to_string(),
+                    other => format!("{other:?}"),
+                })?;
+            Ok(rows.map(|rows| native_politics::feed_view::count_occurrences(rows.iter())))
+        })();
+        *self.feed_counts.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, result.clone()));
+        result
     }
 }
 

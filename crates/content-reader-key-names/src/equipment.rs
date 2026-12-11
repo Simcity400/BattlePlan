@@ -813,7 +813,7 @@ impl Database {
                 self.load_file(path, read, reading);
                 return;
             }
-            let read_clean = read.unsettled.is_none() && read.misreads.is_empty();
+            let read_clean = read.unsettled.is_none() && read.misreads.is_empty() && !read.has_variables;
             let mut loaded = self.clone();
             let assumed = loaded.load_file(path, read, reading);
             let wrong: Vec<usize> = assumed
