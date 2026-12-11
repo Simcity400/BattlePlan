@@ -348,14 +348,14 @@ fn line_breakdown_dataset_scales_all_fourteen_factors_and_keeps_witnessed_fallba
     let h1_mil = line_breakdown::read_line_breakdown_inputs(&by_hour[&(BASE_HOUR + 1)], &format!("KQA#0/{LINE_MIL}"), BASE_HOUR + 1).unwrap();
     let h1_eff = evaluate_line_breakdown(&h1_mil, "efficiency");
     assert!(h1_eff.missing.is_none() && h1_eff.group.as_ref().and_then(|g| g.total_raw) == Some(5_000_000));
-    assert!(h1_eff.warnings.iter().any(|w| w.contains("line modifiers withheld at h1")));
+    assert_eq!(h1_eff.warnings, ["This was not available at this hour"], "the withheld line modifiers are named as not available, and the witnessed efficiency stays");
     let h1_cap = evaluate_line_breakdown(&h1_mil, "cap");
-    assert!(h1_cap.group.is_none() && h1_cap.missing.as_deref().is_some_and(|m| m.contains("line modifiers withheld at h1")));
+    assert!(h1_cap.group.is_none() && h1_cap.missing.as_deref() == Some("This was not available at this hour"));
 
     let h2_mil = line_breakdown::read_line_breakdown_inputs(&by_hour[&(BASE_HOUR + 2)], &format!("KQA#0/{LINE_MIL}"), BASE_HOUR + 2).unwrap();
     let h2_out = evaluate_line_breakdown(&h2_mil, "output");
     assert!(h2_out.missing.is_none() && h2_out.group.as_ref().and_then(|g| g.total_raw) == Some(1_250_000));
-    assert!(h2_out.warnings.iter().any(|w| w.contains("country modifiers withheld at h2")));
+    assert_eq!(h2_out.warnings, ["This was not available at this hour"], "the withheld country modifiers are named as not available, and the witnessed output stays");
     let h2_power = evaluate_line_breakdown(&h2_mil, "power");
     assert!(h2_power.group.is_none() && h2_power.missing.is_some());
 
