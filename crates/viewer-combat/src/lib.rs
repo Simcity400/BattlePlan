@@ -1349,7 +1349,7 @@ impl Drawn {
     pub fn targets(&self) -> Vec<focus::WindowTarget> {
         let target = |key: String, path: &str, rect: [f32; 4], name: String| focus::WindowTarget { key, path: path.to_owned(), rect, name };
         let mut first: Vec<focus::WindowTarget> = [
-            (self.close, "close", "Close"),
+            (self.close, focus::CLOSE, "Close"),
             (self.dismiss, "dismiss", "Dismiss"),
             (self.tactics_close, "tactics-close", "Close Tactics"),
         ]

@@ -25,6 +25,13 @@ pub enum Group {
     Window,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Held {
+    Selected(bool),
+    Toggled(bool),
+    Unavailable(String),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stop {
     pub target: Target,
@@ -32,7 +39,17 @@ pub struct Stop {
     pub group: Group,
     pub pane: Option<Pane>,
     pub name: String,
+    pub held: Option<Held>,
+    pub shortcut: Option<String>,
 }
+
+impl Stop {
+    pub fn unavailable(&self) -> bool {
+        matches!(self.held, Some(Held::Unavailable(_)))
+    }
+}
+
+pub const CLOSE: &str = "close";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowTarget {
@@ -80,7 +97,7 @@ pub fn order(placed: &[Placed], window: &[WindowTarget], stack: &Stack, name: im
     let placed_above = |index: usize| placed[index + 1..].iter();
     let mut fixed = Vec::new();
     let mut panes: Vec<(Pane, Vec<Stop>)> = Vec::new();
-    for (index, placed) in placed.iter().enumerate().filter(|(_, placed)| !placed.disabled) {
+    for (index, placed) in placed.iter().enumerate() {
         let Some(group) = group(&placed.control) else { continue };
         let [x, y, w, h] = placed.rect;
         let centre = [x + w / 2.0, y + h / 2.0];
@@ -91,7 +108,8 @@ pub fn order(placed: &[Placed], window: &[WindowTarget], stack: &Stack, name: im
         if fixed.iter().chain(panes.iter().flat_map(|(_, stops)| stops)).any(|stop: &Stop| stop.target == target) {
             continue;
         }
-        let stop = Stop { target, rect: placed.rect, group, pane: pane_of(&placed.control), name: name(&placed.control) };
+        let held = placed.disabled.then(|| Held::Unavailable(String::new()));
+        let stop = Stop { target, rect: placed.rect, group, pane: pane_of(&placed.control), name: name(&placed.control), held, shortcut: None };
         match stop.pane {
             None => fixed.push(stop),
             Some(pane) => match panes.iter_mut().find(|(held, _)| *held == pane) {
@@ -106,7 +124,15 @@ pub fn order(placed: &[Placed], window: &[WindowTarget], stack: &Stack, name: im
     };
     fixed.sort_by_key(|stop| (stop.group, rank_of(stop)));
     if !window.is_empty() {
-        panes.push((Pane::Window, window.iter().map(|target| Stop { target: Target::Window(target.key.clone()), rect: target.rect, group: Group::Window, pane: Some(Pane::Window), name: target.name.clone() }).collect()));
+        panes.push((Pane::Window, window.iter().map(|target| Stop {
+            target: Target::Window(target.key.clone()),
+            rect: target.rect,
+            group: Group::Window,
+            pane: Some(Pane::Window),
+            name: target.name.clone(),
+            held: None,
+            shortcut: (target.key == CLOSE).then(|| "Escape".to_owned()),
+        }).collect()));
     }
     for (_, stops) in &mut panes {
         stops.sort_by_key(|stop| (stop.group, rank_of(stop)));
@@ -245,6 +271,9 @@ impl Focus {
             Key::First => go(in_group[0]),
             Key::Last => go(in_group[in_group.len() - 1]),
             Key::Activate | Key::Secondary => {
+                if stops[at].unavailable() {
+                    return (true, None);
+                }
                 let secondary = key == Key::Secondary;
                 if secondary && !matches!(stops[at].target, Target::Picker(Control::Slot(_))) {
                     return (true, None);
@@ -315,7 +344,7 @@ mod tests {
         let hidden = placed(Control::SlotEntry(4));
         let list = [hidden.clone(), placed(Control::Window), placed(Control::Entry("states".into())), Placed::new(hidden.rect, Control::Entry("supply".into()))];
         let find = [placed(Control::Find(FindControl::Window)), placed(Control::Find(FindControl::Home)), placed(Control::Find(FindControl::Field)), placed(Control::Find(FindControl::Result(0)))];
-        let window = [WindowTarget { key: "close".into(), path: String::new(), rect: [0.0; 4], name: "Close".into() }];
+        let window = [WindowTarget { key: CLOSE.into(), path: String::new(), rect: [0.0; 4], name: "Close".into() }];
         let every: Vec<Placed> = cluster.iter().chain(&list).chain(&find).cloned().collect();
         let mut stack = Stack::default();
         stack.settle(|pane| pane == Pane::Modes);
@@ -324,14 +353,15 @@ mod tests {
         let stops = order(&every, &window, &stack, named);
         assert_eq!(
             names(&stops),
-            ["Slot(0)", "Slot(1)", "All", "Toggle(\"day_night_toggle\")", "Toggle(\"button_fog\")", "Minimap(Handle)", "FindView", "Find(Field)", "Find(Result(0))", "Find(Home)", "Close", "Entry(\"states\")", "Entry(\"supply\")"],
-            "the mode cluster, its options, the minimap handle and Find, then the panes from the top down; a dimmed slot, the windows' own backgrounds and a slot row the list covers are no stops"
+            ["Slot(0)", "Slot(1)", "Slot(2)", "All", "Toggle(\"day_night_toggle\")", "Toggle(\"button_fog\")", "Minimap(Handle)", "FindView", "Find(Field)", "Find(Result(0))", "Find(Home)", "Close", "Entry(\"states\")", "Entry(\"supply\")"],
+            "the mode cluster, its options, the minimap handle and Find, then the panes from the top down; the windows' own backgrounds and a slot row the list covers are no stops"
         );
         let mut focus = Focus::default();
         let target = |focus: &Focus| focus.stop(&stops).map(|stop| stop.name.clone());
         assert_eq!(focus.key(&stops, Key::Next), (false, None), "arrows belong to the map's camera until a control is focused");
         assert_eq!(focus.key(&stops, Key::Tab), (true, None));
         assert_eq!(target(&focus).as_deref(), Some("Slot(0)"));
+        focus.key(&stops, Key::Next);
         focus.key(&stops, Key::Next);
         focus.key(&stops, Key::Next);
         assert_eq!(target(&focus).as_deref(), Some("All"), "arrows walk the mode buttons");
@@ -348,6 +378,19 @@ mod tests {
         assert_eq!(target(&focus).as_deref(), Some("Entry(\"states\")"), "Shift+Tab into the map lands on its last group");
         assert_eq!(focus.key(&stops, Key::Tab), (false, None), "Tab after the last stop hands the keys back to the chrome");
         assert_eq!(focus.focused(), None);
+    }
+
+    #[test]
+    fn an_unavailable_control_keeps_its_place_in_the_order_and_is_not_pressed() {
+        let cluster = [placed(Control::Slot(0)), dimmed(Control::Slot(1)), placed(Control::Slot(2)), dimmed(Control::Toggle("button_radar"))];
+        let stops = order(&cluster, &[], &Stack::default(), named);
+        assert_eq!(names(&stops), ["Slot(0)", "Slot(1)", "Slot(2)", "Toggle(\"button_radar\")"], "a dimmed mode or switch is still a stop, so its state can be found");
+        let mut focus = Focus::default();
+        focus.focus(Some(Target::Picker(Control::Slot(0))));
+        focus.key(&stops, Key::Next);
+        assert_eq!(focus.focused(), Some(&Target::Picker(Control::Slot(1))), "arrows reach it");
+        assert_eq!(focus.key(&stops, Key::Activate), (true, None), "Enter does nothing, as a click on it does nothing");
+        assert_eq!(focus.key(&stops, Key::Secondary), (true, None));
     }
 
     #[test]
