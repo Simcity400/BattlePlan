@@ -37,9 +37,9 @@ fn said(words: String) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason(NO_OUTCOME)), TextValue::Known)
 }
 
-pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if !matches!(slice.window.base, Base::History { .. }) {
-        return Err(NOT_HISTORY.to_owned());
+        return Err(NOT_HISTORY.to_owned().into());
     }
     let (tag, labels, country) = resolve_viewer(options, beside)?;
     let chosen_folders = if options.rows(FOLDERS_OPTION.name).is_empty() { None } else { Some(views::choices::any(options, beside, &FOLDERS_OPTION)?) };
@@ -130,10 +130,10 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         row.value(days, r.days)
             .seek(r.started);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TableModel>, _gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TableModel>, _gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     *model = project(options, slice, beside, hour)?;
     Ok(())
 }

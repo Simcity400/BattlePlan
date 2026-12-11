@@ -33,14 +33,14 @@ fn parts(options: &Options) -> &'static Parts {
     }
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     if series::single_country_tag(options).is_some() {
         widget_data::missing::met(game_model::chart_markers::POWER_SPEND_MARKERS, None, None);
     }
     series::chart(&look(options), &Lines::each(options, beside, parts(options)), slice, hour)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step(&look(options), &Lines::each(options, beside, parts(options)), slice, model, gains, hour)
 }
 

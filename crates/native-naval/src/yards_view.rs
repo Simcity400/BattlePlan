@@ -43,13 +43,13 @@ pub fn parent(t: &Table, row: usize, column: usize) -> Option<String> {
     text(t, row, column).text().map(|p| p.as_str().to_owned())
 }
 
-pub fn chosen(t: &Table, country: usize, tag: &str) -> Result<Vec<usize>, String> {
+pub fn chosen(t: &Table, country: usize, tag: &str) -> Result<Vec<usize>, views::Blocked> {
     let rows: Vec<usize> = (0..t.len()).filter(|&row| owner(t, row, country).is_some_and(|o| o.split_once('#').map_or(o, |(tag, _)| tag) == tag)).collect();
     let mut owners: Vec<&str> = rows.iter().filter_map(|&row| owner(t, row, country)).collect();
     owners.sort_unstable();
     owners.dedup();
     match owners.as_slice() {
-        [_, _, ..] => Err(format!("{tag} is held by {} at this hour; choose one of them", owners.join(" and "))),
+        [_, _, ..] => Err(views::common::shared_tag()),
         _ => Ok(rows),
     }
 }

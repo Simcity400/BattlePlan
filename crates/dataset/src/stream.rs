@@ -361,6 +361,11 @@ pub trait Stream: Send {
         let _ = seam;
     }
 
+    fn ended(&mut self, hour: i32) -> bool {
+        let _ = hour;
+        false
+    }
+
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let _ = out;
         false

@@ -69,7 +69,7 @@ pub fn stamp<M: Stamp>(model: &mut Valid<M>, hour: i32) -> Result<(), String> {
     model.apply(&M::at(hour)).map_err(|e| e.to_string())
 }
 
-pub fn project<M: Stamp>(program: PerHour<M>, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<M>, String> {
+pub fn project<M: Stamp>(program: PerHour<M>, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<M>, crate::Blocked> {
     let stamped = program(options, state, population, beside, UNSTAMPED).ok().and_then(|mut model| stamp(&mut model, hour).is_ok().then_some(model));
     stamped.map_or_else(|| program(options, state, population, beside, hour), Ok)
 }

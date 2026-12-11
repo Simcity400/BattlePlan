@@ -65,25 +65,25 @@ pub struct Viewer {
     pub paint: Option<Paint>,
 }
 
-pub fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<Viewer, String> {
+pub fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<Viewer, views::Blocked> {
     let Some(tag) = options.country(COUNTRY.name) else {
-        return Err(CHOOSE_PROMPT.to_owned());
+        return Err(views::common::choose_country());
     };
     match beside.of(&dataset::countries::COUNTRIES) {
-        None => return Err(NO_COUNTRIES_READ.to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
+        None => return Err(NO_COUNTRIES_READ.to_owned().into()),
+        Some(Side::Without(why)) => return Err(why.to_string().into()),
         Some(Side::Read(countries)) => {
             if let Some(why) = &countries.missing {
-                return Err(why.to_string());
+                return Err(why.to_string().into());
             }
         }
     }
     let labels = Labels::of(beside);
     let slots = labels.slots(tag);
     let slot = match slots.as_slice() {
-        [] => return Err(format!("world.countries holds no country for {tag} at this hour.")),
+        [] => return Err(views::common::country_absent()),
         [one] => u32::try_from(*one).map_err(|_| format!("world.countries slot {one} does not fit a country slot"))?,
-        [first, second, ..] => return Err(format!("More than one country holds {tag} at this hour (slots {first} and {second}).")),
+        [_, _, ..] => return Err(views::common::shared_tag()),
     };
     let (name, paint, _) = labels.who(u64::from(slot));
     let label = name.text().map_or_else(|| tag.to_owned(), |t| t.as_str().to_owned());
@@ -147,9 +147,9 @@ fn share_parts(share: &Value) -> (Value, Value, Value) {
     (bad.clone(), bad.clone(), bad)
 }
 
-pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let viewer = resolve_viewer(options, beside)?;
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("naval.supremacy is missing column {name}"));
@@ -292,7 +292,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         .status(entry.control)
         .fact(MEASURED, measured.clone());
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static SHARES: View = View {
@@ -534,20 +534,20 @@ mod tests {
         let beside = Beside::new(SHARES.beside(), &sides);
 
         let no_country = SHARES.options([]).unwrap();
-        assert!(project(&no_country, &state, &Population::default(), &beside, 10).unwrap_err().contains("Choose a country"));
+        assert!(project(&no_country, &state, &Population::default(), &beside, 10).unwrap_err() == views::common::choose_country());
 
         let unknown = SHARES.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KZZ"))))]).unwrap();
-        assert!(project(&unknown, &state, &Population::default(), &beside, 10).unwrap_err().contains("KZZ"));
+        assert!(project(&unknown, &state, &Population::default(), &beside, 10).unwrap_err() == views::common::country_absent());
 
         let dup = SHARES.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQD"))))]).unwrap();
-        assert!(project(&dup, &state, &Population::default(), &beside, 10).unwrap_err().contains("More than one"));
+        assert!(project(&dup, &state, &Population::default(), &beside, 10).unwrap_err() == views::common::shared_tag());
 
         let refused = State::with_missing(Table::default(), "NavalRegionControl not recorded");
         let chosen = SHARES.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
-        assert!(project(&chosen, &refused, &Population::default(), &beside, 10).unwrap_err().contains("NavalRegionControl"));
+        assert!(project(&chosen, &refused, &Population::default(), &beside, 10).unwrap_err().to_string().contains("NavalRegionControl"));
 
         let no_countries = Beside::NONE;
-        assert!(project(&chosen, &state, &Population::default(), &no_countries, 10).unwrap_err().contains("world.countries"));
+        assert!(project(&chosen, &state, &Population::default(), &no_countries, 10).unwrap_err().to_string().contains("world.countries"));
 
         let model = project(&chosen, &state, &Population::default(), &beside, 10).unwrap();
         assert!(model.spec.0.unranked.is_some());

@@ -47,6 +47,12 @@ pub fn has_parts(options: &Options) -> bool {
 
 pub const NO_BREAKDOWN: &str = "No Breakdown";
 
+pub const SHOW_BATTALIONS: &str = "Show Line Battalions";
+
+pub fn broken_down() -> widget_data::body::Pick {
+    widget_data::body::Pick::new(MEASURE.name, WITH_PARTS[0], SHOW_BATTALIONS)
+}
+
 pub fn no_breakdown(measure: &str) -> String {
     format!("{measure} has no breakdown: it is recorded per division, not per unit group or equipment type.")
 }
@@ -84,7 +90,7 @@ fn race(o: &Options) -> Bind {
 
 fn mix(o: &Options) -> Bind {
     let measured = measured(o);
-    let nothing = (!has_parts(o)).then(|| widget_data::body::Empty::because(NO_BREAKDOWN, &no_breakdown(measured.label)));
+    let nothing = (!has_parts(o)).then(|| widget_data::body::Empty::because(NO_BREAKDOWN, &no_breakdown(measured.label)).offering(Some(broken_down())));
     Bind { nothing, summed: true, ..crate::common::mixed(labelled(Bind::shares(measured.column, Parts::Prefix(Arc::from(PART))), &measured, o), o) }
 }
 
@@ -142,11 +148,11 @@ fn table_look(options: &Options) -> TableLook {
     }
 }
 
-fn army_table(options: &Options, state: &State, population: &crate::Population, beside: &crate::Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn army_table(options: &Options, state: &State, population: &crate::Population, beside: &crate::Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
     let model = table(&table_look(options), options, state, population, beside, hour)?;
     let measured = measured(options);
     let total = crate::table::column_total(state, measured.column, measured.format, measured.unit);
-    Valid::new(model.into_model().totalled(total)).map_err(|e| e.to_string())
+    Valid::new(model.into_model().totalled(total)).map_err(crate::not_built)
 }
 
 pub static TABLE: View = View {

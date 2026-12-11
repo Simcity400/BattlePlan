@@ -33,8 +33,8 @@ fn region_text(t: &Table, row: usize, column: usize) -> TextValue {
     }
 }
 
-pub fn missions_table(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+pub fn missions_table(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
     let name_col = t.column(dataset::NAME.key).ok_or_else(|| MISSING.to_owned())?;
     let wings_col = t.column(WINGS.key).ok_or_else(|| MISSING.to_owned())?;
@@ -46,7 +46,7 @@ pub fn missions_table(options: &Options, state: &State, _: &Population, beside: 
     owners.sort_unstable();
     owners.dedup();
     if owners.len() > 1 {
-        return Err(format!("{tag} is held by {} at this hour; choose one of them", owners.join(" and ")));
+        return Err(views::common::shared_tag());
     }
 
     let mission_indices: Vec<usize> = (0..MISSION_COUNT)
@@ -83,7 +83,7 @@ pub fn missions_table(options: &Options, state: &State, _: &Population, beside: 
     }
     let why = views::series::Labels::of(beside).tag_name(tag).map(|name| format!("No air wing of {name} flies a mission at this hour"));
     b.empty("No Active Air Missions", why.as_deref());
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

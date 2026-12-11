@@ -73,7 +73,7 @@ fn bucket_reading(bucket: &Bucket) -> Option<Reading> {
 struct Kept(Option<BTreeSet<u64>>);
 
 impl Kept {
-    fn of(options: &Options, beside: &Beside<'_>) -> Result<Self, String> {
+    fn of(options: &Options, beside: &Beside<'_>) -> Result<Self, views::Blocked> {
         if options.rows(SIDES_OPTION.name).is_empty() {
             return Ok(Kept(None));
         }
@@ -220,7 +220,7 @@ fn scale() -> Scale {
     Scale::sequential(Format::Share).fixed(Fixed::ZERO, Fixed::integer(1))
 }
 
-pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, String> {
+pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, views::Blocked> {
     let kept = Kept::of(options, beside)?;
     let read = read_of(slice)?;
     let shift = read.shift;
@@ -335,7 +335,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     for (start, region, end, tile) in runs {
         b.run(&region.to_string(), start, end, tile);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 enum Open {
@@ -343,11 +343,11 @@ enum Open {
     Added(usize),
 }
 
-pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let base = model.hour;
     let hour = hour.min(slice.through);
     if hour < base {
-        return Err(BACKWARD.to_owned());
+        return Err(BACKWARD.to_owned().into());
     }
     let kept = Kept::of(options, beside)?;
     let chosen = regions_of_chosen(options, beside)?;
@@ -410,7 +410,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         let mut touched: BTreeSet<u32> = BTreeSet::new();
         for (key, held) in changes {
             if *key == RECORDED {
-                return Err(RECOVERED.to_owned());
+                return Err(RECOVERED.to_owned().into());
             }
             hold(&mut own, *key, held);
             let region = split_series_key(*key).0;
@@ -425,12 +425,12 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
                 if now.is_none() || !picks.is_empty() || region == UNNAMED_REGION {
                     continue;
                 }
-                return views::lanes::in_place(model, project(options, slice, beside, hour)?, manual);
+                return views::lanes::in_place(model, project(options, slice, beside, hour)?, manual).map_err(Into::into);
             }
             if let Some(Tile::Parts(parts)) = &now
                 && parts.iter().any(|(key, _)| !declared.contains(&**key))
             {
-                return Err(NEW_SIDE.to_owned());
+                return Err(NEW_SIDE.to_owned().into());
             }
             let was = match open.get(&lane) {
                 Some(Open::Held(_, run)) => Some(&run.tile),
@@ -456,7 +456,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         }
     }
     let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, runs, ..LanesDelta::default() };
-    model.apply(&delta).map_err(|e| e.to_string())
+    model.apply(&delta).map_err(views::not_built)
 }
 
 pub static SIDES_TIMELINE: View = View {

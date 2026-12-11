@@ -144,24 +144,24 @@ struct Viewer {
     paint: Option<Paint>,
 }
 
-fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<Viewer, String> {
+fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<Viewer, views::Blocked> {
     let Some(tag) = options.country(COUNTRY.name) else {
-        return Err(CHOOSE_PROMPT.to_owned());
+        return Err(views::common::choose_country());
     };
     match beside.of(&dataset::countries::COUNTRIES) {
-        None => return Err(NO_COUNTRIES_READ.to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
+        None => return Err(NO_COUNTRIES_READ.to_owned().into()),
+        Some(Side::Without(why)) => return Err(why.to_string().into()),
         Some(Side::Read(countries)) => {
             if let Some(why) = &countries.missing {
-                return Err(why.to_string());
+                return Err(why.to_string().into());
             }
         }
     }
     let labels = Labels::of(beside);
     let slot = match labels.slots(tag).as_slice() {
-        [] => return Err(format!("world.countries holds no country for {tag} at this hour.")),
+        [] => return Err(views::common::country_absent()),
         [one] => u32::try_from(*one).map_err(|_| format!("world.countries slot {one} does not fit a country slot"))?,
-        [first, second, ..] => return Err(format!("More than one country holds {tag} at this hour (slots {first} and {second}).")),
+        [_, _, ..] => return Err(views::common::shared_tag()),
     };
     let (name, paint, _) = labels.who(u64::from(slot));
     let label = name.text().map_or_else(|| tag.to_owned(), |t| t.as_str().to_owned());
@@ -215,9 +215,9 @@ struct ViewpointEntry {
     state: TextValue,
 }
 
-fn project_viewpoint(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32, theatres: Option<&BTreeSet<u32>>) -> Result<Valid<BarsModel>, String> {
+fn project_viewpoint(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32, theatres: Option<&BTreeSet<u32>>) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let viewer = resolve_viewer(options, beside)?;
     let order = RegionOrder::of(options);
@@ -305,7 +305,7 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
         )
         .readout(readout(entry.state, beside, entry.region));
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 struct SideMeta {
@@ -326,14 +326,14 @@ struct SideRegion {
     state: TextValue,
 }
 
-fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Option<&BTreeSet<u32>>) -> Result<Valid<BarsModel>, String> {
+fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Option<&BTreeSet<u32>>) -> Result<Valid<BarsModel>, views::Blocked> {
     let kept = views::choices::any(options, beside, &SIDES_OPTION)?;
     let sides_state = match beside.of(&SUPERIORITY_SIDES) {
-        None => return Err(NO_SIDES_READ.to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
+        None => return Err(NO_SIDES_READ.to_owned().into()),
+        Some(Side::Without(why)) => return Err(why.to_string().into()),
         Some(Side::Read(state)) => {
             if let Some(why) = &state.missing {
-                return Err(why.to_string());
+                return Err(why.to_string().into());
             }
             state
         }
@@ -550,10 +550,10 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
     if let Some(Ok(note)) = excluded.filter(|n| *n > 0).map(|n| Text::new(format!("Excluded sides: {n}"))) {
         b.caption(TextValue::Known(note), None);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-pub fn project(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+pub fn project(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let theatres = regions_of_chosen(options, beside)?;
     match options.choice(MODE.name) {
         "viewpoint" => project_viewpoint(options, state, population, beside, hour, theatres.as_ref()),

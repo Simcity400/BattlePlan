@@ -99,7 +99,7 @@ fn no_longer_seen(cells: &[Cell], when: i32) -> Vec<TipLine> {
     day.map(|day| TipLine::text(Arc::from("No longer seen"), TextValue::Known(day))).into_iter().collect()
 }
 
-pub fn raid_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn raid_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
@@ -139,7 +139,7 @@ pub fn raid_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour:
         let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("No raid involves {name}"), "No raid has been launched");
         t.empty(EMPTY, why.as_deref());
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

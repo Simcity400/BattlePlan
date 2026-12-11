@@ -67,16 +67,16 @@ struct MineEntry {
     readout: TextValue,
 }
 
-pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     match beside.of(&dataset::countries::COUNTRIES) {
-        None => return Err(NO_COUNTRIES_READ.to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
+        None => return Err(NO_COUNTRIES_READ.to_owned().into()),
+        Some(Side::Without(why)) => return Err(why.to_string().into()),
         Some(Side::Read(countries)) => {
             if let Some(why) = &countries.missing {
-                return Err(why.to_string());
+                return Err(why.to_string().into());
             }
         }
     }
@@ -242,7 +242,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         b.share_row(&key, Who::unpainted(entry.name), entry.whole, entry.parts)
             .readout(Readout::of(entry.readout));
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static MINEFIELDS: View = View {

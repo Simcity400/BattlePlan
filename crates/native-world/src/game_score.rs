@@ -115,7 +115,7 @@ fn score_key(options: &Options) -> (&'static str, &'static str) {
     (shown.key, shown.label)
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let (look, part) = line_measure(options);
     match zeroed(beside, score_key(options).0) {
         Some(zeroed) => series::empty_chart(look, slice, hour, &zeroed.empty),
@@ -127,7 +127,7 @@ fn unscored(model: &TimeChartModel, by: &str) -> bool {
     model.keys().len() == 0 && model.spec().empty.as_ref().map(Empty::label) == Some(measure(by).zero)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let by = score_key(options).0;
     if unscored(model, by) || zeroed(beside, by).is_some() {
         *model = project(options, slice, beside, hour)?;
@@ -154,9 +154,9 @@ fn matches_country(row_key: &str, wanted: &str) -> bool {
     row_key == wanted || row_key.split_once('#').is_some_and(|(tag, _)| tag == wanted)
 }
 
-fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let (by, label) = score_key(options);
     let t = &state.table;
@@ -192,7 +192,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         ..countries(base, options)
     };
     let pop = BarsPopulation { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    widget_models::bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(|e| e.to_string())
+    widget_models::bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(views::not_built)
 }
 
 pub static RACE: View = View {
@@ -322,9 +322,9 @@ fn multiplier_tips(beside: &Beside<'_>) -> Vec<TipLine> {
         .collect()
 }
 
-fn scores(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn scores(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let tips = multiplier_tips(beside);
     let members = Members::of(beside);
@@ -416,7 +416,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     if zero.is_none() && found.rows.is_empty() && found.missing.is_empty() {
         b.empty("No Countries Scored", None);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static TABLE: View = View {

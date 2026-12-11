@@ -90,7 +90,7 @@ fn states(campaign: &Campaign, dataset: &'static dataset::Dataset, params: &[(&s
     dataset_fixtures::states(campaign, Registration::Chain(dataset), &instance)
 }
 
-fn project(view: &'static View, pairs: &[(&str, OptionValue)], state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn project(view: &'static View, pairs: &[(&str, OptionValue)], state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     let options = view.options(pairs.iter().map(|(k, v)| ((*k).to_owned(), v.clone()))).unwrap();
     let (Program::Breakdown(program) | Program::Stamped(views::Stamped::Breakdown(program))) = view.program else { panic!("{} is a breakdown", view.id()) };
     program(&options, state, &Population::default(), beside, hour)
@@ -117,7 +117,7 @@ fn military_factory_spending_puts_conversions_inside_each_equipment_type_and_cou
     let air = states(&campaign, &spending::DATASET, &[("scope", "air")]);
     let krr = [("country", OptionValue::Country(Some(Arc::from("KRR")))), ("scope", OptionValue::Choice(Arc::from("air")))];
     let model = project(&FACTORY_PARTS, &krr, &air[&2], &Beside::NONE, 2).unwrap();
-    assert!(project(&FACTORY_PARTS, &[("country", OptionValue::Country(Some(Arc::from("ZZZ"))))], &air[&2], &Beside::NONE, 2).unwrap_err().contains("ZZZ"));
+    assert!(project(&FACTORY_PARTS, &[("country", OptionValue::Country(Some(Arc::from("ZZZ"))))], &air[&2], &Beside::NONE, 2).unwrap_err().to_string().contains("ZZZ"));
     let category = model.rows.rows()[0].key.as_str().to_owned();
     let ty = child_key(&category, "t8");
     assert_eq!(row_value(&model, &child_key(&child_key(&ty, "new"), "v1002")), &ic(300_000));

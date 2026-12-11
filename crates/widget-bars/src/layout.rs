@@ -642,6 +642,7 @@ pub struct BarsLayout {
     pub legend: Option<(Rect, Vec<LegendEntry>)>,
     pub legend_at: LegendAt,
     pub legend_note: Option<Rect>,
+    pub legend_stops: Vec<(BarTarget, Rect)>,
     pub info: Option<(Rect, ShapedText)>,
     pub heads: Vec<HeadPlace>,
     pub head_rect: Option<Rect>,
@@ -1315,6 +1316,8 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         LegendAt::Top => (legend_h > 0.0).then_some((band_rect, legend_entries)),
         LegendAt::Bottom => (legend_h > 0.0).then(|| (Rect::new(geo.left, rows_end + axis_h, geo.right, rows_end + axis_h + legend_h), legend_entries)),
     };
+    let readout_note = spec.readout_header.as_deref().filter(|_| spec.form == Form::Race && geo.show_readout && legend_at != LegendAt::Side);
+    let legend_stops = legend.as_ref().map(|(r, e)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, readout_note, legend_at, cx), BarTarget::Legend)).unwrap_or_default();
     let below = if on_top { 0.0 } else { legend_h };
     let head_rect = headed.then(|| Rect::new(geo.left, caption_top, geo.right, legend_top));
     let heads = head_rect.map(|rect| heads(model, &cols, state, rect, &geo, cx)).unwrap_or_default();
@@ -1403,6 +1406,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         legend,
         legend_at,
         legend_note,
+        legend_stops,
         info,
         heads,
         head_rect,
@@ -1799,6 +1803,15 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
             let side = if narrow { st.split_name_narrow } else { clamp(ratio(st.split_name_ratio), st.split_name_min, st.split_name_max) };
             let val = if narrow { st.split_value_narrow } else { st.split_value };
             let half = f32::midpoint(st.centre_gap, 0.0).round();
+            let one_side = media_w + media_gap + side + st.split_gap + val + half;
+            let mut spare = widget_core::fit::Spare::beside(f32::midpoint(right - left - rank_w, 0.0), one_side, f32::midpoint(cx.styles.frame.plot_keep_width, 0.0));
+            let side = if narrow {
+                side
+            } else {
+                let named = |c: Option<usize>| (0..shown).filter_map(move |i| cell(t, i, c).text().and_then(TextValue::text).map(|s| s.as_str()));
+                let widest = widget_core::fit::sample_widest(named(cols.name).chain(named(cols.opp_name)), sample, st.name_font, cx);
+                spare.grow(side, (widest > 0.0).then(|| widest + st.ordered_name_pad), f32::INFINITY).round()
+            };
             g.name_w = side;
             g.plot_left = name_x + side + st.split_gap;
             g.plot_right = (g.centre - half - val).max(g.plot_left + st.split_min_plot);
@@ -1933,6 +1946,14 @@ impl Row<'_, '_> {
         let y = baseline(0.0, self.height, &text) + dy;
         self.labels.push(Rect::new(settled.0, y - text.ascent, settled.1, y + text.descent));
         self.marks.push(Mark::Text { axis, origin: Tween::new(Point::new(x.from, y), Point::new(x.to, y)), text, ink });
+    }
+
+    fn stacked(&mut self, x: impl Fn(&ShapedText) -> f32, lines: Vec<ShapedText>, line: f32, ink: Color) {
+        let top = self.mid - f32::midpoint(line * lines.len() as f32, 0.0);
+        for (i, text) in lines.into_iter().enumerate() {
+            let y = baseline(top + line * i as f32, line, &text);
+            self.marks.push(Mark::Text { axis: None, origin: Tween::from(Point::new(x(&text).round(), y)), text, ink });
+        }
     }
 
     fn plain(&mut self, x: f32, text: ShapedText, ink: Color) {
@@ -2076,7 +2097,12 @@ fn place(
             }
             let spoken_name = match who_name {
                 Some(f) => {
-                    if g.name_w > 0.0 {
+                    let line = cx.ty(st.name_font).line_height;
+                    let lines = if g.name_w > 0.0 { cx.wrap_within(&f.drawn, st.name_font, g.name_w, (height / line).floor() as usize) } else { Vec::new() };
+                    if !lines.is_empty() {
+                        r.stacked(|_| g.name_x, lines, line, if name_missing { muted } else { ink });
+                        r.shows(Field::Name, f.look);
+                    } else if g.name_w > 0.0 {
                         let shaped = cx.fit_words(&f.drawn, st.name_font, g.name_w).unwrap_or_else(|| cx.fit_label(&f.drawn, st.name_font, g.name_w));
                         r.plain(g.name_x, shaped, if name_missing { muted } else { ink });
                         r.shows(Field::Name, f.look);
@@ -2471,8 +2497,14 @@ fn place(
                     r.text(None, Tween::from(x0.round()), text, if of.look == Look::Zero { muted } else { ink }, (x0, x0 + w));
                     r.shows(Field::Theirs, of.look);
                 }
+                let line = cx.ty(st.name_font).line_height;
+                let lines = oname.as_ref().map(|n| cx.wrap_within(&n.drawn, st.name_font, g.right_name_w, (height / line).floor() as usize)).unwrap_or_default();
                 let mut named = false;
-                if let Some(n) = &oname
+                if let Some(n) = oname.as_ref().filter(|_| !lines.is_empty()) {
+                    let end = g.right_name_x + g.right_name_w;
+                    r.stacked(|t| end - t.width, lines, line, if n.look.is_missing() { muted } else { ink });
+                    named = true;
+                } else if let Some(n) = &oname
                     && let Some(shaped) = cx.fit_words(&n.drawn, st.name_font, g.right_name_w)
                 {
                     r.plain(g.right_name_x + g.right_name_w - shaped.width, shaped, if n.look.is_missing() { muted } else { ink });

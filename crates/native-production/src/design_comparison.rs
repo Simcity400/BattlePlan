@@ -52,13 +52,13 @@ pub fn item(designs: &State, labels: &Labels, key: &str) -> Item {
     Item { key: Arc::from(key), name, art: art(DESIGN_ART.key), flag: flag.or_else(|| art(FLAG.key)), tag: Some(Arc::from(tag)), country: Some(country), present: row.is_some() }
 }
 
-fn comparison(options: &Options, stats: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn comparison(options: &Options, stats: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let designs = read(beside, &DESIGNS)?;
     let labels = Labels::of(beside);
     let items: Vec<Item> = options.rows(DESIGNS_OPTION.name).iter().map(|key| item(designs, &labels, key)).collect();
     let rows = compare::stats(compare::panels(beside)?, STAT_ROWS)?;
     if let Some(why) = &stats.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let t = &stats.table;
     let value_col = t.column(VALUE.key);

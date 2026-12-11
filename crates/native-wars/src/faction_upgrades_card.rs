@@ -16,7 +16,7 @@ pub const CHOOSE: &str = "Choose a country to see its faction's rules";
 const NO_NAME: &str = "The recording holds no name for this entry";
 const NO_SINCE: &str = "When this rule or upgrade began was not recorded";
 pub const LEAD: &str = "__faction";
-const READS: &[Read] = &[Read { dataset: &FACTION_RULES, params: &[] }, Read { dataset: &FACTIONS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &FACTION_RULES, params: &[] }, Read { dataset: &FACTIONS, params: &[] }, views::series::HOLDERS];
 const OPTIONS: &[OptionSpec] = &[COUNTRY, FACTION_OPTION];
 
 fn text_cell(cell: &Cell, fallback: &str) -> TextValue {
@@ -56,17 +56,13 @@ fn status_reason(state: &State, key: &str, name_col: usize) -> Option<TextValue>
     }
 }
 
-fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
+fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
     let faction = match pick_faction(options, beside)? {
         views::Followed::Row(faction) => faction,
-        views::Followed::Absent(why) => {
-            let mut b = CardBuilder::new(hour, "Since", Format::Integer);
-            b.empty(&why);
-            return b.build().map_err(|e| e.to_string());
-        }
+        views::Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
     };
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let t = &state.table;
     let at = |k: &str| t.column(k).ok_or_else(|| format!("wars.faction-rules holds no {k} column"));
@@ -137,7 +133,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         b.list("__upgrades-unread", None, Vec::new(), why);
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {
@@ -419,8 +415,6 @@ mod tests {
         assert!(m61.rows.position(&RowKey::from("__rules-unread")).is_some(), "unread rules shows named list row");
         assert!(m61.rows.position(&RowKey::from(format!("{fk}/doctrine#0").as_str())).is_some(), "upgrades still show when rules are unread");
 
-        let alone = build(15, "U02").unwrap();
-        assert!(alone.rows.is_empty(), "a country in no faction has no upgrades to list");
-        assert_eq!(alone.spec.0.empty.as_ref().map(|e| e.label()), Some(crate::faction_goals_table::NO_FACTION), "the absence is said as a fact, not as missing data");
+        assert_eq!(build(15, "U02").unwrap_err(), views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, crate::faction_goals_table::NO_FACTION), "a country in no faction is said as a fact, not as missing data, with the faction chooser");
     }
 }

@@ -259,7 +259,7 @@ fn neutral_part(key: &str, label: &str, value: Fixed) -> Part {
     p
 }
 
-pub fn share(state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+pub fn share(state: &State, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     share_with(&Options::defaults(SHARE_OPTIONS), state, &Beside::NONE, hour)
 }
 
@@ -274,7 +274,7 @@ fn regions(options: &Options, beside: &Beside<'_>) -> HashMap<String, Vec<Part>>
     read.parts.into_iter().map(|c| (c.key, c.children)).collect()
 }
 
-pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     let meta = info(options.choice(MEASURE.name), options.choice(RULE.name));
     let look = Look::world(TITLE, meta.verb, NO_WORLD).unit(meta.unit);
     let mut parts = breakdown::read(&look, &Options::defaults(&[]), state)?;
@@ -340,7 +340,7 @@ pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i
     breakdown::build(&look, &Setup { form: Form::Parts, basis: &basis, hierarchy: "country" }, options, parts, hour)
 }
 
-fn project(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn project(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     share_with(options, state, beside, hour)
 }
 
