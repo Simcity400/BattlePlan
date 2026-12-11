@@ -4214,7 +4214,7 @@ impl Viewer {
                             let vision = self.shown_vision().ok()?;
                             let inputs = self.hover_inputs(document, &vision, ctx);
                             let key = inputs.key(hover_rows::What::Occupation { state: *state, token: token.clone() }, [0, 0]);
-                            self.hover_rows.ask(hover_rows::Family::Occupation, head, key, |_| inputs.occupation(*state, definition.clone()))?
+                            self.hover_rows.ask_progressive(hover_rows::Family::Occupation, head, viewer_counter_products::map::occupation_modifier_tooltips::TABLES, key, |_| inputs.occupation(*state, definition.clone()))?
                         }
                         Err(why) => {
                             let mut text = Tooltip::default();
@@ -4242,7 +4242,8 @@ impl Viewer {
                     let inputs = self.hover_inputs(document, &vision, ctx);
                     let (mode, selected, rosters) = (viewer_counter_products::map::province_tooltips::ModeHover::OccupationMarker, self.unit_selection.ordered_units(), document.playback.roster_sampler());
                     let key = inputs.key(hover_rows::What::Province { province, mode: mode.clone(), routes: Vec::new() }, [hover_rows::id(selected), hover_rows::id(&rosters)]);
-                    self.hover_rows.ask(hover_rows::Family::Province, head, key, |caches| inputs.province(caches, province, mode, None, Vec::new(), Arc::clone(selected), rosters))?
+                    let tables = viewer_counter_products::map::province_tooltips::tables_for(&mode);
+                    self.hover_rows.ask_progressive(hover_rows::Family::Province, head, tables, key, |caches| inputs.province(caches, province, mode, None, Vec::new(), Arc::clone(selected), rosters))?
                 }
             };
             return Some((text, rect, None));
@@ -4303,7 +4304,12 @@ impl Viewer {
                     let vision = self.shown_vision().ok()?;
                     let inputs = self.hover_inputs(document, &vision, ctx);
                     let key = inputs.key(if mines { hover_rows::What::Mines(region) } else { hover_rows::What::Accidents(region) }, [0, 0]);
-                    self.hover_rows.ask(hover_rows::Family::Naval, head, key, |_| inputs.naval(region, mines))?
+                    let tables = if mines {
+                        viewer_counter_products::map::province_tooltips::naval_mines::TABLES
+                    } else {
+                        viewer_counter_products::map::province_tooltips::naval_accidents::TABLES
+                    };
+                    self.hover_rows.ask_progressive(hover_rows::Family::Naval, head, tables, key, |_| inputs.naval(region, mines))?
                 }
                 _ => {
                     let mut text = Tooltip::default();
@@ -4486,8 +4492,9 @@ impl Viewer {
                 self.combat_rows.terrain(head, document, province, &vision, repaint())?
             } else {
                 let inputs = self.hover_inputs(document, &vision, ctx);
+                let tables = viewer_counter_products::map::province_tooltips::tables_for(&mode_hover);
                 let key = inputs.key(hover_rows::What::Province { province, mode: mode_hover, routes: route_lines.clone() }, [0, 0]);
-                self.hover_rows.ask(hover_rows::Family::Province, head, key, |_| inputs.terrain(Arc::clone(&document.combat), province, region, route_lines))?
+                self.hover_rows.ask_progressive(hover_rows::Family::Province, head, tables, key, |_| inputs.terrain(Arc::clone(&document.combat), province, region, route_lines))?
             };
             return Some((text, [0.0, 0.0, extent[0], extent[1]], Some(province)));
         }
@@ -4511,7 +4518,13 @@ impl Viewer {
         let inputs = self.hover_inputs(document, &vision, ctx);
         let (selected, rosters) = (self.unit_selection.ordered_units(), document.playback.roster_sampler());
         let key = inputs.key(hover_rows::What::Province { province, mode: mode_hover.clone(), routes: route_lines.clone() }, [hover_rows::id(selected), hover_rows::id(&rosters)]);
-        let text = self.hover_rows.ask(hover_rows::Family::Province, head, key, |caches| inputs.province(caches, province, mode_hover, dominance_on_demand, route_lines, Arc::clone(selected), rosters))?;
+        let progressive = !matches!(mode_hover, viewer_counter_products::map::province_tooltips::ModeHover::Nothing);
+        let text = if progressive {
+            let tables = viewer_counter_products::map::province_tooltips::tables_for(&mode_hover);
+            self.hover_rows.ask_progressive(hover_rows::Family::Province, head, tables, key, |caches| inputs.province(caches, province, mode_hover, dominance_on_demand, route_lines, Arc::clone(selected), rosters))?
+        } else {
+            self.hover_rows.ask(hover_rows::Family::Province, head, key, |caches| inputs.province(caches, province, mode_hover, dominance_on_demand, route_lines, Arc::clone(selected), rosters))?
+        };
         Some((text, [0.0, 0.0, extent[0], extent[1]], Some(province)))
     }
 
@@ -4761,6 +4774,13 @@ impl Viewer {
             side.views().show_through(taken);
         }
         self.hover_rows.playing = self.playing && !self.saves_a_frame();
+        if !self.hover_rows.playing
+            && let Some(head) = self.rows_head()
+        {
+            let mode = self.shown_mode().clone();
+            self.hover_rows.prepare(hover_rows::Family::Province, &head, picker::mode_hover_tables(&mode));
+            self.combat_rows.prepare(&head, &mode);
+        }
         let mut full_map_upload_busy = false;
         if self.playhead_map.is_some() {
             let drawing = self.last_view.is_some() && self.picture_ready();

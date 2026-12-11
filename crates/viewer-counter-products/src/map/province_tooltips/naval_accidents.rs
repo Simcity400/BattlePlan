@@ -19,6 +19,12 @@ impl Aggregate {
     }
 }
 
+pub const TABLES: &[replay_data::rows::TableId] = &[
+    replay_data::rows::TableId::CountryLinks,
+    replay_data::rows::TableId::NavalAccidentReports,
+    replay_data::rows::TableId::AirCountryRelations,
+];
+
 pub fn build(
     content: &counter_content::Content,
     frame: &DecodedFrame,

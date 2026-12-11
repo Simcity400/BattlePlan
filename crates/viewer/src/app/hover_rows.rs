@@ -2,7 +2,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::playhead_host::views::{AtHead, Pace, Views};
+use crate::playhead_host::views::{AtHead, Need, Pace, Views};
 use replay_data::{BranchId, Hour, rows::TableId};
 use replay_frame::frame::{DecodedFrame, discovering};
 use std::{
@@ -156,15 +156,21 @@ pub(crate) struct Job {
     prepare: Option<Arc<dyn Prepare>>,
     wake: Wake,
     scope: Option<job_priority::Context>,
+    progressive: bool,
 }
 
 impl Job {
     pub(crate) fn new(build: Build, wake: Wake) -> Self {
-        Self { build, prepare: None, wake, scope: job_priority::context() }
+        Self { build, prepare: None, wake, scope: job_priority::context(), progressive: false }
     }
 
     pub(crate) fn preparing(mut self, prepare: Arc<dyn Prepare>) -> Self {
         self.prepare = Some(prepare);
+        self
+    }
+
+    pub(crate) fn progressive(mut self) -> Self {
+        self.progressive = true;
         self
     }
 }
@@ -177,6 +183,7 @@ pub(crate) struct Made {
     pub branch: BranchId,
     pub hour: Hour,
     pub missed: Vec<TableId>,
+    pub complete: bool,
 }
 
 #[derive(Clone, Default)]
@@ -200,6 +207,7 @@ pub(crate) fn next_hour(presented: Hour, ahead: &[Hour], made: impl Fn(Hour) -> 
 
 struct Hover {
     rows: AtHead,
+    prepared: Option<&'static [TableId]>,
     worker: Option<Worker>,
     posted: Option<(Key, usize)>,
     texts: std::collections::VecDeque<Made>,
@@ -212,7 +220,7 @@ impl Hover {
     fn new(family: Family) -> Self {
         let rows = AtHead::with(family.name(), &[], Pace::Step);
         let rows = if family == Family::Capture { rows } else { rows.keeps_its_answer() };
-        Self { rows, worker: None, posted: None, texts: Default::default(), loading: Loading::default(), pending: None, asked: false }
+        Self { rows, prepared: None, worker: None, posted: None, texts: Default::default(), loading: Loading::default(), pending: None, asked: false }
     }
 
     fn take(&mut self) {
@@ -239,7 +247,7 @@ impl Hover {
     }
 
     fn made_at(&self, key: &Key, branch: BranchId, hour: Hour) -> bool {
-        self.texts.iter().any(|made| (made.branch, made.hour) == (branch, hour) && made.key.shows_for(key))
+        self.texts.iter().any(|made| made.complete && (made.branch, made.hour) == (branch, hour) && made.key.shows_for(key))
     }
 
     fn ahead(&mut self, views: Head<'_>, key: &Key, (branch, presented): (BranchId, Hour)) -> Option<Arc<DecodedFrame>> {
@@ -260,10 +268,15 @@ impl Hover {
         }
     }
 
+    #[cfg(test)]
     fn shown_for(&self, key: &Key, at: Option<(BranchId, Hour)>) -> Option<Arc<Tooltip>> {
+        self.shown_matching(key, at, false)
+    }
+
+    fn shown_matching(&self, key: &Key, at: Option<(BranchId, Hour)>, complete_only: bool) -> Option<Arc<Tooltip>> {
         let made = match at {
-            Some(at) => self.texts.iter().rev().find(|made| (made.branch, made.hour) == at && made.key.shows_for(key)),
-            None => self.newest().filter(|made| made.key == *key),
+            Some(at) => self.texts.iter().rev().find(|made| (!complete_only || made.complete) && (made.branch, made.hour) == at && made.key.shows_for(key)),
+            None => self.newest().filter(|made| (!complete_only || made.complete) && made.key == *key),
         };
         made.and_then(|made| made.text.clone())
     }
@@ -289,13 +302,37 @@ impl HoverRows {
         self.presented = at;
     }
 
+    pub(crate) fn prepare(&mut self, family: Family, head: Head<'_>, tables: &'static [TableId]) {
+        if tables.is_empty() {
+            return;
+        }
+        let hover = &mut self.hovers[family as usize];
+        if hover.prepared != Some(tables) {
+            let needs: Vec<Need> = tables.iter().copied().map(Need::every).collect();
+            hover.rows.declare(&needs);
+            hover.prepared = Some(tables);
+        }
+        hover.rows.keep(head);
+    }
+
     pub(crate) fn ask(&mut self, family: Family, head: Head<'_>, key: Key, make: impl FnOnce(&Caches) -> Job) -> Option<Arc<Tooltip>> {
         let at = self.presented;
         self.timed_ask(family, |hovers| {
-            let (text, frame, _) = hovers.post_head(family, head, key, at, make);
+            let (text, frame, _) = hovers.post_head(family, head, key, at, false, make);
             let hover = &mut hovers.hovers[family as usize];
             hover.pending = at.filter(|_| text.is_none() && frame.is_some() && hover.loading.state().is_none()).map(|(_, hour)| hour);
             text
+        })
+    }
+
+    pub(crate) fn ask_progressive(&mut self, family: Family, head: Head<'_>, tables: &'static [TableId], key: Key, make: impl FnOnce(&Caches) -> Job) -> Option<Arc<Tooltip>> {
+        if !tables.is_empty() {
+            self.hovers[family as usize].rows.learn(tables);
+        }
+        self.ask(family, head, key, make).or_else(|| {
+            let hover = &self.hovers[family as usize];
+            (hover.loading.state().is_some() || hover.pending.is_some() || hover.posted.is_some())
+                .then(|| Arc::new(Tooltip { title: province_tooltips::READING.to_owned(), ..Tooltip::default() }))
         })
     }
 
@@ -365,7 +402,7 @@ impl HoverRows {
     fn wait_head(&mut self, family: Family, head: Head<'_>, key: Key, make: &dyn Fn(&Caches) -> Job, until: Instant) -> Result<Arc<Tooltip>, String> {
         let late = |hover: &Hover| format!("the {} hover is still loading {:?} at its deadline", family.name(), hover.loading.state());
         loop {
-            let (text, frame, posted) = self.post_head(family, head, key.clone(), None, make);
+            let (text, frame, posted) = self.post_head(family, head, key.clone(), None, true, make);
             let hover = &mut self.hovers[family as usize];
             let left = until.saturating_duration_since(Instant::now());
             let Some(frame) = frame else {
@@ -391,15 +428,16 @@ impl HoverRows {
                 hover.loading.learned(&missed);
             }
             let made = made.ok_or_else(|| late(hover))?;
+            let done = made.complete;
             let text = made.text.clone();
             hover.keep(made);
-            if let Some(text) = text {
+            if done && let Some(text) = text {
                 return Ok(text);
             }
         }
     }
 
-    fn post_head(&mut self, family: Family, views: Head<'_>, key: Key, presented: Option<(BranchId, Hour)>, make: impl FnOnce(&Caches) -> Job) -> (Option<Arc<Tooltip>>, Option<usize>, bool) {
+    fn post_head(&mut self, family: Family, views: Head<'_>, key: Key, presented: Option<(BranchId, Hour)>, complete_only: bool, make: impl FnOnce(&Caches) -> Job) -> (Option<Arc<Tooltip>>, Option<usize>, bool) {
         let playing = self.playing;
         let hover = &mut self.hovers[family as usize];
         hover.asked = true;
@@ -411,7 +449,7 @@ impl HoverRows {
                 } else {
                     hover.loading.joined();
                     let Some(rows) = hover.ahead(views, &key, at) else {
-                        return (hover.shown_for(&key, presented), Some(0), false);
+                        return (hover.shown_matching(&key, presented, complete_only), Some(0), false);
                     };
                     Some(rows)
                 }
@@ -420,14 +458,14 @@ impl HoverRows {
         };
         let Some(rows) = rows else {
             hover.loading.no_rows();
-            return (hover.shown_for(&key, presented), None, false);
+            return (hover.shown_matching(&key, presented, complete_only), None, false);
         };
         hover.loading.joined();
-        let (text, frame, posted) = self.post(family, rows, true, key, presented, make);
+        let (text, frame, posted) = self.post(family, rows, true, key, presented, complete_only, make);
         (text, Some(frame), posted)
     }
 
-    fn post(&mut self, family: Family, frame: Arc<DecodedFrame>, at_head: bool, key: Key, presented: Option<(BranchId, Hour)>, make: impl FnOnce(&Caches) -> Job) -> (Option<Arc<Tooltip>>, usize, bool) {
+    fn post(&mut self, family: Family, frame: Arc<DecodedFrame>, at_head: bool, key: Key, presented: Option<(BranchId, Hour)>, complete_only: bool, make: impl FnOnce(&Caches) -> Job) -> (Option<Arc<Tooltip>>, usize, bool) {
         let hover = &mut self.hovers[family as usize];
         let at = id(&frame);
         let mut posted = false;
@@ -447,7 +485,7 @@ impl HoverRows {
                 posted = true;
             }
         }
-        (hover.shown_for(&key, presented), at, posted)
+        (hover.shown_matching(&key, presented, complete_only), at, posted)
     }
 
     #[cfg(test)]
@@ -631,7 +669,7 @@ fn run(shared: &Arc<Shared>) {
             Err(_) => {
                 let mut text = Tooltip::default();
                 text.refused.insert("hover text: its worker panicked making it".into(), 1);
-                Made { key: posted.key.clone(), frame: posted.frame, text: Some(Arc::new(text)), branch: posted.rows.branch, hour: posted.rows.hour, missed: Vec::new() }
+                Made { key: posted.key.clone(), frame: posted.frame, text: Some(Arc::new(text)), branch: posted.rows.branch, hour: posted.rows.hour, missed: Vec::new(), complete: true }
             }
         };
         let mut slot = lock(&shared.slot);
@@ -656,7 +694,7 @@ pub(crate) fn make(posted: &mut Posted, retry: &Retry) -> Made {
     let Posted { key, frame, rows, at_head, job } = posted;
     let (key, frame, branch, hour, at_head) = (key.clone(), *frame, rows.branch, rows.hour, *at_head);
     if !at_head {
-        return Made { key, frame, text: Some((job.build)(rows, retry)), branch, hour, missed: Vec::new() };
+        return Made { key, frame, text: Some((job.build)(rows, retry)), branch, hour, missed: Vec::new(), complete: true };
     }
     if let Some(prepare) = &job.prepare
         && !rows.tables[TableId::WeatherProvinces.index()].is_not_declared()
@@ -664,7 +702,9 @@ pub(crate) fn make(posted: &mut Posted, retry: &Retry) -> Made {
         prepare.prepare(rows);
     }
     let (text, missed) = discovering(|| (job.build)(rows, retry));
-    Made { key, frame, text: missed.is_empty().then_some(text), branch, hour, missed }
+    let complete = missed.is_empty();
+    let show = complete || (job.progressive && (!text.title.is_empty() || !text.body.is_empty() || !text.refused.is_empty()));
+    Made { key, frame, text: show.then_some(text), branch, hour, missed, complete }
 }
 
 impl super::Viewer {
@@ -761,12 +801,12 @@ impl Inputs {
 
     pub(crate) fn naval(&self, region: u32, mines: bool) -> Job {
         let inputs = self.clone();
-        self.job(Box::new(move |frame, _| Arc::new(if mines { naval_mines::build(&inputs.content, frame, &inputs.vision, region, false) } else { naval_accidents::build(&inputs.content, frame, &inputs.vision, region) })))
+        self.job(Box::new(move |frame, _| Arc::new(if mines { naval_mines::build(&inputs.content, frame, &inputs.vision, region, false) } else { naval_accidents::build(&inputs.content, frame, &inputs.vision, region) }))).progressive()
     }
 
     pub(crate) fn occupation(&self, state: u32, definition: content_reader_politics::occupation_modifiers::Definition) -> Job {
         let inputs = self.clone();
-        self.job(Box::new(move |frame, _| Arc::new(occupation_modifier_tooltips::build(&inputs.content, frame, state, &definition, inputs.vision.ours()))))
+        self.job(Box::new(move |frame, _| Arc::new(occupation_modifier_tooltips::build(&inputs.content, frame, state, &definition, inputs.vision.ours())))).progressive()
     }
 
     #[expect(clippy::too_many_arguments, reason = "province hover carries caches, target province, mode, optional on-demand dominance content, routes, selection and rosters")]
@@ -782,7 +822,7 @@ impl Inputs {
             }
             lock(&cache).request(&inputs.content, inputs.raids.movement_reads(), frame, province, &inputs.vision, inputs.style.nato, &selected, &rosters, &mode, &routes, move || retry())
         });
-        self.job(build).preparing(Arc::clone(&*self.content.province_hover) as Arc<dyn Prepare>)
+        self.job(build).preparing(Arc::clone(&*self.content.province_hover) as Arc<dyn Prepare>).progressive()
     }
 
     pub(crate) fn terrain(&self, combat: Arc<viewer_combat::Content>, province: u32, region: bool, routes: Vec<viewer_gpu::ribbon_content::TradeRouteLine>) -> Job {
@@ -790,7 +830,7 @@ impl Inputs {
         self.job(Box::new(move |frame, _| {
             let below = || viewer_combat::terrain_mode::hover(&combat, frame, province, &inputs.vision);
             Arc::new(province_tooltips::under_routes(&inputs.content, frame, inputs.vision.ours(), &routes, region, below))
-        }))
+        })).progressive()
     }
 
     pub(crate) fn capture(&self, land: Vec<CounterHover>, task_forces: Vec<task_force::Hover>, ports: Vec<task_force_port::Hover>) -> Job {

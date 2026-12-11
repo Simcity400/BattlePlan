@@ -49,6 +49,10 @@ impl<T: Clone + Send + 'static> Hover<T> {
         Self { name, at: AtHead::learning(name), reads: None, loading: Loading::default(), asked: false }
     }
 
+    fn with_tables(name: &'static str, tables: &[TableId]) -> Self {
+        Self { name, at: AtHead::new(name, tables, crate::playhead_host::views::Pace::Step).keeps_its_answer(), reads: None, loading: Loading::default(), asked: false }
+    }
+
     fn ask(&mut self, views: Head<'_>, (target, exact): ([u64; 3], impl FnOnce(&DecodedFrame) -> u64), build: impl FnOnce(&DecodedFrame) -> T + Send + 'static, wake: impl Fn() + Send + 'static) -> Option<T> {
         self.asked = true;
         let frame = {
@@ -118,8 +122,8 @@ impl Default for CombatRows {
             naval_marker: Hover::new("naval marker hover"),
             division_panel: Hover::new("division panel"),
             extended: None,
-            terrain: Hover::new("terrain hover"),
-            infrastructure: Hover::new("infrastructure hover"),
+            terrain: Hover::with_tables("terrain hover", terrain_mode::TABLES),
+            infrastructure: Hover::with_tables("infrastructure hover", viewer_map_modes::map_mode::infrastructure::TABLES),
             raid: AtHead::learning("raid tooltip"),
             raid_lane: Lane::default(),
             raid_asked: false,
@@ -131,6 +135,15 @@ impl Default for CombatRows {
 }
 
 impl CombatRows {
+    pub(crate) fn prepare(&mut self, head: Head<'_>, mode: &viewer_map_modes::map_mode::MapMode) {
+        use viewer_map_modes::map_mode::{MapMode, Stock};
+        match mode {
+            MapMode::Stock(Stock::Terrain) => self.terrain.at.keep(head),
+            MapMode::Stock(Stock::Infrastructure) => self.infrastructure.at.keep(head),
+            _ => {}
+        }
+    }
+
     pub(crate) fn end_frame(&mut self) {
         for at in [&mut self.selector, &mut self.raid] {
             at.end_frame();
@@ -204,7 +217,12 @@ impl CombatRows {
 
     fn terrain_from(&mut self, from: Head<'_>, document: &Document, province: u32, vision: &Arc<Vision>, wake: impl Fn() + Send + 'static) -> Option<Arc<Tooltip>> {
         let (content, vision) = (Arc::clone(&document.combat), Arc::clone(vision));
-        self.terrain.ask(from, ([u64::from(province), u64::from(vision.ours()), 0], |_| 0), move |frame| Arc::new(terrain_mode::hover(&content, frame, province, &vision)), wake)
+        self.terrain
+            .ask(from, ([u64::from(province), u64::from(vision.ours()), 0], |_| 0), move |frame| Arc::new(terrain_mode::hover(&content, frame, province, &vision)), wake)
+            .or_else(|| {
+                (self.terrain.loading.state().is_some() || self.terrain.reads.as_ref().is_some_and(Reads::busy))
+                    .then(|| Arc::new(Tooltip { title: viewer_counter_products::map::province_tooltips::READING.to_owned(), ..Tooltip::default() }))
+            })
     }
 
     pub(crate) fn infrastructure(&mut self, head: Head<'_>, document: &Document, province: u32, wake: impl Fn() + Send + 'static) -> Result<i32, String> {
@@ -214,12 +232,7 @@ impl CombatRows {
     fn infrastructure_from(&mut self, from: Head<'_>, document: &Document, province: u32, wake: impl Fn() + Send + 'static) -> Result<i32, String> {
         let modes = Arc::clone(&document.map_modes);
         let level = self.infrastructure.ask(from, ([u64::from(province), 0, 0], |_| 0), move |frame| modes.infrastructure.hover_level(frame, province), wake);
-        level.unwrap_or_else(|| {
-            Err(match self.infrastructure.loading.state() {
-                Some(loading) => format!("the infrastructure level of province {province} is loading: {loading}"),
-                None => format!("the infrastructure level of province {province} is being read"),
-            })
-        })
+        level.unwrap_or_else(|| Err(format!("the infrastructure level of province {province}: {}", replay_frame::frame::NOT_DECLARED)))
     }
 
     pub(crate) fn raid(&mut self, views: Head<'_>, document: &Document, ours: u32, nato: bool, key: Key, ctx: &egui::Context) -> Option<Arc<Tooltip>> {
