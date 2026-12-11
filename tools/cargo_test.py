@@ -171,27 +171,27 @@ class Routing(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(cargo.spillable(args, ROOT, portable), expected)
 
-    def test_release_builds_get_low_mbx_priority_without_overriding_caller(self):
+    def test_heavy_builds_get_low_mbx_priority_without_overriding_caller(self):
         low_cases = [
             ["build", "--release", "-p", "app-shell"],
             ["build", "-r", "-p", "collector"],
             ["build", "--profile", "release", "-p", "app-shell"],
             ["build", "--profile=release-lto", "-p", "collector"],
+            ["build", "--profile", "dev-app", "-p", "app-dev"],
+            ["build", "--profile=dev-app", "-p", "app-dev"],
         ]
         for args in low_cases:
             with self.subTest(low=args):
                 env = cargo.local_env(args, {"PATH": "x"})
-                self.assertEqual(env, {"PATH": "x", "MBX_SCHED_PRIORITY": "low"})
+                self.assertEqual(env, {"PATH": "x", "MBX_SCHEDULER_PRIORITY": "low"})
         normal_cases = [
             ["clippy", "-p", "app-shell", "--all-targets", "--no-deps"],
             ["test", "-p", "replay", "--", "--release"],
-            ["build", "--profile", "dev-app", "-p", "app-dev"],
-            ["build", "--profile=dev-app", "-p", "app-dev"],
         ]
         for args in normal_cases:
             with self.subTest(normal=args):
                 self.assertIsNone(cargo.local_env(args, {"PATH": "x"}))
-        self.assertIsNone(cargo.local_env(["build", "--release"], {"MBX_SCHED_PRIORITY": "normal"}))
+        self.assertIsNone(cargo.local_env(["build", "--release"], {"MBX_SCHEDULER_PRIORITY": "normal"}))
 
     def test_clippy_changed_expands_only_touched_crates(self):
         with mock.patch.object(cargo, "changed_crates", return_value=["viewer", "widget-bars"]) as changed:
