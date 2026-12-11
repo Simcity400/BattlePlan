@@ -3289,3 +3289,42 @@ fn a_resized_race_lands_every_row_on_its_new_place_in_the_same_frame_rather_than
         assert_eq!(grown.scene().transform(row.ids.slot), fresh.scene().transform(row.ids.slot), "row {} is where a panel laid out at this size draws it", row.index);
     }
 }
+
+#[test]
+fn a_mix_and_a_race_draw_no_two_series_alike_and_each_part_in_its_legend_colour() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let apart = |a: scene_marks::Color, b: scene_marks::Color| scene_style::series_apart(scene_style::Srgb8::new(a.r(), a.g(), a.b()), scene_style::Srgb8::new(b.r(), b.g(), b.b()));
+    let parts: Vec<PartSpec> = [("cas", "Close Air Support", 0), ("tac", "Tactical Bomber", 0), ("fighter", "Fighter", 2), ("naval", "Naval Bomber", 8)].iter().map(|&(k, l, s)| PartSpec::new(k, l, Paint::Series(s))).collect();
+    let mut b = BarsBuilder::shares(1, "Air wings", Format::Integer, &parts);
+    b.share_row("GER", who("German Reich", 0), known(100), [("cas", 40), ("tac", 30), ("fighter", 20), ("naval", 10)].map(|(k, v)| (Arc::from(k), known(v))));
+    let mix = b.build().unwrap();
+    let l = layout_of(&kit, &mix, None, 640.0, 300.0);
+    let legend = &l.legend.as_ref().expect("a mix keys its parts").1;
+    let colours: Vec<(String, scene_marks::Color)> = legend.iter().map(|e| (e.label.clone(), e.colour)).collect();
+    assert_eq!(colours.len(), 4, "{colours:?}");
+    for (n, (a, ca)) in colours.iter().enumerate() {
+        for (b, cb) in &colours[n + 1..] {
+            assert!(apart(*ca, *cb), "{a} and {b} are drawn alike in one mix");
+        }
+    }
+    let bars: Vec<scene_marks::Color> = l.visible[0].marks.iter().filter_map(|m| if let Mark::Bar { colour, .. } = m { Some(*colour) } else { None }).collect();
+    assert!(colours.iter().all(|(_, c)| bars.contains(c)), "each part's segment is drawn in its legend colour: {bars:?}");
+    let tip = crate::tooltip(&mix, &l, &BarTarget::Row(RowKey::from("GER"))).unwrap();
+    for (label, colour) in &colours {
+        let row = tip.rows.iter().find(|r| r.label == *label).expect("the hover names each part");
+        assert_eq!(row.swatch.map(|p| p.resolve(cx.tokens)), Some(*colour), "{label}'s hover swatch is its legend colour");
+    }
+
+    let mut b = BarsBuilder::race(10, "Factories", Format::Integer);
+    for (k, slot, v) in [("arms", 0, 30), ("dock", 0, 20), ("civ", 2, 10), ("synth", 8, 5)] {
+        b.row(k, who(k, slot), known(v));
+    }
+    let race = b.build().unwrap();
+    let l = layout_of(&kit, &race, None, 640.0, 300.0);
+    let rows: Vec<scene_marks::Color> = l.visible.iter().filter_map(|p| p.marks.iter().find_map(|m| if let Mark::Bar { colour, .. } = m { Some(*colour) } else { None })).collect();
+    assert_eq!(rows.len(), 4);
+    for (n, a) in rows.iter().enumerate() {
+        assert!(rows[n + 1..].iter().all(|b| apart(*a, *b)), "two rows of one race are drawn alike: {rows:?}");
+    }
+}
