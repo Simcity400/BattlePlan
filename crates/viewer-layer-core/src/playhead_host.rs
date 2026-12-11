@@ -2707,7 +2707,10 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
             let started = Instant::now();
             let counted = shader_pipeline::gpu::stats::peek();
-            each(&mut **layer)?;
+            if let Err(error) = each(&mut **layer) {
+                self.reads[at] = Err(format!("not drawn: {error}"));
+                continue;
+            }
             let spent = started.elapsed();
             let now = replay_frame::cpu::thread_cycles();
             let cycles = replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);

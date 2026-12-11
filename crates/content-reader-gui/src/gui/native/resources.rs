@@ -124,41 +124,36 @@ impl Registry {
     }
 
     pub fn load_object_layers_kept(layers: &ResolvedLayers) -> io::Result<Self> {
-        let cache_dir = layers.cache_dir();
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("gui_registry_kept/v2");
         hasher.update_fixed(&layers.context_digest());
         hasher.update_fixed(&layers.art_stack_key());
         let key = hasher.finish();
-        if let Some(cache_dir) = &cache_dir {
-            let path = content_reader_layers::disk_cache::entry_path(cache_dir, "gui", "registry");
-            if let Some(payload) =
-                content_reader_layers::disk_cache::read_verified(&path, KEPT_REGISTRY_VERSION, key)
-                && let Some(registry) = Self::from_kept_bytes(Arc::new(payload))
-            {
-                if let Some(kept) = &registry.kept {
-                    for refusal in &kept.overlay_fallbacks {
-                        layers.note_overlay_refusal(refusal.clone());
-                    }
+        if let Some(registry) = layers.cached_entry("gui", "registry", KEPT_REGISTRY_VERSION, key, |bytes, at| {
+            Self::from_kept_bytes(Arc::new(bytes[at..].to_vec()))
+        }) {
+            if let Some(kept) = &registry.kept {
+                for refusal in &kept.overlay_fallbacks {
+                    layers.note_overlay_refusal(refusal.clone());
                 }
-                return Ok(registry);
             }
+            return Ok(registry);
         }
-        let files = sprites::read_object_layers(layers)?;
-        let registry = Self::from_files(files);
-        if let Some(cache_dir) = cache_dir {
-            let path = content_reader_layers::disk_cache::entry_path(&cache_dir, "gui", "registry");
+        let (files, witnesses) = layers.witnessed(sprites::read_object_layers);
+        let registry = Self::from_files(files?);
+        if let Some(path) = layers.cache_entry_path("gui", "registry") {
             let reg_clone = registry.clone();
             let _ = std::thread::Builder::new()
                 .name("gui registry cache encode".into())
                 .spawn(move || {
                     if let Some(payload) = reg_clone.to_kept_bytes() {
-                        let frame = content_reader_layers::disk_cache::encode_frame(
+                        content_reader_layers::disk_cache::write_witnessed(
+                            path,
                             KEPT_REGISTRY_VERSION,
                             key,
+                            &witnesses,
                             &payload,
                         );
-                        content_reader_layers::disk_cache::write_async(path, frame);
                     }
                 });
         }

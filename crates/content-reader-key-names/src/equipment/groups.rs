@@ -60,12 +60,11 @@ impl Groups {
     pub fn load(layers: &ResolvedLayers) -> io::Result<Self> {
         layers
             .recorded_product("equipment groups", 1, &[], |layers| {
-                content_reader_layers::disk_cache::cached_content(
-                    layers,
+                layers.cached_content(
                     "raids",
                     "equipment_groups",
                     1,
-                    || Self::read(layers),
+                    |layers| Self::read(layers),
                 )
             })
             .map(|groups| groups.as_ref().clone())

@@ -381,12 +381,11 @@ impl PreloadedCombat {
     ) -> io::Result<Self> {
         std::thread::scope(|scope| -> io::Result<_> {
             let h_portraits = content_reader_layers::parallel::spawn(scope, || {
-                content_reader_layers::disk_cache::cached_content(
-                    layers,
+                layers.cached_content(
                     "combat",
                     "direct_portraits",
                     1,
-                    || {
+                    |layers| {
                         let names = layers.key_names()?;
                         let paths: Vec<_> = layers
                             .paths()?
@@ -416,12 +415,11 @@ impl PreloadedCombat {
                 )
             });
             let h_named = content_reader_layers::parallel::spawn(scope, || {
-                content_reader_layers::disk_cache::cached_content(
-                    layers,
+                layers.cached_content(
                     "combat",
                     "content_named_sprites",
                     1,
-                    || {
+                    |layers| {
                         let mut extra_warnings = Vec::new();
                         let set = content_named_sprites(layers, &mut extra_warnings);
                         Ok((set, extra_warnings))

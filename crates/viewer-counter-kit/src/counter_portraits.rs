@@ -186,9 +186,6 @@ pub fn load(
     hasher.update_fixed(&layers.context_digest());
     hasher.update_fixed(&layers.art_stack_key());
     let key = hasher.finish();
-    let cache_dir = (layers.context_digest() != [0u8; 32])
-        .then(|| layers.cache_dir())
-        .flatten();
     type RawTokenSprite = (String, String, u32);
     type CachedPortraits = (
         Vec<(String, RawTokenSprite)>,
@@ -197,13 +194,12 @@ pub fn load(
         Vec<String>,
     );
     let (raw_tokens, aliases, raw_declared, warnings): CachedPortraits =
-        content_reader_layers::disk_cache::load_or_build_serde(
-            cache_dir.as_deref(),
+        layers.cached_serde(
             "counters",
             "portraits",
             2,
             key,
-            || {
+            |layers| {
                 let paths = characters::paths(layers)?;
                 let names = layers.key_names()?;
                 type Parsed = (BTreeMap<String, Authored>, Option<String>);

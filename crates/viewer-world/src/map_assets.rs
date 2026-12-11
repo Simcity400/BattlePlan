@@ -193,19 +193,17 @@ pub fn load_with_products_and_bitmaps(
         let h_audit = content_reader_layers::parallel::spawn(scope, || {
             layers.artwork("shader source audit", |stack| {
                 let digest = stack.context_digest();
-                let cache_dir = (digest != [0u8; 32]).then(|| stack.cache_dir()).flatten();
                 let mut h = content_reader_layers::disk_cache::KeyHasher::new();
                 h.update_str("shader_audit/v1");
                 h.update_fixed(&digest);
                 h.update_fixed(&stack.art_stack_key());
                 h.update_bool(content_reader_layers::content::is_strict());
-                content_reader_layers::disk_cache::load_or_build_serde(
-                    cache_dir.as_deref(),
+                stack.cached_serde(
                     "shaders",
                     "audit",
                     1,
                     h.finish(),
-                    || {
+                    |stack| {
                         let mut lines = Vec::new();
                         viewer_scene_base::shader_sources::check(stack, &mut lines).map(|()| lines)
                     },

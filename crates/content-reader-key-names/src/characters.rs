@@ -1532,7 +1532,7 @@ fn uses_constant(items: &[Item]) -> bool {
 }
 
 pub fn leader_templates(layers: &ResolvedLayers) -> Result<Vec<LeaderTemplate>, String> {
-    content_reader_layers::disk_cache::cached_content(layers, "raids", "leader_templates", 1, || {
+    layers.cached_content("raids", "leader_templates", 1, |layers| {
         visibility_templates(layers, &UNIT_LEADER_ROLES).map_err(io::Error::other)
     })
     .map_err(|error| error.to_string())

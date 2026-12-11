@@ -109,7 +109,7 @@ pub struct RailwayAdjacency {
 
 impl RailwayAdjacency {
     pub fn read(layers: &content_reader_layers::ResolvedLayers) -> io::Result<Self> {
-        Self::read_cached(layers, || {
+        Self::read_cached(layers, |layers| {
             let files = content_reader_key_names::terrain::read_default_map(layers)?;
             let definitions = layers.read(&files.file("definitions")?)?;
             let bitmap = layers.read(&files.file("provinces")?)?;
@@ -122,7 +122,7 @@ impl RailwayAdjacency {
         layers: &content_reader_layers::ResolvedLayers,
         map: &content_reader_map::map::MapData,
     ) -> io::Result<Self> {
-        Self::read_cached(layers, || {
+        Self::read_cached(layers, |layers| {
             let files = content_reader_key_names::terrain::read_default_map(layers)?;
             let authored = content_reader_map::movement::adjacency::read_authored(layers, &files)?;
             Self::derive_slice(
@@ -137,16 +137,15 @@ impl RailwayAdjacency {
 
     fn read_cached(
         layers: &content_reader_layers::ResolvedLayers,
-        build: impl FnOnce() -> io::Result<Self>,
+        build: impl FnOnce(&content_reader_layers::ResolvedLayers) -> io::Result<Self>,
     ) -> io::Result<Self> {
         layers
             .recorded_product("railway adjacency", 1, &[], |layers| {
-                let neighbors: Vec<Vec<u32>> = content_reader_layers::disk_cache::cached_content(
-                    layers,
+                let neighbors: Vec<Vec<u32>> = layers.cached_content(
                     "map",
                     "railway_adjacency",
                     1,
-                    || Ok(build()?.neighbors),
+                    |layers| Ok(build(layers)?.neighbors),
                 )?;
                 Ok(Self { neighbors })
             })

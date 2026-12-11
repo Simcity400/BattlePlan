@@ -147,6 +147,7 @@ mod tests {
             shade: 0.,
             exact: None,
             anchor: None,
+            zoom: None,
             present: None,
         }
     }
