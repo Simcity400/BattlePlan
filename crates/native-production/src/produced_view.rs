@@ -10,7 +10,7 @@ use widget_models::bars::{BarsModel, Bind, Measure, Parts};
 use widget_data::drill::Into;
 use widget_data::frame::Total;
 use widget_data::model::{Cell, Column, Paint, RowKey, Table, Valid};
-use widget_data::{ColourRole, Direction, Drillable, Fixed, Format, HeldOption, NumberFormat, Text, TextValue, Value};
+use widget_data::{Direction, Drillable, Fixed, Format, HeldOption, NumberFormat, Text, TextValue, Value};
 use widget_models::table::TableModel;
 use widget_models::time_chart::TimeChartModel;
 
@@ -302,11 +302,21 @@ fn total(r: &Read2<'_>, hidden: &[Arc<str>]) -> Total {
     Total { value, format: Format::Integer, unit: Some(Arc::clone(&r.unit)), out: None }
 }
 
-const OTHER_PAINT: Paint = Paint::Role(ColourRole::TextTertiary);
 const SHADES: [f32; 5] = [0.0, 0.5, 0.25, 0.7, 0.38];
 
+fn shade(n: usize) -> f32 {
+    let mut held: Vec<f32> = SHADES.to_vec();
+    while held.len() <= n {
+        let mut sorted = held.clone();
+        sorted.sort_by(f32::total_cmp);
+        let widest = sorted.windows(2).max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0]))).map_or(0.0, |w| (w[0] + w[1]) / 2.0);
+        held.push(widest);
+    }
+    held[n]
+}
+
 fn part_paints(r: &Read2<'_>, country_paint: &dyn Fn(usize) -> Option<Paint>, kept: &widget_data::drill::Kept) -> (Vec<Option<Paint>>, Vec<(Arc<str>, u8)>) {
-    let mut taken: Vec<u8> = r.level.parts.iter().filter(|p| p.owner.is_none() && p.members == 0).filter_map(|p| kept.colour(&p.id)).collect();
+    let mut taken: Vec<u8> = r.level.parts.iter().filter(|p| p.owner.is_none()).filter_map(|p| kept.colour(&p.id)).collect();
     let mut colours: Vec<(Arc<str>, u8)> = Vec::new();
     let mut owned: Vec<(usize, usize)> = Vec::new();
     let paints = r
@@ -321,12 +331,9 @@ fn part_paints(r: &Read2<'_>, country_paint: &dyn Fn(usize) -> Option<Paint>, ke
                     None => owned.push((owner, 1)),
                 }
                 return country_paint(owner).map(|paint| match paint {
-                    Paint::Recorded(c) => Paint::Recorded(c.with_alpha(1.0 - SHADES[n % SHADES.len()])),
+                    Paint::Recorded(c) => Paint::Recorded(c.with_alpha(1.0 - shade(n))),
                     other => other,
                 });
-            }
-            if p.members > 0 {
-                return Some(OTHER_PAINT);
             }
             let slot = kept.colour(&p.id).unwrap_or_else(|| {
                 let free = (0..=u8::MAX).find(|s| !taken.contains(s)).unwrap_or(0);
@@ -712,3 +719,16 @@ pub static SHIPS_LINES: View = View {
 };
 pub static SHIPS_MIX: View = View { kind: "ships-produced", view: "mix", title: "Ships Produced", group: "Economy", label: "Mix", family: Family::Bars, reads: READS_SHIPS, options: MIX_SHIPS, choose: None, program: Program::BarsAt(mix_ships) };
 pub static SHIPS_TABLE: View = View { kind: "ships-produced", view: "table", title: "Ships Produced", group: "Economy", label: "Table", family: Family::Table, reads: READS_SHIPS, options: TABLE_SHIPS, choose: None, program: Program::Table(table_ships) };
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_design_of_a_country_takes_its_own_shade() {
+        let shades: Vec<f32> = (0..64).map(super::shade).collect();
+        assert_eq!(shades[..5], super::SHADES, "the first five keep the shades they had");
+        for (at, shade) in shades.iter().enumerate() {
+            assert!(shades[..at].iter().all(|earlier| (earlier - shade).abs() > f32::EPSILON), "design {at} takes a shade no earlier design of its country holds: {shades:?}");
+            assert!((0.0..=0.7).contains(shade), "within the span the first five cover");
+        }
+    }
+}

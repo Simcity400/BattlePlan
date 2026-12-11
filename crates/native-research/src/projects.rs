@@ -53,7 +53,7 @@ const HISTORY_TABLE: u32 = TableId::ProjectHistory.index() as u32;
 
 pub static PROJECTS: Descriptor = Descriptor {
     name: "research.projects",
-    version: 2,
+    version: 3,
     title: "Special projects",
     shape: Shape::Table,
     key: "The country's TAG#slot, raw owner id and local project id (TAG#slot/p/{owner}/{local}), or TAG#slot when the country's special projects were not read at this hour",
@@ -91,7 +91,7 @@ pub static PROJECT_HISTORY: Descriptor = Descriptor {
 
 pub static PROJECT_NAMES: Descriptor = Descriptor {
     name: "research.project-names",
-    version: 2,
+    version: 3,
     title: "Special project names",
     shape: Shape::Table,
     key: "#{definition_id} for every special project definition seen in Projects from the stretch's first hour through the hour",
@@ -394,7 +394,7 @@ fn fallback_project_name(names: &Names, tag: Option<&str>, token: &str) -> TextV
 
 fn fallback_project_art(definitions: &Definitions, tag: Option<&str>, token: &str, name: &TextValue) -> Cell {
     let prefix = if token.starts_with("GFX_") { "" } else { "GFX_" };
-    let short: String = name.text().map_or(token, |t| t.as_str()).chars().take(12).collect();
+    let short: String = name.text().map_or(token, |t| t.as_str()).to_owned();
     if let Some(tag) = tag {
         let country_sprite = format!("{prefix}{tag}_{token}");
         if let Ok(Some(_)) = definitions.sprite(&country_sprite) {
@@ -415,7 +415,7 @@ fn resolve_project(names: &Names, definitions: &Definitions, tag: Option<&str>, 
     match definitions.special_project(token, tag) {
         Ok(Some(info)) => {
             let name = names.text(&info.name_key);
-            let short: String = name.text().map_or(token, |t| t.as_str()).chars().take(12).collect();
+            let short: String = name.text().map_or(token, |t| t.as_str()).to_owned();
             let art = match info.icon {
                 Ok(Some(sprite)) => Cell::Art(dataset::art::sprite(&sprite, short)),
                 Ok(None) | Err(_) => Cell::Empty,

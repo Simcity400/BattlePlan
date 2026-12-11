@@ -265,6 +265,7 @@ pub fn frame(kind: TableKind, playing: bool) -> FrameContent {
         expand_key: None,
         expand_note: None,
         counted: None,
+        campaign: None,
     }
 }
 

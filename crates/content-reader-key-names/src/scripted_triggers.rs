@@ -22,7 +22,7 @@ fn read_with_bindings(
     } else {
         "scripted_triggers"
     };
-    content_reader_layers::disk_cache::cached_content(layers, "combat", name, 1, || {
+    layers.cached_content("combat", name, 1, |layers| {
         let names = layers.key_names()?;
         let mut triggers = ScriptedTriggers::default();
         let listed = layers.listed_layer_paths(DIRECTORY.as_bytes())?;

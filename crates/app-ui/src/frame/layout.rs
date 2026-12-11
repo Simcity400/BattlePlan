@@ -91,6 +91,7 @@ pub enum Region {
     BarRow,
     BarLeft,
     BarRight,
+    Note,
     Actions,
     Line,
 }
@@ -640,6 +641,15 @@ impl Builder<'_> {
         if !actions.is_empty() {
             right.push(el(Style { flex_shrink: 0.0, ..row(c.bar_stub_gap) }, Kind::Region(Region::Actions), actions));
         }
+        if let Some(note) = &bar.note {
+            let m = scene_controls::chip::shell(c);
+            let lead = match note.progress {
+                Some(progress) => el(Style { size: sq(c.bar_ring_size, c.bar_ring_size), flex_shrink: 0.0, ..Default::default() }, Kind::Ring(progress), vec![]),
+                None => self.icon(Icon::Clock, slot.glyph, Ink::Quiet),
+            };
+            let style = Style { size: tall(m.height), max_size: Size { width: length(c.bar_chip_max_width), height: auto() }, padding: pad(m.pad_left, m.pad_right, 0.0, 0.0), flex_shrink: 1.0, min_size: Size { width: length(m.height), height: auto() }, ..row(m.gap) };
+            right.push(el(style, Kind::Region(Region::Note), vec![lead, self.fill_text(&note.title, slot.font, Ink::Quiet)]));
+        }
         if let Some(chip) = &bar.exporting {
             let lead = match chip.progress {
                 Some(progress) => el(Style { size: sq(c.bar_ring_size, c.bar_ring_size), flex_shrink: 0.0, ..Default::default() }, Kind::Ring(progress), vec![]),
@@ -1056,12 +1066,13 @@ mod tests {
                 history: Some("Main History".into()),
                 page_actions: if location == Location::Analytics { crate::frame::PageActions::View } else { crate::frame::PageActions::None },
                 aircraft: None,
+                note: None,
                 exporting: None,
                 agent: None,
                 notices: None,
                 actions_shown: 1.0,
                 actions_was: None,
-                tools: (location == Location::Map).then(|| crate::frame::Tools { restart: false, popout: Some(false), full_screen: true, camera: Some((0, true)), overlays: false, export: true, muted: Some(false), pane_cut: false }),
+                tools: (location == Location::Map).then(|| crate::frame::Tools { restart: false, popout: Some(false), full_screen: true, camera: Some((0, true)), overlays: false, export: true, muted: Some(false), pane_cut: None }),
             },
             timeline: Some(Timeline { extent: line::Extent { first: 0.0, last: 10_000.0 }, position: 500.0, drawn: 500.0, gaps: Vec::new(), loads: vec![(4_000.0, "14 Apr 1939 · Loaded A Save".into())], enabled: true, playing: false, dim: 0.0, key: 1 }),
             maximised: false,
@@ -1420,6 +1431,22 @@ mod tests {
     }
 
     #[test]
+    fn a_game_window_that_does_not_fit_the_page_is_named_on_full_screen_as_the_widget_names_it() {
+        let mut m = model(Location::Map, 3, 3, false);
+        let note = crate::map::cut_note("Example Window");
+        m.bar.tools.as_mut().expect("map tools").pane_cut = Some(note.clone());
+        assert_eq!(note, "Example Window doesn’t fit here");
+        let wide = laid(&m, (2400.0, 900.0), &Scroll::default());
+        assert_eq!(super::super::cue(&m, &wide, Ctl::Tool(Tool::FullScreen)), Some(note.as_str()), "Full Screen names the window that does not fit");
+        assert_eq!(super::super::cue(&m, &wide, Ctl::Tool(Tool::Export)), None, "no other tool is cued");
+        let narrow = laid(&m, (800.0, 700.0), &Scroll::default());
+        assert!(narrow.folded.contains(&Tool::FullScreen));
+        assert_eq!(super::super::cue(&m, &narrow, Ctl::More), Some(note.as_str()), "folded, More names it");
+        m.bar.tools.as_mut().expect("map tools").pane_cut = Some(crate::map::cut_note(""));
+        assert_eq!(super::super::cue(&m, &wide, Ctl::Tool(Tool::FullScreen)), Some("The open game window doesn’t fit here"), "a window with no name is the open game window");
+    }
+
+    #[test]
     fn the_aircraft_chip_sits_with_the_map_tools_and_folds_into_more_after_them() {
         let mut m = model(Location::Map, 3, 3, false);
         m.bar.aircraft = Some(crate::frame::AircraftChip { title: "Free Camera".into(), spoken: "Aircraft: none, free camera".into(), tip: String::new(), open: false, dot: None });
@@ -1450,6 +1477,25 @@ mod tests {
         let export = l.rect_of(Ctl::ExportPage).expect("export");
         assert!(chip.x0 > speed.x1 && chip.x0 >= export.x1, "the chip sits at the right end of the bar, never beside play: {chip:?} {speed:?}");
         assert!(l.items.iter().any(|p| p.kind == Kind::Ring(0.23)), "with a progress ring");
+    }
+
+    #[test]
+    fn a_page_note_says_a_read_in_the_bar_without_moving_the_page_or_taking_a_tab_stop() {
+        let mut m = model(Location::Analytics, 3, 3, false);
+        for width in [1600.0, 900.0] {
+            let quiet = laid(&m, (width, 900.0), &Scroll::default());
+            m.bar.note = Some(crate::frame::PageNote { title: "Reading · 1 Jan 1941".into(), value: Some("2 of 9 datasets read".into()), progress: Some(2.0 / 9.0) });
+            let l = laid(&m, (width, 900.0), &Scroll::default());
+            let note = l.items.iter().find(|p| p.kind == Kind::Region(Region::Note)).expect("the note is in the bar").rect;
+            assert!(note.y0 >= l.bar.y0 && note.y1 <= l.bar.y1, "{width}: the note sits in the bar: {note:?} {:?}", l.bar);
+            assert_eq!(l.main, quiet.main, "{width}: the page under the bar does not move for the note");
+            assert_eq!(l.controls().count(), quiet.controls().count(), "{width}: the note is not a control");
+            assert!(l.items.iter().any(|p| p.kind == Kind::Ring(2.0 / 9.0)), "{width}: datasets read of datasets asked, as a ring");
+            m.bar.note = Some(crate::frame::PageNote { title: "Reading · 1 Jan 1941".into(), value: None, progress: None });
+            let unmeasured = laid(&m, (width, 900.0), &Scroll::default());
+            assert!(!unmeasured.items.iter().any(|p| matches!(p.kind, Kind::Ring(_))), "{width}: a note with no measure draws no made-up ring");
+            m.bar.note = None;
+        }
     }
 
     #[test]

@@ -104,18 +104,57 @@ pub fn verify_frame(bytes: &[u8], version: u32, key: Digest) -> Option<&[u8]> {
     Some(payload)
 }
 
-pub fn read_verified(path: &Path, version: u32, key: Digest) -> Option<Vec<u8>> {
-    read_verified_with(path, version, key, |payload| Some(payload.to_vec()))
+const WITNESSED_MAGIC: [u8; 8] = *b"BPCACHE\x02";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct Witnesses(pub(crate) Vec<Witness>);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub(crate) struct Witness {
+    pub path: Vec<u8>,
+    pub layer: Option<u64>,
+    pub outcome: WitnessOutcome,
 }
 
-pub fn read_verified_arc(
-    path: &Path,
-    version: u32,
-    key: Digest,
-) -> Option<(std::sync::Arc<Vec<u8>>, usize)> {
-    let bytes = fs::read(path).ok()?;
-    let _ = verify_frame(&bytes, version, key)?;
-    Some((std::sync::Arc::new(bytes), HEADER_LEN))
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub(crate) enum WitnessOutcome {
+    Bytes { length: u64, digest: [u8; 32] },
+    Probe(bool),
+    Error { kind: String, message: String, payload: Option<(u64, [u8; 32])> },
+}
+
+fn encode_witnessed_frame(version: u32, key: Digest, witnesses: &Witnesses, payload: &[u8]) -> Option<Vec<u8>> {
+    let witnessed = rmp_serde::to_vec(witnesses).ok()?;
+    let mut body = Vec::with_capacity(4 + witnessed.len() + payload.len());
+    body.extend_from_slice(&u32::try_from(witnessed.len()).ok()?.to_le_bytes());
+    body.extend_from_slice(&witnessed);
+    body.extend_from_slice(payload);
+    let mut frame = encode_frame(version, key, &body);
+    frame[..8].copy_from_slice(&WITNESSED_MAGIC);
+    Some(frame)
+}
+
+pub fn write_witnessed(path: PathBuf, version: u32, key: Digest, witnesses: &Witnesses, payload: &[u8]) {
+    if let Some(frame) = encode_witnessed_frame(version, key, witnesses, payload) {
+        write_async(path, frame);
+    }
+}
+
+pub(crate) fn read_witnessed(path: &Path, version: u32, key: Digest) -> Option<(Witnesses, std::sync::Arc<Vec<u8>>, usize)> {
+    let mut bytes = fs::read(path).ok()?;
+    if bytes.len() < HEADER_LEN || bytes[0..8] != WITNESSED_MAGIC {
+        return None;
+    }
+    bytes[..8].copy_from_slice(&MAGIC);
+    let body = verify_frame(&bytes, version, key)?;
+    let length = usize::try_from(u32::from_le_bytes(body.get(..4)?.try_into().ok()?)).ok()?;
+    let witnesses = rmp_serde::from_slice(body.get(4..4 + length)?).ok()?;
+    let offset = HEADER_LEN + 4 + length;
+    Some((witnesses, std::sync::Arc::new(bytes), offset))
+}
+
+pub fn read_verified(path: &Path, version: u32, key: Digest) -> Option<Vec<u8>> {
+    read_verified_with(path, version, key, |payload| Some(payload.to_vec()))
 }
 
 pub fn read_verified_with<T>(
@@ -308,29 +347,6 @@ where
         write_async(path, frame);
     }
     Ok(value)
-}
-
-pub fn cached_content<T>(
-    layers: &crate::ResolvedLayers,
-    namespace: &str,
-    name: &str,
-    version: u32,
-    build: impl FnOnce() -> io::Result<T>,
-) -> io::Result<T>
-where
-    T: Serialize + DeserializeOwned,
-{
-    let digest = layers.context_digest();
-    let cache_dir = (digest != [0u8; 32])
-        .then(|| layers.cache_dir())
-        .flatten();
-    let mut hasher = KeyHasher::new();
-    hasher.update_str(namespace);
-    hasher.update_str(name);
-    hasher.update_u32(version);
-    hasher.update_fixed(&digest);
-    hasher.update_u8(u8::from(crate::content::is_strict()));
-    load_or_build_serde(cache_dir.as_deref(), namespace, name, version, hasher.finish(), build)
 }
 
 #[cfg(test)]

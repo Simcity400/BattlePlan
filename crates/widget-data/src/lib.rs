@@ -13,6 +13,7 @@ pub mod icons;
 pub mod legend_at;
 pub mod legend_toggle;
 pub mod missing;
+pub mod page_read;
 pub mod model;
 pub mod series;
 pub mod tooltip;

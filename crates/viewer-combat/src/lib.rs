@@ -209,6 +209,7 @@ pub struct Window {
     strict: bool,
     pub selection: Option<Selection>,
     pub offset: [f32; 2],
+    opener: Option<[f32; 2]>,
     air_offset: [f32; 2],
     pub dragging: bool,
     pub tactics_open: bool,
@@ -480,9 +481,18 @@ impl Window {
         self.showing().then(|| self.gui.highlighted()).flatten()
     }
 
+    pub fn title(&self) -> Option<String> {
+        self.cached.as_ref()?.contents.as_ref()?.1.title()
+    }
+
     pub fn gui_active(&self) -> bool {
         self.showing() && self.gui.active()
     }
+    pub fn open_at(&mut self, selection: Selection, opener: Option<[f32; 2]>) {
+        self.open(selection);
+        self.opener = opener;
+    }
+
     pub fn open(&mut self, selection: Selection) {
         if matches!(self.selection, Some(Selection::AirRegion(_))) {
             self.air_offset = self.offset;
@@ -918,6 +928,7 @@ impl Window {
             cached.generation,
             selection,
             self.offset,
+            self.opener,
             self.tactics_open,
             &mut self.tactics_position,
             extent,
@@ -1344,12 +1355,36 @@ pub struct Drawn {
     tactics_rect: Option<[f32; 4]>,
     pub sounds: Vec<viewer_native_gui::native_gui::pointer::Played>,
     pub clicks: Vec<(String, [f32; 4], usize)>,
+    pub unfitted: bool,
 }
 impl Drawn {
+    fn zoom(&mut self, zoom: viewer_native_gui::sprites::Zoom) {
+        let rect = |rect: &mut [f32; 4]| *rect = zoom.rect(*rect);
+        rect(&mut self.rect);
+        self.areas.iter_mut().for_each(rect);
+        for held in [&mut self.close, &mut self.dismiss, &mut self.result_details_button, &mut self.tactics_button].into_iter().flatten() {
+            rect(held);
+        }
+        self.lists.iter_mut().for_each(|(held, _)| rect(held));
+        self.scroll_buttons.iter_mut().for_each(|(held, _, _)| rect(held));
+        self.air_controls.iter_mut().for_each(|(_, _, held)| rect(held));
+        self.clicks.iter_mut().for_each(|(_, held, _)| rect(held));
+        for hit in &mut self.tooltips {
+            rect(&mut hit.rect);
+            if let TooltipAnchor::At { x, y, below } = hit.anchor {
+                let [x, y] = zoom.point([x as f32, y as f32]);
+                hit.anchor = TooltipAnchor::At { x: x.round() as i32, y: y.round() as i32, below };
+            }
+        }
+        for quad in &mut self.batch.quads {
+            quad.zoom = Some(zoom);
+        }
+    }
+
     pub fn targets(&self) -> Vec<focus::WindowTarget> {
         let target = |key: String, path: &str, rect: [f32; 4], name: String| focus::WindowTarget { key, path: path.to_owned(), rect, name };
         let mut first: Vec<focus::WindowTarget> = [
-            (self.close, "close", "Close"),
+            (self.close, focus::CLOSE, "Close"),
             (self.dismiss, "dismiss", "Dismiss"),
             (self.tactics_close, "tactics-close", "Close Tactics"),
         ]

@@ -214,7 +214,7 @@ pub fn speed_parts(label: &str) -> (&str, &str) {
     label.split_once(' ').unwrap_or((label, ""))
 }
 
-pub use app_base::chrome_host::{AircraftChip, Dot};
+pub use app_base::chrome_host::{AircraftChip, Dot, PageNote};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportChip {
@@ -232,6 +232,7 @@ pub struct Bar {
     pub history: Option<String>,
     pub page_actions: PageActions,
     pub aircraft: Option<AircraftChip>,
+    pub note: Option<PageNote>,
     pub exporting: Option<ExportChip>,
     pub agent: Option<String>,
     pub tools: Option<Tools>,
@@ -275,16 +276,16 @@ pub struct Tools {
     pub overlays: bool,
     pub export: bool,
     pub muted: Option<bool>,
-    pub pane_cut: bool,
+    pub pane_cut: Option<String>,
 }
 
-pub(super) fn cued(model: &Model, laid: &layout::Laid, ctl: Ctl) -> bool {
-    model.bar.tools.as_ref().is_some_and(|tools| tools.pane_cut)
-        && match ctl {
-            Ctl::Tool(Tool::FullScreen) => true,
-            Ctl::More => laid.folded.contains(&Tool::FullScreen),
-            _ => false,
-        }
+pub(super) fn cue<'a>(model: &'a Model, laid: &layout::Laid, ctl: Ctl) -> Option<&'a str> {
+    let cued = match ctl {
+        Ctl::Tool(Tool::FullScreen) => true,
+        Ctl::More => laid.folded.contains(&Tool::FullScreen),
+        _ => false,
+    };
+    model.bar.tools.as_ref().and_then(|tools| tools.pane_cut.as_deref()).filter(|_| cued)
 }
 
 impl Tools {

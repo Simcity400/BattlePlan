@@ -11,12 +11,11 @@ const REFUSED: &str = "a name file that declares or could declare it was refused
 
 impl Groups {
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
-        content_reader_layers::disk_cache::cached_content(
-            layers,
+        layers.cached_content(
             "raids",
             "unit_name_groups",
             1,
-            || {
+            |layers| {
                 let (database, warnings) =
                     division_names::read_directories(layers, &division_names::DIRECTORIES)?;
                 Ok(Self { database, warnings })

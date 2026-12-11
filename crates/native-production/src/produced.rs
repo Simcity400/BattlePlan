@@ -76,7 +76,7 @@ pub static PRODUCED: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[COUNT, REFITS, MEASURE],
-    missing: "A total the recording does not hold is not recorded with the recorded reason from ProducedValues; a period whose earlier read the recording does not hold for the country, or that began before the slot's holder last changed, is not recorded as incomplete; a period that began before the recording last began counting is not recorded as restarted; the total adds what earlier runs of the branch handed over at each carried join to the new run's, at least when a join missed hours; a country without a row for a type is absent from the hour, never zero; the hour is dark while ProducedValues is not complete or who holds each tag is not known",
+    missing: "A total the recording does not hold is not recorded with the recorded reason from ProducedValues; a period whose earlier read the recording does not hold for the country, or that began before the slot's holder last changed, is not recorded as incomplete; a period that began before the recording last began counting is not recorded as restarted; the total adds what earlier runs of the branch handed over at each carried join to the new run's, at least, naming the hours, when a join missed hours or the run's first hour; a country without a row for a type is absent from the hour, never zero; the hour is dark while ProducedValues is not complete or who holds each tag is not known",
 };
 
 const FIELDS: [&str; 10] = [

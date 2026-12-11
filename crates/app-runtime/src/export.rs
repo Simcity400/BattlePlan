@@ -321,6 +321,7 @@ pub fn presented<'f, 'g>(
                 expand_key: None,
                 expand_note: None,
                 counted: None,
+                campaign: None,
                 root: placement.root.clone(),
                 folded: placement.folded.clone(),
                 drill: Vec::new(),

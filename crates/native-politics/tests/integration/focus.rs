@@ -224,6 +224,7 @@ fn number(cell: &Cell) -> Option<i64> {
 fn politics_focus_dates_completions_seen_hour_by_hour_and_names_each_focus() {
     let campaign = campaign();
     let states = states(&campaign);
+    dataset_fixtures::read_again_at_a_load(&campaign, Registration::Chain(&DATASET), &FOCUS.instance(FOCUS.defaults()), (0, 0), 3, 7);
     let at3 = &states[&3];
     assert_eq!(number(cell(at3, "KRR#0/current", focus::DURATION_AT)), Some(10));
     assert_eq!(why(cell(at3, "KRR#0/current", focus::GAIN_AT)).as_deref(), Some(focus::NO_GAIN), "no daily gain before the first progress step on the new focus");

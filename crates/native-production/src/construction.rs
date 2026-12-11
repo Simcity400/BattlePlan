@@ -24,7 +24,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(SPENT);
 
 pub static CONSTRUCTION: Descriptor = Descriptor {
     name: "production.construction",
-    version: 6,
+    version: 7,
     title: "Construction spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), new buildings or repairs (TAG#slot/new, TAG#slot/repair) and the building type under each (TAG#slot/new/type)",
@@ -32,7 +32,7 @@ pub static CONSTRUCTION: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag or ConstructionSpend is not complete. A building type whose total is not recorded is not recorded at this hour; one with projects whose output is not known is a lower bound with that reason. A building type the recording does not name is partial or not recorded with the reason. Output the recording could not give to a country is counted as unplaced. The recorder's totals restart at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's, at least when the join missed hours",
+    missing: "The hour is refused, naming the table, while who holds each tag or ConstructionSpend is not complete. A building type whose total is not recorded is not recorded at this hour; one with projects whose output is not known is a lower bound with that reason. A building type the recording does not name is partial or not recorded with the reason. Output the recording could not give to a country is counted as unplaced. The recorder's totals restart at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's, at least, naming the hours, when the join missed hours or the run's first hour",
 };
 
 const SPEND_FIELDS: [&str; 2] = ["total", "unknown"];
@@ -211,7 +211,7 @@ impl Construction {
             return Part { code: MID_RAILWAY, key: "railway".to_owned(), name: railway_text(&self.names, &self.definitions), paint: None, art: None, named: Some(SharedKey::new(NameKey::List(vec![NameKey::Code(RAILWAY_NAME)]))), category: None };
         }
         if token == TagHolderRow::NONE {
-            return Part::named(MID_NONE, "~building", "Building type not recorded", None);
+            return Part::named(MID_NONE, "~building", "Building Type Not Recorded", None);
         }
         let (code, key) = (MID_BUILDING | u64::from(token), format!("b{token}"));
         if !lexical.complete() {

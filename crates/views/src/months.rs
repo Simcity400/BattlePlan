@@ -20,8 +20,6 @@ pub const AMOUNT: &str = "amount";
 
 const NO_HOLDERS: &str = "world.holders is not read beside this chart, so the chosen country's slot is not known.";
 const NOT_SERIES: &str = "This chart reads a series window, and its source answered another kind";
-const OTHER_KEY: &str = "other";
-pub const PARTS_SHOWN: usize = 8;
 
 pub struct MonthTable<'a> {
     pub table: &'a Descriptor,
@@ -76,15 +74,6 @@ fn scaled(f: Fixed, decimals: u8) -> i128 {
     f.units().saturating_mul(10i128.saturating_pow(shift))
 }
 
-fn add(a: &Value, b: &Value, decimals: u8, wrap: bool) -> Value {
-    match (a.exact(), b.exact()) {
-        (Some(x), Some(y)) if wrap => Value::known(Fixed::integer(i128::from((x.trunc() as i32).wrapping_add(y.trunc() as i32)))),
-        (Some(x), Some(y)) => Fixed::new(scaled(x, decimals).saturating_add(scaled(y, decimals)), decimals).map_or_else(|_| a.clone(), Value::known),
-        (None, _) => a.clone(),
-        _ => b.clone(),
-    }
-}
-
 fn name_of(spec: &MonthTable<'_>, key: &str) -> TextValue {
     let label = spec.names.and_then(|names| names.column(key)).map_or(key, |column| column.label);
     TextValue::from_option(Some(label), dataset::rows::reason(spec.absent))
@@ -128,15 +117,6 @@ fn parts_of(spec: &MonthTable<'_>, state: &State, slot: u64, first: i32, last: i
             all
         }
     };
-    if spec.fixed.is_none() && ordered.len() > PARTS_SHOWN {
-        let folded = ordered.split_off(PARTS_SHOWN - 1);
-        let mut other = Part { key: OTHER_KEY.to_owned(), name: TextValue::from_option(Some(format!("Other ({})", folded.len()).as_str()), dataset::rows::reason(spec.absent)), months: BTreeMap::new() };
-        for &month in &months {
-            let sum = folded.iter().fold(zero.clone(), |acc, part| add(&acc, part.months.get(&month).unwrap_or(&zero), spec.decimals, spec.wrap));
-            other.months.insert(month, sum);
-        }
-        ordered.push(other);
-    }
     for part in &mut ordered {
         for &month in &months {
             part.months.entry(month).or_insert_with(|| zero.clone());
@@ -201,4 +181,29 @@ pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, besid
         b.line(&part.key, Who::new(part.name.clone(), widget_data::series::slot_of(key))).readings(readings);
     }
     b.build().map_err(crate::not_built)
+}
+
+#[cfg(test)]
+mod tests {
+    use dataset::{Cadence, Shape};
+    use widget_data::model::{Column, RowKey, Table};
+    use widget_data::Text;
+
+    use super::*;
+
+    static MONTHS: Descriptor = Descriptor { name: "test.months", version: 1, title: "Months", shape: Shape::Table, key: "row key", columns: &[], cadence: Cadence::Hourly, content: true, params: &[], missing: "" };
+
+    #[test]
+    fn a_month_chart_hands_every_part_however_many() {
+        let spec = MonthTable { table: &MONTHS, prompt: "", measure: "", unit: "", nothing: "", none: "", absent: "Not recorded", fixed: None, names: None, format: Format::Integer, decimals: 0, wrap: false };
+        let mut table = Table::new([SLOT, MONTH, PART, AMOUNT].iter().map(|key| Column::new(*key, *key)).collect());
+        let month = month_index(0);
+        let whole = |n: i64| Cell::Value(Value::known(Fixed::integer(i128::from(n))));
+        for at in 0..12 {
+            let part = format!("zq_part_{at}");
+            table.push(RowKey::new(part.clone()), vec![whole(0), whole(i64::from(month)), Cell::Text(TextValue::Known(Text::new(part.as_str()).unwrap())), whole(100 - i64::from(at))]).unwrap();
+        }
+        let (parts, ..) = parts_of(&spec, &State::new(table), 0, 0, month_last_hour(month));
+        assert_eq!(parts.len(), 12, "every part is handed; the time chart folds what it has no colour or room for");
+    }
 }

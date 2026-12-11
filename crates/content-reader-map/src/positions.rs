@@ -253,13 +253,12 @@ pub fn read_unit_stacks(layers: &content_reader_layers::ResolvedLayers) -> io::R
             hasher.update_str("unit_stacks/v1");
             hasher.update_fixed(&layers.context_digest());
             let key = hasher.finish();
-            content_reader_layers::disk_cache::load_or_build_bytes(
-                layers.cache_dir().as_deref(),
+            layers.cached_bytes(
                 "positions",
                 "unit_stacks",
                 1,
                 key,
-                || parse_unit_stacks(&layers.read("map/unitstacks.txt")?),
+                |layers| parse_unit_stacks(&layers.read("map/unitstacks.txt")?),
                 |stacks| {
                     let mut out = Vec::with_capacity(stacks.len() * 28);
                     for s in stacks {
@@ -271,7 +270,7 @@ pub fn read_unit_stacks(layers: &content_reader_layers::ResolvedLayers) -> io::R
                         out.extend_from_slice(&s.rotation.to_le_bytes());
                         out.extend_from_slice(&s.scale.to_le_bytes());
                     }
-                    out
+                    Some(out)
                 },
                 |bytes| {
                     if !bytes.len().is_multiple_of(28) {

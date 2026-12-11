@@ -242,6 +242,7 @@ fn casualty_totals_are_keyed_by_slot_a_function_of_the_recording_and_pinned() {
 
 const LOAD: u32 = 40;
 const RENEWED: u32 = 70;
+const NEW_WAR: u32 = 65;
 
 fn ended(h: u32) -> i64 {
     i64::from(h.clamp(5, 20)) * i64::from(h >= 5)
@@ -270,18 +271,23 @@ fn loaded_campaign() -> Campaign {
         snapshot(synthetic, TableId::CountryLinks, &links);
         let at = |slot: u32| (slot, id(ORDINARY, slot, h));
         let n = i64::from(h);
-        let counted_again = i64::from(if h < LOAD { h } else { h - LOAD });
-        let total = |slot: u32, dealt: i64, taken: i64| CasualtyTotalRow { slot, id: id(ORDINARY, slot, h), dealt: Recorded::Value(dealt), taken: Recorded::Value(taken), unknown: Recorded::Value(if slot == 0 { counted_again } else { 0 }), partial: 0 };
-        let mut lives = vec![life(at(0), at(1), 0, 10 * n, 20 * n)];
-        let mut totals = vec![total(0, 20 * n, 10 * n), total(1, 10 * n, 20 * n)];
+        let total = |slot: u32, dealt: i64, taken: i64, unknown: Recorded<i64>| CasualtyTotalRow { slot, id: id(ORDINARY, slot, h), dealt: Recorded::Value(dealt), taken: Recorded::Value(taken), unknown, partial: 0 };
+        let running = if h < LOAD { Recorded::Value(n) } else { Recorded::NotRecorded };
+        let mut lives = vec![CasualtyLifetimeRow { unknown_a: n, ..life(at(0), at(1), 0, 10 * n, 20 * n) }];
+        let mut totals = vec![total(0, 20 * n, 10 * n, running.clone()), total(1, 10 * n, 20 * n, Recorded::Value(0))];
         if h < LOAD {
             if h >= 5 && h <= 20 {
-                lives.push(life(at(0), at(2), 5, 3 * n, 4 * n));
+                lives.push(CasualtyLifetimeRow { unknown_a: n - 5, unknown_b: n - 5, ..life(at(0), at(2), 5, 3 * n, 4 * n) });
             }
             if h >= 5 {
                 let m = ended(h);
-                totals = vec![total(0, 20 * n + 4 * m, 10 * n + 3 * m), total(1, 10 * n, 20 * n), total(2, 3 * m, 4 * m)];
+                totals = vec![total(0, 20 * n + 4 * m, 10 * n + 3 * m, running), total(1, 10 * n, 20 * n, Recorded::Value(0)), total(2, 3 * m, 4 * m, Recorded::Value(i64::from(h.min(20)) - 5))];
             }
+        } else if h >= NEW_WAR {
+            let k = n - i64::from(NEW_WAR);
+            lives.push(CasualtyLifetimeRow { unknown_a: k, ..life(at(2), at(4), i32::try_from(NEW_WAR).unwrap(), 2 * k, 3 * k) });
+            totals.push(total(2, 3 * 20 + 3 * k, 4 * 20 + 2 * k, Recorded::Value(k)));
+            totals.push(total(4, 2 * k, 3 * k, Recorded::Value(0)));
         }
         snapshot(synthetic, TableId::CasualtyLifetimes, &lives);
         snapshot(synthetic, TableId::CasualtyTotals, &totals);
@@ -303,10 +309,59 @@ fn casualty_totals_carry_across_a_load_with_a_war_that_ended_before_it() {
     assert_eq!(cell(after, &key(1), "dealt"), Some(&known(10 * 60)), "a war live across the load is counted once, its country named by the tag it holds after the load deals tag numbers again");
     assert_eq!(cell(after, &key(2), "dealt"), Some(&known(3 * 20)), "a country whose only war ended before the load keeps its totals");
     assert_eq!(cell(after, &key(2), "taken"), Some(&known(4 * 20)));
-    assert_eq!(cell(after, &key(2), "unknown"), Some(&known(0)), "with no relation after the load its unknown share is the one it had");
-    assert_eq!(cell(after, &key(0), "unknown"), Some(&known(39 + 20)), "the recorder counts the unknown share again from zero after a load, and the share so far is carried on");
+    assert_eq!(cell(before, &key(0), "unknown"), Some(&known(39)), "the recording began at a zero counter, so the unknown share is counted whole");
+    assert_eq!(cell(after, &key(2), "unknown"), Some(&known(15)), "with no relation after the load its unknown share is the one it had");
+    assert_eq!(not_recorded(cell(after, &key(0), "unknown")).as_deref(), Some(UNKNOWN_NOT_RECORDED), "a counter still running at the load leaves the run's share not recorded by the recorder, and the fold shows not recorded, never the share carried as if it were all");
+    assert_eq!(cell(&hours[&75], &key(2), "unknown"), Some(&known(15 + 10)), "a war begun after the load starts its counter at zero, so the run counts its share whole and adds it to the share carried");
     let renewed = &hours[&75];
     assert_eq!(cell(renewed, &format!("{}#1@69", tag(1)), "dealt"), Some(&known(10 * 69)), "a departed identity keeps the tag its slot held, not the one its old tag number spelled before the load");
+}
+
+fn unknown_across_a_load(load: i32) -> Campaign {
+    let runs = [(0, 5), (load, u32::try_from(10 - load).unwrap())];
+    let recording = dataset::testing::recording_runs(&runs, |synthetic, run, ordinal| {
+        let h = if run == 0 { ordinal } else { u32::try_from(load).unwrap() + ordinal };
+        let (holders, tags, links) = country_rows(ORDINARY, h);
+        snapshot(synthetic, TableId::TagHolders, &holders);
+        snapshot(synthetic, TableId::TagNames, &tags);
+        snapshot(synthetic, TableId::CountryLinks, &links);
+        let at = |slot: u32| (slot, id(ORDINARY, slot, h));
+        let n = i64::from(h);
+        let late = (n - 5).max(0);
+        let lives = [
+            CasualtyLifetimeRow { unknown_a: n, ..life(at(0), at(1), 0, 10 * n, 20 * n) },
+            CasualtyLifetimeRow { unknown_a: late, ..life(at(2), at(3), 0, n, 2 * n) },
+        ];
+        let first_read = if run == 0 { 0 } else { i64::from(load) };
+        let counted = |counter: i64, at_first_read: i64| if at_first_read == 0 { Recorded::Value(counter) } else { Recorded::NotRecorded };
+        let total = |slot: u32, dealt: i64, taken: i64, unknown: Recorded<i64>| CasualtyTotalRow { slot, id: id(ORDINARY, slot, h), dealt: Recorded::Value(dealt), taken: Recorded::Value(taken), unknown, partial: 0 };
+        let totals = [
+            total(0, 20 * n, 10 * n, counted(n - first_read, first_read)),
+            total(1, 10 * n, 20 * n, Recorded::Value(0)),
+            total(2, 2 * n, n, counted(late - (first_read - 5).max(0), (first_read - 5).max(0))),
+            total(3, n, 2 * n, Recorded::Value(0)),
+        ];
+        snapshot(synthetic, TableId::CasualtyLifetimes, &lives);
+        snapshot(synthetic, TableId::CasualtyTotals, &totals);
+    });
+    Campaign { facts: Facts::default(), recording, stretches: vec![(0, 0, 4), (1, load, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn casualty_totals_lose_no_unknown_attackers_in_the_first_hour_of_a_run_after_a_load() {
+    let registration = Registration::Chain(&casualty_totals::DATASET);
+    let instance = defaults(registration);
+    let campaign = unknown_across_a_load(4);
+    let at_load = |handed: i32| dataset_fixtures::across_a_load(&campaign, registration, &instance, (0, 0), (1, 4, 9), handed).state.expect("a table");
+    let (before, taken_up) = (at_load(3), at_load(4));
+    assert_eq!(before, taken_up, "handed the hour before the load or the hour of the load, the table is the same: the recorder counts a run's unknown share only from a zero counter at its first read, so the run's share holds every hour of the game's own counter");
+    assert_eq!(not_recorded(cell(&before, &key(0), "unknown")).as_deref(), Some(UNKNOWN_NOT_RECORDED), "a counter already running at the load is not recorded for the run, never a count short of the parent's last hour");
+    assert_eq!(cell(&before, &key(2), "unknown"), Some(&known(4)), "a counter still at zero at the load is the game's own count");
+    assert_eq!(cell(&before, &key(0), "taken"), Some(&known(90)), "dealt and taken are the game's own counters read again whole");
+
+    let late = dataset_fixtures::states(&unknown_across_a_load(5), registration, &instance);
+    assert_eq!(not_recorded(cell(&late[&9], &key(0), "unknown")).as_deref(), Some(UNKNOWN_NOT_RECORDED), "a run that starts the hour after its parent's last is not recorded where the counter already ran");
+    assert_eq!(cell(&late[&9], &key(2), "unknown"), Some(&known(4)), "and where it did not, the run's count is the game's whole count, so its first hour is not lost");
 }
 
 #[test]
@@ -344,6 +399,7 @@ fn casualty_pairs_are_a_running_total_a_function_of_the_recording_and_pinned() {
     assert_eq!(stored(registration, Variant { ids: 9000, ..ORDINARY }), stored(registration, ORDINARY), "pairs are keyed by slot and deterministic ordinal, so other ids store the same bytes");
     let ordinary = campaign(ORDINARY);
     dataset_fixtures::shapes::property(&ordinary, registration, &defaults(registration), 16).unwrap();
+    dataset_fixtures::read_again_at_a_load(&ordinary, registration, &defaults(registration), (0, 0), 30, 40);
 }
 
 #[test]

@@ -613,6 +613,7 @@ fn agency_upgrade_levels_date_every_level_and_the_level_worked_toward_by_when_it
     let facts = Facts { identities: Arc::new(synthetic_identities()), ..Facts::default() };
     let campaign = Campaign { facts, recording, stretches: vec![(0, 0, 5), (0, 8, 10)], span: Span::new(0, 10).unwrap(), witnessed: BTreeMap::new() };
     let states = dataset_fixtures::states(&campaign, Registration::Chain(&UPGRADES), &AGENCY_UPGRADES.instance(AGENCY_UPGRADES.defaults()));
+    dataset_fixtures::read_again_at_a_load(&campaign, Registration::Chain(&UPGRADES), &AGENCY_UPGRADES.instance(AGENCY_UPGRADES.defaults()), (0, 0), 4, 10);
     let hour = |n: i64| Cell::Value(Value::known(Fixed::from(n)));
     let late = |at: &State, key: &str, col: &str, n: i64| matches!(cell(at, key, col), Cell::Value(Value::Partial { value, .. }) if *value == Fixed::from(n));
     let unreached = |at: &State, key: &str| matches!(cell(at, key, "reached"), Cell::Value(Value::NotApplicable(_)));

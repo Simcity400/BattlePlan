@@ -80,6 +80,8 @@ fn whole(n: i64) -> Cell {
 #[test]
 fn licences_name_each_licensed_design_with_its_payments_and_the_production_its_lines_run_on_it() {
     let states = states(&campaign(), &DATASET);
+    let totals = Registration::Chain(&crate::licences::TOTALS_DATASET);
+    dataset_fixtures::read_again_at_a_load(&campaign(), totals, &totals.descriptor().instance(totals.descriptor().defaults()), (0, 0), 10, 12);
     let h0 = at(&states, 0);
     let keys: Vec<&str> = h0.table.rows().iter().map(|r| r.key.as_str()).collect();
     for key in ["0>1>1001", "0>1>1002", "0>2>1001", "1>2>1001", "?>2>1001", "?>1>1004"] {

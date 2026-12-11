@@ -1623,7 +1623,7 @@ fn frame_tools(shown: &Shown<'_>) -> Option<crate::frame::Tools> {
     };
     let camera = ready.map(|camera| (crate::map_controls::MODES.iter().position(|option| option.mode == camera.mode).unwrap_or_default(), camera.mode != app_state::map::CameraMode::Map));
     let full_screen = ready.is_some() && place == Some(MapSurface::Page);
-    Some(crate::frame::Tools { restart, popout, full_screen, camera, overlays: ready.is_some_and(|camera| camera.overlays), export: ready.is_some(), muted: Some(app.settings().value().map.muted), pane_cut: full_screen && shown.map_pane_cut })
+    Some(crate::frame::Tools { restart, popout, full_screen, camera, overlays: ready.is_some_and(|camera| camera.overlays), export: ready.is_some(), muted: Some(app.settings().value().map.muted), pane_cut: shown.map_pane_cut.clone().filter(|_| full_screen) })
 }
 
 fn aircraft_chip(shown: &Shown<'_>) -> Option<crate::frame::AircraftChip> {
@@ -1783,6 +1783,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         transport,
         page_actions: page_actions(app),
         aircraft: aircraft_chip(shown),
+        note: shown.page_note.clone().filter(|_| location == Location::Analytics),
         exporting: export_chip(app),
         agent: shown.agent.map(str::to_owned),
         tools: frame_tools(shown),
@@ -2480,7 +2481,8 @@ pub(crate) mod tests {
             map: None,
             map_refused: None,
             map_loading: None,
-            map_pane_cut: false,
+            page_note: None,
+            map_pane_cut: None,
             pin_calendar: None,
             updating: None,
             map_tile: None,
@@ -3244,7 +3246,7 @@ fn popout_bar(ctx: &egui::Context, kit: &Kit, shown: &PopOutShown<'_>, screen: e
             if button(m, "monitor", crate::icons::Icon::Monitor, crate::map::NEXT_MONITOR) {
                 acts.push(Act::app(AppEvent::PopOut(PopOutEvent::NextMonitor)));
             }
-            if m.icon_button_cued(egui::Id::new(("pop-out bar", "full")), crate::icons::Icon::Expand, crate::frame::input::FULL_SCREEN, shown.pane_cut.then_some(crate::map::PANE_CUT)).clicked() {
+            if m.icon_button_cued(egui::Id::new(("pop-out bar", "full")), crate::icons::Icon::Expand, crate::frame::input::FULL_SCREEN, shown.pane_cut.as_deref()).clicked() {
                 acts.push(Act::Window(WindowAsk::FullScreen(true)));
             }
             if button(m, "back", crate::icons::Icon::External, crate::map::BRING_BACK) {

@@ -173,7 +173,7 @@ fn partial_text(words: &str, why: &str) -> TextValue {
 }
 
 fn short_of(token: &str, name: &TextValue) -> String {
-    name.text().map_or(token, |t| t.as_str()).chars().take(12).collect()
+    name.text().map_or(token, |t| t.as_str()).to_owned()
 }
 
 fn fixed5(raw: i64) -> Value {
@@ -1031,6 +1031,13 @@ pub(crate) mod tests {
             span: Span::new(0, 35).unwrap(),
             witnessed: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn a_doctrine_icon_names_its_stand_in_by_the_whole_name() {
+        let name = widget_data::TextValue::Known(widget_data::Text::new("Vanguard Column Doctrine").unwrap());
+        let Cell::Art(art) = super::resolve_art(Ok(Some("GFX_zz_icon".to_owned())), "zz_token", &name) else { panic!("an icon") };
+        assert_eq!(&*art.short, "Vanguard Column Doctrine", "the stand-in is named whole; whether it fits is the tag's own room");
     }
 
     #[test]

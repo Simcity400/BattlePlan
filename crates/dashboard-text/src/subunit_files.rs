@@ -4,7 +4,7 @@ use content_reader_parser::parser;
 use std::{collections::BTreeSet, io};
 
 pub fn subunit_keys(layers: &ResolvedLayers) -> io::Result<BTreeSet<String>> {
-    content_reader_layers::disk_cache::cached_content(layers, "counters", "subunit_keys", 1, || {
+    layers.cached_content("counters", "subunit_keys", 1, |layers| {
         let mut keys = BTreeSet::new();
         for path in content_reader_key_names::unit_leader::sub_unit_files(layers)? {
             let document = parser::parse(&path.read(layers)?)

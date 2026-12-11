@@ -2769,9 +2769,10 @@ impl Shell {
             app: &self.app,
             map: map.as_ref(),
             map_refused: self.map.refused.as_deref(),
-            map_pane_cut: matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) && self.map.pane_cut(),
+            map_pane_cut: self.map.pane_cut_note().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))),
             pin_calendar: self.pin_calendar.as_ref(),
             map_loading: matches!(crate::popout::busy_over(self.app.map_place(), self.map.loading()), Some(MapSurface::Page | MapSurface::Widget(_))).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
+            page_note: self.dashboard.page_note().filter(|_| self.app.page() == app_state::app::Location::Analytics).map(|note| app_base::chrome_host::PageNote { title: note.title.clone(), value: note.value(), progress: note.fraction() }),
             updating: self.app.campaigns().shown_role().and_then(|role| self.opening.get(&role)).and_then(|entry| entry.latest.as_ref()),
             map_tile: match self.app.map_place() {
                 Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),
@@ -3870,6 +3871,15 @@ impl Shell {
         }
     }
 
+    fn campaign_named(&self, track: &crate::dashboard::Track, shown: &RecordingId) -> String {
+        let name = self.app.campaigns().slot(track.role).and_then(app_state::session::Slot::shown).map_or_else(|| format!("Campaign {}", track.role.0), |(recording, _)| self.app.notes().value().name(recording).to_owned());
+        if track.recording == *shown {
+            format!("{name} \u{b7} {} \u{2013} {}", widget_core::date::format_day(track.extent.first), widget_core::date::format_day(track.extent.last))
+        } else {
+            name
+        }
+    }
+
     fn compared_tracks(&self, shown: Role) -> Vec<crate::dashboard::Track> {
         let Some(compare) = self.app.compare() else { return Vec::new() };
         compare
@@ -4219,7 +4229,10 @@ impl Shell {
                 let expand = if expanded == Some(*id) { widget_core::Expand::Restore } else { widget_core::Expand::Expand };
                 presentation.expand = Some(expand);
                 presentation.expand_key = app_state::keys::expand_key(self.app.keymap(), expand == widget_core::Expand::Restore).map(|chord| chord.to_string());
-                presentation.expand_note = (cut == Some(*id)).then(|| crate::map::PANE_CUT.to_owned());
+                presentation.expand_note = (cut == Some(*id)).then(|| self.map.pane_cut_note()).flatten();
+                if cut == Some(*id) {
+                    presentation.counted = self.map.pane_cut_foot().map(|text| widget_core::frame::Scope { text, note: None });
+                }
             }
             let first = branch.extent.first;
             let counted = self.readers.get(&role).and_then(|reader| reader.game_start(branch.id)).filter(|&start| first > start).map(|_| {
@@ -4262,6 +4275,13 @@ impl Shell {
                 }
             }
             self.header_reads = header_reads;
+            for placement in placements.iter() {
+                let app_state::layout::Reads::Role(other) = placement.reads else { continue };
+                let Some(track) = compared.iter().find(|track| track.role == other && other != role) else { continue };
+                if let Some(presentation) = presentations.get_mut(&placement.id) {
+                    presentation.campaign = Some(self.campaign_named(track, &recording));
+                }
+            }
             let content = Content {
                 page: self.app.pages().shown().clone(),
                 placements: placements.to_vec(),
@@ -4854,7 +4874,7 @@ impl Shell {
             app: &self.app,
             map: (!self.app.map().closed()).then(|| self.app.map().state()),
             loading: (crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::PopOut)).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
-            pane_cut: self.map.pane_cut(),
+            pane_cut: self.map.pane_cut_note(),
             access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / chrome_ppp }),
             ring: self.map.focus_ring().zip(self.map.access().map(|(_, ppp)| ppp / chrome_ppp)).map(|(ring, scale)| egui::Rect::from_min_max((ring.min.to_vec2() * scale).to_pos2(), (ring.max.to_vec2() * scale).to_pos2())),
             map_inputs: crate::map_gear::Inputs { game, countries, mods: &self.visual_mods },

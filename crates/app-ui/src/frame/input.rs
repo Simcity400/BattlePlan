@@ -253,8 +253,8 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             if let (Tool::Camera(at), Some(tools)) = (tool, &bar.tools) {
                 n.selected = tools.camera.map(|(mode, _)| mode == at);
             }
-            if tool == Tool::FullScreen && bar.tools.as_ref().is_some_and(|tools| tools.pane_cut) {
-                n.description = Some(crate::map::PANE_CUT.to_owned());
+            if tool == Tool::FullScreen {
+                n.description = bar.tools.as_ref().and_then(|tools| tools.pane_cut.clone());
             }
         }),
         Ctl::Minimise => Named::button(MINIMISE),
@@ -528,6 +528,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     if let Some((geometry, timeline, tl)) = &geometry {
         timeline_loads(ui, kit, timeline, *tl, geometry);
     }
+    page_note(ui, kit, model, &laid);
     for (ctl, response) in &responses {
         if response.hovered() {
             look.hovered = Some(*ctl);
@@ -590,8 +591,10 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
                 Some(_) => app_state::speeds::NO_LEVELS.to_owned(),
                 None => t.steps.hovers[usize::from(k.clamp(1, super::STEPS) - 1)].clone(),
             }),
-            _ if super::cued(model, &laid, ctl) => Some(format!("{} · {}", name(&ctx, model, &laid, ctl, frame).label, crate::map::PANE_CUT)),
-            _ => tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label),
+            _ => match super::cue(model, &laid, ctl) {
+                Some(cut) => Some(format!("{} · {cut}", name(&ctx, model, &laid, ctl, frame).label)),
+                None => tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label),
+            },
         }
         .filter(|_| !opened);
         let response = match tip {
@@ -821,6 +824,22 @@ fn sidebar_over_keys(ui: &mut egui::Ui, model: &Model, laid: &Laid) {
         if let Some(ctl) = target {
             ctx.memory_mut(|memory| memory.request_focus(id_of(ctl)));
         }
+    }
+}
+
+fn page_note(ui: &egui::Ui, kit: &Kit, model: &Model, laid: &Laid) {
+    let (Some(note), Some(placed)) = (&model.bar.note, laid.items.iter().find(|p| p.kind == Kind::Region(super::layout::Region::Note))) else { return };
+    let response = ui.interact(egui_rect(placed.rect), egui::Id::new("frame page note"), egui::Sense::hover());
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(Role::Status);
+        node.set_live(egui::accesskit::Live::Polite);
+        node.set_label(note.title.as_str());
+        if let Some(value) = &note.value {
+            node.set_value(value.as_str());
+        }
+    });
+    if let Some(value) = &note.value {
+        let _ = kit_ui::on_hover_tooltip(response, kit, value, true);
     }
 }
 

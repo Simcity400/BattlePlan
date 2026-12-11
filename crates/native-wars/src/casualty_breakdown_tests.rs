@@ -442,6 +442,7 @@ fn casualty_breakdown_is_a_function_of_the_recording_carried_and_pinned() {
         "breakdown rows are keyed by slots, ordinals and war ids, so other raw country ids store identical bytes"
     );
     dataset_fixtures::shapes::property(&ordinary, registration, &instance, 16).unwrap();
+    dataset_fixtures::read_again_at_a_load(&ordinary, registration, &instance, (0, 0), 30, 40);
 }
 
 #[test]

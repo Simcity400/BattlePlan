@@ -36,7 +36,7 @@ pub fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         Program::Timeline(program) => Widget::boxed(Steps::<Timeline>::new(program), placement, source, &Controls),
         Program::HistoryTable(program) => Widget::boxed(Steps::<TableFamily>::new(program), placement, source, &Controls),
         Program::HeatLanes(program) => Widget::boxed(Steps::<HeatLanes>::new(program), placement, source, &Controls),
-        Program::Log(program) => Widget::boxed(Logs::new(program), placement, source, &Controls),
+        Program::Log(program) => Widget::boxed(Logs::new(program, placement.view.options), placement, source, &Controls),
         Program::Stamped(Stamped::Bars(_)) => Widget::boxed(BuiltProgram::of(placement.view, &placement.options), placement, source, &Controls),
         Program::Stamped(Stamped::Table(program)) => Widget::boxed(StampedProj::<TableFamily>(program), placement, source, &Controls),
         Program::Stamped(Stamped::Meter(program)) => Widget::boxed(StampedProj::<Meters>(program), placement, source, &Controls),
@@ -45,7 +45,7 @@ pub fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         Program::Stamped(Stamped::Flow(program)) => Widget::boxed(StampedProj::<Flow>(program), placement, source, &Controls),
         Program::Stamped(Stamped::HeatMatrix(program)) => Widget::boxed(StampedProj::<HeatMatrix>(program), placement, source, &Controls),
         Program::Stamped(Stamped::Upgrades(program)) => Widget::boxed(StampedProj::<Upgrades>(program), placement, source, &Controls),
-        Program::Stamped(Stamped::Log(program)) => Widget::boxed(Logs::stamped(program), placement, source, &Controls),
+        Program::Stamped(Stamped::Log(program)) => Widget::boxed(Logs::stamped(program, placement.view.options), placement, source, &Controls),
     }
 }
 
@@ -122,17 +122,18 @@ impl PanelControls for Controls {
 
 pub struct Logs {
     program: views::log::LogProgram,
+    specs: &'static [views::OptionSpec],
     stamped: bool,
     page: Option<(Arc<views::Window>, Page)>,
 }
 
 impl Logs {
-    pub fn new(program: views::log::LogProgram) -> Self {
-        Logs { program, stamped: false, page: None }
+    pub fn new(program: views::log::LogProgram, specs: &'static [views::OptionSpec]) -> Self {
+        Logs { program, specs, stamped: false, page: None }
     }
 
-    pub fn stamped(program: views::log::LogProgram) -> Self {
-        Logs { program, stamped: true, page: None }
+    pub fn stamped(program: views::log::LogProgram, specs: &'static [views::OptionSpec]) -> Self {
+        Logs { program, specs, stamped: true, page: None }
     }
 
     fn table(&self, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, Blocked> {
@@ -150,7 +151,7 @@ impl Projection for Logs {
 
     fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, Blocked> {
         let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned()).map_err(views::not_recorded)?;
-        let options = views::log::options_for(&self.program, options, beside).map_err(views::not_recorded)?;
+        let options = views::log::options_for(&self.program, self.specs, options, beside).map_err(views::not_recorded)?;
         let page = views::log::page(slice, hour).map_err(views::not_recorded)?;
         let model = self.table(&options, &page, beside, hour);
         self.page = Some((Arc::clone(&slice.window), page));
@@ -190,7 +191,7 @@ impl Projection for Logs {
     }
 
     fn step(&mut self, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Model<Self>, from: i32, gains: &[(i32, Gain)], hour: i32) -> Result<u64, Blocked> {
-        let options = views::log::options_for(&self.program, options, beside).map_err(views::not_recorded)?;
+        let options = views::log::options_for(&self.program, self.specs, options, beside).map_err(views::not_recorded)?;
         let through = hour.min(slice.through);
         let held = self.page.take().filter(|(window, page)| Arc::ptr_eq(window, &slice.window) && page.hour >= from && page.hour <= through);
         let Some((_, page)) = held else {
@@ -209,14 +210,14 @@ impl Projection for Logs {
     }
 
     fn ready(&self, options: &Options, content: &Content, answered: &Beside<'_>) -> bool {
-        content.slice().is_none_or(|slice| views::log::ready(&self.program, options, slice, answered))
+        content.slice().is_none_or(|slice| views::log::ready(&self.program, self.specs, options, slice, answered))
     }
 
     fn detached(&self) -> Option<Detached<Model<Self>>> {
-        let (program, stamped) = (self.program, self.stamped);
+        let (program, stamped, specs) = (self.program, self.stamped, self.specs);
         Some(Arc::new(move |options, content, beside, hour| {
             let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned()).map_err(views::not_recorded)?;
-            let options = views::log::options_for(&program, options, beside).map_err(views::not_recorded)?;
+            let options = views::log::options_for(&program, specs, options, beside).map_err(views::not_recorded)?;
             let page = views::log::page(slice, hour).map_err(views::not_recorded)?;
             let model = log_table(&program, stamped, &options, &page, beside, hour)?;
             Ok((model, Some(Box::new((Arc::clone(&slice.window), page)) as Carried)))

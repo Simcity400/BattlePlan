@@ -201,6 +201,7 @@ pub fn line_chart(
         }),
         anchor: None,
         present: None,
+        zoom: None,
     });
     Ok(())
 }
@@ -472,6 +473,7 @@ fn emit_inner(
             }),
             anchor: None,
             present: None,
+            zoom: None,
         });
     };
     let points =

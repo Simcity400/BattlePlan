@@ -1214,13 +1214,12 @@ impl Roster {
             unreadable_names: BTreeMap<String, String>,
             clones: BTreeMap<String, String>,
         }
-        let wire: WireRoster = content_reader_layers::disk_cache::load_or_build_serde(
-            layers.cache_dir().as_deref(),
+        let wire: WireRoster = layers.cached_serde(
             "mesh",
             "roster",
             1,
             key,
-            || {
+            |layers| {
                 let built = Self::read_uncached(layers)?;
                 Ok(WireRoster {
                     meshes: built.descriptors.meshes,

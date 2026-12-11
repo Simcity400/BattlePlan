@@ -31,7 +31,7 @@ pub const TYPE_KEY: ColumnSpec = ColumnSpec::new("type-key", CellKind::Text, "Th
 pub const FLAGS: ColumnSpec = ColumnSpec::new(
     "flags",
     CellKind::Value,
-    "Packed boolean flags (country: recorded|world_rockets|missed_at_load, the last set when a load missed hours so every total is at least its amount; model: type_recorded|rocket)",
+    "Packed boolean flags (country: recorded|world_rockets|missed_at_load, the last set when a load missed hours or the run's first hour so every total is at least its amount; model: type_recorded|rocket)",
 )
 .label("Flags");
 pub const PAYLOAD: ColumnSpec = ColumnSpec::new("payload", CellKind::Text, "Encoded production totals or coverage payload for this country or model; a model's totals run from the branch's start, across loads").label("Payload");
@@ -51,7 +51,7 @@ pub static PRODUCED_MODELS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag, CountryLinks, or both ProductionTotals and ProductionCountryTotals are not complete. Missing RocketProductionOutput marks world rockets unavailable while keeping factory-produced designs. Missing design or equipment type names are marked not recorded with their reason without hiding recorded units or IC. The recorder counts ProductionTotals and RocketProductionOutput from zero at each run; a carried join hands this fold the branch's totals so far, with what the run's coverage left unknown, and they are added to the new run's; when the join missed hours the country row says so and every total is at least its amount. Designs and types are named from their kept keys when the file is read, so a design only an earlier run produced keeps its names",
+    missing: "The hour is refused, naming the table, while who holds each tag, CountryLinks, or both ProductionTotals and ProductionCountryTotals are not complete. Missing RocketProductionOutput marks world rockets unavailable while keeping factory-produced designs. Missing design or equipment type names are marked not recorded with their reason without hiding recorded units or IC. The recorder counts ProductionTotals and RocketProductionOutput from zero at each run; a carried join hands this fold the branch's totals so far, with what the run's coverage left unknown, and they are added to the new run's; when the join missed hours or the run's first hour the country row names them and every total is at least its amount. Designs and types are named from their kept keys when the file is read, so a design only an earlier run produced keeps its names",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();

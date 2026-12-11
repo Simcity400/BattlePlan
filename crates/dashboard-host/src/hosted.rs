@@ -354,6 +354,7 @@ pub struct Widget<P: Projection> {
     jobs: Vec<Job<Model<P>>>,
     pending: bool,
     waited: bool,
+    quiet: bool,
     options: Options,
 }
 
@@ -381,6 +382,7 @@ pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presenta
         expand_key: presentation.expand_key.clone(),
         expand_note: presentation.expand_note.clone(),
         counted: presentation.counted.clone(),
+        campaign: presentation.campaign.clone(),
     }
 }
 
@@ -516,7 +518,13 @@ where
             jobs: Vec::new(),
             pending: false,
             waited: false,
+            quiet: false,
         })
+    }
+
+    fn say_reading(&mut self, chip: TimeChip) {
+        let loading_label = matches!(chip, TimeChip::Reading { spinner: true, .. }).then(|| chip.label()).filter(|_| !self.quiet);
+        self.panel.set_subject(Subject { loading_label, ..self.panel.subject().clone() });
     }
 
     fn projected(&mut self, ns: u64, content: &Content, hour: i32) {
@@ -1127,6 +1135,18 @@ where
         self.waited
     }
 
+    fn waited_long(&self) -> bool {
+        self.panel.waited_long()
+    }
+
+    fn quiet(&mut self, quiet: bool) {
+        if std::mem::replace(&mut self.quiet, quiet) != quiet
+            && let Some(chip) = self.chip
+        {
+            self.say_reading(chip);
+        }
+    }
+
     fn offer(&mut self, reading: &Reading) {
         if !self.takes(reading) {
             return;
@@ -1216,8 +1236,7 @@ where
         self.rest = Some(decision.rest);
         self.chip = Some(chip);
         let frame = self.framed(Some(chip));
-        let loading_label = matches!(chip, TimeChip::Reading { spinner: true, .. }).then(|| chip.label());
-        self.panel.set_subject(Subject { loading_label, ..self.panel.subject().clone() });
+        self.say_reading(chip);
         let retimed = std::mem::take(&mut self.retimed);
         if !retimed || self.panel.body() != &body || self.panel.frame() != &frame {
             self.work.applied += 1;

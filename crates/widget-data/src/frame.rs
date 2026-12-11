@@ -479,6 +479,7 @@ pub struct FrameContent {
     pub expand_key: Option<String>,
     pub expand_note: Option<String>,
     pub counted: Option<Scope>,
+    pub campaign: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

@@ -803,6 +803,33 @@ fn a_part_opens_at_two_thirds_stays_open_down_to_sixty_two_percent_and_keeps_its
     let m = drawn(50, &held);
     assert_eq!(paint(&m, "Zeqq Gear"), Some(Paint::Series(5)), "a part keeps the colour it was given earlier in the session");
     assert_eq!(paint(&m, "Zeqq Treads"), Some(Paint::Series(0)), "a part new to the level takes the first colour not in use");
+
+    let names = ["Tread A", "Tread B", "Tread C", "Tread D", "Tread E", "Tread F", "Tread G", "Tread H", "Tread I"];
+    let made: Vec<[Line; 1]> = (0..names.len()).map(|at| [(1, 10, Some(100 - i64::try_from(at).unwrap()))]).collect();
+    let gear = [(1, 10, Some(5))];
+    let mut designs: Vec<Design<'_>> = names.iter().zip(&made).enumerate().map(|(at, (name, made))| ("KQA#0", u64::try_from(at).unwrap() + 1, "Zq", *name, "Zeqq Treads", ARMOR, true, &made[..])).collect();
+    designs.push(("KQA#0", 20, "Zq-G", "Zeqq Carbine", "Zeqq Gear", "interface_category_land", false, &gear));
+    let state = models_table(&[("KQA#0", 1)], &designs);
+    let sides = [Side::Read(Arc::new(state)), Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
+    let wide = project(&race.options([]).unwrap().remembering(&none), &empty, &Population::default(), &Beside::new(race.beside(), &sides), BASE_HOUR).unwrap();
+    let mut every: Vec<String> = names.iter().map(|name| format!("Zeqq Treads: {name}")).collect();
+    every.insert(0, "Zeqq Gear".to_owned());
+    assert_eq!(labels(&wide), every, "an open part hands every one of its parts, however many; the bars fold what has no room");
+
+    let drilled = |path: &[&str]| race.options([]).unwrap().drilled(Some(views::Drilled { path: path.iter().map(|p| Arc::from(*p)).collect(), root: 0, label: None }));
+    let category = project(&drilled(&[&armor]), &empty, &Population::default(), &Beside::new(race.beside(), &sides), BASE_HOUR).unwrap();
+    assert_eq!(labels(&category), names.map(str::to_owned), "a category hands every one of its types, however many; the bars fold what has no room");
+    let saved = project(&drilled(&[&armor, "o:", "t:tread_i"]), &empty, &Population::default(), &Beside::new(race.beside(), &sides), BASE_HOUR).unwrap();
+    let trail: Vec<String> = saved.spec.0.drill.as_ref().unwrap().trail.iter().map(|s| s.title.to_string()).collect();
+    assert_eq!(trail, ["Zeqq Treads Produced", "Tread I Produced"], "a drill saved through the Other the view once made still reaches its type");
+
+    let made: Vec<[Line; 1]> = (0..7).map(|at| [(1, 10, Some(70 - 5 * at))]).collect();
+    let titles: Vec<String> = (1..=7).map(|n| format!("Zq-{n}")).collect();
+    let many: Vec<Design<'_>> = made.iter().zip(&titles).enumerate().map(|(at, (made, title))| ("KQA#0", u64::try_from(at).unwrap() + 1, title.as_str(), "Heavy Tread", "Zeqq Treads", ARMOR, true, &made[..])).collect();
+    let sides = [Side::Read(Arc::new(models_table(&[("KQA#0", 1)], &many))), Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
+    let designs = project(&drilled(&[&armor, "t:heavy_tread", "p:new"]), &empty, &Population::default(), &Beside::new(race.beside(), &sides), BASE_HOUR).unwrap();
+    let parts: Vec<_> = designs.rows.columns().iter().filter(|c| c.key.starts_with("part:")).collect();
+    assert_eq!(parts.len(), 7, "a country hands every one of its designs, however many; the bars fold what has no room: {:?}", labels(&designs));
 }
 
 #[test]

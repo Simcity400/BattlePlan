@@ -853,7 +853,7 @@ pub struct Viewer {
     tooltip_refused: BTreeMap<String, usize>,
     counter_report: Arc<CounterReport>,
     combat_painted: combat::Footprint,
-    pane_cut: bool,
+    pane_cut: Option<String>,
     overlay_hits: crate::document::OverlayHits,
     map_hits: std::cell::RefCell<map_hits::Resolved>,
     hits_stamp: u64,
@@ -884,6 +884,7 @@ pub struct Viewer {
     map_mode: viewer_map_modes::map_mode::MapMode,
     diplomatic_selected: Option<u32>,
     ground_selection: Option<ground_click::Outline>,
+    map_click_at: Option<[f32; 2]>,
     picker: picker::PickerState,
     picker_error: Option<String>,
     picker_refused: std::collections::BTreeMap<String, usize>,
@@ -1535,7 +1536,7 @@ impl Viewer {
             tooltip_refused: Default::default(),
             counter_report: Arc::default(),
             combat_painted: Default::default(),
-            pane_cut: false,
+            pane_cut: None,
             overlay_hits: Default::default(),
             map_hits: Default::default(),
             hits_stamp: 0,
@@ -1566,6 +1567,7 @@ impl Viewer {
             map_mode,
             diplomatic_selected: None,
             ground_selection: None,
+            map_click_at: None,
             picker: Default::default(),
             picker_error: None,
             picker_refused: Default::default(),
@@ -2754,8 +2756,8 @@ impl Viewer {
         self.overlay_hour.filter(|_| self.overlay_missed.is_empty())
     }
 
-    pub(crate) fn pane_cut(&self) -> bool {
-        self.pane_cut
+    pub(crate) fn pane_cut(&self) -> Option<&str> {
+        self.pane_cut.as_deref()
     }
 
     pub(crate) fn map_loading(&self) -> bool {
@@ -6472,7 +6474,8 @@ impl Viewer {
                 ui.ctx().request_repaint();
             }
             self.combat_painted = drawn.as_ref().map(combat::Drawn::footprint).unwrap_or_default();
-            self.pane_cut = self.combat_painted.any(|[x, y, w, h]| x < 0.0 || y < 0.0 || x + w > extent[0] || y + h > extent[1]);
+            let cut = drawn.as_ref().is_some_and(|drawn| drawn.unfitted) || self.combat_painted.any(|[x, y, w, h]| x < 0.0 || y < 0.0 || x + w > extent[0] || y + h > extent[1]);
+            self.pane_cut = cut.then(|| self.combat.title().unwrap_or_default());
             if let Some(drawn) = &drawn {
                 self.interface_sounds.extend(
                     drawn
@@ -6619,6 +6622,7 @@ impl Viewer {
                     }
                     Act::Box(from, to) => self.select_box(document, from, to, ours, frame, modifiers, ui.ctx(), order),
                     Act::Map(point) => {
+                        self.map_click_at = Some(point);
                         if self.map_hit(point).is_none() {
                             match self.model_at(document, point, true) {
                                 Ok(Some(picked)) => {
@@ -6704,7 +6708,7 @@ impl Viewer {
                                     AirMissionClick::SelectMission(mission) => mission,
                                     AirMissionClick::Nothing => continue,
                                     AirMissionClick::OpenRegion => {
-                                        self.combat.open(viewer_engagements::combat_selection::Selection::AirRegion(hit.region));
+                                        self.combat.open_at(viewer_engagements::combat_selection::Selection::AirRegion(hit.region), Some(point));
                                         continue;
                                     }
                                 };
@@ -6715,7 +6719,7 @@ impl Viewer {
                             }
                             Some(MapHit::Combat(index)) => self
                                 .combat
-                                .open(self.counter_report.combat_hits[index].selection),
+                                .open_at(self.counter_report.combat_hits[index].selection, Some(point)),
                             Some(MapHit::Raid) => {
                                 let Some(hit) = self.raid_hit(point).cloned() else {
                                     continue;
@@ -9991,6 +9995,7 @@ pub(crate) mod tests {
                     family: IconFamily::Columns,
                     moves: None,
                 }),
+                zoom: None,
                 present: None,
             });
             batch
@@ -10120,6 +10125,7 @@ pub(crate) mod tests {
                 shade: 0.0,
                 exact: None,
                 anchor: None,
+                zoom: None,
                 present: None,
             });
             batch
