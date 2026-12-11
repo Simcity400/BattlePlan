@@ -3036,6 +3036,55 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_first_tab_after_a_page_opens_reaches_its_first_widget_and_the_page_list_is_one_stop_walked_with_arrows() {
+        use crate::frame::{Ctl, input::{id_of, widget_stop_id}};
+        let mut app = listed_app(&["alpha"], &["alpha"]);
+        assert!(app.step(AppEvent::Go(Location::Analytics)).applied());
+        let placements: Vec<_> = app.pages().placements().iter().take(2).map(|placement| placement.id).collect();
+        let spot = |placement, x: f32| crate::arrange::Spot { placement, title: format!("Widget {}", placement.0), rect: egui::Rect::from_min_size(egui::pos2(x, 220.0), egui::vec2(380.0, 260.0)), controls: Default::default(), table: None, drilled: None, held: Vec::new() };
+        let spots = [spot(placements[0], 320.0), spot(placements[1], 720.0)];
+        let (unavailable, refused) = (BTreeMap::new(), crate::settings_page::DraftRefused::default());
+        let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
+        let shown = Shown { spots: &spots, ..empty_shown(&app, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods }) };
+        let mut drive = Drive::new((1400.0, 900.0));
+        drive.settle(&shown);
+        let tabs = |drive: &mut Drive| drive.run(&shown, vec![key(egui::Key::Tab)]).0;
+        let focused = |drive: &Drive| drive.ctx.memory(|memory| memory.focused());
+        let mut pressed = 0;
+        let mut into = Vec::new();
+        while pressed < 4 && focused(&drive) != Some(widget_stop_id(placements[0])) {
+            into.extend(tabs(&mut drive));
+            drive.settle(&shown);
+            pressed += 1;
+        }
+        assert_eq!(focused(&drive), Some(widget_stop_id(placements[0])), "within four Tabs from launch the keyboard is on the first widget");
+        assert_eq!(pressed, 1, "the first Tab after the page opens goes straight to it");
+        assert!(into.contains(&Act::KeysInto { into: app_state::input::Surface::Widget(placements[0]), back: false }), "and keys go into that widget: {into:?}");
+        let pages = drive.frame.laid.as_ref().map_or(0, |laid| laid.controls().filter(|(_, ctl, ..)| matches!(ctl, Ctl::Page(_))).count());
+        assert!(pages >= 3, "the test needs several pages: {pages}");
+        drive.ctx.memory_mut(|memory| memory.request_focus(id_of(Ctl::Page(0))));
+        drive.settle(&shown);
+        tabs(&mut drive);
+        drive.settle(&shown);
+        let after = focused(&drive);
+        assert!((0..pages).all(|at| after != Some(id_of(Ctl::Page(at)))), "Tab leaves the page list in one press: {after:?}");
+        drive.ctx.memory_mut(|memory| memory.request_focus(id_of(Ctl::Page(0))));
+        drive.settle(&shown);
+        drive.run(&shown, vec![key(egui::Key::ArrowDown)]);
+        drive.settle(&shown);
+        assert_eq!(focused(&drive), Some(id_of(Ctl::Page(1))), "ArrowDown walks to the next page");
+        drive.run(&shown, vec![key(egui::Key::End)]);
+        drive.settle(&shown);
+        assert_eq!(focused(&drive), Some(id_of(Ctl::Page(pages - 1))), "End to the last");
+        let ctrl_f6 = egui::Event::Key { key: egui::Key::F6, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::CTRL };
+        drive.run(&shown, vec![ctrl_f6]);
+        drive.settle(&shown);
+        let bar = drive.frame.laid.as_ref().map(|laid| crate::frame::input::egui_rect(laid.bar)).expect("the bar");
+        let at = focused(&drive).and_then(|id| drive.ctx.read_response(id)).map(|response| response.rect.center());
+        assert!(at.is_some_and(|at| bar.contains(at)), "Ctrl+F6 moves from the sidebar to the title bar: {at:?}");
+    }
+
+    #[test]
     fn history_labels_are_title_case() {
         let branch = |id, main, fork| Branch { id, extent: playback_clock::Extent { first: 0, last: 10_000 }, gaps: Vec::new(), fork, joins: Vec::new(), main };
         let hour = widget_core::date::first_hour_of_month(1939, 4).expect("an hour") + 13 * 24;
