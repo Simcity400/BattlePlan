@@ -53,7 +53,7 @@ const COLUMNS: [ColumnSpec; 13] = {
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "production.losses",
-    version: 5,
+    version: 6,
     title: "Equipment losses",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the loss cause (TAG#slot/cause), the equipment type under it (TAG#slot/cause/type) and the design under that (TAG#slot/cause/type/design)",
@@ -61,7 +61,7 @@ pub static LOSSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[SOURCE],
-    missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated over the branch. The recorder counts EquipmentLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Hours the recording did not read, at a gap or a load, make the totals at least the sum, with that reason, and a drain the collector could not count (its first interval after an attach or a load) leaves the destruction part partial; both are said from the hours the fold could not count, each cause with its dates, a load whose run starts at its parent's last hour (the pause there alone when the run is handed the parent's reading of that hour, ADR 0904) included. Land combat and attrition are named by the combat log's In Combat and By Attrition headings from recorded localisation; the game's sunk convoy and lend-lease texts are templates for a count and a date, so those causes take plain labels; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation. IC prices each lost design from ProductionTotals, banked across loads like the losses, or, for a design never produced in the recording, from the first VariantStats build cost the branch recorded, kept across loads: an incomplete ProductionTotals leaves every IC not recorded with the table's reason, and production with no recorded IC, inexact units, hours missed at a load or unread ProductionCoverage mark the average partial",
+    missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated over the branch. The recorder counts EquipmentLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Hours the fold could not count, at a gap or in a run's first hour at a load whose run was not handed the parent's reading of that hour (ADR 0904), make the totals and every row holding a measured figure at least the sum, naming those hours, and a drain the collector could not count (its first interval after an attach or a load) leaves the destruction part partial; both are said from the hours the fold could not count, each cause with its dates, a load whose run starts at its parent's last hour (the pause there alone when the run is handed the parent's reading of that hour, ADR 0904) included. Land combat and attrition are named by the combat log's In Combat and By Attrition headings from recorded localisation; the game's sunk convoy and lend-lease texts are templates for a count and a date, so those causes take plain labels; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation. IC prices each lost design from ProductionTotals, banked across loads like the losses, or, for a design never produced in the recording, from the first VariantStats build cost the branch recorded, kept across loads: an incomplete ProductionTotals leaves every IC not recorded with the table's reason, and production with no recorded IC, inexact units, hours the fold could not count or unread ProductionCoverage mark the average partial, and an IC priced at a partial average stays partial, never at least",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -1981,16 +1981,10 @@ impl Fold for Losses {
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {
-        self.uncounted.joined(seam);
-        if self.loss_bank.is_stale() || self.ship_bank.is_stale() {
-            self.uncounted.read_in_part(seam.last);
-        }
-        for hour in seam.last.saturating_add(1)..seam.first {
-            self.uncounted.gap(hour);
-        }
-        self.loss_bank.joined(seam.missed());
-        self.ship_bank.joined(seam.missed());
-        self.costs.joined(seam.missed());
+        let short = self.uncounted.restarted(seam, self.loss_bank.is_stale() || self.ship_bank.is_stale());
+        self.loss_bank.joined(short);
+        self.ship_bank.joined(short);
+        self.costs.joined(short);
         self.whole = true;
     }
 

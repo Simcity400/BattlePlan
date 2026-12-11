@@ -986,7 +986,8 @@ fn equipment_losses_accumulates_ships_splits_three_levels_and_supports_combat_lo
     assert_eq!(value(h2, "sunk-ships/t43/v14"), Value::known(Fixed::new(200_000, 5).unwrap()), "larger ship listing replaces smaller, never adds");
     assert!(matches!(value(&dest_states[&(BASE_HOUR + 3)], ""), Value::Partial { bound: Bound::Partial, .. }), "incomplete_from at hour +3 marks air losses and whole partial");
     let h11 = &dest_states[&(BASE_HOUR + 11)];
-    assert_eq!(value(h11, "sunk-ships"), Value::known(Fixed::new(300_000, 5).unwrap()), "ship losses go on across the gap into stretch 2");
+    let unread = format!("May miss anything in 3 hours not recorded between {} and {}", widget_data::date::format_day(BASE_HOUR + 7), widget_data::date::format_day(BASE_HOUR + 9));
+    assert_eq!(value(h11, "sunk-ships"), Value::partial(Fixed::new(300_000, 5).unwrap(), Reason::new(unread.as_str()).unwrap(), Bound::AtLeast), "ship losses go on across the gap into stretch 2, at least, as ships sunk in hours no session read are not counted");
     assert!(dest_states[&(BASE_HOUR + 5)].missing.as_deref().is_some_and(|m| m.ends_with("at this hour")));
 
     let cl_inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "combat-log")]).unwrap());
@@ -1682,17 +1683,20 @@ fn equipment_losses_carry_across_a_load() {
     let instance = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
     let whole = |state: &State| state.table.cell(state.table.position(&RowKey::new("KQA#0")).expect("the country's row"), state.table.column(dataset::parts::VALUE).unwrap()).value().cloned().unwrap();
     let carried = dataset_fixtures::states(&loaded_losses(false), Registration::Chain(&losses::DATASET), &instance);
-    assert_eq!([4, 9].map(|hour| whole(&carried[&hour])), [Value::known(Fixed::new(5_100_000, 5).unwrap()), Value::known(Fixed::new(10_200_000, 5).unwrap())], "the recorder counts losses again from zero after a load, and its ship tally starts again too; the branch's losses so far are carried on");
+    let in_part = format!("May miss anything in an hour read only in part on {}", widget_data::date::format_day(5));
+    let lower = |raw: i128, why: &str| Value::partial(Fixed::new(raw, 5).unwrap(), Reason::new(why).unwrap(), Bound::AtLeast);
+    assert_eq!([4, 9].map(|hour| whole(&carried[&hour])), [Value::known(Fixed::new(5_100_000, 5).unwrap()), lower(10_200_000, &in_part)], "the recorder counts losses again from zero after a load, and its ship tally starts again too; the branch's losses so far are carried on, at least, since a run that starts the hour after its parent's last missed that hour's update");
 
     let missed = dataset_fixtures::states(&loaded_losses(true), Registration::Chain(&losses::DATASET), &instance);
     let at_least = whole(&missed[&9]);
-    let unread = format!("May miss anything in an hour not recorded on {}", widget_data::date::format_day(4));
+    let unread = format!("May miss anything in an hour not recorded on {}; {in_part}", widget_data::date::format_day(4));
     assert!(matches!(&at_least, Value::Partial { value, bound: Bound::AtLeast, reason } if *value == Fixed::new(9_200_000, 5).unwrap() && reason.as_str() == unread), "hours missed at the load make the carried losses a lower bound that names them: {at_least:?}");
 
     let rifles = |state: &State| state.table.cell(state.table.position(&RowKey::new("KQA#0/destruction-land_combat/t41/v11")).expect("the rifle row"), state.table.column(losses::IC.key).unwrap()).value().cloned().unwrap();
-    assert_eq!(rifles(&carried[&9]), Value::known(Fixed::new(30_000_000, 5).unwrap()), "the recorder counts production again from zero after a load; 100 rifles lost are priced at the 300 IC the branch spent on 100, not at this run's 4 IC each");
+    let carried_rifles = rifles(&carried[&9]);
+    assert!(matches!(&carried_rifles, Value::Partial { value, bound: Bound::Partial, .. } if *value == Fixed::new(30_000_000, 5).unwrap()), "the recorder counts production again from zero after a load; 100 rifles lost are priced at the 300 IC the branch spent on 100, not at this run's 4 IC each, and the hour the run missed leaves that average partial, never at least: {carried_rifles:?}");
     let ships = |state: &State| state.table.cell(state.table.position(&RowKey::new("KQA#0/sunk-ships/t43/v14")).expect("the ship row"), state.table.column(losses::IC.key).unwrap()).value().cloned().unwrap();
-    assert_eq!(ships(&carried[&9]), Value::known(Fixed::new(6_000_000, 5).unwrap()), "2 ships never produced are priced at the 30 IC build cost the branch first recorded, before the load, not the 50 IC this run reads");
+    assert_eq!(ships(&carried[&9]), lower(6_000_000, &in_part), "at least 2 ships never produced are priced at the 30 IC build cost the branch first recorded, before the load, not the 50 IC this run reads");
     let partly = rifles(&missed[&9]);
     assert!(matches!(&partly, Value::Partial { value, bound: Bound::Partial, .. } if *value == Fixed::new(28_000_000, 5).unwrap()), "production in hours missed at the load leaves the average partial: {partly:?}");
 }

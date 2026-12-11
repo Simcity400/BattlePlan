@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::Shown;
 use dataset::keyed::Keyed;
-use widget_data::Value;
+use widget_data::{Reason, Value};
 use widget_data::model::Cell;
 
 use crate::tree::{self, CategoryPalette, Id, Part, Sum, Tree};
@@ -73,6 +73,7 @@ pub(crate) struct Ledger {
     entries: HashMap<Entry, Option<u32>>,
     has_placeholder: bool,
     unpriced: &'static str,
+    bound: Option<Reason>,
 }
 
 const MOST_LEAVES: usize = 1 << 20;
@@ -80,6 +81,7 @@ const MOST_LEAVES: usize = 1 << 20;
 impl Ledger {
     pub(crate) fn new(slot: u32, tree: Tree, mut leaves: Vec<Leaf>, inert: Vec<Entry>, has_placeholder: bool) -> Ledger {
         let unpriced = tree.unpriced();
+        let bound = tree.bound().cloned();
         let has_placeholder = has_placeholder || tree.is_empty();
         let exact = leaves.len() < MOST_LEAVES;
         let mut nodes: Vec<Node> = tree.into_sums(slot).into_iter().map(|(id, sum, ic)| Node { id, value: sum.value(), priced: ic.value(), sum, ic, exact }).collect();
@@ -109,7 +111,7 @@ impl Ledger {
                 entries.insert(*entry, Some(at));
             }
         }
-        Ledger { nodes, at_id, marks, epoch: 0, leaves, priced, entries, has_placeholder, unpriced }
+        Ledger { nodes, at_id, marks, epoch: 0, leaves, priced, entries, has_placeholder, unpriced, bound }
     }
 
     pub(crate) fn can_insert(&self) -> bool {
@@ -180,6 +182,10 @@ impl Ledger {
                 sum.add(&lost);
                 let mut ic_sum = Sum::default();
                 ic_sum.add(ic_val);
+                if let Some(why) = &self.bound {
+                    sum.at_least_if_measured(why);
+                    ic_sum.at_least_unless_partial(why);
+                }
                 let value = sum.value();
                 let priced = ic_sum.value();
                 let node_at = u32::try_from(self.nodes.len()).expect("ledger node count fits in u32");
