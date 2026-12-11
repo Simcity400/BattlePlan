@@ -891,7 +891,8 @@ impl Page {
     }
 
     pub fn update_on(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
-        let Ctx { tokens, styles, text: measure, revision, withheld, collected, family, .. } = *cx;
+        let Ctx { tokens, styles, revision, withheld, collected, family, .. } = *cx;
+        let look = cx.text.look;
         let Pool { text, art } = pool;
         let motion = self.motion(clock);
         let budget = self.budget;
@@ -900,7 +901,7 @@ impl Page {
             let allow_late = !playing;
             let room = if playing { budget } else { u64::MAX };
             let run_one = |task: Task<'_>, collect_after: bool| {
-                let cx = Ctx { tokens, styles, text: measure.over(text), art, revision, withheld, collected, family };
+                let cx = Ctx { tokens, styles, text: widget_core::ctx::Measure::with_look(text, look), art, revision, withheld, collected, family };
                 let collect = collect_after && task.heavy && task.admitted;
                 task.widget.set_room(room);
                 let out = if task.admitted { task.run(&cx, fades, due) } else { task.defer(&cx, allow_late) };

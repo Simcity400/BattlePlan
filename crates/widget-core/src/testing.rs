@@ -181,6 +181,7 @@ pub struct Report {
     pub input: Vec<Poke>,
     pub cleared: bool,
     pub layouts: (Option<String>, Option<String>),
+    pub feet: (crate::frame::Foot, crate::frame::Foot),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -731,14 +732,16 @@ where
             }
             let quiet = step.pokes.is_empty() && !injected && step.model.is_some() && previous.is_some_and(|(m, r, s)| m == step.model.as_ref() && r == step.revision && s == step.size);
             let before = self.kept.layout().map(self.kit.layout);
+            let foot_before = self.kept.foot().clone();
             let (rebuilt, stats) = self.rebuild();
             let layouts = (before, self.kept.layout().map(self.kit.layout));
+            let feet = (foot_before, self.kept.foot().clone());
             if quiet && rebuilt && (stats.groups_kept != stats.groups || stats.records_built != 0) {
                 return Err(format!("step {k}: an unchanged step kept {} of {} groups and built {} records", stats.groups_kept, stats.groups, stats.records_built));
             }
             self.compare(&format!("step {k}"))?;
             previous = Some((shown, step.revision, step.size));
-            reports.push(Report { stats, input: std::mem::take(&mut self.input), cleared, layouts });
+            reports.push(Report { stats, input: std::mem::take(&mut self.input), cleared, layouts, feet });
             cleared &= step.model.is_none();
             if scheduled {
                 let act = ACTS[(seed + k) % ACTS.len()];

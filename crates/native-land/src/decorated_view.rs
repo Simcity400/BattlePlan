@@ -38,6 +38,8 @@ fn killed(kills: &Kills<'_>, key: &str) -> Value {
     }
 }
 
+pub const COUNTRY_UNNAMED: &str = "The recording names no country by this division's owner tag at this hour";
+
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(text)
 }
@@ -107,6 +109,7 @@ pub fn decorated(options: &Options, state: &State, population: &Population, besi
         b.warn(&why);
     }
     let chosen = options.countries(COUNTRIES.name);
+    let countries = views::series::Labels::of(beside);
     for row in 0..t.len() {
         if !matches!(t.cell(row, parent), Cell::Empty) {
             continue;
@@ -127,7 +130,8 @@ pub fn decorated(options: &Options, state: &State, population: &Population, besi
         {
             division = division.note(tpl.as_str());
         }
-        let mut flagged = Who::new(tag);
+        let country_name = owner.as_deref().and_then(|owner| countries.tag_name(owner)).and_then(|name| Text::new(name.as_str()).ok());
+        let mut flagged = Who::new(country_name.map_or_else(|| TextValue::NotRecorded(reason(COUNTRY_UNNAMED)), TextValue::Known));
         if let Cell::Art(a) = t.cell(row, flag) {
             flagged = flagged.art(a.clone());
         }

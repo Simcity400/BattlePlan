@@ -3080,7 +3080,9 @@ fn shown_truly(m: &TableModel, s: &TableState, l: &TableLayout) -> Result<(), St
     }
     let Some(n) = s.top.or(m.spec().top) else { return Ok(()) };
     let followed = m.spec().followed.as_ref().and_then(|k| m.rows.position(k)).and_then(|r| o.line_of(r));
+    let nothing_ranked = l.panes.iter().any(|p| p.nothing.is_some());
     if let Some(f) = followed
+        && !nothing_ranked
         && !l.nav.iter().any(|&(_, x)| x == f)
     {
         return Err(format!("the followed row {:?} is not kept under top {n}", o.lines[f].id));
@@ -3203,7 +3205,8 @@ fn kept_case(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size
                     prop_assert_eq!(r.groups_kept, r.groups, "step {}: an unchanged step keeps every group", k);
                 }
                 KStep::Beta(..) if !track_b && fitted(&report.layouts.0) == fitted(&report.layouts.1) => {
-                    prop_assert!(r.groups - r.groups_kept <= 2, "step {}: one changed cell that keeps the columns' fit redraws at most its row's paint and nodes: {} of {} groups drawn", k, r.groups - r.groups_kept, r.groups);
+                    let foot = usize::from(report.feet.0 != report.feet.1);
+                    prop_assert!(r.groups - r.groups_kept <= 2 + foot, "step {}: one changed cell that keeps the columns' fit redraws at most its row's paint and nodes, and the foot only when the foot's words change (a dash or a part read in part appearing or going): {} of {} groups drawn, foot changed {}", k, r.groups - r.groups_kept, r.groups, foot == 1);
                 }
                 _ => {}
             }
@@ -4466,4 +4469,56 @@ fn a_flag_column_never_prints_a_countrys_tag_in_place_of_its_name() {
     let said = |k: &str| marks_of(d.layout.placed(&RowKey::from(k)).unwrap(), country.index()).into_iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(glyphs(text)) } else { None }).collect::<Vec<_>>();
     assert!(said("a").is_empty(), "a flag whose only words are its tag stands alone: {:?}", said("a"));
     assert_eq!(said("b"), ["Korrland"], "a flag whose country's name is held is named");
+}
+
+#[test]
+fn a_cell_turning_not_recorded_in_a_paned_top_one_table_redraws_no_more_than_a_rebuild_needs() {
+    let nr = |w: &str| Value::NotRecorded(reason(w));
+    let partial = |units: i128, why: &str, bound: Bound| Value::partial(Fixed::new(units, 0).unwrap(), reason(why), bound);
+    let row = |id: usize, a: Value, b: Value, t: Value, name: &str, group: Option<u8>, reveal: Option<i32>, open: bool, parent: Option<usize>, hour: Option<i32>, alias: u8, pane: u8, bar: Option<i128>| KRow { id, a, b, t, name: name.into(), parent, group, total: false, reveal, open, hour, alias, pane, bar };
+    let spec = KSpec {
+        rows: vec![
+            row(0, Value::Zero, Value::Zero, Value::Zero, "", None, Some(1001), false, None, None, 0, 0, None),
+            row(1, Value::Zero, Value::Pending(reason("Reading")), Value::NotApplicable(reason("No navy")), "", None, None, false, None, None, 0, 0, None),
+            row(2, Value::Zero, known(4), nr("Not recorded here"), "h", Some(2), Some(1055), true, None, None, 0, 0, Some(51)),
+            row(3, known(4_083_081), partial(307, "partial", Bound::Partial), known(-2_043_830), "", None, None, true, None, None, 0, 1, Some(44)),
+            row(4, known(-2_329_216), partial(504, "2 days unread", Bound::AtLeast), known(1_755_289), "", Some(3), Some(1020), false, None, None, 0, 1, None),
+            row(5, Value::Zero, known(-3_107_590), known(-1_189_570), "R HZAWDYB", Some(2), Some(1045), false, None, None, 0, 1, None),
+            row(6, known(4_398_691), Value::Zero, Value::NotApplicable(reason("No navy")), "ZCo Fx JXmn", Some(3), Some(1038), false, Some(7), Some(1007), 1, 0, None),
+        ],
+        hour: 1000, gaps: vec![], sorted: None, grouped: false, ranks: 1, top: Some(1), shape: 0, paned: true, followed: None, track_b: false, cols: vec!['a', 'b', 't', 'x', 'o', 'p', 'n'],
+    };
+    let changes = vec![
+        (KStep::Beta(4_831_266_448_766_526_455, nr("Not recorded here")), vec![]),
+        (KStep::Total(12_513_226_235_177_850_012), vec![]),
+        (KStep::Cells(vec![(14_667_399_203_203_892_050, Value::partial(Fixed::new(254, 0).unwrap(), reason("partial"), Bound::Partial))]), vec![KPoke::Wheel(0.0, 1_000_000.0)]),
+        (KStep::Append(1), vec![]),
+        (KStep::Track(3_748_569_362_654_293_418, Value::Zero), vec![]),
+        (KStep::Add(13_673_188_469_047_324_469, Value::Pending(reason("Reading"))), vec![]),
+        (KStep::Bar(12_714_797_841_675_235_835, Some(73)), vec![KPoke::Wheel(-47.653_435, 288.363_37)]),
+        (KStep::Nothing, vec![]),
+        (KStep::Regroup(3_489_559_251_077_331_504, None), vec![]),
+        (KStep::Repane(16_707_375_695_447_363_034), vec![]),
+        (KStep::Resize(620.962, 463.4967), vec![]),
+    ];
+    kept_case(spec, &changes, false, (669.702_76, 172.301_77), 1_617_629_089_054_075_340).unwrap();
+}
+
+#[test]
+fn a_followed_row_is_not_pinned_when_its_top_ranks_nothing_and_the_body_says_so() {
+    let spec = KSpec {
+        rows: vec![KRow { id: 0, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None }],
+        hour: 1000, gaps: vec![], sorted: Some(false), grouped: false, ranks: 0, top: Some(1), shape: 0, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't'],
+    };
+    let changes = vec![(KStep::Follow(Some(26_234_086_024_942_898)), vec![KPoke::Click(0.638_475_1, 0.129_245_92)]), (KStep::Follow(Some(16_874_147_734_159_375_315)), vec![])];
+    kept_case(spec, &changes, false, (605.0253, 432.42404), 5_979_439_201_652_882_412).unwrap();
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("country", "Country").pinned().id();
+    let b = t.figure("b", "B", Format::Integer).id();
+    t.sort(b, Direction::Descending).top(1).follow("R0");
+    t.row("R0").who(who, Who::named("Vessin")).value(b, Value::Zero);
+    let m = t.build().unwrap().into_model();
+    let l = draw(&kit, &m, None, &TableState::default(), body(605.0, 432.0)).layout;
+    assert!(l.panes.iter().any(|p| p.nothing.is_some()) && l.nav.is_empty(), "a top that every row ranks zero in says nothing is ranked rather than pinning the followed row");
 }
