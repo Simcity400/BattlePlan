@@ -160,7 +160,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod sprite_size {
     use super::*;
     use scene_marks::ArtId;
     use widget_data::art::ArtLook;

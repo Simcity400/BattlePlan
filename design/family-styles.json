@@ -1073,6 +1073,7 @@
   "ringOneRatio": 0.95,
   "holeFillRatio": 0.82,
   "holeNameDropRatio": 0.9,
+  "holeNameLineCount": 2,
   "hoverBand": "row-hover",
   "primaryInk": {
    "role": "text-primary",

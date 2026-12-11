@@ -152,7 +152,7 @@ fn hole_text(c: &Cx<'_, '_>, centre: Point, hole: f32, figure: &str, name: &str,
     let t = cx.shape(figure, st.hole_figure_font, Some(hole));
     let tw = t.width;
     let th = t.ascent + t.descent;
-    let lines = cx.fit_entire(name, st.hole_name_font, hole).map(|n| vec![n]).unwrap_or_else(|| cx.wrap_beside(name, st.hole_name_font, hole, 2, true, widget_core::ctx::FlagSet::Named));
+    let lines = cx.fit_entire(name, st.hole_name_font, hole).map(|n| vec![n]).unwrap_or_else(|| cx.wrap_beside(name, st.hole_name_font, hole, st.hole_name_line_count as usize, true, widget_core::ctx::FlagSet::Named));
     let lines = if lines.is_empty() { cx.fit_words(name, st.hole_name_font, hole).into_iter().collect() } else { lines };
     let step = lines.first().map_or(0.0, |n| n.ascent + n.descent);
     let rise = f32::midpoint(step * (lines.len().max(1) - 1) as f32, 0.0);

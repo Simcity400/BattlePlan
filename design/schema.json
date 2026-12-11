@@ -951,6 +951,7 @@
    "ringOneRatio",
    "holeFillRatio",
    "holeNameDropRatio",
+   "holeNameLineCount",
    "hoverBand",
    "primaryInk",
    "secondaryInk",

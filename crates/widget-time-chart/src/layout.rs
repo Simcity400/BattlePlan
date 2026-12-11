@@ -632,7 +632,7 @@ fn since(model: &TimeChartModel) -> Option<String> {
         };
         let (mut lo, mut hi) = (0u64, covered);
         while lo < hi {
-            let mid = lo + (hi - lo) / 2;
+            let mid = lo.midpoint(hi);
             if quiet(mid) { hi = mid } else { lo = mid + 1 }
         }
         from = from.max(lo);

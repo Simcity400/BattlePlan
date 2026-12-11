@@ -1059,7 +1059,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         (_, Some(beside)) => beside,
         _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &measured, &state.choices, cx),
     };
-    let fit = names_beside_flags(model, fit, &order, cx);
+    let fit = if fit_reused { fit } else { names_beside_flags(model, fit, &order, cx) };
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
     let natural = match feed {
         Some(_) => Natural::size(cx.styles.card.row_max_width, tall),
