@@ -279,7 +279,7 @@ pub fn runs(slice: &Slice, hour: i32) -> Result<(Vec<Run>, Vec<Gap>, i32), Strin
 }
 
 pub fn timeline(look: &Look, beside: &Beside<'_>, slice: &Slice, hour: i32) -> Result<Valid<TimelineModel>, crate::Blocked> {
-    let (runs, gaps, hour) = runs(slice, hour)?;
+    let (runs, gaps, hour) = runs(slice, hour).map_err(crate::not_recorded)?;
     let first = slice.window.first;
     let lane_labels = Labels::from(beside, look.lanes);
     let run_labels = if look.runs.name == look.lanes.name { lane_labels.clone() } else { Labels::from(beside, look.runs) };
@@ -344,7 +344,7 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
     let lanes = Lanes::of(look, &lane_labels);
     let held = lanes.held.is_some();
     if lanes.held.is_some_and(|t| t.changes_in(base, hour)) {
-        return Err(REHELD.to_owned().into());
+        return Err(crate::not_recorded(REHELD));
     }
     let open: Vec<Run> = model
         .open_runs()
@@ -405,7 +405,7 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
             let mut existing_ids: Vec<u64> = Vec::with_capacity(model.lanes.rows().len());
             for row in model.lanes.rows() {
                 let Some(id) = row.key.as_str().strip_prefix("lane").and_then(|s| s.parse().ok()) else {
-                    return Err(NESTED_LANE.to_owned().into());
+                    return Err(crate::not_recorded(NESTED_LANE));
                 };
                 existing_ids.push(id);
             }
@@ -419,7 +419,7 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
                 }
             }
             if seen_existing != existing_ids.len() {
-                return Err(NESTED_LANE.to_owned().into());
+                return Err(crate::not_recorded(NESTED_LANE));
             }
             let by_id: BTreeMap<u64, &Run> = new_lanes.iter().map(|(lane, _, run)| (*lane, run)).collect();
             for (idx, (lane_id, parent, has_children)) in ordered.into_iter().enumerate() {

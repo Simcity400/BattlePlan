@@ -183,9 +183,13 @@ impl Uncounted {
 
     /// What a lower bound that began at `from` may miss: the hours it could not count from then on.
     pub fn since(&self, from: i32) -> Option<String> {
+        self.within(from, i32::MAX)
+    }
+
+    pub fn within(&self, from: i32, to: i32) -> Option<String> {
         let mut said: Vec<(Cause, u32, i32, i32)> = Vec::new();
-        for (&start, run) in self.runs.iter() {
-            let end = start.saturating_add(i32::try_from(run.hours).unwrap_or(i32::MAX)).saturating_sub(1);
+        for (&start, run) in self.runs.range(..=to) {
+            let end = start.saturating_add(i32::try_from(run.hours).unwrap_or(i32::MAX)).saturating_sub(1).min(to);
             if end < from {
                 continue;
             }

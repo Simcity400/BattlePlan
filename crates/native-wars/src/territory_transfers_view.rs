@@ -63,18 +63,18 @@ fn measured_int(t: &Table, row: usize, column: usize) -> Option<i128> {
 
 pub fn transfers_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
-    let name_col = col(NAME.key)?;
-    let paint_col = col(PAINT.key)?;
-    let art_col = col(ART.key)?;
-    let tag_col = col(TAG.key)?;
-    let gained_col = col(GAINED.key)?;
-    let lost_col = col(LOST.key)?;
-    let net_col = col(NET.key)?;
-    let vp_col = col(VICTORY_POINTS.key)?;
+    let name_col = col(NAME.key).map_err(views::not_recorded)?;
+    let paint_col = col(PAINT.key).map_err(views::not_recorded)?;
+    let art_col = col(ART.key).map_err(views::not_recorded)?;
+    let tag_col = col(TAG.key).map_err(views::not_recorded)?;
+    let gained_col = col(GAINED.key).map_err(views::not_recorded)?;
+    let lost_col = col(LOST.key).map_err(views::not_recorded)?;
+    let net_col = col(NET.key).map_err(views::not_recorded)?;
+    let vp_col = col(VICTORY_POINTS.key).map_err(views::not_recorded)?;
 
     let partial = (0..t.len()).any(|row| matches!(t.cell(row, gained_col).value(), Some(Value::Partial { .. })))
         || population.refused.as_ref().is_some_and(|why| why.as_str() == PARTIAL);

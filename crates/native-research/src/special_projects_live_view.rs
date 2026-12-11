@@ -82,7 +82,7 @@ fn scientist_text(cell: &Cell) -> TextValue {
 pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     if let Some(Side::Read(labels)) = beside.of(LABELS.dataset)
         && labels.missing.is_none()
@@ -90,7 +90,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
     {
         return Err(views::common::country_absent());
     }
-    let c = Columns::of(state)?;
+    let c = Columns::of(state).map_err(views::not_recorded)?;
     let table = &state.table;
 
     let mut running: Vec<(i64, String, String, &[Cell])> = Vec::new();
@@ -103,7 +103,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
         let cells = table.rows()[at].cells.as_slice();
         if whole(&cells[c.owner]).is_none() || whole(&cells[c.local]).is_none() {
             if let Some(TextValue::NotRecorded(why)) = cells[c.state].text() {
-                return Err(why.as_str().to_owned().into());
+                return Err(views::not_recorded(why.as_str().to_owned()));
             }
             continue;
         }
@@ -263,7 +263,7 @@ mod tests {
 
         assert_eq!(project_at(None, 10).unwrap_err(), views::common::choose_country());
         assert!(project_at(Some("KZZ"), 10).unwrap_err() == views::common::country_absent());
-        assert_eq!(project_at(Some("KQB"), 10).unwrap_err(), views::Blocked::from(NOT_RECORDED_AT_DATE));
+        assert_eq!(project_at(Some("KQB"), 10).unwrap_err(), views::not_recorded(NOT_RECORDED_AT_DATE));
 
         let m10 = project_at(Some("KQA"), 10).unwrap();
         let keys10: Vec<&str> = m10.rows.rows().iter().map(|r| r.key.as_str()).collect();

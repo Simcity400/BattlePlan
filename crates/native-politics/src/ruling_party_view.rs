@@ -118,7 +118,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
     let held = model.markers.len();
     let now = markers(options, slice, beside, hour);
     if now.markers.len() != held {
-        return Err(RESTEPPED.to_owned().into());
+        return Err(views::not_recorded(RESTEPPED));
     }
     series::step(&LOOK, &lines(options, beside), slice, model, gains, hour)
 }

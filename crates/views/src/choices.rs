@@ -99,9 +99,9 @@ fn followed(choices: &Choices, options: &Options, state: &State) -> Result<Follo
     match choices.unset {
         Unset::Follow(rule) => {
             let country = options.country(COUNTRY.name).ok_or_else(|| choose(choices))?;
-            Ok(rule(country, state)?)
+            Ok(rule(country, state).map_err(crate::not_recorded)?)
         }
-        Unset::Scoped(Scoped { follow: Some(rule), .. }) => Ok(rule(&scope(options, choices.choose)?, state)?),
+        Unset::Scoped(Scoped { follow: Some(rule), .. }) => Ok(rule(&scope(options, choices.choose)?, state).map_err(crate::not_recorded)?),
         Unset::Scoped(Scoped { follow: None, .. }) | Unset::Choose | Unset::Every => Err(choose(choices)),
     }
 }
@@ -129,8 +129,8 @@ pub fn chosen_gone(option: &OptionSpec, many: bool) -> Blocked {
 }
 
 pub fn one_followed<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> Result<Followed<Picked<'s>>, Blocked> {
-    let choices = spec(option)?;
-    let state = rows(option, choices, beside)?;
+    let choices = spec(option).map_err(crate::not_recorded)?;
+    let state = rows(option, choices, beside).map_err(crate::not_recorded)?;
     let (key, followed) = match options.row(option.name) {
         Some(key) => (key.to_owned(), false),
         None => match followed(choices, options, state)? {
@@ -150,8 +150,8 @@ pub fn one<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> R
 }
 
 pub fn any<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> Result<Picks<'s>, Blocked> {
-    let choices = spec(option)?;
-    let state = rows(option, choices, beside)?;
+    let choices = spec(option).map_err(crate::not_recorded)?;
+    let state = rows(option, choices, beside).map_err(crate::not_recorded)?;
     let saved = options.rows(option.name);
     let wanted: Vec<String> = match (saved.is_empty(), choices.unset) {
         (false, _) => saved.iter().map(|key| key.to_string()).collect(),
@@ -384,7 +384,7 @@ mod tests {
         let header = [("country", OptionValue::Country(Some(Arc::from("ZZA"))))];
         let top = |options: &Options| match one_followed(options, &beside, &LEADER) {
             Ok(Followed::Row(picked)) => Ok((picked.key, picked.followed)),
-            Ok(Followed::Absent(why)) => Err(Blocked::from(why)),
+            Ok(Followed::Absent(why)) => Err(crate::not_recorded(why)),
             Err(why) => Err(why),
         };
 
@@ -409,7 +409,7 @@ mod tests {
         assert!(matches!(any(&given(&SCOPED, &header), &beside, &leaders), Err(why) if why == choose(&ANY_LEADER)), "a scoped choice with no follow rule must be chosen");
 
         static FIXED: &[Read] = &[Read { dataset: &dataset::catalogue::ARMY, params: &[] }, Read { dataset: &LEADERS, params: &[] }];
-        static VIEW: crate::View = crate::View { kind: "test", view: "scoped", title: "Scoped", group: "Test", label: "Scoped", family: crate::Family::Card, reads: FIXED, options: &SCOPED, program: crate::Program::Card(|_, _, _, _, _| Err(Blocked::from(String::new()))), choose: None };
+        static VIEW: crate::View = crate::View { kind: "test", view: "scoped", title: "Scoped", group: "Test", label: "Scoped", family: crate::Family::Card, reads: FIXED, options: &SCOPED, program: crate::Program::Card(|_, _, _, _, _| Err(crate::not_recorded(""))), choose: None };
         assert_eq!(VIEW.hosted(), Ok(()));
         static WITHOUT_LIST: [OptionSpec; 3] = [SCOPE, SCOPED_COUNTRY, LEADER];
         assert!(matches!(crate::View { options: &WITHOUT_LIST, ..VIEW }.hosted(), Err(crate::ViewError::Choices { option: "leader", .. })), "a scope option needs the countries its chosen scope reads");

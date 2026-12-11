@@ -58,10 +58,10 @@ fn readout(launched: &Value, succeeded: &Value) -> Cell {
 
 fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let table = &state.table;
-    let value = table.column(RAIDS.columns[0].key).ok_or_else(|| format!("the dataset holds no column {:?}", RAIDS.columns[0].key))?;
+    let value = table.column(RAIDS.columns[0].key).ok_or_else(|| format!("the dataset holds no column {:?}", RAIDS.columns[0].key)).map_err(views::not_recorded)?;
     let part_of = |at: usize| table.column(PART).and_then(|col| table.rows()[at].cells[col].int());
     let of_part = |part: u32| -> HashMap<&str, usize> { (0..table.len()).filter(|&at| part_of(at) == Some(i64::from(part))).map(|at| (base(&table.rows()[at].key), at)).collect() };
     let (launches, successes) = (of_part(LAUNCHED), of_part(SUCCEEDED));

@@ -62,11 +62,11 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         views::Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
     };
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let t = &state.table;
     let at = |k: &str| t.column(k).ok_or_else(|| format!("wars.faction-rules holds no {k} column"));
-    let (fac_col, sec_col, name_col, sub_col, since_col) = (at(FACTION.key)?, at(SECTION.key)?, at(NAME.key)?, at(SUBTITLE.key)?, at(SINCE.key)?);
+    let (fac_col, sec_col, name_col, sub_col, since_col) = (at(FACTION.key).map_err(views::not_recorded)?, at(SECTION.key).map_err(views::not_recorded)?, at(NAME.key).map_err(views::not_recorded)?, at(SUBTITLE.key).map_err(views::not_recorded)?, at(SINCE.key).map_err(views::not_recorded)?);
 
     let rules_unread = status_reason(state, RULES_STATUS_KEY, name_col);
     let upgrades_unread = status_reason(state, UPGRADES_STATUS_KEY, name_col);

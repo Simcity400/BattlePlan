@@ -417,7 +417,7 @@ fn the_pooled_strength_views_show_the_chosen_countrys_faction_pools() {
     let direct = manpower.options(vec![("faction".to_owned(), OptionValue::Row(Some(Arc::from(crate::factions::key(EMBER)))))]).unwrap();
     assert!(manpower.unbound(&direct).is_none(), "direct faction picker needs no country");
     assert_eq!(manpower_at(&direct, state, &population, &beside, 10).unwrap().rows.len(), 3);
-    assert_eq!(manpower_at(&manpower.options(country(&tag(4))).unwrap(), state, &population, &beside, 10).unwrap_err(), views::Blocked::from(crate::faction_pools::LOCKED), "a pool not unlocked says so");
+    assert_eq!(manpower_at(&manpower.options(country(&tag(4))).unwrap(), state, &population, &beside, 10).unwrap_err(), views::not_recorded(crate::faction_pools::LOCKED), "a pool not unlocked says so");
     assert_eq!(manpower_at(&manpower.options(country(&tag(8))).unwrap(), state, &population, &beside, 10).unwrap_err(), views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, crate::faction_goals_table::NO_FACTION), "no faction is a known absence, with the faction chooser beside it");
     let pooled = resources_at(&resources.options(country(&tag(0))).unwrap(), state, &population, &beside, 10).unwrap();
     assert_eq!(pooled.rows.len(), 3, "every pooled resource of the faction");

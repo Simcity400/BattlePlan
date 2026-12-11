@@ -44,11 +44,11 @@ fn base(key: &RowKey) -> &str {
 
 fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let (first, second) = measures(options);
     let table = &state.table;
-    let value = table.column(RESISTANCE.key).ok_or_else(|| format!("the dataset holds no column {:?}", RESISTANCE.key))?;
+    let value = table.column(RESISTANCE.key).ok_or_else(|| format!("the dataset holds no column {:?}", RESISTANCE.key)).map_err(views::not_recorded)?;
     let part_of = |at: usize| table.column(PART).map_or(Some(i64::from(RESISTED)), |col| table.rows()[at].cells[col].int());
     let mut columns = table.columns().to_vec();
     columns[value].label = Arc::from(label(first));
@@ -167,7 +167,7 @@ mod tests {
 
         let dark_held = BTreeMap::from([(RECORDED, Held::Dark(Dark::Blind(Arc::from("OccupierTotals not recorded"))))]);
         let dark_state = label_state(&series_state(&OCCUPIERS, &dark_held), &beside);
-        assert_eq!(project(&RACE.options(Vec::new()).unwrap(), &dark_state, &Population::default(), &beside, 10).unwrap_err(), views::Blocked::from("OccupierTotals not recorded"));
+        assert_eq!(project(&RACE.options(Vec::new()).unwrap(), &dark_state, &Population::default(), &beside, 10).unwrap_err(), views::not_recorded("OccupierTotals not recorded"));
     }
 
     #[test]

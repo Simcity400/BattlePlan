@@ -45,6 +45,7 @@ pub const MOVE: &str = "Move";
 pub const RESIZE: &str = "Resize";
 pub const FOLLOW_HEADER: &str = "Follow Header Country";
 pub const CLEAR_COUNTRY: &str = "Clear";
+pub const EVERY_COUNTRY: &str = "Every Country";
 pub const CLEAR_COUNTRIES: &str = "Clear Selection";
 pub const CHOICES: &str = "Choices";
 pub const NOT_READ_YET: &str = "The choices come with this widget’s reading of the hour; it has not been read yet.";
