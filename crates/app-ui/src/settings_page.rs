@@ -329,6 +329,13 @@ fn nav(m: &mut Menu<'_>, app: &App, at: Section, height: f32, acts: &mut Vec<Act
     });
 }
 
+fn run(piece: &str) -> String {
+    let start = piece.len() - piece.trim_start_matches(' ').len();
+    let end = piece.trim_end_matches(' ').len().max(start);
+    let edge = |count: usize| "\u{a0}".repeat(count);
+    format!("{}{}{}", edge(start), &piece[start..end], edge(piece.len() - end))
+}
+
 fn result_line(m: &mut Menu<'_>, entry: &SettingEntry, query: &str) {
     let c = m.kit.c;
     let title = entry.title;
@@ -338,11 +345,11 @@ fn result_line(m: &mut Menu<'_>, entry: &SettingEntry, query: &str) {
         m.boxed(Style { flex_wrap: FlexWrap::Wrap, flex_grow: 1.0, flex_shrink: 1.0, min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::row(0.0) }, |m| match marked(title, query) {
             Some((from, to)) => {
                 if from > 0 {
-                    m.wrapped(&title[..from], c.nav_parent_font, c.row_ink);
+                    m.wrapped(&run(&title[..from]), c.nav_parent_font, c.row_ink);
                 }
-                m.wrapped(&title[from..to], c.nav_parent_current_font, c.row_ink);
+                m.wrapped(&run(&title[from..to]), c.nav_parent_current_font, c.row_ink);
                 if to < title.len() {
-                    m.wrapped(&title[to..], c.nav_parent_font, c.row_ink);
+                    m.wrapped(&run(&title[to..]), c.nav_parent_font, c.row_ink);
                 }
             }
             None => m.wrapped(title, c.nav_parent_font, c.row_ink),
