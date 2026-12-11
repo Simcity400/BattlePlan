@@ -131,7 +131,7 @@ name = "widget-literals"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["Cargo.toml", "crates/**/*.rs", "tools/dev_visual.py", "tools/check-widget-literals.py", "tools/check_support.py", "tools/widget-literals-ratchet.json", "tools/controls-ratchet.json"]
+inputs = ["Cargo.toml", "crates/**/*.rs", "tools/dev_visual.py", "tools/check-widget-literals.py", "tools/check_support.py"]
 command = ["{python}", "tools/check-widget-literals.py"]
 
 [[job]]

@@ -67,7 +67,7 @@ impl Pen<'_> {
     fn picture(&mut self, k: Key, rect: Rect, art: Option<&widget_data::art::Art>, fallback: &str) {
         let radius = self.tokens.space.get(SpaceRole::Hair);
         let look = widget_core::flag::Look { tokens: self.tokens, styles: self.kit.styles, atlas: self.art };
-        self.wants.extend(app_details::details::controls::picture(&mut self.b, &look, k, rect, art, fallback, radius));
+        self.wants.extend(crate::controls::picture(&mut self.b, &look, k, rect, art, fallback, radius));
     }
 
     fn bar(&mut self, k: Key, rect: Rect, share: Option<f64>) {
@@ -448,7 +448,7 @@ fn hero(pen: &mut Pen<'_>, styles: &FamilyStyles, dossier: &CommanderDossier, co
     let portrait = Rect::new(x0, top, x0 + c.dossier_portrait_width, top + c.dossier_portrait_height);
     let radius = pen.tokens.radius.get(c.control_radius);
     let look = widget_core::flag::Look { tokens: pen.tokens, styles: pen.kit.styles, atlas: pen.art };
-    pen.wants.extend(app_details::details::controls::picture(&mut pen.b, &look, Key::of("leader dossier portrait"), portrait, dossier.portrait.as_ref(), "", radius));
+    pen.wants.extend(crate::controls::picture(&mut pen.b, &look, Key::of("leader dossier portrait"), portrait, dossier.portrait.as_ref(), "", radius));
     let portrait_value = dossier.portrait.as_ref().filter(|_| dossier.portrait_missing.is_none()).map(|a| a.short.to_string());
     pen.node(Key::of("leader dossier portrait"), egui::accesskit::Role::Image, false, PORTRAIT, portrait_value, portrait);
 
@@ -605,7 +605,7 @@ pub fn lay(paint: &Paint<'_>, size: (f32, f32), tokens: &Tokens, styles: &Family
             y += c.dossier_fact_height + c.dossier_tile_row_gap;
             let retry = Rect::new(x0, y, (x0 + c.dossier_retry_width).min(x1), y + c.dossier_retry_height);
             let kit = pen.kit;
-            let (node, _) = app_details::details::controls::button(&mut pen.b, &kit.look(), &app_details::details::controls::Button { key: key(Hit::Retry), rect: retry, label: TRY_AGAIN, name: TRY_AGAIN, face: app_details::details::controls::Face::Action, enabled: true, focused: frame.ring(Hit::Retry) });
+            let (node, _) = crate::controls::button(&mut pen.b, &kit.look(), &crate::controls::Button { key: key(Hit::Retry), rect: retry, label: TRY_AGAIN, name: TRY_AGAIN, face: crate::controls::Face::Action, enabled: true, focused: frame.ring(Hit::Retry) });
             pen.nodes.push(node);
             pen.hits.push((retry, Hit::Retry));
             y += c.dossier_retry_height;

@@ -988,7 +988,7 @@ impl app_base::chrome_host::ChromeHost for Chrome {
         let follow = (f64::from(c.line_follow_ahead_ratio), f64::from(c.line_follow_behind_ratio));
         let least = f64::from(c.line_zoom_min_hours_count);
         let timeline = self.model.as_ref().and_then(|model| model.timeline.clone());
-        let easing = timeline.as_ref().is_some_and(|timeline| self.frame.ease(timeline, keep, least, follow)) || self.frame.motion.moving();
+        let easing = timeline.as_ref().is_some_and(|timeline| self.frame.ease(timeline, keep, least, follow, f64::from(c.line_snap_ratio))) || self.frame.motion.moving();
         let (Some(laid), Some(model)) = (self.frame.laid.clone(), self.model.as_ref()) else {
             return None;
         };
@@ -1684,6 +1684,7 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
         surface: u8::from(app.speed_surface() == app_state::speeds::Surface::Map),
         actions: page_actions(app),
         expanded: app.expanded().filter(|_| app.page() == Location::Analytics),
+        return_delay: std::time::Duration::from_millis(u64::from(c.widget_return_delay_ms)).as_secs_f32(),
     };
     frame.motion.frame(&goals, &kit.tokens.motion, kit.reduced, dt);
     let float = if peek {

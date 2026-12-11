@@ -887,6 +887,16 @@ pub fn format_shared(value: Fixed, format: &Format, shared: &Shared) -> Result<S
     Ok(render(decimal.cut(decimals), Style { decimals, fixed: true, signed: parts.signed, percent: parts.percent, suffix: &suffix }))
 }
 
+pub fn listed(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        [one] => Some(one.clone()),
+        [first, second] => Some(format!("{first} and {second}")),
+        [first, second, third] => Some(format!("{first}, {second} and {third}")),
+        _ => None,
+    }
+}
+
 pub fn unpadded(shown: &str) -> String {
     let Some((whole, rest)) = shown.split_once('.') else { return shown.to_owned() };
     let digits = rest.chars().take_while(char::is_ascii_digit).count();

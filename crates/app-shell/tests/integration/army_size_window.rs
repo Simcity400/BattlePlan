@@ -46,6 +46,7 @@ fn an_army_size_window_reads_its_first_picture_once_through_its_own_reader_and_l
     let before = reader.interest_held();
     let subject = state.table.rows()[0].key.as_str().to_owned();
 
+    app_shell::install();
     let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
     let text = Arc::new(TextSystem::bundled_only());
     let mut renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&text)).expect("renderer");

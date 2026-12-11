@@ -1,6 +1,6 @@
 """Refuse colour, pixel and duration literals in the code that lays out and draws widgets (Python 3.11+).
 
-usage: python tools/check-widget-literals.py [--write | --colour-roles] [--root DIR]
+usage: python tools/check-widget-literals.py [--colour-roles] [--root DIR]
 
 The dev-app visual packages in Cargo.toml, every widget-* crate and the three legacy app-base
 chrome modules take their visual values from scene-style or the data. NON_VISUAL names the
@@ -10,11 +10,12 @@ the check when they use a drawing type.
 In the checked Rust sources, outside tests, a numeric literal other than 0 or 1 and a colour written
 in a string (`#rrggbb`, `rgb(`, `rgba(`, `hsl(`, `oklch(`...) are counted per file. Test code is
 left out: files under tests/ or benches/, files named tests.rs or *_tests.rs, and items behind
-`#[cfg(test)]`. Comments, tuple fields (`pair.1`) and lifetimes are not literals.
+`#[cfg(test)]`. Comments, tuple fields (`pair.1`), lifetimes and an array's length (`[f32; 4]`,
+`[0.0; 4]`) are not literals: they name a shape, not a value.
 
-tools/widget-literals-ratchet.json lists the files that still hold literals with their count;
-it only falls. A file above its count, or unlisted with any, fails; a file below its count fails
-until `--write` lowers the entry. `--write` never raises an entry.
+Every literal found fails; there is no ratchet. A number that means something other than a look
+belongs where that meaning lives (calendar and text rules in widget-data's date.rs and format.rs,
+export text in app_state::export, scheduling in dashboard-engine), not in a drawing crate.
 
 The widget frame owns the foot under the picture: the scope or common unit, the drill path and the
 additive Total, measured by the panel before the family lays out (crates/widget-core/src/frame.rs).
@@ -34,11 +35,10 @@ crates (CONTROL_CRATES), outside tests and outside the kit, the gate counts per 
 control constructor (checkbox, radio, slider, combo box, selectable label), a retained control
 look or mark (`Look::Row`, `Look::Segment`, `Kind::Switch {`...), and a read of a control's own
 size token (`field_height`, `switch_width`, `popover_action_size`...), which is how an ad-hoc
-row or control sizes itself. tools/controls-ratchet.json lists the files still holding them with
-their count and only falls, as the literal ratchet does; `--write` lowers both.
+row or control sizes itself; sizes come from the kit's metrics (scene_controls::metrics). Every
+such site fails: there is no ratchet for controls.
 """
 import argparse
-import json
 import re
 import sys
 from pathlib import Path
@@ -47,7 +47,6 @@ from check_support import mask_rust
 from dev_visual import visual_crates
 
 ROOT = Path(__file__).resolve().parents[1]
-RATCHET = Path("tools") / "widget-literals-ratchet.json"
 HELP = "take the value from scene_style::Tokens, the family's FamilyStyle or the data; a new value goes in design/*.json"
 NUMBER = re.compile(
     r"0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+"
@@ -57,6 +56,8 @@ SUFFIX = re.compile(r"(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32
 COLOUR = re.compile(r"#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\s*\(", re.IGNORECASE)
 CHAR = re.compile(r"'(?:\\u\{[0-9a-fA-F]+\}|\\.|[^\\'\n])'")
 RAW = re.compile(r'b?r(#*)"')
+LENGTH = re.compile(r";\s*$")
+LENGTH_END = re.compile(r"\s*\]")
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 DRAWS = re.compile(r"\b(?:Out|SceneBuilder|Ctx|Rect|RectStyle)\b")
 LEGACY_CHROME = (
@@ -80,7 +81,6 @@ KIT = {
     "crates/app-ui/src/menu/mod.rs": "declares the looks and marks the kit draws",
 }
 CONTROL_CRATES = ("app-ui", "app-base", "app-shell", "app-details", "app-details-ui", "recorder-app")
-CONTROLS_RATCHET = Path("tools") / "controls-ratchet.json"
 CONTROL_HELP = "draw it with the controls kit (scene-controls and chrome-controls, or the retained adapter in crates/app-ui/src/menu/controls.rs)"
 CONTROL_CALL = re.compile(r"\bui\.(?:checkbox|radio|radio_value|selectable_label|selectable_value|toggle_value)\s*\(|\begui::(?:Checkbox|RadioButton|Slider|ComboBox|DragValue|SelectableLabel)\b|\begui::Button::selectable\b")
 CONTROL_LOOK = re.compile(r"\bLook::(?:Row|Button|Segment|Ghost|Field|Refused|Slider|Search|Nav|Swatch)\b|\b(?:Kind|Mark)::(?:Switch|Thumb)\s*\{")
@@ -115,26 +115,20 @@ def control_checked(relative):
     return not (relative.name == "tests.rs" or relative.name.endswith("_tests.rs"))
 
 
-def control_scan(root, problems=None):
-    problems = [] if problems is None else problems
+def control_scan(root, problems):
     for name in KIT:
         if (root / Path(*Path(name).parts[:2])).is_dir() and not (root / name).is_file():
             problems.append(f"{name}: listed in KIT but missing; remove it from the list")
-    counts, lines = {}, []
     crates = root / "crates"
     if not crates.is_dir():
-        return counts, lines
+        return
     directories = set(crates.glob("widget-*")) | {crates / name for name in CONTROL_CRATES}
     for path in sorted(path for directory in directories for path in (directory / "src").rglob("*.rs")):
         relative = path.relative_to(root)
         if not control_checked(relative):
             continue
-        found = control_findings(path.read_text(encoding="utf-8"))
-        if found:
-            name = relative.as_posix()
-            counts[name] = len(found)
-            lines += [f"{name}:{line}: {what}" for line, what in found]
-    return counts, lines
+        name = relative.as_posix()
+        problems += [f"{name}:{line}: {what}: {CONTROL_HELP}" for line, what in control_findings(path.read_text(encoding="utf-8"))]
 
 
 KEY_CRATES = ("app-ui", "app-base", "app-shell", "app-details", "app-runtime", "app-state", "viewer", "viewer-combat")
@@ -177,17 +171,6 @@ def key_scan(root, problems):
                 for m in pattern.finditer(code):
                     if not any(a <= m.start() < b for a, b in skip):
                         problems.append(f"{relative.as_posix()}:{code.count(chr(10), 0, m.start()) + 1}: {m[0]}: {why}")
-
-
-def ratchet_errors(counts, lines, listed, help_text, write_hint):
-    errors = []
-    for name in sorted(name for name, count in counts.items() if count > listed.get(name, 0)):
-        errors += [line for line in lines if line.startswith(name + ":")]
-        errors.append(f"{name}: {counts[name]} found, the ratchet allows {listed.get(name, 0)}: {help_text}")
-    for name, count in sorted(listed.items()):
-        if counts.get(name, 0) < count:
-            errors.append(f"{name}: {counts.get(name, 0)} now, below the ratchet's {count}; {write_hint}")
-    return errors
 
 
 def tokens(text):
@@ -234,7 +217,8 @@ def tokens(text):
             s = SUFFIX.match(text, j)
             if s:
                 j = s.end()
-            if not (i > 0 and text[i - 1] == "."):
+            length = LENGTH.search(text, max(0, i - 8), i) and LENGTH_END.match(text, j)
+            if not (i > 0 and text[i - 1] == ".") and not length:
                 yield "number", i, m[0]
             i = j
         else:
@@ -380,7 +364,6 @@ def colour_roles(root):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("--write", action="store_true", help="lower the ratchet to the current counts")
     parser.add_argument("--colour-roles", action="store_true", help="report ColourRole paths in widget code (not enforced)")
     parser.add_argument("--root", type=Path, default=ROOT)
     args = parser.parse_args(argv)
@@ -391,44 +374,15 @@ def main(argv=None):
             print(f"{name}:{line}: {path}: read the family's binding instead")
         print(f"colour-roles: {len(hits)} path(s) on {len({(n, l) for n, l, _ in hits})} line(s) in {len({n for n, _, _ in hits})} file(s), not enforced")
         return 0
-    ratchet_path = root / RATCHET
-    listed = json.loads(ratchet_path.read_text(encoding="utf-8")) if ratchet_path.is_file() else {}
-    controls_path = root / CONTROLS_RATCHET
-    controls_listed = json.loads(controls_path.read_text(encoding="utf-8")) if controls_path.is_file() else {}
     problems = []
-    counts, lines = scan(root, problems)
-    control_counts, control_lines = control_scan(root, problems)
-    raised = sorted(name for name, count in counts.items() if count > listed.get(name, 0))
-    controls_raised = sorted(name for name, count in control_counts.items() if count > controls_listed.get(name, 0))
-    if args.write:
-        if problems:
-            for problem in problems:
-                print(problem)
-            return 1
-        if raised or controls_raised:
-            for name in raised:
-                print(f"{name}: {counts[name]} literal(s), above the ratchet's {listed.get(name, 0)}; it only falls")
-            for name in controls_raised:
-                print(f"{name}: {control_counts[name]} control(s) outside the kit, above the ratchet's {controls_listed.get(name, 0)}; it only falls")
-            return 1
-        ratchet_path.write_text(json.dumps(dict(sorted(counts.items())), indent=2) + "\n", encoding="utf-8", newline="\n")
-        if control_counts or controls_path.is_file():
-            controls_path.write_text(json.dumps(dict(sorted(control_counts.items())), indent=2) + "\n", encoding="utf-8", newline="\n")
-        print(f"widget-literals: wrote {len(counts)} file(s); controls: wrote {len(control_counts)} file(s)")
-        return 0
-    errors = list(problems)
-    errors += ratchet_errors(control_counts, control_lines, controls_listed, CONTROL_HELP, "run python tools/check-widget-literals.py --write")
-    for name in raised:
-        errors += [line for line in lines if line.startswith(name + ":")]
-        errors.append(f"{name}: {counts[name]} literal(s), the ratchet allows {listed.get(name, 0)}: {HELP}")
-    for name, count in sorted(listed.items()):
-        if counts.get(name, 0) < count:
-            errors.append(f"{name}: {counts.get(name, 0)} literal(s) now, below the ratchet's {count}; run python tools/check-widget-literals.py --write")
+    _, lines = scan(root, problems)
+    control_scan(root, problems)
+    errors = problems + [f"{line}: {HELP}" for line in lines]
     for error in errors:
         print(error)
     if errors:
         return 1
-    print(f"widget-literals: OK ({sum(counts.values())} literal(s) left in {len(counts)} file(s); {sum(control_counts.values())} control(s) outside the kit in {len(control_counts)} file(s))")
+    print("widget-literals: OK (no literal in the drawing crates; no control outside the kit)")
     return 0
 
 

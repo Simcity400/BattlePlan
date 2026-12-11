@@ -170,24 +170,14 @@ pub fn sentence(label: &str) -> String {
     std::iter::once(first).chain(words).collect::<Vec<_>>().join(" ")
 }
 
-fn named(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] if names.len() <= 3 => format!("{} and {last}", rest.join(", ")),
-        [first, second, rest @ ..] => format!("{first}, {second} and {} others", rest.len()),
-    }
-}
-
 pub fn failure_text(write: &MapWrite) -> Option<String> {
     if write.status != WriteStatus::Failed {
         return None;
     }
     let labels: Vec<String> = write.unsaved.iter().map(|choice| sentence(choice_label(*choice))).collect();
-    let text = if labels.is_empty() || labels.len() > 3 {
-        "Couldn’t save that change.".to_owned()
-    } else {
-        format!("Couldn’t save your {} to {}.", if labels.len() == 1 { "change" } else { "changes" }, named(&labels))
+    let text = match widget_core::format::listed(&labels) {
+        None => "Couldn’t save that change.".to_owned(),
+        Some(named) => format!("Couldn’t save your {} to {}.", if labels.len() == 1 { "change" } else { "changes" }, named),
     };
     Some(text)
 }

@@ -1,5 +1,5 @@
 use app_base::access;
-use app_details::details::controls::{self, Icon};
+use crate::controls::{self, Icon};
 use crate::parts::{Kit, Pointer, half, twice};
 use app_details::details::battle::{
     ATTACKER_WON, BATTLE_TIME, BATTLE_WINDOW, CLOSE, DEFENDER_WON, DETAILS_TAB, HIDE_PANEL, Hit, Laid, Local, Look, MAP_TAB, PAUSE, PLAY, SHOW_PANEL, Side, key,
@@ -45,7 +45,13 @@ fn result(look: &Look<'_>, hour: i32) -> Option<Chip> {
 }
 
 fn sides(tokens: &Tokens) -> app_details::details::battle_pane::Sides<Color> {
-    app_details::details::land_battle::side_colours(tokens)
+    side_colours(tokens)
+}
+
+pub fn side_colours(tokens: &Tokens) -> [Color; 2] {
+    let attacker = tokens.series.slot(1).map(Into::into).unwrap_or_else(|| tokens.colour(ColourRole::Warning).into());
+    let defender = tokens.series.slot(0).map(Into::into).unwrap_or_else(|| tokens.colour(ColourRole::Accent).into());
+    [attacker, defender]
 }
 
 pub use crate::plate::plate;
@@ -205,7 +211,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
         b.rect(Key::of("battle pane edge"), edge, &RectStyle::fill(ink(ColourRole::Hairline)));
         if held.showing_unlinked_sinking() {
             let resolve = |slot: u32| (look.countries)(slot).map(|country| country.name);
-            let laid = naval_battle::lay_unlinked_sinking(&mut b, pane, &held.sinking, held.scroll, &resolve, tokens, text);
+            let laid = crate::sinking_paint::lay(&mut b, pane, &held.sinking, held.scroll, &resolve, tokens, text);
             content_height = laid.content_height;
             max_scroll = (laid.content_height - pane.height()).max(0.0);
             if let Some(retry) = laid.retry_rect {

@@ -67,6 +67,54 @@ pub enum Explicit {
     At { at: [f32; 2], below: bool },
 }
 
+const POINTER_OFFSET: [f32; 2] = [21.0, 24.0];
+const FLIP_GAP: f32 = 20.0;
+const NAVAL_SHIP_DROP: f32 = 250.0;
+
+impl TooltipPosition {
+    pub fn placed(self, size: [f32; 2], extent: [f32; 2], offsets: [i32; 4], wrap_width: f32) -> [f32; 2] {
+        let (mut at, below) = match self.anchor {
+            None => return at_pointer(self.point, size, extent, offsets),
+            Some(Explicit::NavalWindow(window)) => (naval_ship_anchor(window, self.point[0], wrap_width, extent[0]), true),
+            Some(Explicit::At { at, below }) => (at, below),
+        };
+        if !below {
+            at[1] -= size[1];
+        }
+        let [left, top, right, bottom] = offsets.map(|offset| offset as f32);
+        for (axis, (low, high)) in [(left, right), (top, bottom)].into_iter().enumerate() {
+            at[axis] = at[axis].max(low);
+            if at[axis] > extent[axis] - size[axis] - high {
+                at[axis] -= size[axis] + FLIP_GAP;
+            }
+            at[axis] = at[axis].max(0.0);
+        }
+        at
+    }
+}
+
+fn at_pointer(point: [f32; 2], size: [f32; 2], extent: [f32; 2], offsets: [i32; 4]) -> [f32; 2] {
+    let [left, top, right, bottom] = offsets.map(|offset| offset as f32);
+    let [px, py] = point.map(f32::trunc);
+    let mut x = (px + POINTER_OFFSET[0]).max(left);
+    let mut y = (py + POINTER_OFFSET[1]).max(top);
+    if x > extent[0] - size[0] - right {
+        x = px - size[0] - FLIP_GAP;
+    }
+    if y > extent[1] - size[1] - bottom {
+        y = py - size[1] - FLIP_GAP;
+    }
+    [x.max(0.0), y.max(0.0)]
+}
+
+fn naval_ship_anchor(window: [f32; 4], pointer_x: f32, width: f32, screen_width: f32) -> [f32; 2] {
+    let [x, y, w, _] = window.map(f32::trunc);
+    let left = x - width;
+    let right = x + w;
+    let use_left = (pointer_x.trunc() < x + (w / 2.0).trunc() || screen_width <= right + width) && left > 0.0;
+    [if use_left { left } else { right }.max(0.0), (y + NAVAL_SHIP_DROP).max(0.0)]
+}
+
 impl HoverState {
     pub fn bind_province(&mut self, province: Option<u32>) {
         if self.province != province {
