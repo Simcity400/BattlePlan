@@ -40,7 +40,7 @@ const MULTIPLE_LEAD_TAGS: &str = "More than one country held the attacker's plac
 
 pub static BATTLE_LINKS: Descriptor = Descriptor {
     name: "naval.battle-links",
-    version: 2,
+    version: 3,
     title: "Naval battle links",
     shape: Shape::Log,
     key: "One occurrence per live naval combat incarnation (combat:<combat>:<first_hour>) or standalone naval result (result:<id>) per stretch, indexed by combat handle and result id",
@@ -539,6 +539,10 @@ fn u32_of(table: &In<'_>, col: usize, slot: u32) -> Option<u32> {
 }
 
 impl Stream for NavalBattleLinksFold {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
         if at.fresh {

@@ -67,9 +67,7 @@ pub fn sinkings_table(options: &Options, page: &Page, beside: &Beside<'_>, hour:
     let cause = t.text("cause", "Cause").id();
     t.title(SINKINGS_LOG.title);
 
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
 
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
@@ -164,7 +162,7 @@ mod tests {
             ask: Ask { offset: 0, limit: 10, filter: None },
             total: 1,
             bounded: true,
-            gaps: vec![dataset::log::Run { first: 4, last: 5, dark: dataset::stream::Dark::Blind(Arc::from("blind hour")) }],
+            gaps: vec![dataset::log::Run::new(4, 5, dataset::stream::Dark::Blind(Arc::from("blind hour")))],
             light: None,
             cost: Cost::default(),
             rows: vec![LogRow {

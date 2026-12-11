@@ -16,7 +16,7 @@ use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 pub static RAID_LOG: Descriptor = Descriptor {
     name: "intelligence.raid-log",
-    version: 2,
+    version: 3,
     title: "Raid log",
     shape: Shape::Log,
     key: "One occurrence for every raid episode observed in Raids within a stretch; a change of raider or backwards phase starts a new episode",
@@ -603,6 +603,10 @@ impl RaidLog {
 }
 
 impl Stream for RaidLog {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }

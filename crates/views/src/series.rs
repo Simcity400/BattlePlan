@@ -2098,10 +2098,7 @@ pub fn log_marker_gaps(page: &dataset::log_read::Page) -> Vec<(i32, Option<i32>,
     let mut out: Vec<(i32, Option<i32>, Darkness, Arc<str>)> = page
         .gaps
         .iter()
-        .map(|run| {
-            let (kind, why) = explained(&run.dark);
-            (run.first, Some(run.last), kind, why)
-        })
+        .map(|run| (run.first, Some(run.last), run.darkness(), said(run.dark.reason())))
         .collect();
     if let Some(dark) = &page.light {
         let (kind, why) = explained(dark);
@@ -2515,7 +2512,7 @@ where
                     }
                     for entry in entries {
                         match entry {
-                            dataset::log::Entry::Seed | dataset::log::Entry::Amend(_) => return Err(REMARKED.to_owned()),
+                            dataset::log::Entry::Seed | dataset::log::Entry::Amend(_) | dataset::log::Entry::Load => return Err(REMARKED.to_owned()),
                             dataset::log::Entry::Dark(dark) => {
                                 let before = bands.last().cloned();
                                 coverage_changes(&mut bands, *at, &Held::Dark(dark.clone()));

@@ -17,7 +17,7 @@ use crate::market::{self, BASE, FIXED5};
 
 pub static LEDGER: Descriptor = Descriptor {
     name: "economy.market-ledger",
-    version: 3,
+    version: 4,
     title: "Market ledger",
     shape: Shape::Log,
     key: "One occurrence for every market contract or request the recording saw, from its first event or the first hour it read the contract's terms, whichever came first; its child rows are the contract's dated events",
@@ -894,6 +894,10 @@ impl Ledger {
 }
 
 impl Stream for Ledger {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }

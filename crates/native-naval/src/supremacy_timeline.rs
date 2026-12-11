@@ -20,6 +20,7 @@ use crate::supremacy::{COL_ENEMY_SHIPS, COL_NAME, COL_OWN_SHIPS, COL_REGION, SUP
 use crate::supremacy_shares::CHOOSE_PROMPT;
 
 pub const LANE_ORDER: views::OptionSpec = views::lanes::order(&SEA_CHOICES);
+const NO_NAVAL_ACTIVITY: &str = "No Naval Activity";
 pub const OPTIONS: &[views::OptionSpec] = &[COUNTRY, PICKED_SEA_REGIONS, LANE_ORDER, views::chart::HIDDEN, views::chart::WINDOW, views::chart::LEGEND];
 const FRIENDLY_CONTROL: &str = "Friendly Control";
 const CONTESTED_CONTROL: &str = "Contested Control";
@@ -402,6 +403,11 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
 
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), control_scale());
     b.legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options)).scored(DOMINANCE);
+    let name = options.country(COUNTRY.name).and_then(|tag| views::series::Labels::of(beside).tag_name(tag));
+    match name.filter(|_| bands.is_empty()) {
+        Some(name) => b.empty_because(NO_NAVAL_ACTIVITY, &format!("{name} and its enemies have contested no sea region up to this date")),
+        None => b.empty(NO_NAVAL_ACTIVITY),
+    };
     if let Some((region, ..)) = &drilled
         && let Some(slot) = stints.iter().find(|(_, a, z)| *a <= hour && hour <= *z).map(|(slot, ..)| *slot)
         && let Some((own, enemy)) = ships_at(beside, slot, *region)

@@ -579,6 +579,7 @@ fn history(store: &mut dyn Reads, instance: &Instance, ask: &Ask, reasons: &mut 
         widget_core::model::Darkness::Gap => "gap",
         widget_core::model::Darkness::Blind => "blind",
         widget_core::model::Darkness::Varies => "varies",
+        widget_core::model::Darkness::Load => "load",
     };
     out.insert("asOf".into(), time(to));
     out.insert("runFields".into(), json!(["key", "lane", "id", "start", "end", "heldBefore", "unseen"]));

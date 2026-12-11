@@ -25,6 +25,7 @@ pub const LAND_SOURCE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("destruction", "Every Destruction"), ("combat-log", "Game's Combat Log")], default: "destruction" },
 };
 
+const NONE_LOST: &str = "This country has lost no equipment up to this date";
 const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Option(LAND_SOURCE.name))] }];
 const CHOOSE: &str = "Choose a country to see its equipment losses.";
 const NONE: &str = "Equipment losses hold no country";
@@ -264,6 +265,7 @@ pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result
     let mut out = Parts::new(format, whole);
     out.parts = parts;
     out.count_label = Some((UNITS, Some(AVERAGE_COST)));
+    out.why = Some(NONE_LOST.to_owned());
     let hierarchy = if by_cause { "cause" } else { "branch" };
     let basis = format!("{tag}:{scope}:{}", options.choice(LAND_SOURCE.name));
     breakdown::build(&LOOK, &Setup { form, basis: &basis, hierarchy }, options, out, hour)

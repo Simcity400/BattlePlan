@@ -158,7 +158,12 @@ pub fn decorated(options: &Options, state: &State, population: &Population, besi
             r.country(&owner);
         }
     }
-    b.empty("No Decorated Divisions", None);
+    let why = match chosen {
+        [] => Some("No division has earned a decoration".to_owned()),
+        tags => views::series::Labels::of(beside).names_of(tags).map(|names| format!("No division of {names} has earned a decoration")),
+    }
+    .filter(|_| withheld(population).is_none());
+    b.empty("No Decorated Divisions", why.as_deref());
     b.build().map_err(views::not_built)
 }
 
@@ -173,7 +178,7 @@ pub static TABLE: View = View {
     group: "Army",
     label: "Table",
     family: Family::Table,
-    reads: &[Read { dataset: &DECORATED, params: &[] }, Read { dataset: &DIVISION_CHOICES_DESC, params: &[] }],
+    reads: &[Read { dataset: &DECORATED, params: &[] }, Read { dataset: &DIVISION_CHOICES_DESC, params: &[] }, views::series::HOLDERS],
     options: &[COUNTRIES],
     choose: None,
     program: Program::Stamped(views::Stamped::Table(program)),

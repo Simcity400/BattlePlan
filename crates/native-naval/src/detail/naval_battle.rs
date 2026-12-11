@@ -47,7 +47,7 @@ const NO_PROVINCE_OR_ROSTER: &str = "Fleet identities not recorded";
 
 pub static BATTLE_DETAILS: Descriptor = Descriptor {
     name: "naval.battle-details",
-    version: 2,
+    version: 3,
     title: "Naval battle details",
     shape: Shape::Log,
     key: "One occurrence per live naval combat incarnation or standalone naval result per stretch, with dated course, country, fleet-roster and named-ship children",
@@ -1007,6 +1007,10 @@ impl NavalBattleDetailsFold {
 }
 
 impl Stream for NavalBattleDetailsFold {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }

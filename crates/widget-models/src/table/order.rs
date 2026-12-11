@@ -632,7 +632,7 @@ fn place_gaps(model: &TableModel, lines: &mut Vec<Line>, panes: &mut [Range<u32>
         } else {
             mine.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)));
         }
-        let blind = |i: u16| spec.gaps[usize::from(i)].kind == widget_data::model::Darkness::Blind;
+        let blind = |i: u16| spec.gaps[usize::from(i)].kind.is_marker();
         let place = |out: &mut Vec<Line>, (i, first, _): (u16, i32, i32)| {
             if let Some(Line { kind: LineKind::Gap(from, through), .. }) = out.last_mut().filter(|l| usize::try_from(l.pane).ok() == Some(pane))
                 && blind(*from)

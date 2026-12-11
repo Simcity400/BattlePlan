@@ -48,7 +48,7 @@ pub const KIND_REMOVED: &str = "removed";
 
 pub static SERVICE_RECORD: Descriptor = Descriptor {
     name: "land.service-record",
-    version: 2,
+    version: 3,
     title: "Division service record",
     shape: Shape::Log,
     key: "One occurrence for every recorded battle participation, history career entry, medal award, creation or removal of a division, indexed by division id for all, career and awards filtering",
@@ -451,6 +451,10 @@ fn other_cell(slot: Option<u32>) -> Cell {
 }
 
 impl Stream for ServiceRecord {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }

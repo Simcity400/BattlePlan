@@ -212,7 +212,7 @@ fn a_butterfly_ratio_divides_right_by_left_and_is_toned_only_where_higher_is_bet
     assert_eq!(Ratio::of(&known(1_000), &known(1)).text(2), "<0.01", "a ratio nearer zero than the last place stays above zero");
     assert_eq!(Ratio::of(&known(4), &known(10)).text(2), "2.50");
     assert_eq!(Ratio::of(&Value::Zero, &known(3)), Ratio::Undivided, "nothing on the left to divide by");
-    assert_eq!(Ratio::of(&Value::Zero, &known(3)).text(2), widget_core::missing::DASH);
+    assert_eq!(Ratio::of(&Value::Zero, &known(3)).text(2), widget_core::format::NOT_APPLICABLE_LABEL, "a ratio with nothing to divide by does not apply and says so, never the dash of a side not recorded");
     let at_least = |n: i64| Value::partial(Fixed::integer(i128::from(n)), reason("Air losses in hours the recording missed are not counted"), Bound::AtLeast);
     let bounded = Ratio::of(&at_least(34), &at_least(439));
     assert_eq!(bounded.text(2), "12.91", "a ratio of two known amounts is a figure even where they are lower bounds; the foot says the figures are");
@@ -242,7 +242,7 @@ fn a_butterfly_ratio_divides_right_by_left_and_is_toned_only_where_higher_is_bet
     let l = layout_of(&kit, &toned, None, 640.0, 200.0);
     assert_eq!(ink_of(&l, "up", "2.50"), Some(cx.ink(st.positive_ink)), "more enemy losses than own reads green");
     assert_eq!(ink_of(&l, "down", "0.40"), Some(cx.ink(st.negative_ink)), "fewer reads red");
-    assert!(ink_of(&l, "none", widget_core::missing::DASH).is_some(), "a zero left prints a dash");
+    assert!(ink_of(&l, "none", widget_core::format::NOT_APPLICABLE_LABEL).is_some(), "a zero left has nothing to divide by and prints None, never the dash of a side not recorded");
     assert_eq!(l.heads.last().map(|h| h.head), Some(Some(Head::Ratio)));
     let tip = crate::tooltip(&toned, &l, &BarTarget::Side(RowKey::from("up"), Side::Right)).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Ratio" && r.value == TipValue::Figure("2.50".into())), "{:?}", tip.rows);

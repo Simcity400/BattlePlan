@@ -3,7 +3,8 @@ use std::cell::OnceCell;
 use std::sync::Arc;
 
 use crate::fixed::{Fixed, Ratio};
-use crate::format::{FormatOptions, Formatted, Look, NOT_APPLICABLE_LABEL, format_share_value, format_value};
+use crate::format::{FormatOptions, Formatted, Look, format_share_value, format_value};
+use crate::missing::DASH;
 use crate::value::{Reason, Value};
 use crate::Format;
 
@@ -35,7 +36,7 @@ pub const UNSHARED: &str = "This share cannot be worked out from the recorded fi
 
 fn unprintable(error: impl std::fmt::Display) -> Formatted {
     let reason = Reason::new(format!("This figure cannot be printed: {error}.")).expect("a non-empty reason");
-    Formatted { look: Look::NotApplicable, drawn: NOT_APPLICABLE_LABEL.to_owned(), unabbreviated: NOT_APPLICABLE_LABEL.to_owned(), exact: NOT_APPLICABLE_LABEL.to_owned(), spoken: NOT_APPLICABLE_LABEL.to_owned(), reason: Some(reason), at_least: false }
+    Formatted { look: Look::NotApplicable, drawn: DASH.to_owned(), unabbreviated: DASH.to_owned(), exact: DASH.to_owned(), spoken: DASH.to_owned(), reason: Some(reason), at_least: false }
 }
 
 pub fn printed(value: &Value, format: &Format) -> Formatted {
@@ -61,12 +62,21 @@ pub struct Fact<'a> {
     value: Cow<'a, Value>,
     format: &'a Format,
     scaled: bool,
+    word: Option<&'a str>,
     text: OnceCell<Formatted>,
+}
+
+pub fn said_as(f: &Formatted, word: &str) -> Formatted {
+    Formatted { look: Look::NotApplicable, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned(), reason: f.reason.clone(), at_least: false }
 }
 
 impl<'a> Fact<'a> {
     pub fn new(label: &'a str, value: Cow<'a, Value>, format: &'a Format) -> Self {
-        Fact { label, value, format, scaled: false, text: OnceCell::new() }
+        Fact { label, value, format, scaled: false, word: None, text: OnceCell::new() }
+    }
+
+    pub fn worded(self, word: Option<&'a str>) -> Self {
+        Fact { word, text: OnceCell::new(), ..self }
     }
 
     pub fn scaled(self) -> Self {
@@ -82,7 +92,13 @@ impl<'a> Fact<'a> {
     }
 
     pub fn text(&self) -> &Formatted {
-        self.text.get_or_init(|| if self.scaled { printed_to_magnitude(&self.value, self.format) } else { printed(&self.value, self.format) })
+        self.text.get_or_init(|| {
+            let printed = if self.scaled { printed_to_magnitude(&self.value, self.format) } else { printed(&self.value, self.format) };
+            match self.word.filter(|_| matches!(*self.value, Value::NotApplicable(_))) {
+                Some(word) => said_as(&printed, word),
+                None => printed,
+            }
+        })
     }
 
     pub fn amount(&self) -> Option<f64> {

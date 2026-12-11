@@ -152,6 +152,16 @@ pub struct FlowLook {
     pub tint: Tint,
     pub drill: Option<&'static str>,
     pub legend: bool,
+    pub none: &'static str,
+}
+
+fn nothing_flows(look: &FlowLook, chosen: &Chosen, labels: &Labels) -> Option<String> {
+    let mut named: Vec<Arc<str>> = chosen.countries.clone();
+    named.extend(chosen.follow.iter().filter(|tag| !chosen.countries.contains(tag)).cloned());
+    if named.is_empty() {
+        return Some(look.none.to_owned());
+    }
+    labels.names_of(&named).map(|names| format!("Nothing flows to or from {names} at this date"))
 }
 
 pub fn parts_of(state: &State, prefix: &str) -> Vec<usize> {
@@ -239,6 +249,12 @@ pub fn project(look: &FlowLook, chosen: &Chosen, mut flows: Flows, beside: &crat
         None => b.headers(heads.left, heads.right).verbs(heads.out, heads.into),
     };
     b.unit(unit).tint(look.tint).hidden(chosen.hidden.clone()).legend(chosen.legend, look.legend);
+    if pairs.is_empty() && flows.unlinked.is_empty() {
+        match nothing_flows(look, chosen, &labels) {
+            Some(why) => b.none_because(widget_models::flow::NOTHING_FLOWS, &why),
+            None => b.none(widget_models::flow::NOTHING_FLOWS),
+        };
+    }
     if let (Some(top), None) = (chosen.top, drilled) {
         b.top(top);
     }

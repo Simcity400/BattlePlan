@@ -317,6 +317,10 @@ impl Reader {
         self.inner.run(id)
     }
 
+    pub fn loads(&self, line: &Line) -> Vec<Hour> {
+        line.stretches.iter().filter(|stretch| self.inner.run(stretch.run).is_some_and(|run| run.loaded == Some(stretch.first))).map(|stretch| stretch.first).collect()
+    }
+
     pub fn text(&self, run: RunId, id: StringId) -> Option<&str> {
         if id == crate::NONE_REASON {
             return Some(crate::NONE_TEXT);

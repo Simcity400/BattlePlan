@@ -31,6 +31,8 @@ pub static KIND_CHOICES: Choices = Choices {
 pub const KINDS: OptionSpec = OptionSpec { name: "kinds", label: "Kinds", kind: OptionKind::Rows(&KIND_CHOICES) };
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY, KINDS, ENDED];
+const NO_AGREEMENTS: &str = "No Agreements";
+
 const READS: &[Read] = &[Read { dataset: &PACTS, params: &[] }, LABELS, Read { dataset: &PACT_KINDS, params: &[] }];
 const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
@@ -200,6 +202,15 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     });
 
     let mut b = TimelineBuilder::new(hour, first);
+    if kinds.is_empty() {
+        let label = Text::new(NO_AGREEMENTS).expect("a fixed label");
+        let said = if include_ended { "has made no diplomatic agreement up to this date" } else { "holds no diplomatic agreement in force at this date" };
+        let why = options.country(COUNTRY.name).and_then(|tag| countries.tag_name(tag)).filter(|_| gaps.is_empty() && options.rows(KINDS.name).is_empty());
+        match why {
+            Some(name) => b.empty_because(label, &format!("{name} {said}")),
+            None => b.empty(label),
+        };
+    }
     for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
         b.gap(g.first.max(first), g.last, g.kind, g.reason);
     }

@@ -154,6 +154,7 @@ pub enum Entry {
     Dark(Dark),
     Born(Birth),
     Amend(Amendment),
+    Load,
 }
 
 const SEED: u8 = 16;
@@ -162,6 +163,7 @@ const GAP: u8 = 18;
 const BLIND: u8 = 19;
 const BORN: u8 = 20;
 const AMEND: u8 = 21;
+const LOAD: u8 = 22;
 
 fn cells(w: &mut Writer, cells: &[Cell]) {
     w.list(cells, |w, cell| cell.encode(w));
@@ -191,6 +193,7 @@ pub fn encode(w: &mut Writer, entry: &Entry) {
     match entry {
         Entry::Seed => w.u8(SEED),
         Entry::Sight => w.u8(SIGHT),
+        Entry::Load => w.u8(LOAD),
         Entry::Dark(dark) => {
             w.u8(if matches!(dark, Dark::Gap(_)) { GAP } else { BLIND });
             w.str(dark.reason());
@@ -231,6 +234,7 @@ pub fn decode(hour: i32, bytes: &[u8]) -> Result<Vec<Entry>, CodecError> {
         let entry = match r.u8()? {
             SEED => Entry::Seed,
             SIGHT => Entry::Sight,
+            LOAD => Entry::Load,
             GAP => Entry::Dark(Dark::Gap(r.str()?)),
             BLIND => Entry::Dark(Dark::Blind(r.str()?)),
             BORN => Entry::Born(Birth { id: r.u64()?, index: r.list(|r| Ok((r.u8()?, r.u64()?)))?, cells: read_cells(&mut r)?, children: read_children(&mut r)? }),
@@ -292,12 +296,13 @@ pub struct LogOut {
     hour: i32,
     closed: Vec<(i32, u64)>,
     told: Option<Light>,
+    load: Option<i32>,
 }
 
 impl LogOut {
     pub fn new(descriptor: &Descriptor) -> Self {
         let indexed = descriptor.columns.iter().enumerate().filter(|(_, c)| c.indexed).filter_map(|(at, _)| u8::try_from(at).ok()).collect();
-        Self { columns: descriptor.columns.len(), indexed, light: Light::Never, said: None, marked: None, entries: Vec::new(), settled: true, hour: 0, closed: Vec::new(), told: None }
+        Self { columns: descriptor.columns.len(), indexed, light: Light::Never, said: None, marked: None, entries: Vec::new(), settled: true, hour: 0, closed: Vec::new(), told: None, load: None }
     }
 
     pub fn begin(&mut self, hour: i32) {
@@ -369,6 +374,14 @@ impl LogOut {
         self.said = Some(Light::Dark(dark));
     }
 
+    pub fn joined(&mut self, seam: crate::fold::Seam) {
+        self.load = seam.same_hour().then_some(seam.first);
+    }
+
+    fn load_here(&self) -> Option<Entry> {
+        (self.load == Some(self.hour) && matches!(self.light, Light::Dark(Dark::Blind(_)))).then_some(Entry::Load)
+    }
+
     pub fn lit(&mut self) {
         self.said = Some(Light::Lit);
     }
@@ -418,7 +431,7 @@ impl LogOut {
         self.settle();
         let mut w = Writer { bytes: std::mem::take(out) };
         let start = w.bytes.len();
-        for entry in self.marked.iter().chain(&self.entries) {
+        for entry in self.marked.iter().chain(&self.entries).chain(self.load_here().as_ref()) {
             encode(&mut w, entry);
         }
         let changed = w.bytes.len() > start;
@@ -430,7 +443,7 @@ impl LogOut {
         self.settle();
         let mut w = Writer { bytes: std::mem::take(out) };
         encode(&mut w, &Entry::Seed);
-        for entry in mark(&self.light).iter().chain(&self.entries) {
+        for entry in mark(&self.light).iter().chain(&self.entries).chain(self.load_here().as_ref()) {
             encode(&mut w, entry);
         }
         *out = w.bytes;
@@ -442,6 +455,32 @@ pub struct Run {
     pub first: i32,
     pub last: i32,
     pub dark: Dark,
+    pub load: bool,
+}
+
+impl Run {
+    pub fn new(first: i32, last: i32, dark: Dark) -> Run {
+        Run { first, last, dark, load: false }
+    }
+
+    pub fn darkness(&self) -> widget_data::model::Darkness {
+        if self.load { widget_data::model::Darkness::Load } else { self.dark.darkness() }
+    }
+}
+
+pub fn dark_run(runs: &mut Vec<Run>, first: i32, last: i32, dark: Dark, loads: &[i32]) {
+    let load = matches!(dark, Dark::Blind(_)) && loads.contains(&first);
+    match runs.last_mut() {
+        Some(held) if held.last + 1 == first && held.dark == dark && !load => held.last = last,
+        _ => runs.push(Run { first, last, dark, load }),
+    }
+}
+
+fn darken_runs(runs: &mut Vec<Run>, hour: i32, dark: &Dark, load: bool) {
+    match runs.last_mut() {
+        Some(run) if run.last + 1 == hour && run.dark == *dark && (!load || run.load) => run.last = hour,
+        _ => runs.push(Run { first: hour, last: hour, dark: dark.clone(), load: load && matches!(dark, Dark::Blind(_)) }),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -488,11 +527,8 @@ impl Summary {
         total
     }
 
-    pub fn darken(&mut self, hour: i32, dark: &Dark) {
-        match self.dark.last_mut() {
-            Some(run) if run.last + 1 == hour && run.dark == *dark => run.last = hour,
-            _ => self.dark.push(Run { first: hour, last: hour, dark: dark.clone() }),
-        }
+    pub fn darken(&mut self, hour: i32, dark: &Dark, load: bool) {
+        darken_runs(&mut self.dark, hour, dark, load);
     }
 
     pub fn entry(&mut self, entry: &Entry) {
@@ -543,7 +579,7 @@ impl Summary {
                     }
                 }
             }
-            Entry::Seed | Entry::Sight | Entry::Dark(_) => {}
+            Entry::Seed | Entry::Sight | Entry::Dark(_) | Entry::Load => {}
         }
     }
 
@@ -573,7 +609,11 @@ impl Summary {
         w.list(&self.dark, |w, run| {
             w.i64(i64::from(run.first));
             w.i64(i64::from(run.last));
-            w.u8(u8::from(matches!(run.dark, Dark::Blind(_))));
+            w.u8(match (&run.dark, run.load) {
+                (Dark::Gap(_), _) => 0,
+                (Dark::Blind(_), false) => 1,
+                (Dark::Blind(_), true) => 2,
+            });
             w.str(run.dark.reason());
         });
     }
@@ -610,7 +650,7 @@ impl Summary {
             .collect();
         let dark = r.list(|r| {
             let (first, last, blind, reason) = (hour_of(r)?, hour_of(r)?, r.u8()?, r.str()?);
-            Ok(Run { first, last, dark: if blind == 1 { Dark::Blind(reason) } else { Dark::Gap(reason) } })
+            Ok(Run { first, last, load: blind == 2, dark: if blind >= 1 { Dark::Blind(reason) } else { Dark::Gap(reason) } })
         })?;
         if !r.is_done() {
             return Err(CodecError::BadNumber);
@@ -660,7 +700,7 @@ impl IndexBuilder {
                 summary.entry(entry);
             }
             if let Some(dark) = &self.light {
-                summary.darken(hour, dark);
+                summary.darken(hour, dark, entries.contains(&Entry::Load));
             }
             if (at + 1) & ((1 << shift) - 1) == 0 || hour == self.chunk.last() {
                 if let Some((bucket, summary)) = self.open[l].take() {
@@ -743,7 +783,7 @@ impl LogReplay {
     pub fn hour(&mut self, hour: i32, entries: &[Entry]) {
         for entry in entries {
             match entry {
-                Entry::Seed => {}
+                Entry::Seed | Entry::Load => {}
                 Entry::Sight => self.light = None,
                 Entry::Dark(dark) => self.light = Some(dark.clone()),
                 Entry::Born(birth) => {
@@ -768,10 +808,7 @@ impl LogReplay {
             }
         }
         if let Some(dark) = &self.light {
-            match self.dark.last_mut() {
-                Some(run) if run.last + 1 == hour && run.dark == *dark => run.last = hour,
-                _ => self.dark.push(Run { first: hour, last: hour, dark: dark.clone() }),
-            }
+            darken_runs(&mut self.dark, hour, dark, entries.contains(&Entry::Load));
         }
     }
 }

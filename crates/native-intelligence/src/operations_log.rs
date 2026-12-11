@@ -16,7 +16,7 @@ use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 pub static OPERATIONS_LOG: Descriptor = Descriptor {
     name: "intelligence.operations-log",
-    version: 2,
+    version: 3,
     title: "Espionage operations",
     shape: Shape::Log,
     key: "One occurrence for every espionage operation episode observed in Operations or OperationCompletions within a stretch, amended as its preparation, execution, completion or disappearance is recorded",
@@ -594,6 +594,10 @@ impl OperationsLog {
 }
 
 impl Stream for OperationsLog {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }

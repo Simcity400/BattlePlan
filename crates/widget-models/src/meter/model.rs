@@ -67,6 +67,7 @@ pub struct MeterSpec {
     pub media: Media,
     pub height: Height,
     pub ends: bool,
+    pub empty: Option<widget_data::body::Empty>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -414,7 +415,7 @@ impl MeterBuilder {
     pub fn new(hour: i32, label: &str, format: Format) -> Self {
         Self {
             hour,
-            spec: MeterSpec { figure: Figure::Value, media: Media::Flag, height: Height::Regular, ends: false },
+            spec: MeterSpec { figure: Figure::Value, media: Media::Flag, height: Height::Regular, ends: false, empty: None },
             value: (label.into(), format),
             max_label: Arc::from("Full track"),
             note_label: Arc::from("Note"),
@@ -440,6 +441,11 @@ impl MeterBuilder {
 
     pub fn ends(&mut self) -> &mut Self {
         self.spec.ends = true;
+        self
+    }
+
+    pub fn empty_because(&mut self, label: &str, why: &str) -> &mut Self {
+        self.spec.empty = Some(widget_data::body::Empty::because(label, why));
         self
     }
 
@@ -589,10 +595,22 @@ impl Codec for MeterSpec {
         w.u8(tag(MEDIA, &self.media));
         w.u8(tag(HEIGHTS, &self.height));
         w.bool(self.ends);
+        w.opt(&self.empty, |w, e| {
+            w.str(e.label());
+            w.opt(&e.why(), |w, why| w.str(why));
+        });
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(MeterSpec { figure: pick(FIGURES, r)?, media: pick(MEDIA, r)?, height: pick(HEIGHTS, r)?, ends: r.bool()? })
+        let (figure, media, height, ends) = (pick(FIGURES, r)?, pick(MEDIA, r)?, pick(HEIGHTS, r)?, r.bool()?);
+        let empty = r.opt(|r| {
+            let label = r.str()?;
+            Ok(match r.opt(Reader::str)? {
+                Some(why) => widget_data::body::Empty::because(&label, &why),
+                None => widget_data::body::Empty::new(&label),
+            })
+        })?;
+        Ok(MeterSpec { figure, media, height, ends, empty })
     }
 }
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use widget_data::format::{FormatOptions, format_text};
 use widget_data::model::{Cell, RowKey, Table};
 use widget_data::tooltip::{TipRow, TipValue};
-use widget_data::{Art, Fact, Formatted, Shown, TextValue, Value};
+use widget_data::{Art, Fact, Formatted, Look, Shown, TextValue, Value};
 
 use super::matrix_model::{Entry, MCell, MatrixModel, Part, TipFact, col};
 use super::scale::Category;
@@ -78,6 +78,7 @@ impl CellFacts<'_> {
 
     pub fn spoken(&self) -> String {
         let said = match &self.said {
+            Said::Figure(f) if f.text().look == Look::NotApplicable => NOT_APPLICABLE.to_owned(),
             Said::Figure(f) => f.text().spoken.clone(),
             Said::Word(w) => (*w).to_owned(),
             Said::Category(c) => c.label.to_string(),

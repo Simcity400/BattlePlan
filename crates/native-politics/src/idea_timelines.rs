@@ -21,8 +21,7 @@ use crate::ideas::{
 
 pub const SPIRITS_CHOOSE: &str = "Choose a country to see its national spirits over time.";
 pub const IDEAS_CHOOSE: &str = "Choose a country to see its laws, advisors and other ideas over time.";
-pub const NO_SPIRITS: &str = "No national spirits recorded yet.";
-pub const NO_ACTIVE_SPIRITS: &str = "No active national spirits at this date.";
+pub const NO_SPIRITS: &str = "No National Spirits";
 pub const NO_IDEAS: &str = "No Idea Slots Recorded";
 pub const NOT_HELD: &str = "Not held";
 pub const EMPTY: &str = "Empty";
@@ -306,8 +305,13 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, sho
             let had_any = !held.is_empty();
             let count = spirit_lanes(&mut b, &names, tag, held, show_ended, options.toggle(ICONS.name));
             if count == 0 {
-                let sentence = if had_any { NO_ACTIVE_SPIRITS } else { NO_SPIRITS };
-                b.empty(Text::new(sentence).map_err(|e| e.to_string()).map_err(views::not_recorded)?);
+                let label = Text::new(NO_SPIRITS).map_err(|e| e.to_string()).map_err(views::not_recorded)?;
+                let name = views::series::Labels::of(beside).tag_name(tag);
+                match (had_any, name) {
+                    (true, Some(name)) => b.empty_because(label, &format!("{name} has no national spirit in force at this date")),
+                    (false, Some(name)) => b.empty_because(label, &format!("This recording does not hold a national spirit of {name}")),
+                    (_, None) => b.empty(label),
+                };
             }
         }
         Shown::Slotted => {

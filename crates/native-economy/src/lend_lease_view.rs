@@ -30,7 +30,7 @@ const LOOK: TableLook = TableLook {
     hints: &[],
     noun: Some(("Agreement", "Agreements")),
     words: &[("monthly", "Not Monthly")],
-    why: None,
+    why: Some("No country gives lend-lease to another at this date"),
 };
 
 fn lend_lease_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {

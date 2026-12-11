@@ -360,7 +360,7 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
         })
         .collect();
     let dark = model.spec.0.gaps.last().filter(|g| g.last.is_none()).map(|g| match g.kind {
-        Darkness::Blind => dataset::stream::Dark::Blind(Arc::from(g.reason.as_str())),
+        Darkness::Blind | Darkness::Load => dataset::stream::Dark::Blind(Arc::from(g.reason.as_str())),
         Darkness::Gap | Darkness::Varies => dataset::stream::Dark::Gap(Arc::from(g.reason.as_str())),
     });
     let mut r = HistoryReplay::resume(open, dark);

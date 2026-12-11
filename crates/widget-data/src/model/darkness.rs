@@ -6,10 +6,11 @@ pub enum Darkness {
     Gap,
     Blind,
     Varies,
+    Load,
 }
 
 impl Darkness {
-    const ALL: &[Darkness] = &[Darkness::Gap, Darkness::Blind, Darkness::Varies];
+    const ALL: &[Darkness] = &[Darkness::Gap, Darkness::Blind, Darkness::Varies, Darkness::Load];
 
     fn index(self) -> u8 {
         Darkness::ALL.iter().position(|&d| d == self).and_then(|i| u8::try_from(i).ok()).unwrap_or(0)
@@ -35,12 +36,21 @@ impl Darkness {
     pub fn label(self) -> &'static str {
         match self {
             Darkness::Blind => crate::missing::READ_IN_PART,
+            Darkness::Load => crate::missing::SAVE_LOADED,
             Darkness::Gap | Darkness::Varies => crate::missing::RECORDING_GAP,
         }
     }
 
     pub fn gives_reason(self) -> bool {
-        self == Darkness::Blind
+        matches!(self, Darkness::Blind | Darkness::Load)
+    }
+
+    pub fn is_marker(self) -> bool {
+        matches!(self, Darkness::Blind | Darkness::Load)
+    }
+
+    pub fn min_marker(self) -> Darkness {
+        if self == Darkness::Load { Darkness::Blind } else { self }
     }
 
     pub fn words(self) -> &'static str {
@@ -48,6 +58,7 @@ impl Darkness {
             Darkness::Gap => "No session was recorded",
             Darkness::Blind => "Recorded, but not read in full",
             Darkness::Varies => "Coverage varies within these hours",
+            Darkness::Load => "A save was loaded here",
         }
     }
 }

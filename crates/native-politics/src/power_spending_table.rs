@@ -10,8 +10,8 @@ use widget_models::table::{Icon, Kind, TableBuilder, TableModel, Who};
 use crate::power_spending::{GAINED, LAST, LOST_AT_CAP, POWER_SPENDING};
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
-const POLITICAL_READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Fixed("political"))] }];
-const COMMAND_READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Fixed("command"))] }];
+const POLITICAL_READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Fixed("political"))] }, views::series::HOLDERS];
+const COMMAND_READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Fixed("command"))] }, views::series::HOLDERS];
 const NOT_PARTS: &str = "The dataset is not a power spending table";
 const NO_SHARE_WHOLE: &str = "No share where the whole is not known";
 const NOTHING_SPENT: &str = "Nothing was spent, so there is no share to take";
@@ -25,6 +25,7 @@ struct TableSpec {
     show_lost_at_cap: bool,
     choose: &'static str,
     none: &'static str,
+    spent: &'static str,
 }
 
 const POLITICAL_SPEC: TableSpec = TableSpec {
@@ -32,6 +33,7 @@ const POLITICAL_SPEC: TableSpec = TableSpec {
     show_lost_at_cap: false,
     choose: "Choose a country to see its political power spending.",
     none: "The recording holds no political power spending for",
+    spent: "political power",
 };
 
 const COMMAND_SPEC: TableSpec = TableSpec {
@@ -39,6 +41,7 @@ const COMMAND_SPEC: TableSpec = TableSpec {
     show_lost_at_cap: true,
     choose: "Choose a country to see its command power spending.",
     none: "The recording holds no command power spending for",
+    spent: "command power",
 };
 
 fn text<'t>(t: &'t Table, row: usize, column: usize) -> Option<&'t str> {
@@ -141,7 +144,7 @@ fn withheld(population: &Population) -> Option<String> {
     }
 }
 
-fn project(spec: TableSpec, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+fn project(spec: TableSpec, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| NOT_PARTS.to_owned());
@@ -232,7 +235,8 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
                 b.empty("No Spending Recorded", Some(why.as_str()));
             }
             Value::Zero | Value::Known(_) => {
-                b.empty("Nothing Spent Yet", None);
+                let why = views::series::Labels::of(beside).tag_name(tag).map(|name| format!("{name} has spent no {} yet", spec.spent));
+                b.empty("Nothing Spent Yet", why.as_deref());
             }
         }
         return b.build().map_err(views::not_built);
@@ -281,12 +285,12 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
     b.build().map_err(views::not_built)
 }
 
-fn political_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    project(POLITICAL_SPEC, options, state, population, hour)
+fn political_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    project(POLITICAL_SPEC, options, state, population, beside, hour)
 }
 
-fn command_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    project(COMMAND_SPEC, options, state, population, hour)
+fn command_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    project(COMMAND_SPEC, options, state, population, beside, hour)
 }
 
 pub static POLITICAL: View = View {

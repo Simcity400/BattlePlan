@@ -833,7 +833,7 @@ mod tests {
                     },
                 ),
             }],
-            gaps: vec![dataset::log::Run { first: 0, last: 2, dark: Dark::Blind(Arc::from("Threat sources not recorded")) }],
+            gaps: vec![dataset::log::Run::new(0, 2, Dark::Blind(Arc::from("Threat sources not recorded")))],
             light: None,
             cost: dataset::log_read::Cost::default(),
         };

@@ -422,6 +422,16 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
 
     let bystander = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("X05"))))]).unwrap();
     assert!(project(&bystander, &hours[&40], &dataset::rows::population(&hours[&40]), &b40, 40).unwrap_err() == views::choices::not_here(&crate::war_choice::WAR_OPTION, crate::war_choice::NOT_IN_A_LISTED_WAR), "a country in no recorded war does not apply here, said as a fact in the game's terms, with the war chooser");
+    let mut countries = widget_data::model::Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| widget_data::model::Column::new(c.key, c.label)).collect());
+    let named = |text: &str| Cell::Text(TextValue::Known(widget_data::Text::new(text).unwrap()));
+    countries.push(RowKey::from("X05#5"), dataset::countries::COUNTRIES.columns.iter().map(|c| match c.key {
+        "name" => named("Fifth Republic"),
+        "tag" => named("X05"),
+        _ => Cell::Empty,
+    }).collect::<Vec<Cell>>()).unwrap();
+    let with_names = [Side::Read(Arc::new(labels[&40].clone())), Side::Read(Arc::new(dataset::testing::holders_of(&State::new(countries), 0)))];
+    let named = project(&bystander, &hours[&40], &dataset::rows::population(&hours[&40]), &views::Beside::new(view.beside(), &with_names), 40).unwrap_err();
+    assert!(named == views::choices::not_here(&crate::war_choice::WAR_OPTION, "Fifth Republic has fought in no war the player's war overview lists through this hour."), "and names it by its recorded name where the recording holds one, never its tag: {named:?}");
 
     let s20 = side_at(20);
     let b20 = views::Beside::new(view.beside(), &s20);

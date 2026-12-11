@@ -51,7 +51,7 @@ pub const SUB_UNIT_FALLBACK: &str = "Recorded definitions do not carry sub-unit 
 
 pub static SINKINGS_LOG: Descriptor = Descriptor {
     name: "naval.sinkings-log",
-    version: 2,
+    version: 3,
     title: "Ships sunk",
     shape: Shape::Log,
     key: "One occurrence for every ship sinking first witnessed in SunkShips during the stretch, ordered by observation hour and entry order",
@@ -403,6 +403,10 @@ impl SinkingsFold {
 }
 
 impl Stream for SinkingsFold {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }

@@ -9,7 +9,7 @@ use widget_models::table::{TableBuilder, TableModel, TipLine, Who};
 use crate::aces::{ACES, AIRCRAFT, CALLSIGN, COUNTRY, COUNTRY_TAG, FLAG, KILLED_AT, KILLER, NO_WING, SINCE, STATUS, WING};
 
 const OPTIONS: &[OptionSpec] = &[COUNTRIES];
-const READS: &[Read] = &[Read { dataset: &ACES, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &ACES, params: &[] }, views::series::HOLDERS];
 const ABSENT: &str = "Not recorded for this ace at this hour";
 const MISSING: &str = "Aces were not recorded";
 
@@ -46,7 +46,7 @@ fn tag_of(t: &Table, row: usize, column: usize) -> Option<&str> {
     }
 }
 
-pub fn aces_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub fn aces_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let t = &state.table;
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let [name, art, callsign, country, country_tag, flag, wing, aircraft, since, status, killed, killer] = [
@@ -138,7 +138,12 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, _: 
             r.country(owner);
         }
     }
-    b.empty("No Air Aces", None);
+    let why = match chosen {
+        [] => Some("No pilot has become an air ace".to_owned()),
+        tags => views::series::Labels::of(beside).names_of(tags).map(|names| format!("No pilot of {names} has become an air ace")),
+    }
+    .filter(|_| withheld(population).is_none());
+    b.empty("No Air Aces", why.as_deref());
     b.build().map_err(views::not_built)
 }
 

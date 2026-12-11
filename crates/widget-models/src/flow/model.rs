@@ -76,6 +76,8 @@ pub enum Form {
 
 const FORMS: &[Form] = &[Form::Bipartite, Form::Centred];
 
+pub const NOTHING_FLOWS: &str = "Nothing Flows";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlowSpec {
     pub form: Form,
@@ -86,6 +88,7 @@ pub struct FlowSpec {
     pub others: Arc<str>,
     pub joiner: Arc<str>,
     pub none: Arc<str>,
+    pub why: Option<Arc<str>>,
     pub top: Option<u32>,
     pub verbs: (Arc<str>, Arc<str>),
     pub tint: Tint,
@@ -535,7 +538,8 @@ impl FlowBuilder {
                 other: Arc::from("Other"),
                 others: Arc::from("Others"),
                 joiner: Arc::from(" \u{2192} "),
-                none: Arc::from("Nothing flows at this date."),
+                none: Arc::from(NOTHING_FLOWS),
+                why: None,
                 top: None,
                 verbs: (Arc::from("Sent"), Arc::from("Received")),
                 tint: Tint::Own,
@@ -580,6 +584,11 @@ impl FlowBuilder {
     pub fn joiner(&mut self, joiner: &str) -> &mut Self {
         self.spec.joiner = Arc::from(joiner);
         self
+    }
+
+    pub fn none_because(&mut self, label: &str, why: &str) -> &mut Self {
+        self.spec.why = Some(Arc::from(why));
+        self.none(label)
     }
 
     pub fn none(&mut self, sentence: &str) -> &mut Self {
@@ -728,6 +737,7 @@ impl Codec for FlowSpec {
         for s in [&self.other, &self.others, &self.joiner, &self.none] {
             w.str(s);
         }
+        w.opt(&self.why, |w, y| w.str(y));
         w.opt(&self.top, |w, t| w.i64(i64::from(*t)));
         w.str(&self.verbs.0);
         w.str(&self.verbs.1);
@@ -747,6 +757,7 @@ impl Codec for FlowSpec {
         let others = r.str()?;
         let joiner = r.str()?;
         let none = r.str()?;
+        let why = r.opt(Reader::str)?;
         let top = r.opt(|r| u32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
         let verbs = (r.str()?, r.str()?);
         let tint = pick(TINTS, r)?;
@@ -754,7 +765,7 @@ impl Codec for FlowSpec {
         let legend = r.opt(LegendAt::decode)?;
         let drill = r.opt(Drillable::decode)?;
         let foot = r.opt(Total::decode)?;
-        Ok(FlowSpec { form, left, right, unit, other, others, joiner, none, top, verbs, tint, hidden, legend, drill, foot })
+        Ok(FlowSpec { form, left, right, unit, other, others, joiner, none, why, top, verbs, tint, hidden, legend, drill, foot })
     }
 }
 

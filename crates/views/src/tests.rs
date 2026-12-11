@@ -1764,6 +1764,7 @@ fn pairs_state() -> State {
 }
 
 const ROUTES: crate::flow::FlowLook = crate::flow::FlowLook {
+    none: "No route carries anything at this date",
     names: &dataset::countries::COUNTRIES,
     heads: crate::flow::Heads { left: "Exporter", right: "Importer", out: "Exported", into: "Imported" },
     unread: "The recording holds no figure for this route",

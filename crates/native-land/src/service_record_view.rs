@@ -213,9 +213,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
         .status(status, summary_status)
         .tips(tips);
 
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);

@@ -5,7 +5,7 @@ use dataset::log::Filter;
 use dataset::log_read::Page;
 use widget_data::model::Valid;
 use widget_data::{TextValue, Value};
-use widget_models::table::TableModel;
+use widget_models::table::{TableBuilder, TableModel};
 
 use crate::options::Held;
 use crate::window::{Base, Gain, Slice};
@@ -45,6 +45,12 @@ pub fn step(page: &Page, gains: &[(i32, Gain)], through: i32) -> Result<Page, St
 
 pub fn still(page: &Page, gains: &[(i32, Gain)], through: i32) -> bool {
     page.still(logged(gains), through)
+}
+
+pub fn gaps(t: &mut TableBuilder, page: &Page) {
+    for gap in &page.gaps {
+        t.gap(gap.first, gap.last, gap.darkness(), dataset::rows::reason(gap.dark.reason()));
+    }
 }
 
 pub fn stamped(project: Project, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
@@ -199,6 +205,16 @@ pub fn none(options: &Options, option: &str, beside: &Beside<'_>, page: &Page, o
     match options.country(option) {
         Some(tag) => crate::series::Labels::of(beside).tag_name(tag).map(|name| of(&name)),
         None => Some(all.to_owned()),
+    }
+}
+
+pub fn none_among(options: &Options, option: &str, beside: &Beside<'_>, page: &Page, of: impl Fn(&str) -> String, all: &str) -> Option<String> {
+    if !page.gaps.is_empty() {
+        return None;
+    }
+    match options.countries(option) {
+        [] => Some(all.to_owned()),
+        tags => crate::series::Labels::of(beside).names_of(tags).map(|names| of(&names)),
     }
 }
 

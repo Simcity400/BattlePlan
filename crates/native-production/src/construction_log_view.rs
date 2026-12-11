@@ -69,7 +69,7 @@ fn status(cell: &Cell) -> (Status, bool) {
     (Status { word, mark, tone }, muted)
 }
 
-pub fn construction_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub fn construction_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
@@ -80,9 +80,7 @@ pub fn construction_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i
     let factories = t.figure("factories", "Factories", Format::Integer).id();
     let state = t.status("status", "Status").id();
     t.title(LOG.title);
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let cells = &o.cells;
@@ -112,7 +110,8 @@ pub fn construction_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i
     t.counted(page.total, "Construction Project", "Construction Projects");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(EMPTY, None);
+        let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("{name} has queued no construction"), "No construction has been queued");
+        t.empty(EMPTY, why.as_deref());
     }
     t.build().map_err(views::not_built)
 }

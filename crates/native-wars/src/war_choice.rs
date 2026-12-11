@@ -37,11 +37,11 @@ pub fn war_options() -> &'static [OptionSpec] {
 
 #[inline(never)]
 pub fn reads() -> &'static [Read] {
-    static ALL: [Read; 2] = [Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }];
+    static ALL: [Read; 3] = [Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, views::series::HOLDERS];
     &ALL
 }
 
-pub const NO_WAR: &str = "The viewpoint is not at war at this hour.";
+pub const NO_WAR: &str = "The player's war overview lists no war at this hour.";
 pub const NO_SHARE: &str = "No part of this measure was recorded for either side";
 pub const UNATTRIBUTED: &str = "Part of these casualties the game attributes to no single enemy";
 pub const UNREAD: &str = "This war's contributions were not read at this hour";

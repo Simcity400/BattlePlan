@@ -20,7 +20,7 @@ pub const TOP: OptionSpec = OptionSpec {
     kind: OptionKind::Count { min: 1, max: 1_500, default: None },
 };
 
-const READS: &[Read] = &[Read { dataset: &TERRITORY_TRANSFERS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &TERRITORY_TRANSFERS, params: &[] }, views::series::HOLDERS];
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
 
 fn text_of(t: &Table, row: usize, column: usize) -> Option<TextValue> {
@@ -61,7 +61,7 @@ fn measured_int(t: &Table, row: usize, column: usize) -> Option<i128> {
     t.cell(row, column).value().and_then(Value::measured).map(|f| f.trunc())
 }
 
-pub fn transfers_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub fn transfers_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {
         return Err(views::not_recorded(why));
     }
@@ -160,7 +160,12 @@ pub fn transfers_table(options: &Options, state: &State, population: &Population
         if partial {
             b.empty(EMPTY_PARTIAL, Some(PARTIAL));
         } else {
-            b.empty(EMPTY, None);
+            let why = match chosen {
+                [] => Some("No state has changed hands".to_owned()),
+                tags => views::series::Labels::of(beside).names_of(tags).map(|names| format!("No state has passed to or from {names}")),
+            }
+            .filter(|_| population.refused.is_none());
+            b.empty(EMPTY, why.as_deref());
         }
     }
 

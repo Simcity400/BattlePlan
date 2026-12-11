@@ -920,12 +920,10 @@ fn raw_filtered(on: &OnReader, registration: Registration, instance: &Instance, 
     let sets: Vec<&[Piece]> = standings.iter().map(Vec::as_slice).collect();
     let mut all_gaps: Vec<dataset::log::Run> = Vec::new();
     let mut lit_hours: Vec<(i32, i32)> = Vec::new();
+    let loads = on.reader().loads(on.line());
     for (first, last, kinds) in &joint(&sets) {
         match light_of(kinds, true) {
-            Some(dark) => match all_gaps.last_mut() {
-                Some(held) if held.last + 1 == *first && held.dark == dark => held.last = *last,
-                _ => all_gaps.push(dataset::log::Run { first: *first, last: *last, dark }),
-            },
+            Some(dark) => dataset::log::dark_run(&mut all_gaps, *first, *last, dark, &loads),
             None => lit_hours.push((*first, *last)),
         }
     }
@@ -1035,12 +1033,10 @@ fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour
         let pieces = joint(&sets);
         let mut gaps = prev.gaps.clone();
         let mut lit_delta: Vec<(i32, i32)> = Vec::new();
+        let loads = on.reader().loads(on.line());
         for (first, last, kinds) in &pieces {
             match light_of(kinds, true) {
-                Some(dark) => match gaps.last_mut() {
-                    Some(held) if held.last + 1 == *first && held.dark == dark => held.last = *last,
-                    _ => gaps.push(dataset::log::Run { first: *first, last: *last, dark }),
-                },
+                Some(dark) => dataset::log::dark_run(&mut gaps, *first, *last, dark, &loads),
                 None => lit_delta.push((*first, *last)),
             }
         }
@@ -1136,12 +1132,10 @@ fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour
     let pieces = joint(&sets);
     let mut all_gaps: Vec<dataset::log::Run> = Vec::new();
     let mut lit: Vec<(i32, i32)> = Vec::new();
+    let loads = on.reader().loads(on.line());
     for (first, last, kinds) in &pieces {
         match light_of(kinds, true) {
-            Some(dark) => match all_gaps.last_mut() {
-                Some(held) if held.last + 1 == *first && held.dark == dark => held.last = *last,
-                _ => all_gaps.push(dataset::log::Run { first: *first, last: *last, dark }),
-            },
+            Some(dark) => dataset::log::dark_run(&mut all_gaps, *first, *last, dark, &loads),
             None => lit.push((*first, *last)),
         }
     }

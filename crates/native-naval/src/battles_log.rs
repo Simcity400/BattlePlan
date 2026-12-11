@@ -54,7 +54,7 @@ const SUNK_FLAG: i64 = 0x20;
 
 pub static BATTLES_LOG: Descriptor = Descriptor {
     name: "naval.battles-log",
-    version: 2,
+    version: 3,
     title: "Naval battles",
     shape: Shape::Log,
     key: "One occurrence for every live naval combat incarnation or standalone naval battle result witnessed in the stretch, amended as losses and the final result arrive",
@@ -603,6 +603,10 @@ fn u32_of(table: &In<'_>, col: usize, slot: u32) -> Option<u32> {
 }
 
 impl Stream for BattlesFold {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }

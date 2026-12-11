@@ -13,6 +13,7 @@ use super::model::{Band, Figure, FlagList, HeadGroup, Icons, Kind, Mark as MarkC
 
 pub const RANK: &str = "Rank";
 pub const NONE: &str = "None";
+pub const NO_MARK: &str = "The game shows none here";
 pub const WON: &str = "Won";
 pub const LOST: &str = "Lost";
 pub const RATE: &str = "Win rate";
@@ -117,10 +118,6 @@ fn signed(mut f: Formatted) -> Formatted {
     f
 }
 
-fn said_as(f: &Formatted, word: &str) -> Formatted {
-    Formatted { look: Look::NotApplicable, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned(), reason: f.reason.clone(), at_least: false }
-}
-
 fn counted(mut f: Formatted, count: u32) -> Formatted {
     let mark = format!(" \u{d7}{count}");
     f.exact.push_str(&mark);
@@ -182,7 +179,7 @@ impl<'a> Item<'a> {
             _ => base.look == Look::NotApplicable,
         };
         if let Some(word) = self.word.filter(|_| inapplicable) {
-            return self.text.get_or_init(|| said_as(base, word));
+            return self.text.get_or_init(|| widget_data::fact::said_as(base, word));
         }
         let positive = self.signed && self.value().and_then(Value::measured).is_some_and(|m| !m.is_negative() && !m.is_zero());
         let count = self.count.filter(|&c| c != 1);
@@ -310,6 +307,10 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
     let heading = !cell.applies() && model.heading(row);
     let shape = match cell {
         _ if heading => Shape::Blank,
+        TableCell::Blank if look.kind == Kind::Mark => {
+            let none = Formatted { look: Look::NotApplicable, drawn: String::new(), unabbreviated: String::new(), exact: String::new(), spoken: String::new(), reason: Some(Reason::new(NO_MARK).expect("a fixed reason")), at_least: false };
+            Shape::Text { value: Item::ready(Field::Value, label, widget_data::fact::said_as(&none, inapplicable(look))), note: None, who: None, status: None }
+        }
         TableCell::Blank | TableCell::Info(_) => Shape::Blank,
         TableCell::Figure(f) => {
             let f: &'a Figure = f;

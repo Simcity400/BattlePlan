@@ -434,7 +434,7 @@ impl LogWriter {
         let mut light = self.light.clone();
         for entry in entries {
             match entry {
-                Entry::Seed => {}
+                Entry::Seed | Entry::Load => {}
                 Entry::Sight => light = Light::Lit,
                 Entry::Dark(dark) => light = Light::Dark(dark),
                 Entry::Born(birth) => self.born(tables, hour, birth, keys),
@@ -485,7 +485,7 @@ impl CountsWriter {
         let mut light = self.light.clone();
         for entry in entries {
             match entry {
-                Entry::Seed => {}
+                Entry::Seed | Entry::Load => {}
                 Entry::Sight => light = Light::Lit,
                 Entry::Dark(dark) => light = Light::Dark(dark),
                 Entry::Born(birth) => {

@@ -136,12 +136,13 @@ pub struct Parts {
     pub since: Option<(String, String)>,
     pub count_label: Option<(&'static str, Option<&'static str>)>,
     pub empty: Option<String>,
+    pub why: Option<String>,
     pub holds: Vec<widget_data::OptionHold>,
 }
 
 impl Parts {
     pub fn new(format: Format, whole: Value) -> Self {
-        Self { format, whole, whole_row: None, unsplit: None, parts: Vec::new(), details: Vec::new(), since: None, count_label: None, empty: None, holds: Vec::new() }
+        Self { format, whole, whole_row: None, unsplit: None, parts: Vec::new(), details: Vec::new(), since: None, count_label: None, empty: None, why: None, holds: Vec::new() }
     }
 
     pub fn unrecorded(format: Format, why: &str) -> Self {
@@ -334,12 +335,23 @@ pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, ho
     if let Some((date, why)) = &parts.since {
         b.since(date, why);
     }
-    if let Some(e) = &parts.empty {
-        b.empty(e);
+    match (&parts.empty, &parts.why) {
+        (Some(e), Some(why)) => {
+            b.empty_because(e, why);
+        }
+        (Some(e), None) => {
+            b.empty(e);
+        }
+        _ => {}
     }
     let zero = parts.whole.is_nothing();
     if zero && parts.parts.is_empty() && parts.empty.is_none() {
-        b.empty_state(widget_data::body::nothing(look.nothing, [&parts.whole]));
+        let said = widget_data::body::nothing(look.nothing, [&parts.whole]);
+        let said = match (&parts.why, said.why()) {
+            (Some(why), None) => widget_data::body::Empty::because(said.label(), why),
+            _ => said,
+        };
+        b.empty_state(said);
     }
     let unsplit = parts.unsplit.filter(|_| parts.parts.is_empty() && parts.whole.measured().is_some() && !zero);
     b.whole(parts.whole);

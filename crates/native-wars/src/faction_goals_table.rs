@@ -10,6 +10,7 @@ use crate::faction_goals::{DESCRIPTION, FACTION_GOALS, PROGRESS, STATE, TERM};
 use crate::factions::{FACTION, FACTION_NAME, FACTIONS, of_country};
 
 pub const NO_COUNTRY: &str = "Choose a country to see its faction's goals";
+const NO_GOALS: &str = "No Faction Goals";
 pub const NO_FACTION: &str = "Not in a faction at this date.";
 
 pub fn named_absence(why: &str, options: &views::Options, beside: &views::Beside<'_>) -> String {
@@ -28,10 +29,10 @@ fn faction_of(country: &str, members: &State) -> Result<Followed<String>, String
     Ok(of_country(members, country)?.map_or_else(|| Followed::Absent(NO_FACTION.to_owned()), |member| Followed::Row(member.faction)))
 }
 
-fn no_goals(hour: i32, why: &str) -> Result<Valid<TableModel>, views::Blocked> {
+fn no_goals(hour: i32, said: &str, why: Option<&str>) -> Result<Valid<TableModel>, views::Blocked> {
     let mut b = TableBuilder::new(hour);
     b.who("item", "Goal");
-    b.empty(why, None);
+    b.empty(said, why);
     b.build().map_err(views::not_built)
 }
 
@@ -119,7 +120,7 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
         }
     }
     if faction_rows.is_empty() {
-        return no_goals(hour, "This faction holds no goals at this hour.");
+        return no_goals(hour, NO_GOALS, Some("This faction holds no goals at this hour"));
     }
 
     let mut b = TableBuilder::new(hour);

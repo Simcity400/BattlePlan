@@ -122,7 +122,7 @@ const CHOICE_INPUTS: [Input; 4] = [
 
 pub static DECISIONS: Descriptor = Descriptor {
     name: "politics.decisions",
-    version: 3,
+    version: 4,
     title: "Decisions",
     shape: Shape::Log,
     key: "One occurrence for every decision the recording saw taken or activated, born at its first recorded event; its child rows are the decision's dated events, linked by the recording's opener",
@@ -152,7 +152,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 7,
+    version: 8,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every pending event the recording saw fire for a country, born at its firing; the option chosen is its child row, linked by the game's instance of the pending event",
@@ -2115,6 +2115,7 @@ impl Stream for FeedLog {
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
         if self.which != Which::Choices {
             return;
         }

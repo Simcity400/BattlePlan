@@ -275,7 +275,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     ];
 
     let mut b = BarsBuilder::shares(hour, "Dominance share", Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS), &parts);
-    b.unit("Naval Dominance").empty("No Active Sea Regions").status(CONTROL_LABEL);
+    b.unit("Naval Dominance").empty_because("No Active Sea Regions", &format!("{} and its enemies contest no sea region at this date", viewer.label)).status(CONTROL_LABEL);
     let measured = TextValue::Known(Text::new(MEASURED_TEXT).expect("a fixed sentence is text"));
     if unranked {
         b.unranked(UNRANKED_WHY);

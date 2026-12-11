@@ -14,6 +14,7 @@ pub const LOOK: FlowLook = FlowLook {
     tint: widget_models::flow::Tint::Own,
     drill: None,
     legend: true,
+    none: "No country has volunteers or expeditionary forces abroad at this date",
 };
 
 pub const UNIT: &str = "Divisions";

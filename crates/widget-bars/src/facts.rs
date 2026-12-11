@@ -6,7 +6,7 @@ use widget_core::tooltip::{TipRow, TipValue, exact_of};
 use widget_core::value::Reason;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::RowKey;
-use widget_core::{Fact, Fixed, Format, Formatted, Look, Share, Shown, TextValue, Value};
+use widget_core::{Fact, Fixed, Format, Formatted, Look, Share, Shown, Text, TextValue, Value};
 
 use crate::layout::{Cols, Side, cell, name_of, unrecorded};
 use crate::model::{BarsModel, BarsSpec, Form};
@@ -183,7 +183,7 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &BarsSpec, i: usize) -> Fact
     let mut withheld = None;
     let shape = match form {
         Form::Race => {
-            let value = required(cols.value, &INTEGER);
+            let value = required(cols.value, &INTEGER).worded(text_at(t, i, cols.readout).and_then(TextValue::text).map(Text::as_str));
             let target = held(t, i, cols.target);
             let shortfall = target.as_ref().and_then(|n| {
                 let gap = n.value().difference(value.value()).ok()?;
