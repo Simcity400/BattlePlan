@@ -1753,9 +1753,9 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
             let min = if narrow { st.net_name_narrow } else { st.net_name_min };
             let name_max = st.net_name_max.min(ratio(st.ordered_name_room_ratio).max(min));
             let desired = if widest > 0.0 { (widest + st.ordered_name_pad).ceil() } else { ratio(st.net_name_ratio) };
-            g.name_w = fit_name_plot(avail, min.min(name_max), desired, name_max, st.min_plot);
+            g.name_w = fit_name_plot(avail, min.min(name_max), desired, name_max, st.min_plot).min((avail - st.min_plot).max(0.0));
             g.plot_left = name_x + g.name_w + st.name_gap;
-            g.plot_right = (g.readout_x - st.net_gap).max(g.plot_left + st.min_plot);
+            g.plot_right = (g.readout_x - st.net_gap).max(g.plot_left);
             g.centre = f32::midpoint(g.plot_left, g.plot_right).round();
         }
         Form::Shares => {

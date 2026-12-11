@@ -3486,3 +3486,18 @@ fn an_opponent_flag_whose_name_has_no_room_carries_its_tag_when_its_picture_fail
     assert_eq!(tagged("Rival", 640.0), (true, false), "an opponent named beside its flag keeps the plain hatch");
     assert_eq!(tagged("Unpronounceablerepublicofthenorthernmarches", 320.0), (false, true), "an opponent whose name has no room leaves its flag alone, so the failed picture carries the tag");
 }
+
+#[test]
+fn a_signed_race_never_runs_its_bars_into_its_figures() {
+    let kit = Kit::new();
+    let signed = Format::Number(NumberFormat::new(2).signed().percent(widget_core::format::Percent::Points));
+    let mut b = BarsBuilder::net(1, "Contribution To World Tension", signed, ("In", "Out"), Format::Integer);
+    for (k, n, v) in [("GER", "German Reich", 14_153), ("ITA", "Greater Italy", 2_844), ("SOV", "Soviet Union", -1_869)] {
+        b.row(k, who(n, 0), Value::known(Fixed::new(v, 2).unwrap()));
+    }
+    let m = b.build().unwrap();
+    for w in [420.0, 300.0, 267.0, 240.0] {
+        let g = layout_of(&kit, &m, None, w, 200.0).geo;
+        assert!(g.plot_right <= g.readout_x - g.gap + 0.5, "at {w} px the bars reach {} into the figures starting at {}", g.plot_right, g.readout_x);
+    }
+}
