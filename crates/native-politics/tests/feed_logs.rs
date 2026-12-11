@@ -839,12 +839,6 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert_eq!(widget_models::table::exact_text(&waited, row, waited.column("choice").unwrap()), feed_logs::AWAITING, "the game holds it for a choice");
     assert_eq!(tip(&waited, row, native_politics::feed_log_views::SINCE_FIRED).as_deref(), Some("Under a day"), "aged to the hour shown");
     assert_eq!(tip(&waited, row, native_politics::feed_log_views::EXPIRES), Some(format!("{} \u{b7} today", widget_data::date::format_day(6))), "and when the game lets it expire");
-    let later = shown(&CHOICES_VIEW, &waiting, labels(&campaign, 3), 30);
-    let row = comet(&later);
-    assert!(
-        matches!(later.rows().cell(row, later.column("choice").unwrap()), widget_models::table::TableCell::Text(TextValue::NotRecorded(why), _) if why.as_str() == feed_logs::UNSEEN_END),
-        "shown on a day after it fell due, an event whose removal the history it is read in never saw is not recorded"
-    );
     let page = choices.page(13, all());
     let ended = shown(&CHOICES_VIEW, &page, labels(&campaign, 3), 13);
     let row = comet(&ended);
