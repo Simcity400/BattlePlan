@@ -4261,6 +4261,20 @@ fn a_picture_in_a_name_cell_gives_way_before_a_sorted_heading_is_clipped_and_a_f
         let l = draw(&kit, &flags, None, &TableState::default(), body(w, 300.0)).layout;
         assert!(l.fit.cols.iter().all(|c| c.pictures), "at {w} px a column of flags keeps them");
     }
+    let mut t = TableBuilder::new(1);
+    let item = t.who("item", "Equipment").pinned().id();
+    let made = t.figure("made", "Produced", Format::Integer).priority(3).id();
+    let left = t.figure_as("balance", "Balance", Format::Integer, Kind::TwoWay).unit("Units").priority(1).keep().id();
+    t.sort(item, Direction::Ascending);
+    for (k, n, v) in [("a", "Close Air Support", 3), ("b", "Convoy", 678), ("c", "Motorized Equipment", -12)] {
+        t.row(k).who(item, Who::named(n).art(Art::new(format!("equipment/1/{k}"), k))).value(made, known(4)).value(left, known(v));
+    }
+    let sorted_by_name = t.build().unwrap().into_model();
+    for w in (200..=320).step_by(10).map(|w| w as f32) {
+        let l = draw(&kit, &sorted_by_name, None, &TableState::default(), body(w, 300.0)).layout;
+        let head = l.heads.iter().find(|h| h.column == item.index()).unwrap();
+        assert_eq!(glyphs(&head.text), "Equipment", "at {w} px folding the pictures took the sorted name column below its own heading");
+    }
 }
 
 #[test]

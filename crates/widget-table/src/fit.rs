@@ -132,8 +132,7 @@ fn dates_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
 }
 
 fn first_word(name: &str) -> (&str, bool) {
-    let words = |end: usize| name[..end].trim_end_matches(|c: char| !c.is_alphanumeric());
-    name.char_indices().filter(|(_, c)| c.is_whitespace()).map(|(i, _)| words(i)).find(|w| !w.is_empty()).map_or((name, false), |w| (w, true))
+    widget_core::ctx::word_ends(name).first().map_or((name, false), |&end| (&name[..end], true))
 }
 
 fn least_name_width(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
@@ -667,7 +666,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
         if total(&sized) > width {
             let lead = who_art(model, st) + st.flag_gap;
             for (c, w) in sized.iter_mut().filter(|(c, _)| Some(*c) != country && set(*c).is_none() && pictured(model, *c, placed)) {
-                *w = (*w - lead).max(st.slim_width.min(*w)).ceil();
+                *w = (*w - lead).max(st.slim_width.max(least_head(model, *c, sorted, cx)).min(*w)).ceil();
                 bare.push(*c);
             }
         }
