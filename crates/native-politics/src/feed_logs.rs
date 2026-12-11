@@ -14,10 +14,10 @@ use game_model::decisions::{
 };
 use replay_data::codec::Decoder;
 use replay_data::event_feed_rows::{
-    EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScope, EventFeedScriptChange, EventFeedSource, columns as history_columns,
+    EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScope, EventFeedScriptChange, EventFeedSource, EventPresentation, WindowVerdict, columns as history_columns,
     decisions::Operation,
 };
-use replay_data::rows::{FeedEventRow, TableId, TagHolderRow};
+use replay_data::rows::{FeedEventRow, Recorded, TableId, TagHolderRow};
 use widget_data::date::{format_date_time, format_day};
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
@@ -49,6 +49,10 @@ pub const AWAITING: &str = "Awaiting choice";
 pub const EXPIRED: &str = "Expired without a choice";
 pub const NO_OPTIONS: &str = "The event offers no choice";
 pub const UNSEEN: &str = "The recording does not show whether this event waited for a choice";
+pub const NOT_WRITTEN: &str = "The game writes this description only when it shows the event to a player";
+pub const NOT_WRITTEN_WORD: &str = "Not Written";
+const WINDOW_UNKNOWN: u8 = 0;
+const WINDOW_NOT_SHOWN: u8 = 1;
 pub const STOPPED: &str = "The recording stopped following this event before it was answered or expired";
 pub const UNSEEN_END: &str = "The recording did not see this event answered or expire";
 
@@ -71,7 +75,7 @@ pub const REMOVED_WORD: &str = "Removed";
 pub const REENABLE_COOLDOWN_WORD: &str = "Re-enable cooldown";
 pub const CHOSEN: &str = "Chosen";
 
-const FEED_FIELDS: [&str; 19] = [
+const FEED_FIELDS: [&str; 21] = [
     "hour",
     "read_hour",
     "kind",
@@ -91,6 +95,8 @@ const FEED_FIELDS: [&str; 19] = [
     "coverage",
     "numeric_target",
     "scopes",
+    "window",
+    "presentation",
 ];
 pub(crate) const APPEARANCE_FIELDS: [&str; 1] = ["cosmetic_tag"];
 pub(crate) const PARTY_FIELDS: [&str; 2] = ["is_ruling", "token"];
@@ -152,7 +158,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 8,
+    version: 10,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every pending event the recording saw fire for a country, born at its firing; the option chosen is its child row, linked by the game's instance of the pending event",
@@ -588,6 +594,23 @@ fn event_cells(definitions: &Definitions, naming: Naming<'_>, token: Option<&str
     }
 }
 
+fn window_key(edge: &Edge) -> NameKey {
+    match edge.window {
+        Some(code) if code != u32::from(WindowVerdict::Requested.code()) => NameKey::Code(WINDOW_NOT_SHOWN),
+        _ => NameKey::Code(WINDOW_UNKNOWN),
+    }
+}
+
+fn described(definitions: &Definitions, token: Option<&str>, description: Cell, window: &NameKey) -> Cell {
+    match window {
+        NameKey::Recorded(text) if !matches!(description, Cell::Text(TextValue::Known(_))) => Text::new(text.trim()).map_or(description, |text| Cell::Text(TextValue::Known(text))),
+        NameKey::Code(WINDOW_NOT_SHOWN) if token.is_some_and(|token| matches!(definitions.event(token), Ok(Some(event)) if event.description_key.is_err())) => {
+            Cell::Text(TextValue::NotApplicable(reason(NOT_WRITTEN)))
+        }
+        _ => description,
+    }
+}
+
 fn opened_before_title(title: &Cell) -> Cell {
     match title {
         Cell::Text(TextValue::Known(text)) => Cell::Text(TextValue::Partial { text: text.clone(), reason: reason(OPENED_BEFORE), bound: Bound::Partial }),
@@ -651,13 +674,16 @@ pub fn choice_hidden(facts: &Facts, key: &NameKey) -> bool {
 }
 
 pub fn choices_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
-    let (event, opened, option, fired) = match key?.list() {
-        [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option] => (event, opened, option, None),
-        [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option, fired] => (event, opened, option, occurrence::fired_ref(fired)?),
+    let unknown = NameKey::Code(WINDOW_UNKNOWN);
+    let (event, opened, option, fired, window) = match key?.list() {
+        [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option] => (event, opened, option, None, &unknown),
+        [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option, fired] => (event, opened, option, occurrence::fired_ref(fired)?, &unknown),
+        [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option, fired, window] => (event, opened, option, occurrence::fired_ref(fired)?, window),
         _ => return None,
     };
     let naming = Naming::fired(&facts.names, &facts.scripted, fired);
     let (title, description, art) = event_cells(&facts.definitions, naming, text_of_key(event)?);
+    let description = described(&facts.definitions, text_of_key(event)?, description, window);
     let title = if *opened == 0 { title } else { opened_before_title(&title) };
     Some(Named::Cells(vec![title, option_cell(&facts.definitions, naming, option)?, description, art, letter_cell(option)?, token_cell(text_of_key(event)?)]))
 }
@@ -964,6 +990,8 @@ struct Edge {
     political_power: Option<Option<i64>>,
     command_power: Option<Option<i64>>,
     scopes: Option<Vec<EventFeedScope>>,
+    window: Option<u32>,
+    presentation: Option<EventPresentation>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -998,7 +1026,7 @@ pub struct FeedLog {
     holding: Holding,
     look: LookTracker,
     history: HistoryReader,
-    fields: [usize; 19],
+    fields: [usize; 21],
     seen: Kept<u128, ()>,
     partial_reads: Kept<i32, ()>,
     open: Kept<(u64, u64), u64>,
@@ -1372,7 +1400,7 @@ impl FeedLog {
     }
 
     fn read(&self, rows: &In<'_>, at: u32, key: u128) -> Option<Edge> {
-        let [hour, read, kind, actor, actor_slot, target, target_slot, token, days, opener, option, country_target, instance, lifecycle, pp, cp, _, numeric_target, scopes] = self.fields;
+        let [hour, read, kind, actor, actor_slot, target, target_slot, token, days, opener, option, country_target, instance, lifecycle, pp, cp, _, numeric_target, scopes, window, presentation] = self.fields;
         let n = |column: usize| rows.number(column, at);
         let id = |column: usize| n(column).and_then(|raw| u32::try_from(raw).ok()).filter(|&id| id != 0);
         let slot_of = |column: usize| n(column).and_then(|raw| u32::try_from(raw).ok()).filter(|&s| s != TagHolderRow::NONE);
@@ -1396,13 +1424,15 @@ impl FeedLog {
             political_power: read_optional_i64(rows, pp, at),
             command_power: read_optional_i64(rows, cp, at),
             scopes: occurrence::scopes(rows, scopes, at),
+            window: n(window).and_then(|code| u32::try_from(code).ok()),
+            presentation: rows.recorded(presentation, at).then(|| rows.opaque::<Option<EventPresentation>>(presentation, at)).flatten().and_then(Result::ok).flatten(),
         })
     }
 
     fn wanted(&self, kind: u8) -> bool {
         match self.which {
             Which::Decisions => matches!(kind, 11..=16 | 18..=23),
-            Which::Choices => matches!(kind, SCRIPT_EVENT | NEWS_EVENT | EVENT_OPTION),
+            Which::Choices => matches!(kind, SCRIPT_EVENT | NEWS_EVENT | EVENT_OPTION | FeedEventRow::WINDOW_PRESENTED),
         }
     }
 
@@ -1491,6 +1521,8 @@ impl FeedLog {
                 let held = occurrence::fired_ref(&fired).flatten();
                 let naming = Naming::fired(&self.names, &self.scripted, held);
                 let (name, description, art) = event_cells(&self.definitions, naming, edge.token.as_deref());
+                let window = window_key(edge);
+                let description = described(&self.definitions, edge.token.as_deref(), description, &window);
                 let offers = edge.token.as_deref().is_none_or(|token| !matches!(self.definitions.event(token), Ok(Some(event)) if event.option_keys.is_empty()));
                 let state = if offers { Unanswered::Unseen } else { Unanswered::NoOptions };
                 let unanswered = state.key();
@@ -1514,7 +1546,7 @@ impl FeedLog {
                         state.hour(),
                     ],
                     slot,
-                    NameKey::List(vec![optional_text(edge.token.as_deref()), unanswered, fired]),
+                    NameKey::List(vec![optional_text(edge.token.as_deref()), unanswered, fired, window]),
                 )
             }
         };
@@ -1651,7 +1683,7 @@ impl FeedLog {
                 let (child_option, child_key) = if edge.kind == EVENT_OPTION {
                     let key = option_key(token, edge.option);
                     let fired = match occurrence.named.list() {
-                        [_, _, fired] => fired.clone(),
+                        [_, _, fired, ..] => fired.clone(),
                         _ => occurrence::event_key(edge.hour, edge.scopes.as_deref(), &self.holding),
                     };
                     let held = occurrence::fired_ref(&fired).flatten();
@@ -1705,6 +1737,10 @@ impl FeedLog {
     ) {
         let generation = (edge.key >> 64) as u64;
         let sequence = edge.key as u64;
+        if edge.kind == FeedEventRow::WINDOW_PRESENTED {
+            self.presented(edge);
+            return;
+        }
         let id = match self.which {
             Which::Decisions => {
                 let opens = edge.opener.is_none();
@@ -1797,7 +1833,9 @@ impl FeedLog {
                 cells[choice::NAME] = opened_before_title(&cells[choice::NAME]);
             }
             let named = match (which, occurrence.named.list()) {
-                (Which::Choices, [event, option, fired]) => NameKey::List(vec![NameKey::Code(KEY_CHOICE), event.clone(), NameKey::Code(u8::from(occurrence.unread.as_deref() == Some(OPENED_BEFORE))), option.clone(), fired.clone()]),
+                (Which::Choices, [event, option, fired, rest @ ..]) => NameKey::List(
+                    [NameKey::Code(KEY_CHOICE), event.clone(), NameKey::Code(u8::from(occurrence.unread.as_deref() == Some(OPENED_BEFORE))), option.clone(), fired.clone()].into_iter().chain(rest.iter().cloned()).collect(),
+                ),
                 _ => occurrence.named.clone(),
             };
             self.keyed.set(&RowKey::new(id.to_string()), named);
@@ -1822,6 +1860,25 @@ impl FeedLog {
 }
 
 impl FeedLog {
+    fn presented(&mut self, edge: &Edge) {
+        let Some(shown) = &edge.presentation else { return };
+        let Recorded::Value(bytes) = &shown.description else { return };
+        let Some(text) = std::str::from_utf8(bytes).ok().map(str::trim).filter(|text| !text.is_empty()) else { return };
+        let found = self.open.iter().filter(|(key, _)| key.1 == u64::from(shown.instance)).map(|(_, id)| *id).max();
+        let Some(occurrence) = found.and_then(|id| self.occurrences.get_mut(&id)) else { return };
+        let NameKey::List(parts) = &occurrence.named else { return };
+        if parts.len() != 4 || occurrence.token.as_deref().is_some_and(|token| shown.token != Recorded::Value(token.as_bytes().to_vec())) {
+            return;
+        }
+        let window = NameKey::Recorded(Arc::from(text));
+        let description = described(&self.definitions, occurrence.token.as_deref(), occurrence.cells[choice::DESCRIPTION].clone(), &window);
+        let mut parts = parts.clone();
+        parts[3] = window;
+        occurrence.named = NameKey::List(parts);
+        occurrence.cells[choice::DESCRIPTION] = description;
+        occurrence.touched = true;
+    }
+
     fn awaiting(&self) -> Vec<u64> {
         self.occurrences.iter().filter(|(_, o)| o.card_status == Some(CardStatus::Active) && o.unread.is_none()).map(|(&id, _)| id).collect()
     }
@@ -2007,7 +2064,7 @@ impl Stream for FeedLog {
         let first = self.first.unwrap_or(at.hour);
         let mut rows = if events.whole && !events.resumed { events.rows() } else { events.touched() };
         rows.sort_unstable_by_key(|&(_, key)| key);
-        let [_, read_col, kind_col, .., coverage_col, _, _] = self.fields;
+        let [_, read_col, kind_col, .., coverage_col, _, _, _, _] = self.fields;
         let complete_code = i64::from(EventFeedCoverage::Complete as u32);
         let mut edges = Vec::new();
         for (slot, key) in rows {

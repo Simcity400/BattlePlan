@@ -419,7 +419,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let country = t.flags("country", "Country").id();
     let option = t.text("choice", "Choice").id();
     let resolved = t.date("resolved", "Resolved").absent(reason(feed_logs::NO_CHOICE)).id();
-    let description = t.text("description", "Description").id();
+    let description = t.text("description", "Description").inapplicable(feed_logs::NOT_WRITTEN_WORD).id();
     let view = t.action("view", VIEW).id();
     t.title(CHOICES.title);
     views::log::gaps(&mut t, page);

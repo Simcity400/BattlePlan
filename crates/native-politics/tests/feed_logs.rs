@@ -133,6 +133,13 @@ impl DefinitionSource for Content {
                 option_keys: vec![Ok(Some("synth_event_envoy.a".to_owned()))],
                 hidden: false,
             })),
+            "synth_event_omen" => Ok(Some(definitions::Event {
+                title_key: Ok(Some("synth_event_omen.t".to_owned())),
+                description_key: Err("events/synth.txt:1 event synth_event_omen has different description candidates; exact selection needs historical triggers and an unrecorded high-resolution seed".to_owned()),
+                picture: Ok(None),
+                option_keys: vec![Ok(Some("synth_event_omen.a".to_owned()))],
+                hidden: false,
+            })),
             "synth_news_comet" => Ok(Some(definitions::Event {
                 title_key: Ok(Some("synth_news_comet.t".to_owned())),
                 description_key: Ok(None),
@@ -683,6 +690,59 @@ fn event_and_decision_text_is_named_in_the_scopes_its_occurrence_recorded() {
     let demand = &decisions.page(1, all()).rows[0].occurrence;
     assert_eq!(words(&demand.cells[decision::NAME]).as_deref(), Some("Demand Tribute from slot 1 at hour 1"), "a targeted decision's FROM is its target at the hour it was taken");
     assert_eq!(words(&demand.cells[decision::CATEGORY]).as_deref(), Some("slot 0 at hour 1 Works"), "a category is named for the deciding country");
+}
+
+fn omens(hour: u32) -> Vec<FeedEventRow> {
+    let h = i32::try_from(hour).unwrap();
+    let verdict = |verdict: replay_data::event_feed_rows::WindowVerdict| Recorded::Value(Some(u32::from(verdict.code())));
+    match hour {
+        1 => vec![
+            FeedEventRow { window: verdict(replay_data::event_feed_rows::WindowVerdict::AiControlled), instance: Some(90), ..edge(1, h, feed_logs::SCRIPT_EVENT, MNN, MNN, "synth_event_omen") },
+            FeedEventRow { window: verdict(replay_data::event_feed_rows::WindowVerdict::Requested), instance: Some(91), ..edge(2, h, feed_logs::SCRIPT_EVENT, KRR, KRR, "synth_event_omen") },
+            FeedEventRow { window: Recorded::NotRecorded, instance: Some(92), ..edge(3, h, feed_logs::SCRIPT_EVENT, KRR, KRR, "synth_event_omen") },
+        ],
+        2 => vec![FeedEventRow {
+            generation: FeedEventRow::DERIVED,
+            sequence: 7,
+            kind: FeedEventRow::WINDOW_PRESENTED,
+            instance: Some(91),
+            presentation: Recorded::Value(Some(replay_data::event_feed_rows::EventPresentation {
+                instance: 91,
+                token: Recorded::Value(b"synth_event_omen".to_vec()),
+                description: Recorded::Value(b"The omen is read aloud in the Korran court.".to_vec()),
+                ..Default::default()
+            })),
+            ..edge(7, h, FeedEventRow::WINDOW_PRESENTED, KRR, 0, "synth_event_omen")
+        }],
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_description_the_game_picks_by_triggers_is_the_shown_window_or_was_never_written() {
+    let rec = recording(1, |s, ord| {
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        snapshot(s, TableId::EventFeedHistory, &history(ord));
+        snapshot(s, TableId::FeedEvents, &omens(ord));
+    });
+    let campaign = Campaign {
+        recording: rec,
+        stretches: vec![(0, 0, 3)],
+        span: Span::new(0, 3).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(Names::with_source(Arc::new(Localised))), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    };
+    let mut choices = dataset_fixtures::log(&campaign, Registration::Stream(&CHOICES_DATASET), &CHOICES.instance(CHOICES.defaults()));
+    let page = choices.page(3, all());
+    let described = |id: u64| page.rows.iter().find(|row| row.occurrence.id == id).expect("each firing is an occurrence").occurrence.cells[choice::DESCRIPTION].clone();
+    let ai = described(0);
+    assert!(matches!(&ai, Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == feed_logs::NOT_WRITTEN), "a country the game runs never had this text written: {ai:?}");
+    assert_eq!(words(&described(1)).as_deref(), Some("The omen is read aloud in the Korran court."), "the player's window shows the text the game picked");
+    assert!(matches!(described(2), Cell::Text(TextValue::NotRecorded(_))), "without the firing's window decision the text stays not recorded");
+    let model = table(&CHOICES_VIEW, choices_table, &page, labels(&campaign, 3), None);
+    let row = (0..model.rows().len()).find(|&row| widget_models::table::exact_text(&model, row, model.column("description").unwrap()) == feed_logs::NOT_WRITTEN_WORD);
+    assert!(row.is_some(), "the table says the column's word for a description never written");
 }
 
 #[test]
