@@ -1899,20 +1899,20 @@ fn charted_over_time(registration: &Registration) -> bool {
 #[test]
 fn every_form_is_declared_once_and_every_live_one_is_registered() {
     let names: Vec<&str> = crate::decl::DECLS.iter().map(|decl| decl.name).collect();
-    assert_eq!(names.len(), 70);
+    assert_eq!(names.len(), 71);
     let mut unique = names.clone();
     unique.sort_unstable();
     unique.dedup();
-    assert_eq!(unique.len(), 70);
+    assert_eq!(unique.len(), 71);
     for decl in crate::decl::DECLS {
         assert!(registration(decl.name).is_some(), "{} is not registered by any native crate", decl.name);
     }
-    assert_eq!(fold_shapes_names().len(), 66);
+    assert_eq!(fold_shapes_names().len(), 67);
     for (name, _, _) in dataset_fixtures::shapes::SHAPES {
         assert!(names.contains(name), "{name} has a proven form but no declaration");
     }
     let streams: BTreeSet<&str> = crate::decl::STREAMS.iter().map(|decl| decl.name).collect();
-    assert_eq!((crate::decl::STREAMS.len(), streams.len()), (19, 19), "the 19 streams are declared once each");
+    assert_eq!((crate::decl::STREAMS.len(), streams.len()), (18, 18), "the 18 streams are declared once each");
     for decl in crate::decl::STREAMS {
         let registration = registration(decl.name).unwrap_or_else(|| panic!("{} is not registered by any native crate", decl.name));
         assert!(!names.contains(&decl.name), "{} is declared among the forms and the streams", decl.name);

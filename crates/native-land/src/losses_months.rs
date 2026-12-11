@@ -74,7 +74,7 @@ pub static DATASET: StreamDataset = StreamDataset {
         crate::losses_month_totals::LOGGING_INPUTS[2],
     ],
     kind: Kind::Series,
-    seed: Seed::HourBefore,
+    seed: Seed::BranchStart,
     open: |_, _| Box::new(LossesMonths::new()),
 };
 
@@ -436,13 +436,6 @@ impl Stream for LossesMonths {
 
     fn takes_up_load_hour(&self) -> bool {
         true
-    }
-
-    fn joined(&mut self, seam: dataset::fold::Seam) {
-        if seam.first != seam.last {
-            self.month = None;
-            self.unlogged.clear();
-        }
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
