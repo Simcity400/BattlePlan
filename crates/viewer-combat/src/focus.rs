@@ -358,6 +358,8 @@ mod tests {
         );
         let mut focus = Focus::default();
         let target = |focus: &Focus| focus.stop(&stops).map(|stop| stop.name.clone());
+        let close = stops.iter().find(|stop| stop.target == Target::Window(CLOSE.into())).unwrap();
+        assert_eq!((close.name.as_str(), close.shortcut.as_deref()), ("Close", Some("Escape")), "a window's close is named for what it does, with its key");
         assert_eq!(focus.key(&stops, Key::Next), (false, None), "arrows belong to the map's camera until a control is focused");
         assert_eq!(focus.key(&stops, Key::Tab), (true, None));
         assert_eq!(target(&focus).as_deref(), Some("Slot(0)"));
