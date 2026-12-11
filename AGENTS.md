@@ -49,14 +49,14 @@ The most common defect here is a change that works on the tested path and is mis
 
 ## Building and verifying
 
-- Build release only to run. Ship via Actions. Before review run `python tools/cargo.py clippy -p <crate> --all-targets --no-deps`.
+- Build `--release` only for perf runs or non-UI binaries; ship via Actions. Before review run `python tools/cargo.py clippy -p <crate> --all-targets --no-deps`.
 - Use Boat only on request or with overflow enabled.
 - CI runs suites. Merge on green `check` only. Just before pushing run `python tools/ci.py check` once. Checks go in `tools/ci.toml`.
 - Test behaviour that can break: format readers and writers, recovery, parsing of game and mod files, and the logic a bug fix changed. Leave out what the types already guarantee and tests that mirror the implementation.
 - Extend before you add: put the case in an existing test where one fits. Test at the lowest layer that fails on `main`, not again in a wrapper.
 - A logic, data or format bug gets a failing test first, then the fix. A recording bug gets a `recorder-oracle-*` case that fails before the fix. A purely visual bug gets before/after captures and no test. Flaky tests are fixed, not retried.
-- See a visual change with `python tools/dev.py shot` (`--help`): it rebuilds through the fast `dev-app` profile and writes PNGs without a window, in seconds. Look with it while working; goldens stay the tests.
-- A user-visible UI change still gets one pass in the running app, done once by the primary agent after integrating. Subagents never open the app window.
+- Check visual changes with `python tools/dev.py shot` (`--help`): fast `dev-app` rebuilds in seconds, headless PNGs; goldens stay the tests.
+- A user-visible UI change gets one pass in the running app via `python tools/dev.py app` (`dev-app`, not `--release`), once after integrating. Subagents never open the window.
 - One agent runs the game at a time. Load straight into a save (`-ContinueLastSave`), never through the main menu unless you need a new save.
 
 ## Code
