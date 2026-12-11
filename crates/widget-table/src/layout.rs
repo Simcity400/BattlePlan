@@ -484,6 +484,10 @@ pub fn foot_in_view(model: &TableModel, state: &TableState, top: Option<u32>, vi
         .count();
     let sorted = order::effective_sort(spec, order::wanted(model, &state.sort)).map(|(c, _)| usize::from(c));
     let (words, unit) = foot_words(model, rows, sorted, top);
+    let words = match &spec.end_note {
+        Some(_) if top != state.top.or(spec.top) => format!("{} \u{b7} {words}", counted_words(model, rows, top)),
+        _ => words,
+    };
     let words = match view {
         Some((first, last)) => format!("{words} \u{b7} {}", InView { first, last }.words()),
         None => words,
@@ -526,6 +530,11 @@ pub fn foot_words(model: &TableModel, rows: usize, sorted: Option<usize>, top: O
     if let Some(note) = &spec.end_note {
         return (note.to_string(), unit);
     }
+    (counted_words(model, rows, top), unit)
+}
+
+fn counted_words(model: &TableModel, rows: usize, top: Option<u32>) -> String {
+    let spec = model.spec();
     let country = crate::choices::country_column(model).is_some();
     let (one, many) = match &spec.noun {
         Some((one, many)) => (one.to_string(), many.to_string()),
@@ -533,12 +542,11 @@ pub fn foot_words(model: &TableModel, rows: usize, sorted: Option<usize>, top: O
         None => ("Row".to_owned(), "Rows".to_owned()),
     };
     let count = widget_core::frame::count_words;
-    let words = match top.map(|t| t as usize).filter(|&t| t < rows) {
+    match top.map(|t| t as usize).filter(|&t| t < rows) {
         Some(t) => format!("Top {} Of {} {many}", count(t), count(rows)),
         None if rows == 1 => format!("1 {one}"),
         None => format!("{} {many}", count(rows)),
-    };
-    (words, unit)
+    }
 }
 
 #[derive(Clone, Debug)]

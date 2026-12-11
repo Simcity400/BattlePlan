@@ -14,7 +14,9 @@ pub struct Metrics {
     pub chevron: f32,
     pub chevron_ink: ColourRole,
     pub ink: ColourRole,
+    pub lifted_ink: ColourRole,
     pub held_ink: ColourRole,
+    pub resting_plate: bool,
 }
 
 pub fn shell(c: &ChromeStyle) -> Metrics {
@@ -30,7 +32,9 @@ pub fn shell(c: &ChromeStyle) -> Metrics {
         chevron: c.side_chev_size,
         chevron_ink: c.shell_faint_ink,
         ink: c.shell_ink,
+        lifted_ink: c.shell_ink,
         held_ink: c.shell_quiet_ink,
+        resting_plate: true,
     }
 }
 
@@ -47,12 +51,22 @@ pub fn widget(tokens: &Tokens, f: &FrameStyle) -> Metrics {
         chevron: f.chevron_size,
         chevron_ink: f.chevron_mark,
         ink: f.chip_ink,
+        lifted_ink: f.chip_lifted_ink,
         held_ink: f.chip_held_ink,
+        resting_plate: f.show_resting_chip_plate,
     }
 }
 
-pub fn label_ink(m: &Metrics, held: bool) -> ColourRole {
-    if held { m.held_ink } else { m.ink }
+pub fn label_ink(m: &Metrics, lifted: bool, held: bool) -> ColourRole {
+    match (held, lifted) {
+        (true, _) => m.held_ink,
+        (false, true) => m.lifted_ink,
+        (false, false) => m.ink,
+    }
+}
+
+pub fn plated(m: &Metrics, lifted: bool) -> bool {
+    lifted || m.resting_plate
 }
 
 #[derive(Clone, Copy, Debug)]

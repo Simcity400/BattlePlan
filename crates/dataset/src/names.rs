@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use widget_data::{Bound, Reason, Text, TextValue};
 
+use crate::keyed::NameKey;
 use crate::later::Later;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,11 +59,58 @@ pub enum Scope<'a> {
     Occurrence(&'a Occurrence),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextScope {
+    Country(u32),
+    Tag(Arc<str>),
+    Faction(u64),
+    Occurrence(Occurrence),
+}
+
+const SCOPE_COUNTRY: u8 = 0;
+const SCOPE_TAG: u8 = 1;
+const SCOPE_FACTION: u8 = 2;
+const SCOPE_OCCURRENCE: u8 = 3;
+
+impl TextScope {
+    pub fn scope(&self) -> Scope<'_> {
+        match self {
+            Self::Country(slot) => Scope::Country(*slot),
+            Self::Tag(tag) => Scope::Tag(tag),
+            Self::Faction(faction) => Scope::Faction(*faction),
+            Self::Occurrence(occurrence) => Scope::Occurrence(occurrence),
+        }
+    }
+
+    pub fn key(&self, key: &str, hour: i32) -> NameKey {
+        let scope = match self {
+            Self::Country(slot) => vec![NameKey::Code(SCOPE_COUNTRY), NameKey::Id(u64::from(*slot))],
+            Self::Tag(tag) => vec![NameKey::Code(SCOPE_TAG), NameKey::Recorded(Arc::clone(tag))],
+            Self::Faction(faction) => vec![NameKey::Code(SCOPE_FACTION), NameKey::Id(*faction)],
+            Self::Occurrence(occurrence) => vec![NameKey::Code(SCOPE_OCCURRENCE), NameKey::Bytes(Arc::from(occurrence.bytes()))],
+        };
+        NameKey::List(vec![NameKey::Spelling(Arc::from(key)), NameKey::Hour(hour), NameKey::List(scope)])
+    }
+
+    pub fn of_key(key: &NameKey) -> Option<(&str, i32, TextScope)> {
+        let [NameKey::Spelling(text), NameKey::Hour(hour), NameKey::List(scope)] = key.list() else { return None };
+        let scope = match scope.as_slice() {
+            [NameKey::Code(SCOPE_COUNTRY), NameKey::Id(slot)] => Self::Country(u32::try_from(*slot).ok()?),
+            [NameKey::Code(SCOPE_TAG), NameKey::Recorded(tag)] => Self::Tag(Arc::clone(tag)),
+            [NameKey::Code(SCOPE_FACTION), NameKey::Id(faction)] => Self::Faction(*faction),
+            [NameKey::Code(SCOPE_OCCURRENCE), NameKey::Bytes(bytes)] => Self::Occurrence(Occurrence::of(bytes).ok()?),
+            _ => return None,
+        };
+        Some((text, *hour, scope))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Holds {
     Country(u32),
     State(u32),
     CountryState { country: u32, state: u32 },
+    Character(u32),
     Unproven(Arc<str>),
 }
 
@@ -84,6 +132,7 @@ const HOLDS_COUNTRY: u8 = 0;
 const HOLDS_STATE: u8 = 1;
 const HOLDS_COUNTRY_STATE: u8 = 2;
 const HOLDS_UNPROVEN: u8 = 3;
+const HOLDS_CHARACTER: u8 = 4;
 
 impl Occurrence {
     pub fn bytes(&self) -> Vec<u8> {
@@ -102,6 +151,10 @@ impl Occurrence {
                     w.u8(HOLDS_COUNTRY_STATE);
                     w.u64(u64::from(*country));
                     w.u64(u64::from(*state));
+                }
+                Holds::Character(character) => {
+                    w.u8(HOLDS_CHARACTER);
+                    w.u64(u64::from(*character));
                 }
                 Holds::Unproven(why) => {
                     w.u8(HOLDS_UNPROVEN);
@@ -126,6 +179,7 @@ impl Occurrence {
                 HOLDS_STATE => Holds::State(word(r)?),
                 HOLDS_COUNTRY_STATE => Holds::CountryState { country: word(r)?, state: word(r)? },
                 HOLDS_UNPROVEN => Holds::Unproven(r.str()?),
+                HOLDS_CHARACTER => Holds::Character(word(r)?),
                 tag => return Err(CodecError::BadTag(tag)),
             };
             let (root, from, prev) = (word(r)?, word(r)?, word(r)?);
@@ -308,6 +362,11 @@ impl Names {
 
     pub fn text_in(&self, key: &str, scripted: &Scripted, scope: Scope<'_>, hour: i32) -> TextValue {
         self.text_with_in(key, &[], scripted, scope, hour)
+    }
+
+    pub fn text_scoped(&self, key: &NameKey, scripted: &Scripted) -> Option<TextValue> {
+        let (text, hour, scope) = TextScope::of_key(key)?;
+        Some(self.text_in(text, scripted, scope.scope(), hour))
     }
 
     pub fn text_with_in(&self, key: &str, args: &[(&str, Arg<'_>)], scripted: &Scripted, scope: Scope<'_>, hour: i32) -> TextValue {
@@ -501,6 +560,14 @@ mod tests {
         let unwired = names.text_in("ZZ_ARTILLERY", &Scripted::default(), Scope::Country(7), 40);
         assert!(matches!(&unwired, TextValue::Partial { reason, .. } if reason.as_str().contains("written recording")), "{unwired:?}");
         assert!(names.is_scripted("ZZ_ARTILLERY") && !names.is_scripted("ZZ_PLAIN"));
+        for (scope, hour, shown) in [(TextScope::Country(7), 40, "Quorlish Artillery"), (TextScope::Tag(Arc::from("ZZQ")), 41, "Zedish Artillery")] {
+            let key = scope.key("ZZ_ARTILLERY", hour);
+            let mut w = widget_data::model::Writer::default();
+            key.put(&mut w);
+            let kept = crate::keyed::NameKey::take(&mut widget_data::model::Reader::new(&w.bytes)).unwrap();
+            assert_eq!(names.text_scoped(&kept, &scripted), Some(TextValue::Known(Text::new(shown).unwrap())), "a name kept with its scope and hour is named in them when read back");
+        }
+        assert_eq!(names.text_scoped(&crate::keyed::NameKey::Code(0), &scripted), None, "a key of another shape is not a scoped name");
     }
 
     struct Templates;

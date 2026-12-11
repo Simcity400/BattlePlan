@@ -151,7 +151,7 @@ impl Paint<'_> {
         let top = if below { cut.rect.y1 + gap } else { cut.rect.y0 - gap - height };
         let chip = Rect::new(cut.rect.x0, top, cut.rect.x0 + width, top + height);
         let radius = self.cx.radius(c.chip_radius);
-        b.rect(Key::of("inspect chip"), chip, &RectStyle::fill(self.cx.ink(c.overlay_plate)).radius(radius).stroke(c.control_stroke * s, self.cx.ink(c.overlay_line)));
+        b.rect(Key::of("inspect chip"), chip, &RectStyle::fill(self.cx.ink(c.overlay_plate)).radius(radius).stroke(c.control_stroke * s, self.cx.ink(c.overlay_edge)));
         let baseline = f32::midpoint(chip.y0, chip.y1) + f32::midpoint(shaped.ascent - shaped.descent, 0.0);
         b.text(Key::of("inspect label"), Point::new((chip.x0 + pad_x).round(), baseline.round()), &shaped, self.cx.ink(c.overlay_ink));
     }

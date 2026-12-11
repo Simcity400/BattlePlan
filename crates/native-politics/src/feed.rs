@@ -179,7 +179,7 @@ const INPUTS: [Input; 18] = [
 
 pub static FEED_LOG: Descriptor = Descriptor {
     name: "politics.feed",
-    version: 9,
+    version: 11,
     title: "Event feed",
     shape: Shape::Log,
     key: "One occurrence for every dated event the recording holds or derives of the kinds the feed lists: native war, peace, annexation, release, state and guarantee events, country or news events fired, options chosen, decisions, event windows, nuclear strikes, war starts, capitulations, inferred peace (amended when a late native peace arrives), faction joins and departures, subject relations and finished special projects; its child rows are the event's recorded details",
@@ -492,6 +492,7 @@ impl Context<'_> {
         let (names, definitions) = (self.names, self.definitions);
         let (list, fired) = match key.list() {
             [NameKey::Code(words::EVENT | words::DECISION | words::OPTION | words::DESCRIPTION | words::CATEGORY), _, fired] | [NameKey::Code(words::DESCRIPTION), _, fired, _] => (&key.list()[..2], occurrence::fired_ref(fired)?),
+            [NameKey::Code(words::NOT_OFFERED), _, _, _, fired] => (&key.list()[..4], occurrence::fired_ref(fired)?),
             other => (other, None),
         };
         let naming = Naming::fired(names, self.scripted, fired);
@@ -1691,7 +1692,7 @@ impl Feed {
                         }
                         if let Some(token) = token.as_deref() {
                             for ordinal in (0..shown.option_count).filter(|&ordinal| !options.iter().any(|shown| shown.ordinal == Some(ordinal))) {
-                                details.push(Detail::named(date, "Option not offered", code(words::NOT_OFFERED, [spelling(token), NameKey::Id(u64::from(ordinal)), NameKey::Id(u64::from(shown.option_count))])));
+                                details.push(Detail::named(date, "Option not offered", code(words::NOT_OFFERED, [spelling(token), NameKey::Id(u64::from(ordinal)), NameKey::Id(u64::from(shown.option_count)), occurrence::unscoped_key(date)])));
                             }
                         }
                     }
@@ -1699,7 +1700,7 @@ impl Feed {
                 }
                 let title = match (&shown.title, &token) {
                     (Recorded::Value(title), _) if utf8(title).is_some() => kept(&words(utf8(title).unwrap_or_default())),
-                    (_, Some(token)) => code(words::EVENT, [optional(Some(token))]),
+                    (_, Some(token)) => code(words::EVENT, [optional(Some(token)), occurrence::unscoped_key(date)]),
                     _ => kept(&TextValue::NotRecorded(reason("The window's title was not recorded"))),
                 };
                 let picture = match &shown.picture {

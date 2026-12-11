@@ -1292,17 +1292,21 @@ fn a_table_in_a_page_keeps_its_columns_at_their_content_and_a_top_n_shows_the_ro
     let l = tile.layout().unwrap();
     assert!(tile.fit() < rules.stop && (l.fit.content - l.body.width()).abs() < 2.0, "a tile still spreads its spare room over its figures: {} of {} at {}", l.fit.content, l.body.width(), tile.fit());
 
-    let top = |n: u32| {
+    let noted = |n: u32, note: Option<&str>| {
         let mut t = TableBuilder::new(1);
         let who = t.who("c", "Country").pinned().id();
         let s = t.figure("s", "Score", Format::Integer).id();
         t.sort(s, Direction::Descending).ranked().top(n);
+        if let Some(note) = note {
+            t.end_note(note);
+        }
         for i in 0..40usize {
             let k = format!("r{i:02}");
             t.row(&k).who(who, Who::named(&format!("Country {i}")).art(Art::new(format!("flag:{k}"), &*k))).value(s, known((40 - i) as i64)).country(&k);
         }
         t.build().unwrap().into_model()
     };
+    let top = |n: u32| noted(n, None);
     let shown = |p: &widget_core::Panel<TableFamily>| p.layout().unwrap().placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).count();
     let said = |p: &widget_core::Panel<TableFamily>| TableFamily::in_view(p.model().unwrap(), p.state(), p.layout().unwrap()).and_then(|f| f.scope).map(|s| s.text);
     let tile = laid(top(3), (560.0, 280.0));
@@ -1316,6 +1320,32 @@ fn a_table_in_a_page_keeps_its_columns_at_their_content_and_a_top_n_shows_the_ro
     assert_eq!(said(&page).as_deref(), Some(format!("Top {n} Of 40 Countries").as_str()), "the foot says how many the page shows");
     let taller = laid(top(3), (1600.0, 1200.0));
     assert!(shown(&taller) > n, "a taller page shows more: {} after {n}", shown(&taller));
+    let ranked = laid(noted(3, Some("Ranked By Score")), (1600.0, 860.0));
+    assert_eq!(said(&ranked).as_deref(), Some(format!("Top {n} Of 40 Countries \u{b7} Ranked By Score").as_str()), "a foot that is a note says how many the page shows before it");
+    let tile = laid(noted(3, Some("Ranked By Score")), (560.0, 280.0));
+    assert_eq!(said(&tile).as_deref(), Some("Ranked By Score"), "and in a tile it is the note alone, as before");
+    let scale = Scale::new(rules.stop).unwrap();
+    let held = Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), scale).type_capped(Scale::ONE, rules.title, rules.type_title), styles: FamilyStyles::at(scale), text: MonoMeasure { em: 0.55 } };
+    assert!(widget_core::natural::held(&held.cx()), "a body at the stop has its type held");
+    let mut t = TableBuilder::new(1);
+    let stat = t.who("stat", "Stat").pinned().id();
+    let subject = || crate::model::Subject { art: None, flag: Some(Art::new("flag:AAA", "AAA")), sub: Some("Invented Republic of Elsewhere".into()), short: Some("AAA".into()), mark: None };
+    let designs: Vec<_> = ["Invented Carbine Mk2", "Invented Carbine Mk1"].iter().enumerate().map(|(k, name)| t.figure(&format!("d{k}"), name, Format::Integer).subject(subject()).id()).collect();
+    for k in 0..3 {
+        let mut row = t.row(&format!("s{k}")).who(stat, Who::named(&format!("Stat {k}")));
+        for &d in &designs {
+            row = row.value(d, known(1));
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    let d = draw(&held, &m, None, &TableState::default(), body(1600.0, 860.0));
+    for &c in &designs {
+        let col = d.layout.fit.cols.iter().find(|col| col.column == c.index()).expect("each design shows");
+        let want = crate::fit::subject_want(&m, c.index(), &held.cx());
+        assert!(col.width + 0.5 >= want, "a held table still makes room for a heading's name and country whole: {} < {want}", col.width);
+    }
+    assert!(d.layout.fit.content < 0.8 * 1600.0, "and keeps the rest after its columns: {}", d.layout.fit.content);
+
 }
 
 #[test]

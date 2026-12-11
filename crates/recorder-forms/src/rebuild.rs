@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::fs::File;
 use std::io;
@@ -29,7 +29,11 @@ use crate::engaged::EngagedForm;
 use crate::logs;
 use crate::{Recorded, RecordedForms, Writer, form_name, instances, registration};
 
-pub const DEFAULT_CHUNK_HOURS: usize = 4320;
+pub const DEFAULT_CHUNK_HOURS: usize = 720;
+
+const MAX_WAVE_MEM_WEIGHT: usize = 96;
+const MAX_LIGHT_BUCKET_MEM: usize = 18;
+const MAX_LIGHT_BUCKET_CPU: usize = 20;
 
 const CELL_VALUE: u8 = 0;
 const CELL_MISSING: u8 = 1;
@@ -38,8 +42,12 @@ const CELL_ABSENT: u8 = 3;
 
 const UNPLACED: u32 = u32::MAX;
 
-fn is_dedicated_instance(dataset: &Recorded) -> bool {
-    match dataset.decl.name {
+fn rebuild_threads() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(2, 10)
+}
+
+fn is_dedicated_instance(decl: &decl::Decl, instance: &dataset::Instance) -> bool {
+    match decl.name {
         "production.losses"
         | "land.equipment-losses-months"
         | "land.losses-month-totals"
@@ -49,8 +57,8 @@ fn is_dedicated_instance(dataset: &Recorded) -> bool {
         | "production.spending-month-totals"
         | "land.leader-career"
         | "wars.casualty-breakdown" => true,
-        "production.spending" => matches!(dataset.instance.params.get("scope"), None | Some("military" | "land")),
-        "politics.power-spending" => dataset.instance.params.get("currency") != Some("command"),
+        "production.spending" => matches!(instance.params.get("scope"), None | Some("military" | "land")),
+        "politics.power-spending" => instance.params.get("currency") != Some("command"),
         _ => false,
     }
 }
@@ -79,6 +87,19 @@ fn dataset_weight(name: &str) -> usize {
         "production.spending-months" | "economy.lend-lease-totals" | "research.tech" => 4,
         "wars.casualty-pairs" | "wars.casualty-totals" | "wars.contributions" => 2,
         _ => 1,
+    }
+}
+
+fn memory_weight(name: &str) -> usize {
+    match name {
+        "land.equipment-losses-months" => 32,
+        "land.losses-month-totals" | "production.losses" => 24,
+        "land.battle-details" | "land.leader-career" | "politics.power-spending" => 18,
+        "production.spending-month-totals" => 16,
+        "production.spending" => 14,
+        "production.produced-models" | "production.lines" => 12,
+        "production.produced" | "wars.casualty-breakdown" => 8,
+        _ => 3,
     }
 }
 
@@ -172,7 +193,8 @@ fn check_cancelled(cancel: Option<&AtomicBool>) -> io::Result<()> {
 struct ProgressTracker {
     forms_total: usize,
     hours_total: usize,
-    hours_done: AtomicUsize,
+    work_total: usize,
+    work_done: AtomicUsize,
     started: Instant,
     stale_names: Vec<String>,
     sink: Option<ProgressSink>,
@@ -193,9 +215,14 @@ impl ProgressTracker {
         }
     }
 
-    fn advance_hours(&self, delta: usize) {
-        let done = self.hours_done.fetch_add(delta, Ordering::AcqRel) + delta;
-        self.emit(0, done);
+    fn advance_work(&self, delta: usize) {
+        let done = self.work_done.fetch_add(delta, Ordering::AcqRel) + delta;
+        let scaled = if self.work_total == 0 {
+            self.hours_total
+        } else {
+            ((done as u128).saturating_mul(self.hours_total as u128) / (self.work_total as u128)) as usize
+        };
+        self.emit(0, scaled.min(self.hours_total));
     }
 
     fn cancel_flag(&self) -> Option<&AtomicBool> {
@@ -422,10 +449,14 @@ fn rebuild_into_writer<S: Sink + Send>(
         runs: src.runs().len(),
         total_hours,
     };
+    let threads = rebuild_threads();
+    let waves = plan_waves(&stale, threads);
+    let work_total = total_hours.saturating_mul(waves.len().max(1));
     let tracker = ProgressTracker {
         forms_total: stale.groups.len(),
         hours_total: total_hours,
-        hours_done: AtomicUsize::new(0),
+        work_total,
+        work_done: AtomicUsize::new(0),
         started: Instant::now(),
         stale_names: stale.groups.iter().cloned().collect(),
         sink: options.progress.clone(),
@@ -459,68 +490,96 @@ fn rebuild_into_writer<S: Sink + Send>(
         writer.commit()?;
         return Ok(report);
     }
+    if waves.is_empty() {
+        for dir in ordered_runs {
+            check_cancelled(tracker.cancel_flag())?;
+            let run_hours = (dir.through - dir.start.first + 1).max(0) as usize;
+            tracker.advance_work(run_hours);
+            writer.append_rebuilt_run(src, &dir, |decl| stale.keep_form(decl), Vec::new(), None)?;
+        }
+        check_cancelled(tracker.cancel_flag())?;
+        writer.finish_rebuilt()?;
+        tracker.emit(stale.groups.len(), total_hours);
+        return Ok(report);
+    }
+
     let chunk_hours = options.chunk_hours.max(1);
     let codec = options.codec;
     let facts = Facts { names: Arc::new(Names::default()), identities: Arc::new(Identities::default()), ..facts.clone() };
-
-    let parallel_runs = !stale.any_branch_carried && !stale.groups.is_empty() && ordered_runs.len() > 1 && stale.groups.len() <= 8;
-    let cfg = RunRebuildConfig { facts: &facts, stale: &stale, chunk_hours, codec, tracker: &tracker };
-    if parallel_runs {
-        let empty_capture = BTreeMap::new();
-        let built: Vec<(RunDir, Vec<FormShard>, Option<Vec<u8>>)> = ordered_runs
-            .into_par_iter()
-            .map(|dir| {
-                check_cancelled(tracker.cancel_flag())?;
-                let (shards, extra_lexicon, _) = rebuild_run(src, &dir, None, false, &empty_capture, &cfg, None)?;
-                Ok((dir, shards, extra_lexicon))
-            })
-            .collect::<io::Result<Vec<_>>>()?;
-        for (dir, shards, extra_lexicon) in built {
-            check_cancelled(tracker.cancel_flag())?;
-            writer.append_rebuilt_run(src, &dir, |decl| stale.keep_form(decl), shards, extra_lexicon)?;
-        }
-        check_cancelled(tracker.cancel_flag())?;
-        writer.finish_rebuilt()?;
+    let cfg = RunRebuildConfig { facts: &facts, chunk_hours, codec, tracker: &tracker };
+    let handoff_template = if stale.any_branch_carried {
+        plan_handoffs(src, &ordered_runs)
     } else {
-        let mut plan = if stale.any_branch_carried && !stale.groups.is_empty() {
-            plan_handoffs(src, &ordered_runs)
-        } else {
-            HandoffPlan { capture_hours: HashMap::new(), child_plans: HashMap::new(), remaining_children: HashMap::new() }
-        };
-        let empty_capture = BTreeMap::new();
-        let mut handoffs: HashMap<RunId, RunHandoff> = HashMap::new();
-        for dir in ordered_runs {
-            check_cancelled(tracker.cancel_flag())?;
-            let child_plan = plan.child_plans.get(&dir.run);
-            let drop_parent_after_seed = child_plan.is_some_and(|cp| plan.remaining_children.get(&cp.parent).copied().unwrap_or(0) <= 1);
-            let parent_seed = child_plan.and_then(|cp| handoffs.get_mut(&cp.parent).map(|h| (cp, h)));
-            let capture_at = plan.capture_hours.get(&dir.run).unwrap_or(&empty_capture);
-            let (shards, extra_lexicon, handoff) = if stale.groups.is_empty() {
-                let run_hours = (dir.through - dir.start.first + 1).max(0) as usize;
-                tracker.advance_hours(run_hours);
-                (Vec::new(), None, None)
-            } else {
-                writer.with_shared_sink(|shared_sink| {
-                    rebuild_run(src, &dir, parent_seed, drop_parent_after_seed, capture_at, &cfg, Some(shared_sink))
-                })?
-            };
-            if let Some(cp) = child_plan
-                && let Some(left) = plan.remaining_children.get_mut(&cp.parent)
-            {
-                *left = left.saturating_sub(1);
-                if *left == 0 {
-                    handoffs.remove(&cp.parent);
+        HandoffPlan { capture_hours: HashMap::new(), child_plans: HashMap::new(), remaining_children: HashMap::new() }
+    };
+    let empty_capture = BTreeMap::new();
+    let mut run_shards: Vec<Vec<FormShard>> = (0..ordered_runs.len()).map(|_| Vec::new()).collect();
+    let mut run_lex_base: Vec<u32> = vec![0; ordered_runs.len()];
+    let mut run_lex_extra: Vec<Vec<Box<str>>> = (0..ordered_runs.len()).map(|_| Vec::new()).collect();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|i| format!("bp-rebuild-{i}"))
+        .build()
+        .map_err(io::Error::other)?;
+
+    writer.with_shared_sink(|shared_sink| -> io::Result<()> {
+        for wave in &waves {
+            let mut remaining_children = if wave.engaged { HashMap::new() } else { handoff_template.remaining_children.clone() };
+            let mut handoffs: HashMap<RunId, RunHandoff> = HashMap::new();
+            for (run_idx, dir) in ordered_runs.iter().enumerate() {
+                check_cancelled(tracker.cancel_flag())?;
+                let child_plan = if wave.engaged { None } else { handoff_template.child_plans.get(&dir.run) };
+                let drop_parent_after_seed = child_plan.is_some_and(|cp| remaining_children.get(&cp.parent).copied().unwrap_or(0) <= 1);
+                let parent_seed = child_plan.and_then(|cp| handoffs.get_mut(&cp.parent).map(|h| (cp, h)));
+                let capture_at = if wave.engaged {
+                    &empty_capture
+                } else {
+                    handoff_template.capture_hours.get(&dir.run).unwrap_or(&empty_capture)
+                };
+                let (shards, base_len, added_strings, handoff) = pool.install(|| {
+                    rebuild_run_wave(
+                        src,
+                        dir,
+                        wave,
+                        &run_lex_extra[run_idx],
+                        parent_seed,
+                        drop_parent_after_seed,
+                        capture_at,
+                        &cfg,
+                        shared_sink,
+                    )
+                })?;
+                run_lex_base[run_idx] = base_len;
+                run_lex_extra[run_idx].extend(added_strings);
+                run_shards[run_idx].extend(shards);
+                if let Some(cp) = child_plan
+                    && let Some(left) = remaining_children.get_mut(&cp.parent)
+                {
+                    *left = left.saturating_sub(1);
+                    if *left == 0 {
+                        handoffs.remove(&cp.parent);
+                    }
                 }
+                if let Some(handoff) = handoff {
+                    handoffs.insert(dir.run, handoff);
+                }
+                pool.broadcast(|_| recording_format::codec::release_thread_scratch());
+                recording_format::codec::release_thread_scratch();
             }
-            if let Some(handoff) = handoff {
-                handoffs.insert(dir.run, handoff);
-            }
-            check_cancelled(tracker.cancel_flag())?;
-            writer.append_rebuilt_run(src, &dir, |decl| stale.keep_form(decl), shards, extra_lexicon)?;
+            drop(handoffs);
         }
+        Ok(())
+    })?;
+    drop(pool);
+    recording_format::codec::release_thread_scratch();
+
+    for ((dir, shards), (base_len, extra)) in ordered_runs.into_iter().zip(run_shards).zip(run_lex_base.into_iter().zip(run_lex_extra)) {
         check_cancelled(tracker.cancel_flag())?;
-        writer.finish_rebuilt()?;
+        let extra_lexicon = LexiconWriter::encode_block(base_len, &extra);
+        writer.append_rebuilt_run(src, &dir, |decl| stale.keep_form(decl), shards, extra_lexicon)?;
     }
+    check_cancelled(tracker.cancel_flag())?;
+    writer.finish_rebuilt()?;
     tracker.emit(stale.groups.len(), total_hours);
 
     Ok(report)
@@ -657,6 +716,10 @@ impl ColStream {
                 f((h - chunk_first) as u16, ord, cell);
             }
             if ep.last >= chunk_last {
+                if ep.last == chunk_last {
+                    self.prev_last = Some(ep.last);
+                    self.epoch = None;
+                }
                 break;
             }
             cursor = ep.last + 1;
@@ -1565,116 +1628,163 @@ fn engaged_raw_tables() -> Vec<(RecordedTable, Vec<usize>, bool)> {
         .collect()
 }
 
-fn partition_datasets(datasets: Vec<Recorded>) -> Vec<Vec<Recorded>> {
-    let target = (rayon::current_num_threads().max(4) * 7 / 2).clamp(24, 56);
-    if datasets.len() <= target {
-        return datasets.into_iter().map(|d| vec![d]).collect();
-    }
-    let mut singletons: Vec<(usize, Vec<Recorded>)> = Vec::new();
-    let mut rest: Vec<Recorded> = Vec::new();
-    for dataset in datasets {
-        if is_dedicated_instance(&dataset) {
-            singletons.push((1000 + dedicated_priority(dataset.decl.name), vec![dataset]));
-        } else {
-            rest.push(dataset);
+struct FormSpec {
+    decl: &'static decl::Decl,
+    registration: Registration,
+    name: String,
+    instance: dataset::Instance,
+}
+
+impl FormSpec {
+    fn open(&self) -> Recorded {
+        Recorded {
+            decl: self.decl,
+            registration: self.registration,
+            name: self.name.clone(),
+            instance: self.instance.clone(),
+            fold: Folding::Off,
+            writer: Writer::Withheld,
+            tables: Vec::new(),
+            withheld: self.decl.not_live.map(str::to_owned),
+            bytes: Vec::new(),
+            carry: None,
+            reseed: false,
+            at_load: None,
         }
     }
-    if !rest.is_empty() {
-        fn affinity_key(d: &Recorded) -> (usize, usize, &str, &str) {
-            let specific = d
-                .registration
-                .inputs()
-                .iter()
-                .map(|i| i.table)
-                .find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames | RecordedTable::CountryLinks | RecordedTable::Countries));
-            let primary = specific
-                .or_else(|| d.registration.inputs().iter().map(|i| i.table).find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames)))
-                .map_or(usize::MAX, RecordedTable::index);
-            (primary, d.registration.inputs().len(), d.decl.name, d.name.as_str())
-        }
-        rest.sort_by(|a, b| affinity_key(a).cmp(&affinity_key(b)));
-        let rem_buckets = target.saturating_sub(singletons.len()).max(8).min(rest.len());
-        let total_weight: usize = rest.iter().map(|d| dataset_weight(d.decl.name)).sum();
-        let goal = total_weight.div_ceil(rem_buckets).max(1);
-        let mut grouped: Vec<(usize, Vec<Recorded>)> = Vec::with_capacity(rem_buckets);
-        let mut cur: Vec<Recorded> = Vec::new();
-        let mut cur_w = 0usize;
-        let mut left_items = rest.len();
-        for dataset in rest {
-            let w = dataset_weight(dataset.decl.name);
-            let buckets_left = rem_buckets.saturating_sub(grouped.len() + 1);
-            if !cur.is_empty() && buckets_left > 0 && (cur_w >= goal || (cur_w + w > goal && cur_w * 2 >= goal) || left_items <= buckets_left) {
-                grouped.push((cur_w, std::mem::take(&mut cur)));
-                cur_w = 0;
+}
+
+struct Wave {
+    buckets: Vec<Vec<FormSpec>>,
+    engaged: bool,
+}
+
+fn affinity_key(spec: &FormSpec) -> (usize, usize, &'static str, &str) {
+    let specific = spec
+        .registration
+        .inputs()
+        .iter()
+        .map(|i| i.table)
+        .find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames | RecordedTable::CountryLinks | RecordedTable::Countries));
+    let primary = specific
+        .or_else(|| spec.registration.inputs().iter().map(|i| i.table).find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames)))
+        .map_or(usize::MAX, RecordedTable::index);
+    (primary, spec.registration.inputs().len(), spec.decl.name, spec.name.as_str())
+}
+
+fn plan_waves(stale: &StaleForms, max_workers: usize) -> Vec<Wave> {
+    let max_workers = max_workers.max(1);
+    let mut heavy: Vec<(usize, usize, Vec<FormSpec>)> = Vec::new();
+    let mut rest: Vec<FormSpec> = Vec::new();
+    for decl in decl::written() {
+        let Some(reg) = registration(decl.name) else { continue };
+        for instance in instances(reg.descriptor()) {
+            let name = form_name(&instance);
+            if !stale.groups.contains(&name) {
+                continue;
             }
-            cur.push(dataset);
-            cur_w += w;
-            left_items -= 1;
+            let spec = FormSpec { decl, registration: reg, name, instance };
+            if is_dedicated_instance(spec.decl, &spec.instance) {
+                let mem = memory_weight(spec.decl.name);
+                let prio = dedicated_priority(spec.decl.name);
+                heavy.push((mem, prio, vec![spec]));
+            } else {
+                rest.push(spec);
+            }
         }
-        if !cur.is_empty() {
-            grouped.push((cur_w, cur));
-        }
-        singletons.extend(grouped);
     }
-    singletons.sort_by(|a, b| b.0.cmp(&a.0));
-    singletons.into_iter().map(|(_, group)| group).collect()
+    heavy.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| a.2[0].name.cmp(&b.2[0].name)));
+    rest.sort_by(|a, b| affinity_key(a).cmp(&affinity_key(b)));
+
+    let mut light: VecDeque<(usize, Vec<FormSpec>)> = VecDeque::new();
+    let mut cur: Vec<FormSpec> = Vec::new();
+    let mut cur_mem = 0usize;
+    let mut cur_cpu = 0usize;
+    for spec in rest {
+        let mem = memory_weight(spec.decl.name);
+        let cpu = dataset_weight(spec.decl.name);
+        if !cur.is_empty() && (cur_mem + mem > MAX_LIGHT_BUCKET_MEM || cur_cpu + cpu > MAX_LIGHT_BUCKET_CPU) {
+            light.push_back((cur_mem, std::mem::take(&mut cur)));
+            cur_mem = 0;
+            cur_cpu = 0;
+        }
+        cur.push(spec);
+        cur_mem += mem;
+        cur_cpu += cpu;
+    }
+    if !cur.is_empty() {
+        light.push_back((cur_mem, cur));
+    }
+
+    let mut waves: Vec<Wave> = Vec::new();
+    if stale.groups.contains(engagement_fold::form::NAME) {
+        waves.push(Wave { buckets: Vec::new(), engaged: true });
+    }
+    let mut heavy: VecDeque<(usize, usize, Vec<FormSpec>)> = heavy.into();
+    while !heavy.is_empty() || !light.is_empty() {
+        let mut buckets: Vec<Vec<FormSpec>> = Vec::new();
+        let mut wave_mem = 0usize;
+        while buckets.len() < max_workers {
+            let Some(&(mem, _, _)) = heavy.front() else { break };
+            if !buckets.is_empty() && wave_mem + mem > MAX_WAVE_MEM_WEIGHT {
+                break;
+            }
+            let (mem, _, bucket) = heavy.pop_front().expect("checked front");
+            wave_mem += mem;
+            buckets.push(bucket);
+        }
+        let mut idx = 0;
+        while buckets.len() < max_workers && idx < light.len() {
+            let mem = light[idx].0;
+            if buckets.is_empty() || wave_mem + mem <= MAX_WAVE_MEM_WEIGHT {
+                let (mem, bucket) = light.remove(idx).expect("checked index");
+                wave_mem += mem;
+                buckets.push(bucket);
+            } else {
+                idx += 1;
+            }
+        }
+        if buckets.is_empty()
+            && let Some((_, bucket)) = light.pop_front()
+        {
+            buckets.push(bucket);
+        }
+        waves.push(Wave { buckets, engaged: false });
+    }
+    waves
 }
 
 struct RunRebuildConfig<'a> {
     facts: &'a Facts,
-    stale: &'a StaleForms,
     chunk_hours: usize,
     codec: Option<Codec>,
     tracker: &'a ProgressTracker,
 }
 
-fn rebuild_run<'a>(
+#[expect(clippy::too_many_arguments, clippy::type_complexity, reason = "rebuilding one wave of a run takes the source, run dir, wave plan, prior lexicon extras, handoff inputs, config, and shared sink")]
+fn rebuild_run_wave<'a>(
     src: &RecordingFile,
     dir: &RunDir,
+    wave: &Wave,
+    prev_extra_lexicon: &[Box<str>],
     parent_seed: Option<(&ChildSeedPlan, &mut RunHandoff)>,
     drop_parent_after_seed: bool,
     capture_at: &BTreeMap<Hour, CaptureNeed>,
     cfg: &RunRebuildConfig<'_>,
-    shared_sink: Option<&'a (dyn SharedShardSink + 'a)>,
-) -> io::Result<(Vec<FormShard>, Option<Vec<u8>>, Option<RunHandoff>)> {
-    let RunRebuildConfig { facts, stale, chunk_hours, codec, tracker } = *cfg;
+    shared_sink: &'a (dyn SharedShardSink + 'a),
+) -> io::Result<(Vec<FormShard>, u32, Vec<Box<str>>, Option<RunHandoff>)> {
+    let RunRebuildConfig { facts, chunk_hours, codec, tracker } = *cfg;
     let source_lexicon = src.lexicon(dir).map_err(io::Error::from)?;
-    let shared_lexicon = Arc::new(Mutex::new(LexiconWriter::resumed(&source_lexicon)));
+    let base_lex_len = source_lexicon.len() as u32;
+    let shared_lexicon = Arc::new(Mutex::new(LexiconWriter::resumed_with_extra(&source_lexicon, prev_extra_lexicon)));
     let branch = dir.start.branch.unwrap_or(u64::from(dir.run.0));
     let first = dir.start.first;
     let through = dir.through;
 
-    let mut stale_datasets: Vec<Recorded> = Vec::new();
-    for decl in decl::written() {
-        let Some(reg) = registration(decl.name) else { continue };
-        for instance in instances(reg.descriptor()) {
-            let name = form_name(&instance);
-            if stale.groups.contains(&name) {
-                stale_datasets.push(Recorded {
-                    decl,
-                    registration: reg,
-                    name,
-                    instance,
-                    fold: Folding::Off,
-                    writer: Writer::Withheld,
-                    tables: Vec::new(),
-                    withheld: decl.not_live.map(str::to_owned),
-                    bytes: Vec::new(),
-                    carry: None,
-                    reseed: false,
-                    at_load: None,
-                });
-            }
-        }
-    }
-    let rebuild_engaged = stale.groups.contains(engagement_fold::form::NAME);
-
-    let mut buckets = partition_datasets(stale_datasets);
+    let mut buckets: Vec<Vec<Recorded>> = wave.buckets.iter().map(|group| group.iter().map(FormSpec::open).collect()).collect();
+    let rebuild_engaged = wave.engaged;
     let make_shard_writer = || -> ShardWriter<'a> {
-        let sw = match shared_sink {
-            Some(sink) => ShardWriter::streaming(dir.run, dir.start.clone(), Arc::clone(&shared_lexicon), sink),
-            None => ShardWriter::new(dir.run, dir.start.clone(), Arc::clone(&shared_lexicon)),
-        };
+        let sw = ShardWriter::streaming(dir.run, dir.start.clone(), Arc::clone(&shared_lexicon), shared_sink);
         match codec {
             Some(c) => sw.with_codec(c),
             None => sw,
@@ -1992,7 +2102,7 @@ fn rebuild_run<'a>(
         workers
             .par_iter_mut()
             .try_for_each(|worker| worker.apply_chunk(&chunks, &source_lexicon, facts, first, through, chunk_first, chunk_len, cancel))?;
-        tracker.advance_hours(chunk_len);
+        tracker.advance_work(chunk_len);
         chunk_first = chunk_last + 1;
     }
 
@@ -2019,8 +2129,8 @@ fn rebuild_run<'a>(
         }
     }
     let handoff = need_handoff.then_some(RunHandoff { parent_first: first, seeded_ok: all_seeded, checkpoints: all_checkpoints });
-    let extra_lexicon = shared_lexicon.lock().unwrap_or_else(PoisonError::into_inner).take_block();
-    Ok((shards, extra_lexicon, handoff))
+    let added_strings = shared_lexicon.lock().unwrap_or_else(PoisonError::into_inner).take_pending();
+    Ok((shards, base_lex_len, added_strings, handoff))
 }
 
 #[cfg(test)]
@@ -2060,5 +2170,36 @@ mod tests {
         let view = worker.store.view(table.index());
         assert_eq!(view.value(trailing, slot), SValue::Unrecorded, "a column the file does not hold reads as not recorded");
         assert!(held.iter().all(|&col| view.value(col, slot) != SValue::Unrecorded), "a column the file holds reads as it holds it");
+    }
+
+    #[test]
+    fn plan_waves_covers_every_stale_form_once_and_bounds_workers_and_weight() {
+        let all: BTreeSet<String> = crate::cache::expected_groups().into_iter().map(|group| group.name).collect();
+        let stale = StaleForms {
+            total_groups: all.len(),
+            groups: all.clone(),
+            orphans: BTreeSet::new(),
+            fresh_forms: BTreeSet::new(),
+            any_branch_carried: true,
+        };
+        let waves = plan_waves(&stale, 8);
+        assert!(waves.len() > 1, "full rebuild splits into bounded waves");
+        let mut seen = BTreeSet::new();
+        for wave in &waves {
+            if wave.engaged {
+                assert!(wave.buckets.is_empty(), "engaged runs in its own wave");
+                assert!(seen.insert(engagement_fold::form::NAME.to_owned()));
+            } else {
+                assert!(!wave.buckets.is_empty() && wave.buckets.len() <= 8);
+                let wave_mem: usize = wave.buckets.iter().flatten().map(|spec| memory_weight(spec.decl.name)).sum();
+                if wave.buckets.len() > 1 {
+                    assert!(wave_mem <= MAX_WAVE_MEM_WEIGHT, "wave memory weight {wave_mem} exceeded {MAX_WAVE_MEM_WEIGHT}");
+                }
+                for spec in wave.buckets.iter().flatten() {
+                    assert!(seen.insert(spec.name.clone()), "duplicate form {}", spec.name);
+                }
+            }
+        }
+        assert_eq!(seen, all, "every expected stale form appears in exactly one wave");
     }
 }

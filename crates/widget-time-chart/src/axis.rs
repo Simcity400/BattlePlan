@@ -39,7 +39,9 @@ pub fn value_axis(data: Option<(f64, f64)>, rule: &AxisRule, format: &Format, sm
         }
     };
     let single = data.filter(|d| d.0 == d.1 && min.is_none() && max.is_none() && full.is_none()).and_then(|d| widget_core::Fixed::from_f64(d.0).ok()).map(|v| Decimal { units: v.units(), scale: v.scale() });
-    ValueAxis { lo, hi, ticks: single.map_or_else(|| ticks(lo, hi, count, whole(format)), |v| vec![v]) }
+    let zero = Decimal { units: 0, scale: 0 };
+    let single = single.map(|v| if v.units != 0 && lo <= 0.0 && hi >= 0.0 { if v.units > 0 { vec![zero, v] } else { vec![v, zero] } } else { vec![v] });
+    ValueAxis { lo, hi, ticks: single.unwrap_or_else(|| ticks(lo, hi, count, whole(format))) }
 }
 
 pub fn log_axis(data: Option<(f64, f64)>, rule: &AxisRule, format: &Format, small: bool, st: &TimeChartStyle) -> ValueAxis {

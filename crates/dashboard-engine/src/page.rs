@@ -24,6 +24,7 @@ pub enum Input {
     Key { nav: Nav, mods: Mods, time_ms: u64 },
     Tab { back: bool },
     Focus(bool),
+    Opened(Option<widget_core::FrameControl>),
 }
 
 pub struct Placement {

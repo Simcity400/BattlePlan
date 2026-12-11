@@ -218,6 +218,7 @@ pub fn is_agent_command(first: &std::ffi::OsStr) -> bool {
 }
 
 pub fn cli() -> ExitCode {
+    engine_heap::return_freed_memory_promptly();
     dashboard_base::stamps::start();
     platform::meter::anchor();
     ExitCode::from(crate::agent::cli(std::env::args_os().skip(1).collect()))
@@ -235,6 +236,7 @@ pub fn main() -> ExitCode {
         return ExitCode::from(command(raw.collect()));
     }
     if raw.peek().is_some_and(|first| is_agent_command(first)) {
+        engine_heap::return_freed_memory_promptly();
         console::attach();
         return ExitCode::from(crate::agent::cli(raw.collect()));
     }

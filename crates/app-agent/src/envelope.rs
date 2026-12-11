@@ -171,6 +171,10 @@ impl Reply {
     }
 
     pub fn envelope(&self, command: &str) -> Value {
+        self.clone().into_envelope(command)
+    }
+
+    pub fn into_envelope(self, command: &str) -> Value {
         let mut out = Map::new();
         out.insert("schemaVersion".into(), json!(SCHEMA_VERSION));
         out.insert("ok".into(), json!(self.result.is_ok()));
@@ -178,14 +182,14 @@ impl Reply {
         if command.starts_with("dev ") {
             out.insert("unstable".into(), json!(true));
         }
-        match &self.result {
-            Ok(result) => out.insert("result".into(), result.clone()),
+        match self.result {
+            Ok(result) => out.insert("result".into(), result),
             Err(failure) => out.insert("error".into(), failure.to_json()),
         };
         if !self.warnings.is_empty() {
-            out.insert("warnings".into(), Value::Array(self.warnings.iter().map(|w| json!({ "code": w.code, "message": w.message })).collect()));
+            out.insert("warnings".into(), Value::Array(self.warnings.into_iter().map(|w| json!({ "code": w.code, "message": w.message })).collect()));
         }
-        if let Some(session) = &self.session {
+        if let Some(session) = self.session {
             out.insert("session".into(), json!(session));
         }
         Value::Object(out)

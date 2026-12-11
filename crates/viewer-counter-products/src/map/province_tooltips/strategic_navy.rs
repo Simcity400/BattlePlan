@@ -1,4 +1,4 @@
-use super::{Arg, Context, Tooltip};
+use super::{Arg, Context, Tooltip, refuse_or_reading};
 use replay_data::{rows::NavalSupremacyRow, rows::tables};
 use replay_derive::naval_region_control::Snapshot;
 use viewer_foundation::tooltip_text::ensure_newlines;
@@ -341,7 +341,7 @@ pub(super) fn default_region(
             ensure_newlines(&mut ratios, 2);
             out.body.push_str(&ratios);
         }
-        Err(why) => out.refuse("region dominance", why),
+        Err(why) => refuse_or_reading(out, "region dominance", 0, why),
     }
 }
 
@@ -679,7 +679,7 @@ fn access_section(context: &Context<'_>, out: &mut Tooltip, value: Result<String
             out.title.push_str(&value);
         }
         Ok(_) => {}
-        Err(reason) => out.refuse("naval region access", reason),
+        Err(reason) => refuse_or_reading(out, "naval region access", 0, reason),
     }
 }
 
@@ -702,7 +702,7 @@ fn section(context: &Context<'_>, out: &mut Tooltip, name: &str, value: Result<S
             out.title.push_str(&value);
         }
         Ok(_) => {}
-        Err(reason) => out.refuse(name, reason),
+        Err(reason) => refuse_or_reading(out, name, 0, reason),
     }
 }
 pub(super) fn merge_sections(context: &Context<'_>, out: &mut Tooltip, value: Tooltip) {

@@ -186,11 +186,11 @@ impl Kit {
             .inner_margin(Margin::ZERO)
     }
 
-    pub fn rim(&self, painter: &egui::Painter, rect: egui::Rect) {
+    pub fn rim(&self, painter: &egui::Painter, rect: egui::Rect, radius: f32) {
         let c = &self.c;
         let edge = Stroke::new(c.control_stroke, self.ink(c.overlay_highlight));
         if edge.color.a() > 0 {
-            painter.hline(rect.x_range(), rect.top() + f32::midpoint(c.control_stroke, 0.0), edge);
+            painter.hline(rect.left() + radius..=rect.right() - radius, rect.top() + f32::midpoint(c.control_stroke, 0.0), edge);
         }
     }
 

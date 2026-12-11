@@ -355,6 +355,12 @@ fn saved_globals_promote_text_and_missing_names_leave_its_context_unchanged() {
             .as_deref(),
         Ok("GER/64/Saved character")
     );
+    let fired = EventScopes::occurrence(vec![EventScope::of(EventObject::Character(7))], vec![ScopeName::Hour]);
+    assert_eq!(
+        text.expand_in("[This.GetName] reports", &fired).as_deref(),
+        Ok("Saved character reports"),
+        "an event scope that holds only a character names that character at the event's hour"
+    );
     assert_eq!(
         text.expand("[missing.GetID]/[Chosen.GetID]").as_deref(),
         Ok("/")

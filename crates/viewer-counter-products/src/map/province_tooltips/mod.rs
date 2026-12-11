@@ -27,7 +27,7 @@ mod weather;
 use content_reader_localisation::{localisation::Argument as Arg, localisation::Localisation};
 use content_reader_states::states::StateDefinition;
 use inputs::Names;
-use replay_data::{rows::ProvinceRow, rows::tables};
+use replay_data::{rows::ProvinceRow, rows::TableId, rows::tables};
 use replay_frame::frame::DecodedFrame;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -385,6 +385,260 @@ fn localise(loc: &Localisation, key: &str, args: &[(&str, Arg<'_>)]) -> Result<S
 
 pub const GUN_EMPLACEMENT: &str = "Gun emplacement";
 pub const SPECIAL_FACILITY: &str = "Special facility";
+pub const READING: &str = "Reading...";
+
+pub fn tables_for(mode: &ModeHover) -> &'static [TableId] {
+    use TableId::*;
+    const LOCATION: &[TableId] = &[
+        Provinces,
+        States,
+        CountryLinks,
+        Countries,
+        CountryAppearance,
+        Politics,
+        PoliticalParties,
+        Autonomy,
+        ReservedCountryNaming,
+        StateFlags,
+        WeatherProvinces,
+        WeatherRegions,
+        SimulationFeatures,
+        AirBases,
+        LexicalTokens,
+        ProvinceBuildings,
+        RaidFacilities,
+        NavalBases,
+        ProvinceUnitOrder,
+        Divisions,
+        DivisionTemplateIcons,
+        Clock,
+        CountryIntel,
+        ArmyIconInputs,
+        AirRegionCombat,
+        AirDailyRoster,
+        StateBuildings,
+        NavalRegionAccess,
+        NavalSupremacy,
+        NavalRegionalMines,
+        NavalAccidentReports,
+        Capitulation,
+        CountryCounterInputs,
+        ModifierDefinitions,
+        AirCountryRelations,
+    ];
+    const RESOURCES: &[TableId] = &[
+        Provinces,
+        CountryLinks,
+        States,
+        Countries,
+        CountryAppearance,
+        Politics,
+        PoliticalParties,
+        Autonomy,
+        ReservedCountryNaming,
+        LexicalTokens,
+        ResourceDefinitions,
+        ResourceOrigins,
+        CountryOilFactors,
+        StateBuildings,
+        TradeRoutes,
+        ResourceRights,
+        StateTemporaryResources,
+        StateResourceInputs,
+        StateResources,
+        StateBaseResources,
+        CountryBuildingResources,
+        SliceReads,
+    ];
+    const MANPOWER: &[TableId] = &[Provinces, CountryLinks, States];
+    const DIPLOMACY: &[TableId] = &[
+        Provinces,
+        CountryLinks,
+        States,
+        Countries,
+        CountryAppearance,
+        Politics,
+        PoliticalParties,
+        Autonomy,
+        ReservedCountryNaming,
+        CountryCounterInputs,
+        FactionMembers,
+        RelationOpinions,
+    ];
+    const IDEOLOGY: &[TableId] = &[Provinces, CountryLinks, States, Politics, PoliticalParties];
+    const OCCUPATION: &[TableId] = &[
+        Provinces,
+        CountryLinks,
+        States,
+        StateResistance,
+        StateCores,
+        CountryStabilityInputs,
+        CountryCounterInputs,
+        ModifierDefinitions,
+        Countries,
+        CountryAppearance,
+        Politics,
+        PoliticalParties,
+        Autonomy,
+        ReservedCountryNaming,
+        LexicalTokens,
+    ];
+    const OPERATIVES: &[TableId] = &[
+        Provinces,
+        CountryLinks,
+        States,
+        IntelNetworks,
+        ModifierDefinitions,
+        LexicalTokens,
+        Countries,
+        CountryAppearance,
+        Politics,
+        PoliticalParties,
+        Autonomy,
+        ReservedCountryNaming,
+    ];
+    const STRATEGIC_AIR: &[TableId] = &[
+        Provinces,
+        CountryLinks,
+        States,
+        Countries,
+        ModifierDefinitions,
+        LexicalTokens,
+        CountryCounterInputs,
+        SimulationFeatures,
+        AirSortieModifiers,
+        AirCountryRelations,
+        AirWings,
+        AirRegionalMissions,
+        AirMissionInputs,
+        AirBases,
+        AirBaseRegistrations,
+        AirReferenceWitnesses,
+        AceRangeInputs,
+        CountryCommandPower,
+        RaidCountryInputs,
+        VariantDefinitions,
+        WingEquipment,
+        RadarCoverage,
+        WeatherProvinces,
+        WeatherRegions,
+        NavalRegionalMines,
+        NavalAccidentReports,
+        Capitulation,
+        CountryIntel,
+        Ships,
+        TaskForces,
+        RelationLinks,
+        FactionMembers,
+        WarRelations,
+        StateVisibility,
+        Divisions,
+    ];
+    const STRATEGIC_NAVY: &[TableId] = &[
+        Provinces,
+        CountryLinks,
+        States,
+        Countries,
+        CountryAppearance,
+        Politics,
+        PoliticalParties,
+        Autonomy,
+        ReservedCountryNaming,
+        LexicalTokens,
+        StateBuildings,
+        NavalRegionAccess,
+        NavalRegionalMines,
+        NavalSupremacy,
+        NavalAccidentReports,
+        Capitulation,
+        CountryCounterInputs,
+        CountryIntel,
+        ModifierDefinitions,
+        AirCountryRelations,
+        SimulationFeatures,
+    ];
+    const SCRIPTED: &[TableId] = &[
+        Provinces,
+        CountryLinks,
+        States,
+        Countries,
+        CountryAppearance,
+        Politics,
+        PoliticalParties,
+        Autonomy,
+        ReservedCountryNaming,
+        LexicalTokens,
+    ];
+    const TERRAIN: &[TableId] = &[
+        Provinces,
+        CountryLinks,
+        States,
+        Countries,
+        CountryAppearance,
+        Politics,
+        PoliticalParties,
+        Autonomy,
+        ReservedCountryNaming,
+        ModifierDefinitions,
+        LexicalTokens,
+        SimulationFeatures,
+        WeatherProvinces,
+        TradeRoutes,
+        ConvoyClients,
+        ResourceExchanges,
+        ResourceOrigins,
+        StrategicRegionWeights,
+        NavalSupremacy,
+    ];
+    const MINIMAL: &[TableId] = &[Provinces, CountryLinks];
+    match mode {
+        ModeHover::Location { .. } => LOCATION,
+        ModeHover::Resources => RESOURCES,
+        ModeHover::Manpower => MANPOWER,
+        ModeHover::Diplomacy { .. } => DIPLOMACY,
+        ModeHover::Ideology => IDEOLOGY,
+        ModeHover::Occupation | ModeHover::OccupationMarker => OCCUPATION,
+        ModeHover::Operatives => OPERATIVES,
+        ModeHover::StrategicAir(_) => STRATEGIC_AIR,
+        ModeHover::StrategicNavy(_) | ModeHover::SeaRegion(_) => STRATEGIC_NAVY,
+        ModeHover::Scripted(_) => SCRIPTED,
+        ModeHover::Terrain { .. } => TERRAIN,
+        ModeHover::Infrastructure(_)
+        | ModeHover::Region
+        | ModeHover::Nothing
+        | ModeHover::Unbuilt(_) => MINIMAL,
+    }
+}
+
+pub(super) fn is_reading(reason: &str) -> bool {
+    reason.contains(replay_frame::frame::NOT_DECLARED)
+}
+
+pub(super) fn reading_line(out: &mut Tooltip, indent: usize) {
+    let last = out
+        .title
+        .trim_end_matches('\n')
+        .rsplit('\n')
+        .next()
+        .unwrap_or_default()
+        .trim();
+    if last == READING {
+        return;
+    }
+    if !out.title.is_empty() && !out.title.ends_with('\n') {
+        out.title.push('\n');
+    }
+    out.title.extend(std::iter::repeat_n(' ', indent * 4));
+    out.title.push_str(READING);
+}
+
+pub(super) fn refuse_or_reading(out: &mut Tooltip, name: &str, indent: usize, reason: String) {
+    if is_reading(&reason) {
+        reading_line(out, indent);
+    } else {
+        out.refuse(name, reason);
+    }
+}
 
 fn line(out: &mut Tooltip, name: &str, indent: usize, value: Result<String, String>) {
     match value {
@@ -403,6 +657,7 @@ fn line(out: &mut Tooltip, name: &str, indent: usize, value: Result<String, Stri
             }
         }
         Ok(_) => {}
+        Err(reason) if is_reading(&reason) => reading_line(out, indent),
         Err(reason) => {
             *out.refused
                 .entry(format!("province {name}: {reason}"))
@@ -425,7 +680,9 @@ fn build(
 ) -> Tooltip {
     let sources_span = viewer_runtime::profiling::span("pt_sources");
     let mut out = Tooltip::default();
-    let provinces = match frame.complete::<tables::Provinces>() {
+    let provinces_read = frame.complete::<tables::Provinces>();
+    let links_read = frame.complete::<tables::CountryLinks>();
+    let provinces = match provinces_read {
         Ok(rows) => rows,
         Err(e) => {
             line(&mut out, "location", 0, Err(e.to_string()));
@@ -441,7 +698,7 @@ fn build(
         );
         return out;
     };
-    let links = match frame.complete::<tables::CountryLinks>() {
+    let links = match links_read {
         Ok(rows) => rows.iter().map(|r| (r.id, r.canonical_slot)).collect(),
         Err(e) => {
             line(&mut out, "country references", 0, Err(e.to_string()));

@@ -188,3 +188,39 @@ Click to view State");
     }
     assert_eq!(footer(None).refused.len(), 1);
 }
+
+#[test]
+fn undeclared_table_errors_show_reading_once_without_refusing() {
+    let mut tooltip = Tooltip::default();
+    let undeclared = format!("States: {}", replay_frame::frame::NOT_DECLARED);
+    line(&mut tooltip, "location", 0, Ok("Porto".into()));
+    line(&mut tooltip, "owner", 1, Err(undeclared.clone()));
+    line(&mut tooltip, "weather", 1, Err(undeclared.clone()));
+    refuse_or_reading(&mut tooltip, "resources", 1, undeclared);
+    line(&mut tooltip, "real failure", 1, Err("missing operand".into()));
+    assert_eq!(tooltip.title, format!("Porto\n    {READING}"));
+    assert_eq!(tooltip.refused.len(), 1);
+    assert_eq!(tooltip.refused["province real failure: missing operand"], 1);
+}
+
+#[test]
+fn mode_table_declarations_include_their_shared_readers() {
+    let resources = tables_for(&ModeHover::Resources);
+    for &table in viewer_runtime::resource_origins::Hour::TABLES {
+        assert!(resources.contains(&table), "Resources hover omitted {table:?}");
+    }
+    let location = tables_for(&ModeHover::Location { category: false });
+    for &table in &content_reader_country_names::country_names::TABLES {
+        assert!(location.contains(&table), "Location hover omitted {table:?}");
+    }
+    for &table in naval_mines::TABLES {
+        assert!(
+            tables_for(&ModeHover::StrategicNavy(Arc::new(Ok(Default::default())))).contains(&table),
+            "StrategicNavy hover omitted {table:?}"
+        );
+        assert!(
+            tables_for(&ModeHover::StrategicAir(Arc::new(Vec::new()))).contains(&table),
+            "StrategicAir hover omitted {table:?}"
+        );
+    }
+}
