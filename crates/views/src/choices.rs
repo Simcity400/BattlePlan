@@ -101,8 +101,24 @@ fn followed(choices: &Choices, options: &Options, state: &State) -> Result<Follo
             let country = options.country(COUNTRY.name).ok_or_else(|| choose(choices))?;
             Ok(rule(country, state).map_err(crate::not_recorded)?)
         }
+        Unset::Lead(rule) => {
+            let country = options.country(COUNTRY.name).ok_or_else(|| choose(choices))?;
+            Ok(match rule(country, state).map_err(crate::not_recorded)? {
+                Followed::Row(keys) => keys.into_iter().next().map_or_else(|| Followed::Absent(String::new()), Followed::Row),
+                Followed::Absent(why) => Followed::Absent(why),
+            })
+        }
         Unset::Scoped(Scoped { follow: Some(rule), .. }) => Ok(rule(&scope(options, choices.choose)?, state).map_err(crate::not_recorded)?),
         Unset::Scoped(Scoped { follow: None, .. }) | Unset::Choose | Unset::Every => Err(choose(choices)),
+    }
+}
+
+fn lead(rule: crate::Lead, choices: &Choices, options: &Options, state: &State, option: &OptionSpec) -> Result<Vec<String>, Blocked> {
+    let country = options.country(COUNTRY.name).ok_or_else(|| choose(choices))?;
+    match rule(country, state).map_err(crate::not_recorded)? {
+        Followed::Row(keys) if !keys.is_empty() => Ok(keys),
+        Followed::Row(_) => Err(choose(choices)),
+        Followed::Absent(why) => Err(not_here(option, &why)),
     }
 }
 
@@ -156,6 +172,7 @@ pub fn any<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> R
     let wanted: Vec<String> = match (saved.is_empty(), choices.unset) {
         (false, _) => saved.iter().map(|key| key.to_string()).collect(),
         (true, Unset::Every) => return Ok(Picks { state, every: true, keys: Vec::new(), rows: (0..state.table.len()).collect(), gone: None }),
+        (true, Unset::Lead(rule)) => lead(rule, choices, options, state, option)?,
         (true, unset) if unset.follows() => match followed(choices, options, state)? {
             Followed::Row(key) => vec![key],
             Followed::Absent(why) => return Err(not_here(option, &why)),

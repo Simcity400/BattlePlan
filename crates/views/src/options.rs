@@ -106,6 +106,8 @@ impl Plain {
 
 pub type Follow = fn(&str, &State) -> Result<Followed<String>, String>;
 
+pub type Lead = fn(&str, &State) -> Result<Followed<Vec<String>>, String>;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Followed<T> {
     Row(T),
@@ -115,6 +117,7 @@ pub enum Followed<T> {
 #[derive(Clone, Copy, Debug)]
 pub enum Unset {
     Follow(Follow),
+    Lead(Lead),
     Choose,
     Every,
     Scoped(Scoped),
@@ -150,7 +153,7 @@ impl CountryScope<'_> {
 
 impl Unset {
     pub fn follows(&self) -> bool {
-        matches!(self, Unset::Follow(_) | Unset::Scoped(Scoped { follow: Some(_), .. }))
+        matches!(self, Unset::Follow(_) | Unset::Lead(_) | Unset::Scoped(Scoped { follow: Some(_), .. }))
     }
 }
 
