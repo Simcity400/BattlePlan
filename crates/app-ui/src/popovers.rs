@@ -1499,6 +1499,7 @@ fn always_show(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, place
 pub const SELECTED_COUNTRY: &str = "Selected Country";
 pub const NO_COUNTRY_SELECTED: &str = "No Country Selected";
 const NONE_KEY: &str = "__none__";
+const EVERY_KEY: &str = "__every__";
 const USE_DEFAULT_KEY: &str = "__default__";
 
 pub const NONE: &str = "None";
@@ -1690,10 +1691,15 @@ fn countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placeme
                     Some(OptionValue::Country(Some(tag))) => vec![tag.as_str()],
                     _ => Vec::new(),
                 };
+                let every = crate::catalogue::accepts_every_country(&placement.view, &option.name);
+                let all = every && placement.options.get(&option.name) == Some(&OptionValue::NoCountry);
                 let unset = if option.name == app_state::layout::COUNTRY_OPTION { FOLLOW_HEADER } else { CLEAR_COUNTRY };
                 let (pending, error) = picker::countries_status(&ctx);
-                let mut entries = Vec::with_capacity(chooser.list.len() + 1);
-                entries.push(picker::unset_entry(unset, Icon::Globe, chosen.is_empty()));
+                let mut entries = Vec::with_capacity(chooser.list.len() + 1 + usize::from(every));
+                entries.push(picker::unset_entry(unset, if every { Icon::Target } else { Icon::Globe }, chosen.is_empty() && !all));
+                if every {
+                    entries.push(picker::pinned_entry(EVERY_KEY, crate::arrange::EVERY_COUNTRY, Icon::Globe, all));
+                }
                 for country in chooser.list {
                     entries.push(picker::country_entry(country, chosen.contains(&country.tag.as_str())));
                 }
@@ -1702,7 +1708,10 @@ fn countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placeme
                 config.search_placeholder = crate::header::FIND_A_COUNTRY;
                 let action = picker::picker(m, config, &entries);
                 if let Some(action) = action.filter(|action| !retried(action, acts)) {
-                    let next = apply_picker_action(action, false, &chosen, OptionValue::Country, OptionValue::Countries);
+                    let next = match action {
+                        picker::PickerAction::Choose(key) if key == EVERY_KEY => OptionValue::NoCountry,
+                        action => apply_picker_action(action, false, &chosen, OptionValue::Country, OptionValue::Countries),
+                    };
                     acts.push(set(Change::Option(option.name.clone(), next)));
                     m.scope.close();
                 }

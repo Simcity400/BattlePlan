@@ -56,8 +56,8 @@ fn last_read(read: &Value, hour: i32) -> Vec<TipLine> {
 fn exiles_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
-    let (host, host_art, host_tag) = (column("host")?, t.column("host-art"), t.column("host-tag"));
-    let (legitimacy, manpower, cap, air, leaders) = (column("legitimacy")?, column("manpower")?, column("manpower-cap")?, column("air-crews")?, column("leaders")?);
+    let (host, host_art, host_tag) = (column("host").map_err(views::not_recorded)?, t.column("host-art"), t.column("host-tag"));
+    let (legitimacy, manpower, cap, air, leaders) = (column("legitimacy").map_err(views::not_recorded)?, column("manpower").map_err(views::not_recorded)?, column("manpower-cap").map_err(views::not_recorded)?, column("air-crews").map_err(views::not_recorded)?, column("leaders").map_err(views::not_recorded)?);
     let (name, paint, art, tag) = (t.column(NAME.key), t.column(PAINT.key), t.column(ART.key), t.column(TAG.key));
     let read_hour = t.column("read-hour");
     let label = |c: usize| t.columns()[c].label.to_string();

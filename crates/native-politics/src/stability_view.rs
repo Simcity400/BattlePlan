@@ -61,7 +61,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     if !options.toggle(STABILITY_LINE.name) && !options.toggle(WAR_SUPPORT_LINE.name) {
         let mut spec = model.spec().clone();
         spec.empty = Some(BOTH_OFF.into());
-        model.apply(&TimeChartDelta { spec: Some(spec), ..TimeChartDelta::default() }).map_err(|e| e.to_string())?;
+        model.apply(&TimeChartDelta { spec: Some(spec), ..TimeChartDelta::default() }).map_err(|e| e.to_string()).map_err(views::not_recorded)?;
     }
     let chosen = options.countries(COUNTRIES.name);
     let drawn = if chosen.is_empty() { options.country(COUNTRY.name).map(str::to_owned) } else { Some(chosen.iter().map(|tag| &**tag).collect::<Vec<_>>().join(",")) };
@@ -69,7 +69,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
-    stability_markers::quiet(options, slice, beside, model, hour)?;
+    stability_markers::quiet(options, slice, beside, model, hour).map_err(views::not_recorded)?;
     series::step(&LOOK, &Lines::each(options, beside, parts(options)), slice, model, gains, hour)
 }
 

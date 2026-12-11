@@ -151,10 +151,10 @@ fn pick_follow(entries: &[Entry], want: &str) -> Option<RowKey> {
 
 fn project(butterfly: bool, options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let include_unknown = options.toggle(INCLUDE_UNKNOWN.name);
-    let all = read_entries(&state.table, include_unknown, butterfly)?;
+    let all = read_entries(&state.table, include_unknown, butterfly).map_err(views::not_recorded)?;
     let chosen = options.countries(COUNTRIES.name);
     let follow_opt = options.country(FOLLOW.name);
     let mut selected: Vec<Entry> = Vec::new();

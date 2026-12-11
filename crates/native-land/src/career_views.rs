@@ -223,15 +223,15 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         views::Followed::Absent(why) => return Err(views::choices::not_here(&COMMANDER_OPTION, &why)),
     };
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let t = &state.table;
     let at = |k: &str| t.column(k).ok_or_else(|| MISSING_CAREER.to_owned());
     let (parent_c, kind_c, name_c, art_c, rank_c, flag_c, lkind_c, skill_c, max_skill_c) =
-        (at(PARENT.key)?, at(ROW_KIND.key)?, at(NAME.key)?, at(ART.key)?, at(RANK.key)?, at(FLAG.key)?, at(LEADER_KIND.key)?, at(SKILL.key)?, at(MAX_SKILL.key)?);
+        (at(PARENT.key).map_err(views::not_recorded)?, at(ROW_KIND.key).map_err(views::not_recorded)?, at(NAME.key).map_err(views::not_recorded)?, at(ART.key).map_err(views::not_recorded)?, at(RANK.key).map_err(views::not_recorded)?, at(FLAG.key).map_err(views::not_recorded)?, at(LEADER_KIND.key).map_err(views::not_recorded)?, at(SKILL.key).map_err(views::not_recorded)?, at(MAX_SKILL.key).map_err(views::not_recorded)?);
     let (attack_c, defense_c, third_c, fourth_c, xp_c, req_c, fought_c, won_c, lost_c) =
-        (at(ATTACK.key)?, at(DEFENSE.key)?, at(THIRD.key)?, at(FOURTH.key)?, at(EXPERIENCE.key)?, at(REQUIRED.key)?, at(FOUGHT.key)?, at(WON.key)?, at(LOST.key)?);
-    let (dkind_c, dhour_c, traits_status_c, training_status_c) = (at(DATE_KIND.key)?, at(DATE_HOUR.key)?, at(TRAITS_STATUS.key)?, at(TRAINING_STATUS.key)?);
+        (at(ATTACK.key).map_err(views::not_recorded)?, at(DEFENSE.key).map_err(views::not_recorded)?, at(THIRD.key).map_err(views::not_recorded)?, at(FOURTH.key).map_err(views::not_recorded)?, at(EXPERIENCE.key).map_err(views::not_recorded)?, at(REQUIRED.key).map_err(views::not_recorded)?, at(FOUGHT.key).map_err(views::not_recorded)?, at(WON.key).map_err(views::not_recorded)?, at(LOST.key).map_err(views::not_recorded)?);
+    let (dkind_c, dhour_c, traits_status_c, training_status_c) = (at(DATE_KIND.key).map_err(views::not_recorded)?, at(DATE_HOUR.key).map_err(views::not_recorded)?, at(TRAITS_STATUS.key).map_err(views::not_recorded)?, at(TRAINING_STATUS.key).map_err(views::not_recorded)?);
     let Some(row) = t.position(&RowKey::from(picked.key.as_str())) else {
         return Err(views::choices::not_here(&COMMANDER_OPTION, NOT_SERVING));
     };
@@ -515,13 +515,13 @@ fn timeline_heading(picked: &views::choices::Picked<'_>, career: &Career) -> (Te
 
 fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
     if !matches!(slice.window.base, Base::History { .. }) {
-        return Err(NOT_HISTORY.to_owned().into());
+        return Err(views::not_recorded(NOT_HISTORY));
     }
     let picked = match views::choices::one_followed(options, beside, &COMMANDER_OPTION)? {
         views::Followed::Row(picked) => picked,
         views::Followed::Absent(why) => return Err(views::choices::not_here(&COMMANDER_OPTION, &why)),
     };
-    let leader: u64 = picked.key.parse().map_err(|_| format!("Leader key {:?} is not a valid 64-bit reference", picked.key))?;
+    let leader: u64 = picked.key.parse().map_err(|_| format!("Leader key {:?} is not a valid 64-bit reference", picked.key)).map_err(views::not_recorded)?;
     let first = slice.window.first;
     let hour = hour.min(slice.through).max(first);
 

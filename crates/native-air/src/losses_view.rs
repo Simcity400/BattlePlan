@@ -80,10 +80,10 @@ fn breakdown_bind(options: &Options) -> Bind {
 
 fn breakdown(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let population = widget_models::bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    let model = widget_models::bars::project_population(&views::common::followed(breakdown_bind(options), options, beside), &state.table, &population, hour).map_err(|e| e.to_string())?;
+    let model = widget_models::bars::project_population(&views::common::followed(breakdown_bind(options), options, beside), &state.table, &population, hour).map_err(|e| e.to_string()).map_err(views::not_recorded)?;
     linked(state, model)
 }
 

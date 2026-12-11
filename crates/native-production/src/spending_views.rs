@@ -671,7 +671,7 @@ fn civilian_parts(options: &Options, state: &State, beside: &Beside<'_>, hour: i
     let (to, part, parent, name, paint) = (t.column(views::pairs::TO), t.column(PART.key), t.column(PARENT.key), t.column(NAME.key), t.column(PAINT.key));
     let rows: Vec<usize> = (0..t.len()).filter(|&i| to.and_then(|c| t.cell(i, c).value()).and_then(Value::measured).is_some_and(|v| v.trunc() == i128::from(slot))).collect();
     if rows.is_empty() {
-        return Err(format!("The recording holds no civilian factory use for {tag} at this hour").into());
+        return Err(views::not_recorded(format!("The recording holds no civilian factory use for {tag} at this hour")));
     }
     let held = format!("{tag}#{slot}");
     let who = |row: usize| {

@@ -290,7 +290,7 @@ fn row_who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art
 }
 
 pub fn board(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    let joined = join(state, beside)?;
+    let joined = join(state, beside).map_err(views::not_recorded)?;
     let t = &joined.table;
     let shown: Vec<&ColumnDef> = COLUMNS.iter().filter(|def| options.toggle(def.toggle.name)).collect();
     if shown.is_empty() {
@@ -305,7 +305,7 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
     let first = b.who("country", "Country").pinned().id();
     let mut built: Vec<(usize, &'static str, Col<kind::Figure>)> = Vec::with_capacity(shown.len() + 1);
     for def in &shown {
-        let at = t.column(def.key).ok_or_else(|| MISSING.to_owned())?;
+        let at = t.column(def.key).ok_or_else(|| MISSING.to_owned()).map_err(views::not_recorded)?;
         let spec = &t.columns()[at];
         let id = b.figure(def.key, def.toggle.label, spec.format.clone()).hint(def.hint).bars().absent(absent.clone()).id();
         built.push((at, def.key, id));
@@ -313,8 +313,8 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
     let sort_col = match built.iter().find(|(_, k, _)| *k == rank_key).map(|(_, _, id)| *id) {
         Some(id) => id,
         None => {
-            let def = COLUMNS.iter().find(|def| def.key == rank_key).ok_or_else(|| MISSING.to_owned())?;
-            let at = t.column(def.key).ok_or_else(|| MISSING.to_owned())?;
+            let def = COLUMNS.iter().find(|def| def.key == rank_key).ok_or_else(|| MISSING.to_owned()).map_err(views::not_recorded)?;
+            let at = t.column(def.key).ok_or_else(|| MISSING.to_owned()).map_err(views::not_recorded)?;
             let spec = &t.columns()[at];
             let id = b.figure(&format!("sort:{}", def.key), def.toggle.label, spec.format.clone()).hidden().keep().unsortable().absent(absent.clone()).id();
             built.push((at, def.key, id));

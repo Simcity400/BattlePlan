@@ -228,3 +228,22 @@ fn the_scoreboard_s_equipment_produced_carries_across_a_load() {
     assert_eq!(produced(loaded(true), 9), Some(Cell::Value(at_least)), "hours missed at the load make the carried total a lower bound");
     assert_eq!(produced(loaded(false), 7), Some(known(80)), "each hour of the new run adds to the carried total");
 }
+
+#[test]
+fn the_scoreboard_handed_the_parents_reading_of_the_load_hour_counts_it() {
+    let recording = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |synthetic, run, ordinal| {
+        snapshot(synthetic, TableId::TagNames, &[replay_data::rows::TagNameRow { number: 0, tag: b"KQA".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[dataset::testing::holder("KQA", 0, 0, 300)]);
+        snapshot(synthetic, TableId::ArmyTotals, &[ArmyTotalRow { slot: 0, owner_manpower: Recorded::Value(1_000), ..Default::default() }]);
+        let made = Recorded::Value((i64::from(ordinal) + i64::from(run == 0)) * 10);
+        snapshot(synthetic, TableId::ProducedValues, &[ProducedValueRow { country: 300, archetype: ProducedValueRow::WHOLE, units_without_refits: made, ..Default::default() }]);
+    });
+    let campaign = Campaign { recording, stretches: vec![(0, 0, 4), (1, 4, 9)], ..loaded(false) };
+    let registration = Registration::Chain(&crate::scoreboard::DATASET);
+    let produced = |handed: i32| {
+        let state = dataset_fixtures::across_a_load(&campaign, registration, &defaults(registration), (0, 0), (1, 4, 9), handed).state.expect("a table");
+        cell(&state, "KQA#0", "produced").cloned()
+    };
+    assert_eq!(produced(4), Some(known(100)), "handed the parent's reading of the hour of the load, the branch counts every hour an unbroken run would");
+    assert_eq!(produced(3), Some(known(90)), "handed the hour before, what the parent counted in the hour of the load is lost, as the run counts again from zero");
+}

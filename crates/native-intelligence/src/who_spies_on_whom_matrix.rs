@@ -121,11 +121,11 @@ fn reason_of(cell: &Cell) -> Arc<str> {
 
 pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
-    let name_col = state.table.column("name").ok_or_else(|| "intelligence.operative-pairs is missing column name".to_owned())?;
-    let ops_col = state.table.column("operatives").ok_or_else(|| "intelligence.operative-pairs is missing column operatives".to_owned())?;
-    let names_col = state.table.column("names").ok_or_else(|| "intelligence.operative-pairs is missing column names".to_owned())?;
+    let name_col = state.table.column("name").ok_or_else(|| "intelligence.operative-pairs is missing column name".to_owned()).map_err(views::not_recorded)?;
+    let ops_col = state.table.column("operatives").ok_or_else(|| "intelligence.operative-pairs is missing column operatives".to_owned()).map_err(views::not_recorded)?;
+    let names_col = state.table.column("names").ok_or_else(|| "intelligence.operative-pairs is missing column names".to_owned()).map_err(views::not_recorded)?;
 
     let mut pairs: BTreeMap<(u64, u64), Value> = BTreeMap::new();
     let mut unknown: BTreeMap<u64, (Value, Arc<str>)> = BTreeMap::new();

@@ -8,6 +8,7 @@ use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, 
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::{Population, reason};
+use dataset::uncounted::Uncounted;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{OutputPurpose, TableId};
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
@@ -29,7 +30,7 @@ pub const COLUMNS: [ColumnSpec; 15] = [COUNTRY, PARENT, categories::FACTORY, cat
 
 pub static REFIT_HISTORY: Descriptor = Descriptor {
     name: "naval.refit-history",
-    version: 2,
+    version: 3,
     title: "Naval refit history",
     shape: Shape::Table,
     key: "TAG#slot/t<archetype token>/v<design refitted to>/r<line handle> for each refit line of the country since the branch began, and that key /v<design refitted from> for each design its ships had on it; the type and design parts match production.spending's keys",
@@ -37,7 +38,7 @@ pub static REFIT_HISTORY: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while who holds each tag or CountryLinks is not known. Lines are kept from the branch's start, after they end. While ProductionLineOutput, NavalRefitShips or ShipModels is not complete, what they give holds its last reading and the table says why. A line no ship of which was read has its source not recorded. IC the recording does not hold is not recorded; IC counted only since an observation began after the branch's start is at least its amount, with that date. Refitted ships with an inexact history are not recorded. A line running at a load after which the recording missed hours counts its IC and refits as at least what was recorded. A line whose country has no recorded link, or no slot holds it, is counted as not placed",
+    missing: "The hour is refused, naming why, while who holds each tag or CountryLinks is not known. Lines are kept from the branch's start, after they end. While ProductionLineOutput, NavalRefitShips or ShipModels is not complete, what they give holds its last reading and the table says why. A line no ship of which was read has its source not recorded. IC the recording does not hold is not recorded; IC counted only since an observation began after the branch's start is at least its amount, with that date. Refitted ships with an inexact history are not recorded. A line running through hours the fold could not count (hours no session read, or the hour of a load whose run was not handed its parent's reading of it) counts its IC and refits as at least what was recorded, naming those hours. A line whose country has no recorded link, or no slot holds it, is counted as not placed",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -90,7 +91,6 @@ pub const NO_SHIP: &str = "No ship on this line was read";
 pub const ENDED: &str = "The line has ended";
 pub const NO_SPENDING: &str = "Spending was not recorded";
 pub const INEXACT: &str = "Inexact output history";
-pub const MISSED_AT_LOAD: &str = "Refits in hours the recording missed at a load are not counted";
 const TOO_LARGE: &str = "The figure is too large to show";
 const TYPE_MISSING: &str = "Equipment type not recorded";
 const TYPE_UNREAD: &str = "This equipment type's name could not be read from the recording";
@@ -99,6 +99,7 @@ const UNNAMED: &str = "This recording does not hold the name of this refit's des
 
 const LINES_KEPT: u8 = handover::OWN;
 const SCALARS: u8 = handover::OWN + 1;
+const UNCOUNTED: u8 = handover::OWN + 2;
 
 const FROM_SEVERAL: u8 = 0;
 const FROM_NO_SHIP: u8 = 1;
@@ -118,7 +119,7 @@ struct Line {
     country: u32,
     target: u64,
     live: bool,
-    missed: bool,
+    ended_at: Option<i32>,
     dockyards: Option<i64>,
     runs: BTreeMap<(i32, u32), Run>,
     sources: BTreeMap<u64, BTreeSet<u64>>,
@@ -128,7 +129,7 @@ fn put_line(line: &Line, w: &mut Writer) {
     w.u64(u64::from(line.country));
     w.u64(line.target);
     w.bool(line.live);
-    w.bool(line.missed);
+    w.opt(&line.ended_at, |w, hour| w.i64(i64::from(*hour)));
     w.opt(&line.dockyards, |w, v| w.i64(*v));
     let runs: Vec<(&(i32, u32), &Run)> = line.runs.iter().collect();
     w.list(&runs, |w, ((since, ordinal), run)| {
@@ -150,7 +151,8 @@ fn put_line(line: &Line, w: &mut Writer) {
 fn line_of(r: &mut Reader<'_>) -> Result<Line, CodecError> {
     let narrow = |v: u64| u32::try_from(v).map_err(|_| CodecError::BadNumber);
     let country = narrow(r.u64()?)?;
-    let (target, live, missed) = (r.u64()?, r.bool()?, r.bool()?);
+    let (target, live) = (r.u64()?, r.bool()?);
+    let ended_at = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
     let dockyards = r.opt(|r| r.i64())?;
     let runs = r.list(|r| {
         let since = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
@@ -158,7 +160,7 @@ fn line_of(r: &mut Reader<'_>) -> Result<Line, CodecError> {
         Ok(((since, ordinal), Run { units: r.opt(|r| r.i64())?, spent: r.opt(|r| r.i64())?, exact: r.bool()?, whole: r.bool()? }))
     })?;
     let sources = r.list(|r| Ok((r.u64()?, r.list(|r| r.u64())?.into_iter().collect::<BTreeSet<u64>>())))?;
-    Ok(Line { country, target, live, missed, dockyards, runs: runs.into_iter().collect(), sources: sources.into_iter().collect() })
+    Ok(Line { country, target, live, ended_at, dockyards, runs: runs.into_iter().collect(), sources: sources.into_iter().collect() })
 }
 
 struct Cols {
@@ -186,6 +188,7 @@ pub struct RefitHistory {
     shown: Shown<(u64, u64)>,
     lines: Kept<u64, Line>,
     keyed: Keyed,
+    uncounted: Uncounted,
     named: HashMap<NameKey, Vec<Cell>>,
     cols: Cols,
     game_start: Option<i32>,
@@ -279,6 +282,7 @@ impl RefitHistory {
             shown: Shown::new(columns.collect()),
             lines: Kept::new(),
             keyed: Keyed::default(),
+            uncounted: Uncounted::new(),
             named: HashMap::new(),
             cols: Cols {
                 archetype: c(TableId::VariantDefinitions, "archetype_token"),
@@ -312,6 +316,7 @@ impl RefitHistory {
 
     fn settle_kept(&mut self) {
         self.lines.settle();
+        self.uncounted.settle();
         self.keyed.settle();
     }
 
@@ -336,12 +341,12 @@ impl RefitHistory {
             }
             for (&handle, line) in self.lines.iter() {
                 if line.live && !live.contains_key(&handle) {
-                    updates.push((handle, Line { live: false, ..line.clone() }));
+                    updates.push((handle, Line { live: false, ended_at: line.ended_at.or(Some(at.hour)), ..line.clone() }));
                 }
             }
             for (handle, (country, target, dockyards)) in live {
                 let line = self.lines.get(&handle).cloned().unwrap_or_default();
-                updates.push((handle, Line { live: true, country: country.unwrap_or(line.country), target: target.unwrap_or(line.target), dockyards, ..line }));
+                updates.push((handle, Line { live: true, ended_at: None, country: country.unwrap_or(line.country), target: target.unwrap_or(line.target), dockyards, ..line }));
             }
         } else {
             stale.push(String::from("Which refit lines run is shown as last read"));
@@ -420,14 +425,14 @@ impl RefitHistory {
             let archetype = archetypes.find(u128::from(line.target)).and_then(|row| archetypes.number(self.cols.archetype, row)).and_then(|t| u32::try_from(t).ok()).unwrap_or(0);
             let kind = type_key(&lexical, self.cols.literal, archetype);
             let (_, to) = self.designs.design_keyed(at, holders, line.target);
-            let since = line.runs.iter().next().filter(|(_, run)| !run.whole).map(|(&(since, _), _)| since);
-            let partial = |value: Value| match value {
-                Value::Known(fixed) if line.missed => Value::partial(fixed.get(), reason(MISSED_AT_LOAD), Bound::AtLeast),
-                Value::Known(fixed) => match since {
-                    Some(since) => Value::partial(fixed.get(), reason(&counted_since(since)), Bound::AtLeast),
-                    None => Value::Known(fixed),
-                },
-                value => value,
+            let bound = match line.runs.iter().next() {
+                Some((&(since, _), run)) if !run.whole => Some(counted_since(since)),
+                Some((&(since, _), _)) => self.uncounted.within(since, if line.live { i32::MAX } else { line.ended_at.unwrap_or(i32::MAX) }),
+                None => None,
+            };
+            let partial = |value: Value| match (value, &bound) {
+                (Value::Known(fixed), Some(why)) => Value::partial(fixed.get(), reason(why), Bound::AtLeast),
+                (value, _) => value,
             };
             let spent = line.runs.values().try_fold(0_i128, |total, run| run.spent.map(|spent| total + i128::from(spent)));
             let spent = spent.map_or_else(|| Value::NotRecorded(reason(NO_SPENDING)), |raw| partial(Fixed::new(raw, 5).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known)));
@@ -565,23 +570,28 @@ impl Fold for RefitHistory {
         self.shown.state()
     }
 
+    fn takes_up_load_hour(&self) -> bool {
+        true
+    }
+
     fn joined(&mut self, seam: Seam) {
-        if seam.missed() {
-            let live: Vec<(u64, Line)> = self.lines.iter().filter(|(_, line)| line.live && !line.missed).map(|(&handle, line)| (handle, Line { missed: true, ..line.clone() })).collect();
-            for (handle, line) in live {
-                self.lines.insert(handle, line);
-            }
+        self.uncounted.joined(seam);
+        for hour in seam.last.saturating_add(1)..seam.first {
+            self.uncounted.gap(hour);
+        }
+        if seam.same_hour() && !seam.load_hour_taken_up() {
+            self.uncounted.missed(seam.first);
         }
         self.refused = true;
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.lines.export(LINES_KEPT, out, put_line) && self.keyed.export(out)
+        self.shown.export(handover::SHOWN, out) && self.lines.export(LINES_KEPT, out, put_line) && self.uncounted.export(UNCOUNTED, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::KEYS, LINES_KEPT, SCALARS])?;
+        handover::claimed(records, &[handover::SHOWN, handover::KEYS, LINES_KEPT, SCALARS, UNCOUNTED, UNCOUNTED + 1])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the refit history's loose fields are not one record".to_owned());
@@ -592,6 +602,7 @@ impl Fold for RefitHistory {
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.lines.import(LINES_KEPT, records, line_of)?;
+        self.uncounted.import(UNCOUNTED, records)?;
         self.keyed.import(records)
     }
 
@@ -599,8 +610,9 @@ impl Fold for RefitHistory {
         let own = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let lines = self.lines.changed(LINES_KEPT, out, put_line);
+        let uncounted = self.uncounted.changed(UNCOUNTED, out);
         let keyed = self.keyed.changed(out);
-        own && shown && lines && keyed
+        own && shown && lines && uncounted && keyed
     }
 
     fn keys(&self) -> Option<&Keyed> {

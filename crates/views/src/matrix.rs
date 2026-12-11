@@ -265,20 +265,20 @@ pub fn ties<T>(ends: &[T], score: impl Fn(&T) -> Option<f64>) -> Vec<Option<u32>
 }
 
 pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, crate::Blocked> {
-    let fast_owners = if ranking == Ranking::Look && look.total.is_none() && look.drill.is_none() { pairs::indexed_owners(state, look.value, look.unread)? } else { None };
-    let read = if fast_owners.is_none() { Some(pairs::read(state, look.value, look.unread)?) } else { None };
+    let fast_owners = if ranking == Ranking::Look && look.total.is_none() && look.drill.is_none() { pairs::indexed_owners(state, look.value, look.unread).map_err(crate::not_recorded)? } else { None };
+    let read = if fast_owners.is_none() { Some(pairs::read(state, look.value, look.unread).map_err(crate::not_recorded)?) } else { None };
     let owners = match (&fast_owners, &read) {
         (Some(f), _) => &f.owners,
         (None, Some(r)) => &r.owners,
-        (None, None) => return Err(format!("The pairs table holds no column {}", look.value).into()),
+        (None, None) => return Err(crate::not_recorded(format!("The pairs table holds no column {}", look.value))),
     };
-    let at = pairs::column(state, look.value)?;
+    let at = pairs::column(state, look.value).map_err(crate::not_recorded)?;
     let labels = Labels::from(beside, look.names);
     let meta = meta(look, beside);
     let topped = options.count(TOP.name).is_some() && options.countries(COUNTRIES.name).is_empty();
     let score = match (ranking, &read, &look.rank) {
         (Ranking::Traffic, Some(read), _) => traffic(state, read, at, look.unread),
-        (_, _, Some(rank)) if topped => ranks(rank, beside)?,
+        (_, _, Some(rank)) if topped => ranks(rank, beside).map_err(crate::not_recorded)?,
         (_, _, Some(rank)) => ranks(rank, beside).unwrap_or_default(),
         _ => HashMap::new(),
     };
@@ -288,7 +288,7 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
         (None, Some(fast)) => fast.pair(state, a, z),
         (None, None) => None,
     };
-    let facts: Vec<usize> = look.facts.iter().filter(|key| **key != look.value).map(|key| pairs::column(state, key)).collect::<Result<_, _>>()?;
+    let facts: Vec<usize> = look.facts.iter().filter(|key| **key != look.value).map(|key| pairs::column(state, key)).collect::<Result<_, _>>().map_err(crate::not_recorded)?;
     let parts: Vec<usize> = match look.drill {
         Some(d) => (0..state.table.columns().len()).filter(|&c| state.table.columns()[c].key.len() > d.prefix.len() && state.table.columns()[c].key.starts_with(d.prefix)).collect(),
         None => Vec::new(),

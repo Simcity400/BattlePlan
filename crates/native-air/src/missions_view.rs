@@ -36,8 +36,8 @@ fn region_text(t: &Table, row: usize, column: usize) -> TextValue {
 pub fn missions_table(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
-    let name_col = t.column(dataset::NAME.key).ok_or_else(|| MISSING.to_owned())?;
-    let wings_col = t.column(WINGS.key).ok_or_else(|| MISSING.to_owned())?;
+    let name_col = t.column(dataset::NAME.key).ok_or_else(|| MISSING.to_owned()).map_err(views::not_recorded)?;
+    let wings_col = t.column(WINGS.key).ok_or_else(|| MISSING.to_owned()).map_err(views::not_recorded)?;
 
     let rows: Vec<usize> = (0..t.len())
         .filter(|&row| tag_of(owner_of(t.rows()[row].key.as_str())) == tag)

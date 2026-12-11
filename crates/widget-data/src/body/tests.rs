@@ -346,8 +346,8 @@ fn each_state_carries_the_words_the_interface_shows_today() {
         assert_eq!(said.actions, control.into_iter().collect::<Vec<_>>(), "with at most one control");
         assert_eq!(body.reason(), ask.why.as_deref(), "the reason the agent and the hover give is the quiet line");
     }
-    let missing = Blocked::from("Factories were not recorded at this hour".to_owned());
-    assert_eq!(missing.recorded_reason(), Some("Factories were not recorded at this hour"), "a string is a reason the recording lacks");
+    let missing = Blocked::not_recorded("Factories were not recorded at this hour");
+    assert_eq!(missing.recorded_reason(), Some("Factories were not recorded at this hour"), "the recording lacks something only when a view says so, with its reason");
     assert_eq!(missing.body(), Body::NotRecorded { reason: Some("Factories were not recorded at this hour".to_owned()), span: None });
 
     for set in [Pick::new("rankBy", "land", "Rank By Land"), Pick::toggle("refits", true, "Count Refits"), Pick::every("country", "Clear Filter")] {

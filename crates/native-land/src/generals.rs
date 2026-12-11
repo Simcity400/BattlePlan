@@ -146,9 +146,9 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
     let battles = Battles::of(beside);
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let [parent, name, art, rank, country, flag, traits] = [PARENT.key, "name", "art", "rank", "country", "flag", "traits"].map(at);
-    let (parent, name, art, rank, country, flag, traits) = (parent?, name?, art?, rank?, country?, flag?, traits?);
+    let (parent, name, art, rank, country, flag, traits) = (parent.map_err(views::not_recorded)?, name.map_err(views::not_recorded)?, art.map_err(views::not_recorded)?, rank.map_err(views::not_recorded)?, country.map_err(views::not_recorded)?, flag.map_err(views::not_recorded)?, traits.map_err(views::not_recorded)?);
     let figures = ["skill", "attack", "defense", "third", "fourth"].map(at);
-    let (date, gain) = (at(TRAIT_DATE.key)?, at(TRAIT_GAIN.key)?);
+    let (date, gain) = (at(TRAIT_DATE.key).map_err(views::not_recorded)?, at(TRAIT_GAIN.key).map_err(views::not_recorded)?);
     let (mut held, mut dated, skill_sprites) = icons(t, &[parent, name, art, date, gain]);
     let absent = reason(ABSENT);
     let mut b = TableBuilder::new(hour);
@@ -158,7 +158,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
     let flags = b.flags("country", "Country").id();
     let mut skills = Vec::with_capacity(figures.len());
     for c in figures {
-        let c = c?;
+        let c = c.map_err(views::not_recorded)?;
         let spec = &t.columns()[c];
         let mut col = b.figure_as(&spec.key, &spec.label, Format::Integer, Kind::Skill).absent(absent.clone());
         if let Some(sprite) = skill_sprites.get(&*spec.key) {
