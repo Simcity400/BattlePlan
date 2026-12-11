@@ -4209,7 +4209,7 @@ fn a_bad_file_cannot_hide_good_ones_and_every_listing_state_is_its_own() {
     let names: Vec<String> = labels(&listed).into_iter().filter(|label| label.starts_with("north")).collect();
     assert!(names.contains(&twin) && names.len() >= 2 && names.iter().collect::<std::collections::BTreeSet<_>>().len() == names.len(), "two recordings of one name are told apart: {names:?}");
     assert!(run.snapshot("opened.json")["app"]["shown"]["path"].as_str().is_some_and(|path| path.replace('\\', "/").ends_with("older/north.battleplan")), "the one chosen opens");
-    assert!(find(&run.snapshot("nomatch.json"), app_shell::chrome::NO_MATCH).is_some(), "a search with no matches says so");
+    assert!(find(&run.snapshot("nomatch.json"), &app_shell::chrome::no_match("zz-none")).is_some(), "a search with no matches says so");
 
     let empty = run.dir.join("empty");
     std::fs::create_dir_all(&empty).unwrap();

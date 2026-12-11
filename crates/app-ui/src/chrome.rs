@@ -36,7 +36,6 @@ pub use app_base::ui_types::FailureDetail;
 pub const SCANNING: &str = crate::missing::BUSY;
 pub const EMPTY_FOLDER: &str = "No Recordings";
 pub const NO_OTHERS: &str = "No Other Recordings";
-pub const NO_MATCH: &str = "No Matching Recordings";
 pub const READ_AGAIN: &str = "Read The Folder Again";
 pub const LIBRARY_UNREADABLE: &str = "Recordings Folder Unreadable";
 pub const HISTORY: &str = "Campaign History";
@@ -1216,6 +1215,19 @@ fn focus_inset(ui: &egui::Ui, kit: &Kit, rect: egui::Rect, radius: egui::CornerR
 
 pub use app_base::ui_types::app_name;
 
+pub(crate) fn clear_search_id() -> egui::Id {
+    egui::Id::new("library clear search")
+}
+
+pub fn no_match(search: &str) -> String {
+    format!("No Recordings Match \u{201c}{}\u{201d}", search.trim())
+}
+
+pub fn saved_in(folder: &std::path::Path) -> String {
+    let name = folder.file_name().map_or_else(|| folder.display().to_string(), |name| name.to_string_lossy().into_owned());
+    format!("New recordings are saved in {name}.")
+}
+
 pub(crate) fn shelf_id() -> egui::Id {
     egui::Id::new("library shelf")
 }
@@ -1320,6 +1332,9 @@ pub(crate) fn search_field(ui: &mut egui::Ui, kit: &Kit, rect: egui::Rect, searc
 }
 
 pub(crate) fn search_slot(ui: &mut egui::Ui, kit: &Kit, rect: egui::Rect, app: &App, search: &mut String, acts: &mut Vec<Act>) {
+    if ui.data_mut(|data| data.remove_temp::<bool>(clear_search_id())).unwrap_or(false) {
+        search.clear();
+    }
     let (entered, field) = search_field(ui, kit, rect, search, app.keymap().first(app_state::keys::Action::Search));
     let shelf = ui.data(|data| data.get_temp::<usize>(shelf_id())).unwrap_or(app_state::library::FIRST_SHELF);
     let mut found = find_campaigns(app, search, shelf);
@@ -1484,10 +1499,11 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
     let labels = entry_labels(entries, folder.map(std::path::PathBuf::as_path));
     let matching: Vec<_> = found.library.iter().filter_map(|at| entries.get(*at).zip(labels.get(*at))).collect();
     if !troubled {
-        if entries.is_empty() && library.unread().is_empty() {
-            lines.push(LibLine::Note((if opened { NO_OTHERS } else { EMPTY_FOLDER }).to_owned(), None));
-        } else if found.searching && found.open.is_empty() && matching.is_empty() {
-            lines.push(LibLine::Note(NO_MATCH.to_owned(), None));
+        if found.searching && found.open.is_empty() && matching.is_empty() {
+            lines.push(LibLine::Note(no_match(search), None));
+            lines.push(LibLine::Action(CLEAR_SEARCH.to_owned(), Enter::ClearSearch));
+        } else if entries.is_empty() && library.unread().is_empty() {
+            lines.push(LibLine::Note((if opened { NO_OTHERS } else { EMPTY_FOLDER }).to_owned(), folder.map(|folder| saved_in(folder))));
         }
     }
     let unread = library.unread();
@@ -2793,7 +2809,7 @@ pub(crate) mod tests {
 
         drive.search.push_str("zz");
         let none = drive.settle(&shown);
-        assert!(has(&none, NO_MATCH), "nothing found says so: {none:?}");
+        assert!(has(&none, &no_match("zz")), "nothing found says so: {none:?}");
         drive.run(&shown, vec![key(egui::Key::Escape)]);
         assert!(drive.search.is_empty(), "Escape clears a filled search");
 
@@ -2995,6 +3011,28 @@ pub(crate) mod tests {
         app.step(AppEvent::LayoutsWrite(SaveEvent::Written(third)));
         let saved = { shown_for!(&app, shown); drive.settle(&shown) };
         assert!(!has(&saved, PAGES_NOT_SAVED) && !has(&saved, SAVING_PAGES_AGAIN) && !marked(&saved), "a write that lands clears the line and the mark");
+    }
+
+    #[test]
+    fn a_search_that_finds_nothing_names_itself_and_offers_to_clear_it_and_an_empty_folder_says_where_recordings_go() {
+        let empty = listed_app(&[], &[]);
+        shown_for!(&empty, shown);
+        let mut drive = Drive::new((1200.0, 900.0));
+        let nothing = drive.settle(&shown);
+        let note = nothing.iter().find(|(label, ..)| label == EMPTY_FOLDER).expect("an empty folder says so");
+        assert_eq!(note.1.as_deref(), Some(saved_in(std::path::Path::new("/recordings")).as_str()), "and where recordings will appear");
+        let app = listed_app(&["charlie"], &[]);
+        shown_for!(&app, shown);
+        let mut drive = Drive::new((1200.0, 900.0));
+        assert!(has(&drive.settle(&shown), NO_OTHERS));
+        drive.search.push_str("zzz");
+        let none = drive.settle(&shown);
+        assert!(has(&none, &no_match("zzz")) && !has(&none, EMPTY_FOLDER) && !has(&none, NO_OTHERS), "a search that finds nothing names itself, never the folder: {none:?}");
+        let clear = none.iter().filter(|(label, ..)| label == CLEAR_SEARCH).filter_map(|(.., at, _)| *at).max_by(|a, b| a.y.total_cmp(&b.y)).expect("the note offers Clear Search");
+        drive.click(&shown, clear);
+        drive.settle(&shown);
+        assert!(drive.search.is_empty(), "and Clear Search empties it");
+        assert!(has(&drive.settle(&shown), &shown_campaign("charlie")), "bringing the list back");
     }
 
     #[test]

@@ -105,6 +105,7 @@ pub enum Enter {
     More,
     EditsRetry,
     EditsDismiss,
+    ClearSearch,
     Campaign(Role, app_state::session::CampaignEvent),
     Detail(Box<crate::chrome::FailureDetail>),
 }

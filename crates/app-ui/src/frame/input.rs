@@ -1237,6 +1237,11 @@ fn library_line(ui: &mut egui::Ui, model: &Model, at: usize, response: &egui::Re
         Enter::Setup => app(acts, AppEvent::Go(Location::Settings(Section::Folders))),
         Enter::EditsRetry => app(acts, AppEvent::Edits(app_state::library::EditsEvent::Retry)),
         Enter::EditsDismiss => app(acts, AppEvent::Edits(app_state::library::EditsEvent::Dismiss)),
+        Enter::ClearSearch => {
+            ui.ctx().data_mut(|data| data.insert_temp(crate::chrome::clear_search_id(), true));
+            ui.ctx().memory_mut(|memory| memory.request_focus(crate::chrome::search_id()));
+            ui.ctx().request_repaint();
+        }
         Enter::Campaign(role, event) => app(acts, AppEvent::Campaign(*role, event.clone())),
         Enter::Detail(detail) => acts.push(Act::ShowDetail((**detail).clone())),
         Enter::More => ui.ctx().data_mut(|data| {

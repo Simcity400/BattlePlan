@@ -400,7 +400,7 @@ impl Builder<'_> {
                 let icon = match enter {
                     Enter::PickFolder | Enter::Setup => Icon::Folder,
                     Enter::Retry | Enter::Refresh | Enter::EditsRetry | Enter::Campaign(_, app_state::session::CampaignEvent::Retry) => Icon::Refresh,
-                    Enter::EditsDismiss | Enter::Campaign(..) => Icon::Close,
+                    Enter::EditsDismiss | Enter::ClearSearch | Enter::Campaign(..) => Icon::Close,
                     Enter::More => Icon::ChevronDown,
                     Enter::Show(_) | Enter::Open(_) => Icon::File,
                     Enter::Detail(_) => Icon::Info,

@@ -192,13 +192,15 @@ impl Draw<'_> {
             Fix::Refresh => Some(Act::Relist),
             Fix::ShowFiles => Some(Act::ShowFiles),
             Fix::Dismiss => Some(Act::Dismiss),
+            Fix::OpenSettings => Some(Act::View(View::Settings)),
+            Fix::Download | Fix::Restart | Fix::Switch => Some(Act::UpdatePress),
         }
     }
 
     fn status(&mut self, ui: &mut Ui, key: &str, notice: &Notice, again: Option<Act>, ready: bool) {
         let fix = notice.fix.filter(|fix| ready && (*fix != Fix::Again || again.is_some()));
         let shown = Status { tone: notice.tone, title: &notice.title, quantity: notice.quantity.as_deref(), action: fix.map(Fix::label), reason: notice.reason.as_deref(), details: notice.details.as_deref() };
-        let hooks = Hooks { reduced: self.kit.reduced, ..Hooks::plain() };
+        let hooks = Hooks { reduced: self.kit.reduced, face: status::Face::Warnings, ..Hooks::plain() };
         let id = ui.id().with(("status", key));
         let pressed = if notice.tone == Tone::Error {
             let [r, g, b, _] = self.kit.ink(ColourRole::Negative).to_srgba_unmultiplied();
@@ -355,15 +357,21 @@ impl Draw<'_> {
         let strong = |text: &str| self.kit.strong(text, TypeRole::Body, self.kit.c.overlay_ink);
         let shown = words::fitted_name(name, |text| drawn_width(ui, strong(text)) <= width);
         let cut = shown != name;
-        let label = ui.add(egui::Label::new(strong(&shown)).truncate());
         let hover = match (temporary, cut) {
             (true, true) => Some(format!("{name}\n{}", words::NAMED_ON_SAVE)),
             (true, false) => Some(words::NAMED_ON_SAVE.to_owned()),
             (false, true) => Some(name.to_owned()),
             (false, false) => None,
         };
+        let sense = if hover.is_some() { Sense::hover() | Sense::focusable_noninteractive() } else { Sense::hover() };
+        let label = ui.add(egui::Label::new(strong(&shown)).truncate().sense(sense));
+        label.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
         if let Some(hover) = hover {
-            label.on_hover_text(hover);
+            if label.has_focus() {
+                label.show_tooltip_text(hover);
+            } else {
+                label.on_hover_text(hover);
+            }
         }
     }
 
@@ -455,19 +463,31 @@ impl Draw<'_> {
     }
 
     fn waiting_row(&mut self, ui: &mut Ui) {
-        let snapshot = &self.model.snapshot;
+        let model = self.model;
+        let snapshot = &model.snapshot;
         ui.horizontal(|ui| {
             ui.label(self.kit.strong(words::phase_name(snapshot.phase), TypeRole::Body, self.kit.c.overlay_ink));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if snapshot.phase == Phase::NotRecording {
+            if snapshot.phase == Phase::NotRecording {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if kit::record_button(ui, self.kit).clicked() {
                         self.act(Act::Record);
                     }
-                } else {
-                    kit::chip(ui, self.kit, if snapshot.automatic { words::AUTO_RECORD_ON } else { words::AUTO_RECORD_OFF });
-                }
-            });
+                });
+            }
         });
+        if snapshot.phase == Phase::NotRecording {
+            return;
+        }
+        match &model.settings {
+            Some(view) => self.group(ui, None, |draw, ui| {
+                if let Some(on) = draw.switch_row(ui, "Auto Record", Some(words::AUTO_RECORD_HINT), view.settings.record_every_campaign) {
+                    draw.act(Act::Settings(SettingsPatch { record_every_campaign: Some(on), ..SettingsPatch::default() }));
+                }
+            }),
+            None => {
+                kit::chip(ui, self.kit, if snapshot.automatic { words::AUTO_RECORD_ON } else { words::AUTO_RECORD_OFF });
+            }
+        }
     }
 
     fn question(&mut self, ui: &mut Ui) {
@@ -672,7 +692,12 @@ impl Draw<'_> {
             }
             ui.scope(|ui| {
                 ui.set_opacity(dim);
-                ui.add_enabled_ui(!asking, |ui| draw.footer(ui));
+                ui.add_enabled_ui(!asking, |ui| {
+                    if let Some(line) = words::update_line(model.update.as_ref(), model.update_pending) {
+                        draw.status(ui, "update line", &line, Some(Act::UpdatePress), true);
+                    }
+                    draw.footer(ui);
+                });
             });
         });
     }
@@ -724,8 +749,15 @@ impl Draw<'_> {
                     });
                 }
                 if recordings.saved.is_empty() && recordings.unsaved.is_empty() && recordings.unreadable.is_none() {
+                    let folder = model.settings.as_ref().map(|view| view.recordings_folder.as_str());
                     ui.vertical_centered(|ui| {
-                        ui.label(draw.kit.text("No Recordings", TypeRole::Body, ColourRole::TextTertiary));
+                        ui.label(draw.kit.strong(words::NO_RECORDINGS_YET, TypeRole::Body, draw.kit.c.overlay_ink));
+                        if let Some(folder) = folder {
+                            ui.add(egui::Label::new(draw.kit.text(words::saved_in(folder), TypeRole::Label, ColourRole::TextSecondary)).wrap()).on_hover_text(folder);
+                            if draw.button(ui, Kind::Secondary, Fix::ShowFolder.label(), true) {
+                                draw.act(Act::Folder);
+                            }
+                        }
                     });
                 }
             });
@@ -944,13 +976,15 @@ pub fn rows(snapshot: &crate::snapshot::Snapshot) -> Vec<(&'static str, Notice, 
         let files = problem.failure() && snapshot.session.is_some();
         let fix = problem.fix.or(files.then_some(Fix::ShowFiles));
         let again = (problem.title == words::NOT_CONNECTED).then_some(Act::Record);
-        rows.push(("problem", Notice { fix, ..problem.clone() }, again));
+        let earlier = snapshot.phase == Phase::Waiting && problem.failure() && problem.quantity.is_none();
+        let quantity = if earlier { Some(words::LAST_SESSION.to_owned()) } else { problem.quantity.clone() };
+        rows.push(("problem", Notice { fix, quantity, ..problem.clone() }, again));
     }
     if let Some(behind) = snapshot.behind.filter(|_| snapshot.live()) {
-        rows.push(("behind", Notice::warning("Falling Behind").quantity(words::hours_text(behind)).reason("The game is ahead of what has been written. It catches up when the game slows."), None));
+        rows.push(("behind", Notice::warning(words::FALLING_BEHIND).quantity(words::hours_text(behind)).reason(words::FALLING_BEHIND_REASON), None));
     }
     if let Some(build) = &snapshot.build_warning {
-        rows.push(("build", Notice::warning("Unrecognised Game Build").details(build.as_str()), None));
+        rows.push(("build", Notice::warning(words::UNRECOGNISED_BUILD).reason(words::UNRECOGNISED_BUILD_REASON).details(build.as_str()).fix(Fix::OpenSettings), None));
     }
     if let Some(omitted) = words::omitted(snapshot.omitted.as_ref()) {
         rows.push(("omitted", omitted, None));
@@ -1013,5 +1047,14 @@ mod tests {
         assert!(rows(&Snapshot { phase: Phase::Recording, ..Snapshot::default() }).is_empty(), "nothing shows for a healthy recording");
         let saving = Snapshot { phase: Phase::Saving, behind: Some(14), ..Snapshot::default() };
         assert!(rows(&saving).is_empty(), "falling behind is only while recording");
+        let behind = rows(&snapshot).into_iter().find(|(key, ..)| *key == "behind").map(|(_, notice, _)| notice).expect("falling behind");
+        assert_eq!(behind.reason.as_deref(), Some(words::FALLING_BEHIND_REASON), "falling behind says what it means for the recording");
+        let build = rows(&snapshot).into_iter().find(|(key, ..)| *key == "build").map(|(_, notice, _)| notice).expect("the build warning");
+        assert_eq!(build.fix, Some(crate::fault::Fix::OpenSettings), "an unrecognised build offers its next step");
+        let waited = Snapshot { problem: Some(words::trouble(recorder::controller::Trouble::UnknownBuild, "withheld")), ..Snapshot::default() };
+        let last = rows(&waited).into_iter().next().map(|(_, notice, _)| notice).expect("the failure");
+        assert_eq!(last.quantity.as_deref(), Some(words::LAST_SESSION), "while waiting, a failure belongs to the last session");
+        let live = Snapshot { phase: Phase::Recording, ..waited };
+        assert_eq!(rows(&live).into_iter().next().and_then(|(_, notice, _)| notice.quantity), None, "while recording it is this session's");
     }
 }

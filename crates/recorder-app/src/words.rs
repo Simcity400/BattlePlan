@@ -33,6 +33,17 @@ pub const ANOTHER_RECORDER: &str = "Another Recorder Is Connected";
 pub const NOTHING_RECORDED: &str = "Nothing Recorded";
 pub const NAME_NOT_APPLIED: &str = "Name Not Applied";
 pub const FOLDERS_UNREADABLE: &str = "Folders Unreadable";
+pub const RECORDING_WITH_GAPS: &str = "Recording With Gaps";
+pub const LAST_SESSION: &str = "Last Session";
+pub const NO_RECORDINGS_YET: &str = "No Recordings Yet";
+pub const FALLING_BEHIND: &str = "Falling Behind";
+pub const FALLING_BEHIND_REASON: &str = "The newest hours aren\u{2019}t written yet. Nothing is lost unless this keeps growing. Slow the game to let it catch up.";
+pub const UNRECOGNISED_BUILD: &str = "Unrecognised Game Build";
+pub const UNRECOGNISED_BUILD_REASON: &str = "Recording goes on. A BattlePlan update may verify this build.";
+
+pub fn saved_in(folder: &str) -> String {
+    format!("Recordings are saved in {}.", folder_name(folder))
+}
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -84,7 +95,7 @@ pub fn omitted(omitted: Option<&OmittedLoads>) -> Option<Notice> {
     Some(match omitted.reason {
         Some(OmissionReason::Off) => notice(Tone::Quiet).reason("Auto Record was off."),
         Some(OmissionReason::Elsewhere) => notice(Tone::Quiet).reason("They were recorded in another file."),
-        Some(OmissionReason::Settings) => notice(Tone::Error).reason("The recorder\u{2019}s settings couldn\u{2019}t be read."),
+        Some(OmissionReason::Settings) => notice(Tone::Error).reason("The recorder\u{2019}s settings couldn\u{2019}t be read.").fix(Fix::OpenSettings),
         Some(OmissionReason::NotAdmitted) => notice(Tone::Error).reason("The campaign wasn\u{2019}t identified."),
         None => notice(Tone::Quiet),
     })
@@ -121,7 +132,7 @@ pub fn trouble(trouble: Trouble, error: &str) -> Notice {
         Notice::failed(FOLDER_UNWRITABLE).fix(Fix::ChooseFolder)
     } else {
         match trouble {
-            Trouble::UnknownBuild => Notice::failed(NOTHING_RECORDED).reason("This game build isn\u{2019}t recognised."),
+            Trouble::UnknownBuild => Notice::failed(NOTHING_RECORDED).reason("This game build isn\u{2019}t recognised. A BattlePlan update may add it.").fix(Fix::OpenSettings),
             Trouble::AnotherRecorder => Notice::failed(ANOTHER_RECORDER).reason("Close the other recorder to record here."),
             Trouble::Unfinished => Notice::failed(NOT_SAVED).reason("The captured data was kept.").fix(Fix::ShowFiles),
             Trouble::UserFolder => Notice::failed("Paradox User Folder Not Found").fix(Fix::OpenBattlePlan),
@@ -277,7 +288,10 @@ pub fn card(snapshot: &Snapshot, held: Option<u64>, answering: Option<Answering>
         Phase::Recording => match answering {
             Some(Answering::Saving) => (Dot::Spin, "Saving", game_clock_text(snapshot.hour), None),
             Some(Answering::Discarding) => (Dot::Spin, "Discarding", game_clock_text(snapshot.hour), None),
-            Some(Answering::Cancelling) | None => (Dot::Red, "Recording", game_clock_text(snapshot.hour), (!snapshot.stopping).then_some(CardAction::Stop)),
+            Some(Answering::Cancelling) | None => {
+                let gaps = snapshot.problem.as_ref().is_some_and(|problem| problem.title == HOURS_NOT_RECORDED);
+                (Dot::Red, if gaps { RECORDING_WITH_GAPS } else { "Recording" }, game_clock_text(snapshot.hour), (!snapshot.stopping).then_some(CardAction::Stop))
+            }
         },
         Phase::Saving => (Dot::Spin, "Saving", game_clock_text(snapshot.hour), None),
         Phase::Saved => (Dot::Green, "Saved", span_text(snapshot.first_hour, snapshot.hour), snapshot.recording.is_some().then_some(CardAction::Open)),
@@ -629,6 +643,24 @@ pub fn update_pill(state: Option<&UpdateState>, pending: bool) -> Option<UpdateP
     })
 }
 
+pub fn update_line(state: Option<&UpdateState>, pending: bool) -> Option<Notice> {
+    let state = state.filter(|state| state.enabled && !matches!(state.status, Status::Checking | Status::Downloading))?;
+    let offered = |fix: Fix| (!pending).then_some(fix);
+    if let Some(failure) = update_failure(Some(state)) {
+        let fix = failure.fix.and_then(offered);
+        return Some(Notice { fix, ..failure });
+    }
+    if let Some(version) = &state.downloaded_version {
+        let title = format!("{} {version} Ready", offer_title(state));
+        return Some(match blocked_reason(Some(state)) {
+            Some(reason) => Notice::warning(title).reason(reason),
+            None => Notice::new(Tone::Quiet, title).fix(offered(if state.downgrade { Fix::Switch } else { Fix::Restart })),
+        });
+    }
+    let version = state.available_version.as_ref()?;
+    Some(Notice::new(Tone::Quiet, format!("{} {version} Available", offer_title(state))).fix(offered(Fix::Download)))
+}
+
 pub fn restart_question(version: &str, downgrade: bool) -> String {
     if downgrade { format!("Restart To Switch To {version}?") } else { format!("Restart To Update To {version}?") }
 }
@@ -811,6 +843,58 @@ pub(crate) mod tests {
         for title in [STOPPED_EARLY, NOT_SAVED, HOURS_NOT_RECORDED, LOADS_NOT_RECORDED, FOLDER_UNWRITABLE, DISK_FULL, NOT_CONNECTED, ANOTHER_RECORDER, NOTHING_RECORDED, NAME_NOT_APPLIED, FOLDERS_UNREADABLE] {
             assert!(title_case(title), "{title}");
         }
+    }
+
+    #[test]
+    fn the_panel_tells_a_gap_in_the_recording_apart_and_names_where_to_go_when_something_can_be_done() {
+        assert_eq!(card(&recording(), None, None).unwrap().state, "Recording");
+        let gaps = Snapshot { problem: Some(dropped_hours(2, 2, "queue full")), ..recording() };
+        assert_eq!(card(&gaps, None, None).unwrap().state, RECORDING_WITH_GAPS, "hours lost while recording go on recording, with gaps");
+        let unread = omitted(Some(&OmittedLoads { loads: 2, hours: 46, reason: Some(OmissionReason::Settings) })).unwrap();
+        assert_eq!(unread.fix, Some(Fix::OpenSettings), "settings that couldn\u{2019}t be read send the user to Settings");
+        let unknown = trouble(Trouble::UnknownBuild, "withheld");
+        assert_eq!(unknown.fix, Some(Fix::OpenSettings), "an unrecognised build points to the version and its updates");
+        assert!(unknown.reason.as_deref().is_some_and(|reason| reason.contains("update")), "{:?}", unknown.reason);
+        assert!(FALLING_BEHIND_REASON.contains("written") && FALLING_BEHIND_REASON.contains("Slow the game"), "falling behind says what it means for the recording and what to do");
+        assert!(title_case(RECORDING_WITH_GAPS) && title_case(LAST_SESSION) && title_case(NO_RECORDINGS_YET));
+    }
+
+    #[test]
+    fn an_update_that_waits_is_one_line_with_its_action_and_a_busy_or_settled_one_is_none() {
+        let base = UpdateState {
+            enabled: true,
+            status: Status::Available,
+            channel: app_update::Channel::Stable,
+            build: app_update::Build::Stable,
+            current_version: "0.1.412",
+            available_version: Some("0.1.418".into()),
+            downloaded_version: None,
+            releases: Vec::new(),
+            unlisted: false,
+            download_percent: None,
+            checked_at: None,
+            message: None,
+            error_context: None,
+            install_blocked: None,
+            manual: None,
+            channel_warning: None,
+            downgrade: false,
+            revision: 1,
+        };
+        let line = |state: &UpdateState| update_line(Some(state), false).map(|notice| (notice.tone, notice.title, notice.fix, notice.reason));
+        assert_eq!(line(&base), Some((Tone::Quiet, "Update 0.1.418 Available".into(), Some(Fix::Download), None)));
+        let ready = UpdateState { downloaded_version: Some("0.1.418".into()), ..base.clone() };
+        assert_eq!(line(&ready), Some((Tone::Quiet, "Update 0.1.418 Ready".into(), Some(Fix::Restart), None)));
+        let blocked = UpdateState { install_blocked: Some("BattlePlan Recorder is recording. Stop the recording, then restart.".into()), ..ready.clone() };
+        let held = line(&blocked).expect("a blocked restart shows");
+        assert_eq!((held.0, held.2), (Tone::Warning, None), "a blocked restart is a warning whose reason is its next step");
+        assert_eq!(held.3, blocked_reason(Some(&blocked)));
+        let failed = UpdateState { status: Status::Error, error_context: Some(Action::Download), message: Some("Update 0.1.418 couldn\u{2019}t be downloaded: the connection was reset.".into()), ..base.clone() };
+        assert_eq!(line(&failed).map(|shown| (shown.0, shown.2)), Some((Tone::Error, Some(Fix::Again))));
+        for quiet in [UpdateState { status: Status::UpToDate, available_version: None, ..base.clone() }, UpdateState { status: Status::Checking, ..base.clone() }, UpdateState { status: Status::Downloading, ..base.clone() }, UpdateState { enabled: false, ..base.clone() }] {
+            assert_eq!(line(&quiet), None, "{:?}", quiet.status);
+        }
+        assert!(update_line(Some(&base), true).is_some_and(|notice| notice.fix.is_none()), "a pending press offers nothing to press twice");
     }
 
     #[test]
