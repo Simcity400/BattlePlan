@@ -405,7 +405,7 @@ fn a_long_node_name_is_whole_in_a_wide_frame_and_cut_after_a_word_in_a_tile() {
     let long = "Federal Republic of the Antilles Trading Partners";
     let mut b = FlowBuilder::bipartite(10, "Units", Format::Integer);
     b.headers("Exporters", "Importers");
-    b.node("a", Side::Left, Who::named(long));
+    b.node("a", Side::Left, Who::named(long)).held();
     b.node("b", Side::Left, Who::named("Turkey"));
     b.node("c", Side::Right, Who::named("Soviet Union"));
     b.edge("a", "c", known(40));

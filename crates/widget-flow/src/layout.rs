@@ -222,26 +222,27 @@ impl Columns {
     fn of_plan(body: Rect, centred: bool, named: bool, model: &FlowModel, cols: &Cols, plan: &Plan, now: &Reading, sparse: f32, cx: &Ctx<'_>) -> Self {
         let st = &cx.styles.flow;
         let name_style = cx.ty(st.name_font);
+        let strong_style = cx.ty(st.name_strong_font);
         let fig_style = cx.ty(st.figure_font);
         let fmt = crate::facts::format_of(model, cols);
 
-        let entry_info = |i: usize| -> (f32, f32, String) {
+        let entry_info = |i: usize| -> (f32, f32, String, bool) {
             let e = &plan.entries[i];
             let printed = widget_core::fact::printed_to_magnitude(&now.entries[i].figure, &fmt);
             let fig_w = cx.text.width(&figure_text(&printed), &fig_style);
             match &e.end {
                 End::Others(_) => {
                     let drawn = others_label(model, e.members.len());
-                    (0.0, fig_w, drawn)
+                    (0.0, fig_w, drawn, false)
                 }
                 End::Node(k) => {
                     let Some(j) = model.nodes.position(k) else {
-                        return (0.0, fig_w, k.as_str().to_owned());
+                        return (0.0, fig_w, k.as_str().to_owned(), false);
                     };
                     let art = model.nodes.cell(j, cols.art).art();
                     let flag_w = if art.is_some() { st.flag_w + st.flag_gap } else { 0.0 };
                     let drawn = model.nodes.cell(j, cols.name).text().map_or_else(|| k.as_str().to_owned(), |name| name_of(name).drawn);
-                    (flag_w, fig_w, drawn)
+                    (flag_w, fig_w, drawn, model.nodes.cell(j, cols.held).int().is_some_and(|h| h != 0))
                 }
             }
         };
@@ -255,8 +256,8 @@ impl Columns {
                 Side::Right => (&mut want_right, &mut right_indices),
                 Side::Centre => continue,
             };
-            let (flag_w, fig_w, drawn) = entry_info(i);
-            let name_w = if named || matches!(plan.entries[i].end, End::Others(_)) { cx.text.width(&drawn, &name_style) } else { 0.0 };
+            let (flag_w, fig_w, drawn, held) = entry_info(i);
+            let name_w = if named || matches!(plan.entries[i].end, End::Others(_)) { cx.text.width(&drawn, if held { &strong_style } else { &name_style }) } else { 0.0 };
             *want = want.max(flag_w + fig_w + st.label_gap + st.label_gap + name_w);
             indices.push(i);
         }
