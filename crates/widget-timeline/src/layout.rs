@@ -49,7 +49,7 @@ pub enum Mark {
     Hatch { rect: Tween<Rect>, radius: f32 },
     Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
     Text { origin: Tween<Point>, text: ShapedText, ink: Color },
-    Art { rect: Rect, art: widget_core::Art, radius: f32 },
+    Art { rect: Rect, art: widget_core::Art, radius: f32, alone: bool },
     Ring { rect: Rect },
     Plate { rect: Rect, radius: f32, ink: Color, edge: Color },
     Diamond { centre: Point, half: f32, fill: Color, edge: Color, stroke: f32 },
@@ -847,6 +847,12 @@ fn words(marks: &mut Vec<Mark>, (x, width, mid): (f32, f32, f32), t: &TextValue,
     (end, shown)
 }
 
+fn alone(marks: &mut [Mark], at: Option<usize>) {
+    if let Some(Mark::Art { alone, .. }) = at.and_then(|at| marks.get_mut(at)) {
+        *alone = true;
+    }
+}
+
 fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bool, bool, bool, Option<bool>)) -> (Vec<Mark>, Vec<Arc<str>>, (String, String, String)) {
     let cx = c.cx;
     let st = &cx.styles.timeline;
@@ -899,7 +905,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
             return;
         }
         let r = Rect::from_size(*x, (mid - f32::midpoint(size.1, 0.0)).round(), size.0, size.1);
-        m.push(Mark::Art { rect: r, art: art.clone(), radius });
+        m.push(Mark::Art { rect: r, art: art.clone(), radius, alone: false });
         if let Some(name) = unshown(art, cx) {
             unshown_names.push(name);
             m.push(Mark::Shown { subject: subject.clone(), fact: fact.to_owned(), shown: Shown::Missing });
@@ -907,6 +913,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         *x += size.0 + st.media_gap;
     };
     let mut names = Vec::new();
+    let flag_at = lane.flag.is_some().then_some(m.len());
     if let Some(a) = lane.flag {
         picture(&mut m, &mut x, a, (st.flag_w, st.flag_h), widget_core::art::flag_radius(c.cx), "art", &mut names);
     } else if let Some(a) = lane.icon {
@@ -942,6 +949,9 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     };
     let (end, shown) = words(&mut m, (x, name_room, name_mid), lane.name, facts::NAME, font, ink, c);
     shows(&mut m, "name", shown);
+    if end <= x {
+        alone(&mut m, flag_at);
+    }
     if let Some(p) = lane.pair {
         let sep = cx.shape("\u{2013}", st.sub_font, None);
         let sx = end + st.pair_gap;
@@ -951,7 +961,11 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
             m.push(Mark::Text { origin: Tween::from(Point::new(sx.round(), y)), text: sep, ink: cx.ink(st.sub_ink) });
             let mut px = sx + w + st.pair_gap;
             if let Some(a) = lane.pair_flag {
+                let at = m.len();
                 picture(&mut m, &mut px, a, (st.flag_w, st.flag_h), widget_core::art::flag_radius(c.cx), "pair art", &mut names);
+                if !pair_named {
+                    alone(&mut m, Some(at));
+                }
             }
             if pair_named {
                 let (_, shown) = words(&mut m, (px, (right - px).max(0.0), name_mid), p, facts::NAME, font, ink, c);
@@ -964,7 +978,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         if let Some(a) = lane.sub_icon {
             let size = st.sub_icon_size;
             if sx + size <= right {
-                m.push(Mark::Art { rect: Rect::from_size(sx, (sub_mid - f32::midpoint(size, 0.0)).round(), size, size), art: a.clone(), radius: 0.0 });
+                m.push(Mark::Art { rect: Rect::from_size(sx, (sub_mid - f32::midpoint(size, 0.0)).round(), size, size), art: a.clone(), radius: 0.0, alone: false });
                 if let Some(name) = unshown(a, cx) {
                     names.push(name);
                     m.push(Mark::Shown { subject: subject.clone(), fact: "sub art".to_owned(), shown: Shown::Missing });

@@ -223,7 +223,6 @@ fn draw_tile(out: &mut Out<LaneTarget>, key: Key, t: &PlacedTile, track: Rect, l
         TileLook::Ramp { t: at } => {
             out.b.rect(key, rect, &RectStyle::paint(Paint::Ramp { ramp: ramp_id(kind), t: (*at).into(), alpha: 1.0 }).radius(radius).corners(corners));
         }
-        TileLook::Shade(ramp, at) => out.b.rect(key, rect, &legend::shade(*ramp, *at, cx).radius(radius).corners(corners)),
         TileLook::Hatch => out.b.hatch(key, rect, &hatch(cx, 0.0)),
         TileLook::Missing => {
             out.b.rect(key, rect, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius).corners(corners));
@@ -242,7 +241,7 @@ fn tile_marks(out: &mut Out<LaneTarget>, key: Key, slot: Key, t: &PlacedTile, tr
         }
         _ => {
             let shade = match t.look {
-                TileLook::Ramp { t } | TileLook::Shade(_, t) => Tween::from(t),
+                TileLook::Ramp { t } => Tween::from(t),
                 _ => Tween::from(0.0),
             };
             out.eased(Eased { shade, ..Eased::rect(key.child("eased"), slot, rect) });

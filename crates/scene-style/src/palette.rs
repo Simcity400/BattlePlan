@@ -77,6 +77,10 @@ impl Palette {
         distance(self.slots[i].srgb, self.slots[j].srgb, vision)
     }
 
+    pub fn apart(&self, i: usize, j: usize) -> bool {
+        self.distance(i, j, Vision::Normal) >= crate::generated::GATE.series_apart
+    }
+
     pub fn touching_safe(&self) -> usize {
         crate::gate::touching_safe(&self.slots, crate::generated::GATE.cvd_target, crate::generated::GATE.normal_floor)
     }

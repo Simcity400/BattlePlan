@@ -1,6 +1,6 @@
 use scene_marks::{Area, AreaPaint, BandEdges, BandStyle, ClipId, Color, Key, Node, Point, Reach, Rect, RectStyle, Role, ShapedText, Tween};
 use scene_style::RadiusRole;
-use widget_core::art::{art, flag};
+use widget_core::art::{art, flag, flag_alone};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::states::{Nothing, nothing};
 use widget_core::model::RowKey;
@@ -724,7 +724,11 @@ fn who_marks(e: &EndLabel, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let row = (-f32::midpoint(h, 0.0), h);
     if let Some(a) = &e.art {
         let r = Rect::from_size(0.0, (-f32::midpoint(b.flag_h, 0.0)).round(), b.flag_w, b.flag_h);
-        flag(out, k.child("art"), r, a, cx);
+        if e.name.is_some() {
+            flag(out, k.child("art"), r, a, cx);
+        } else {
+            flag_alone(out, k.child("art"), r, a, cx);
+        }
     } else {
         let sw = cx.styles.legend.swatch;
         out.b.rect(k.child("swatch"), Rect::from_size(0.0, (-f32::midpoint(sw, 0.0)).round(), sw, sw), &RectStyle::fill(e.colour).radius(cx.radius(RadiusRole::Mark)));

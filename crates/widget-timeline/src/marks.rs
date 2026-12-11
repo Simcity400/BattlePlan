@@ -1,5 +1,5 @@
 use scene_marks::{Area, AreaPaint, ClipId, Color, Key, Node, Point, Reach, Rect, RectStyle, Role, Tween};
-use widget_core::art::art;
+use widget_core::art::{art, art_alone};
 use widget_core::ctx::Ctx;
 use widget_core::model::RowKey;
 use widget_core::out::{AxisKey, Moving, Out};
@@ -56,7 +56,8 @@ fn paint(out: &mut Out<TimelineTarget>, at: Key, m: &Mark, cx: &Ctx<'_>) {
         Mark::Hatch { rect, radius } => out.b.hatch(at, *rect, &hatch(cx, *radius)),
         Mark::Line { ends, width, ink } => out.b.line(at, *ends, *width, *ink),
         Mark::Text { origin, text, ink } => out.b.text(at, *origin, text, *ink),
-        Mark::Art { rect, art: a, radius } => art(out, at, *rect, a, *radius, cx),
+        Mark::Art { rect, art: a, radius, alone: false } => art(out, at, *rect, a, *radius, cx),
+        Mark::Art { rect, art: a, radius, alone: true } => art_alone(out, at, *rect, a, *radius, cx),
         Mark::Ring { rect } => focus_ring(out, at, *rect, cx),
         Mark::Plate { rect, radius, ink, edge } => out.b.rect(at, *rect, &RectStyle::fill(*ink).radius(*radius).stroke(cx.hairline(), *edge)),
         Mark::Diamond { centre, half, fill, edge, stroke } => diamond(out, at, *centre, *half, (*fill, *edge), *stroke),

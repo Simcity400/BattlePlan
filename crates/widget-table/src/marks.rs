@@ -1,7 +1,7 @@
 
 use scene_marks::{ClipId, Color, Grid, Key, Node, Point, Rect, RectStyle, Role, SlotId};
 use scene_style::{RadiusRole, TypeRole};
-use widget_core::art::art;
+use widget_core::art::{art, art_alone};
 use widget_core::body::{Body, Refusal, StateText};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Eased, Moving, Out, Ranked};
@@ -36,9 +36,11 @@ fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_
         Mark::Rule { rect, role } => out.b.rect(key, *rect, &RectStyle::fill(cx.ink(*role))),
         Mark::Hatch { rect } => out.b.hatch(key, *rect, &hatch(cx, cx.radius(RadiusRole::Mark))),
         Mark::Patch { rect } => out.b.hatch(key, *rect, &hatch(cx, 0.0)),
-        Mark::Art { rect, art: a, radius } => {
+        Mark::Art { rect, art: a, radius, alone } => {
             if a.handle.is_empty() {
                 widget_core::art::not_recorded(out, key, *rect, cx);
+            } else if *alone {
+                art_alone(out, key, *rect, a, *radius, cx);
             } else {
                 art(out, key, *rect, a, *radius, cx);
             }

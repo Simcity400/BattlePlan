@@ -327,7 +327,7 @@ pub fn relayout(model: &BreakdownModel, _next: Option<&BreakdownModel>, state: &
 fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &Ctx<'_>, prior: Option<BreakdownLayout>) -> BreakdownLayout {
     let tree = Tree::of(&model.rows);
     if state.root > 0 && level::resolve(model, &tree, &state.path).depth < state.root {
-        let level = level::level(model, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown) });
+        let level = level::level(model, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown, &cx.tokens.series), ramp: &cx.tokens.series });
         let c = Cx { model, state, cx, size: Size::of(body, cx), level };
         let mut l = empty_layout(&c, body);
         l.missing_root = Some(format!("{} {NOT_IN_RECORDING}", state.root_label.as_deref().unwrap_or("This Part")));
@@ -343,7 +343,7 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
         Size::Tiny => false,
     };
     let st = &cx.styles.breakdown;
-    let level = level::level(model, &tree, &state.path, &memory, &Room { sub_rows: rows.max(st.min_sub_row_count as usize), small, rules: Rules::of(st) });
+    let level = level::level(model, &tree, &state.path, &memory, &Room { sub_rows: rows.max(st.min_sub_row_count as usize), small, rules: Rules::of(st, &cx.tokens.series), ramp: &cx.tokens.series });
     let level = fit_small(level, rows, size);
     let c = Cx { model, state, cx, size, level };
     let drilled = drilled(&c);
@@ -430,7 +430,7 @@ pub fn foot_of(model: &BreakdownModel, state: &BreakdownState, cx: &Ctx<'_>) -> 
     if state.root > 0 && level::resolve(model, &tree, &state.path).depth < state.root {
         return Foot::default();
     }
-    let level = level::level(model, &tree, &state.path, &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown) });
+    let level = level::level(model, &tree, &state.path, &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown, &cx.tokens.series), ramp: &cx.tokens.series });
     let total = Total { value: drawn_whole(model, &level), format: spec.format.clone(), unit: spec.unit.clone(), out: None };
     let drilled = state.path.len() > state.root && level.depth > state.root;
     let scope = if drilled {

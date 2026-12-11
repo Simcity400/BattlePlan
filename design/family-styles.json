@@ -275,7 +275,9 @@
   "hatchLine": "missing-hatch",
   "hatchGround": "missing-fill",
   "cellHatchPitch": 3,
-  "cellHatchMin": 6
+  "cellHatchMin": 6,
+  "tagFont": "type-micro",
+  "tagInk": "text-primary"
  },
  "table": {
   "rowHeight": {
@@ -1049,7 +1051,6 @@
   "pairHeight": 30,
   "pairBarHeight": 14,
   "backSize": 20,
-  "paletteCount": 7,
   "openPartsCount": 2,
   "smallLevelCount": 3,
   "minSubRowCount": 4,
@@ -1444,7 +1445,7 @@
   "runLabelGap": 6,
   "insideMin": 44,
   "insideStepCount": 8,
-  "minRun": 1.5,
+  "minRun": 4,
   "eventSize": 9,
   "leadingEdge": 2,
   "leadingEdgeOpacity": 0.55,

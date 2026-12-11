@@ -496,10 +496,12 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let (cw, ch) = if roomy {
         (across(gutter, margin_w).min(st.cell_grow_max.max(st.cell_max)), widget_core::list::whole(fitted.min(st.row_grow_height.max(st.row_height))))
     } else {
-        let cw = clamp(across(gutter, margin_w), row_min_tiny(cx), st.cell_max);
+        let need = figure_need(model, sums, cx);
+        let cw = clamp(across(gutter, margin_w), row_min_tiny(cx).max(need), st.cell_max.max(need));
         (cw, widget_core::list::whole(clamp(cw.min(fitted), row_min, st.row_height.max(row_min))))
     };
-    let grid_x1 = (grid_x0 + model.columns.len() as f32 * cw).min(room_x1);
+    let whole_columns = if cw > 0.0 { ((room_x1 - grid_x0) / cw).floor().max(1.0) * cw } else { room_x1 - grid_x0 };
+    let grid_x1 = grid_x0 + (model.columns.len() as f32 * cw).min(whole_columns);
     let ch = ch - widget_core::list::pitch(ch, lines * ch, fits(grid_y1 - grid_y0)).tighten(0.0, cx.styles.frame.row_tighten);
     let shown = (fits(grid_y1 - grid_y0) / ch).floor();
     let grid_y1 = if shown < lines { (grid_y0 + shown * ch).min(grid_y1) } else { grid_y1 };
@@ -529,6 +531,19 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     }
 }
 
+fn figure_need(model: &MatrixModel, sums: &Sums, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.heat_matrix;
+    let font = cx.ty(st.cell_compact_font);
+    let scale = &model.spec.0.scale;
+    let signed = |k: widget_core::Fixed| match scale.ramp {
+        crate::Ramp::Diverging => [scale.midpoint.checked_add(k).ok(), scale.midpoint.checked_sub(k).ok()],
+        crate::Ramp::Sequential | crate::Ramp::Status => [Some(k), None],
+    };
+    let width = |x: widget_core::Fixed| cx.text.width(&figure(&Value::known(x), &scale.format, true, cx), &font);
+    let widest = widget_core::fixed::decade_ends(sums.tally.measured()).into_iter().flat_map(signed).flatten().map(width).fold(0.0, f32::max);
+    if widest > 0.0 { (widest + st.cell_text_pad + st.cell_gap).ceil().max(st.cell_text_min_width + st.cell_gap) } else { 0.0 }
+}
+
 fn row_min_tiny(cx: &Ctx<'_>) -> f32 {
     cx.styles.heat_matrix.row_min_tiny
 }
@@ -544,11 +559,7 @@ fn legend_of(model: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Legend {
         .categories
         .iter()
         .map(|c| {
-            let look = match (c.ramp_at(), c.paint) {
-                (Some((ramp, t)), _) => Sample::Shade(ramp, t),
-                (None, Some(p)) => Sample::Fill(p.resolve(cx.tokens)),
-                (None, None) => Sample::Fill(cx.ink(st.track_ground)),
-            };
+            let look = Sample::Fill(legend::category_colour(c, cx).unwrap_or_else(|| cx.ink(st.track_ground)));
             Entry { label: c.label.to_string(), look, id: Some(c.key.clone()), hidden: widget_core::legend_toggle::is_hidden(&spec.hidden, &c.key) }
         })
         .collect();
@@ -599,11 +610,7 @@ fn look_of(cell: &CellFacts<'_>, hidden: &[Arc<str>], now: &Census, next: Option
         }
         Said::Word(w) if is_dash(w) => (CellLook::Nothing, Shown::Exact),
         Said::Word(_) => (CellLook::Track, Shown::Exact),
-        Said::Category(c) => match (c.ramp_at(), c.paint) {
-            (Some((_, t)), _) => (CellLook::Ramp { t: Tween::new(t, t) }, Shown::Exact),
-            (None, Some(p)) => (CellLook::Fill(p.resolve(cx.tokens)), Shown::Exact),
-            (None, None) => (CellLook::Track, Shown::Exact),
-        },
+        Said::Category(c) => (legend::category_colour(c, cx).map_or(CellLook::Track, CellLook::Fill), Shown::Exact),
     }
 }
 

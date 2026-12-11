@@ -405,7 +405,9 @@
    "hatchLine",
    "hatchGround",
    "cellHatchPitch",
-   "cellHatchMin"
+   "cellHatchMin",
+   "tagFont",
+   "tagInk"
   ],
   "table": [
    "rowHeight",
@@ -930,7 +932,6 @@
    "pairHeight",
    "pairBarHeight",
    "backSize",
-   "paletteCount",
    "openPartsCount",
    "smallLevelCount",
    "minSubRowCount",
@@ -2634,6 +2635,7 @@
    "marks": "number",
    "cvdTarget": "number",
    "normalFloor": "number",
+   "seriesApart": "number",
    "chromaFloor": "number",
    "lightnessBand": {
     "dark": [
