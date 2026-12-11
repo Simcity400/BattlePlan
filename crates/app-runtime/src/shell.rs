@@ -2773,6 +2773,10 @@ impl Shell {
         let (_, arrangement) = self.shown_arrangement();
         let inset = crate::arrange::inset(self.grid);
         let grid_height = arrangement.height + inset + inset;
+        self.dashboard.offer_views(match self.app.frames() {
+            app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::View, .. } => Some(*placement),
+            _ => None,
+        });
         self.seen.follow(&self.dashboard, &self.app, self.pixels_per_point, self.styles.frame.header_height, feed_counts.as_ref());
         let tooltips = self.tooltips();
         let row_choices = self.row_choices();

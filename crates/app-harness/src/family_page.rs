@@ -217,7 +217,7 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
             Kind::Chart(c) if c.countries() => Some(CountryChip { label: format!("{} Countries", c.lines()), art: Some(widget_core::Icon::Globe.art()), count: u32::try_from(c.lines()).ok() }),
             _ => None,
         },
-        views: (kind == Kind::Race).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{title} view"), choices: vec!["Race".into(), "Mix".into()], current: 0 }),
+        views: (kind == Kind::Race).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{title} view"), choices: vec!["Race".into(), "Mix".into()], ids: Vec::new(), current: 0 }),
         time: Some(time),
         editing: false,
         measure: match kind {

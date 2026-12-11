@@ -465,6 +465,10 @@ impl Page {
         self.widgets[widget].set_views(views);
     }
 
+    pub fn set_offering(&mut self, widget: usize, offering: bool) {
+        self.widgets[widget].set_offering(offering);
+    }
+
     pub fn set_presentation(&mut self, widget: usize, presentation: crate::hosted::Presentation) {
         self.widgets[widget].set_presentation(presentation);
     }

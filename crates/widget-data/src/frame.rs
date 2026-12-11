@@ -313,8 +313,28 @@ pub struct CountryChip {
 pub struct ViewSwitch {
     pub label: String,
     pub choices: Vec<String>,
+    pub ids: Vec<&'static str>,
     pub current: u16,
     pub icon: Icon,
+}
+
+impl ViewSwitch {
+    pub fn drawing(&self, drawn: &ViewDrawn) -> Self {
+        let current = self.ids.iter().position(|id| *id == drawn.view).and_then(|at| u16::try_from(at).ok()).unwrap_or(self.current);
+        Self { current, ..self.clone() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewDrawn {
+    pub view: &'static str,
+    pub refused: Vec<(&'static str, &'static str)>,
+}
+
+impl ViewDrawn {
+    pub fn refused(&self, view: &str) -> Option<&'static str> {
+        self.refused.iter().find(|(id, _)| *id == view).map(|&(_, why)| why)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

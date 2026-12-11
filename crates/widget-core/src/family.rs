@@ -139,6 +139,16 @@ pub trait Family {
         state.clone()
     }
 
+    fn drawn_view(model: &Self::Model, layout: &Self::Layout) -> Option<crate::frame::ViewDrawn> {
+        let _ = (model, layout);
+        None
+    }
+
+    fn other_views_refused(model: &Self::Model, state: &Self::State, body: Rect, cx: &Ctx<'_>) -> Vec<(&'static str, &'static str)> {
+        let _ = (model, state, body, cx);
+        Vec::new()
+    }
+
     fn held_options(model: &Self::Model, state: &Self::State) -> Vec<crate::hold::HeldOption> {
         let _ = (model, state);
         Vec::new()

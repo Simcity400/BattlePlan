@@ -129,13 +129,14 @@ fn an_open_parts_colours_skip_every_colour_its_siblings_and_itself_use_and_never
     let m = b.build().unwrap();
     let l = level_in(&m, &[], &[], colours * 3);
     let siblings: Vec<Colour> = l.parts.iter().map(|p| p.colour).collect();
-    let own: Vec<Colour> = l.parts[0].own.iter().filter(|o| matches!(o.piece, Piece::Row(_))).map(|o| o.colour).collect();
+    let own: Vec<Colour> = l.parts[0].own.iter().filter(|o| matches!(o.piece, Piece::Row(_))).map(|o| o.colour).filter(|c| *c != Colour::Other).collect();
     assert!(own.iter().all(|c| !siblings.contains(c)), "{own:?} against {siblings:?}");
     let mut seen = own.clone();
     seen.dedup();
     assert_eq!(seen.len(), own.len(), "no colour repeats");
     assert_eq!(own.len(), colours - 2, "as many parts as free colours");
-    assert!(matches!(l.parts[0].own.last().map(|o| &o.piece), Some(Piece::Other { .. })), "the rest go into Other");
+    let rest: Vec<&str> = l.parts[0].own.iter().filter(|o| o.colour == Colour::Other).map(|o| o.name.as_str()).collect();
+    assert_eq!(rest, [format!("Kid {}", colours - 2), format!("Kid {}", colours - 1), format!("Kid {colours}"), format!("Kid {}", colours + 1)], "the rest, each as large as an Other of them would be, keep their names in the Other ink");
 
     let crowded = |siblings: usize| {
         let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
@@ -152,10 +153,10 @@ fn an_open_parts_colours_skip_every_colour_its_siblings_and_itself_use_and_never
     let opened = |siblings: usize| {
         let l = level_in(&crowded(siblings), &[], &[], colours * 3);
         let own = &l.parts[0].own;
-        (l.parts[0].open, own.iter().filter(|o| matches!(o.piece, Piece::Row(_)) && o.shade.is_none()).count(), matches!(own.last().map(|o| &o.piece), Some(Piece::Other { .. })))
+        (l.parts[0].open, own.iter().filter(|o| matches!(o.piece, Piece::Row(_)) && o.shade.is_none() && o.colour != Colour::Other).count(), own.iter().filter(|o| o.colour == Colour::Other).count())
     };
-    assert_eq!(opened(colours - 3), (true, 2, true), "two free colours open it, and the parts beyond them go into Other");
-    assert_eq!(opened(colours - 2), (false, 0, false), "with one free colour it stays closed, its parts in shades of its colour");
+    assert_eq!(opened(colours - 3), (true, 2, 2), "two free colours open it, and the parts beyond them, each as large as an Other of them, keep their names in the Other ink");
+    assert_eq!(opened(colours - 2), (false, 0, 0), "with one free colour it stays closed, its parts in shades of its colour");
 }
 
 #[test]
@@ -1030,6 +1031,7 @@ fn spent_on(form: Form) -> Valid<BreakdownModel> {
 fn other_never_outweighs_the_smallest_part_named_beside_it_and_a_form_that_cannot_name_enough_lists_every_part() {
     let kit = Kit::new();
     let cx = kit.cx();
+    let mut fell = Vec::new();
     for form in [Form::Mosaic, Form::Ring, Form::Parts] {
         let m = spent_on(form);
         for (w, h) in [(1180.0, 620.0), (520.0, 240.0), (390.0, 220.0), (260.0, 150.0)] {
@@ -1042,8 +1044,71 @@ fn other_never_outweighs_the_smallest_part_named_beside_it_and_a_form_that_canno
             if l.form != form {
                 assert_eq!((l.form, named.len()), (Form::Parts, 10), "{form:?} at {w}x{h}: a form that cannot name enough parts falls back to the list of every part");
             }
+            let mut drawn = <crate::breakdown::Breakdown as widget_core::Family>::drawn_view(&m, &l).expect("a breakdown says the form it draws");
+            assert_eq!(drawn.view, l.form.view(), "{form:?} at {w}x{h}: the chip says the form drawn");
+            drawn.refused.extend(<crate::breakdown::Breakdown as widget_core::Family>::other_views_refused(&m, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, h), &cx));
+            for other in [Form::Ring, Form::Mosaic] {
+                let falls = other == l.form || crate::breakdown::layout::layout(&spent_on(other), None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, h), &cx).form != other;
+                assert_eq!(drawn.refused(other.view()).is_some(), falls && other != l.form, "{form:?} at {w}x{h}: {other:?} is offered only where it can be drawn");
+            }
+            fell.push((form, w, l.form != form));
         }
     }
+    assert!(fell.iter().any(|&(form, _, fell)| form == Form::Ring && fell), "a ring falls back somewhere here: {fell:?}");
+    assert!(fell.iter().any(|&(form, _, fell)| form == Form::Ring && !fell), "and is drawn again where its parts allow, from the same saved choice: {fell:?}");
+}
+
+#[test]
+fn a_relayout_checks_only_the_chosen_form_and_the_other_forms_are_checked_only_while_the_view_menu_is_open() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let checked = || crate::breakdown::layout::CHECKED.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    let _ = checked();
+    let m = spent_on(Form::Ring);
+    let _ = crate::breakdown::layout::layout(&m, None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, 520.0, 240.0), &cx);
+    assert_eq!(checked(), [Form::Ring], "a layout checks its chosen form once and no other");
+    let views = widget_core::ViewSwitch { label: "Spending view".into(), choices: vec!["Parts".into(), "Ring".into(), "Mosaic".into()], ids: vec!["parts", "ring", "mosaic"], current: 1, icon: widget_core::Icon::Sunburst };
+    let mut p = Panel::<Breakdown>::new(FrameContent { title: "Spending".into(), views: Some(views), ..FrameContent::default() }, widget_core::body::Subject { subject: "spending".into(), things: "parts".into(), loading_label: None, pinned: false }, (560.0, 280.0));
+    p.set_body(widget_core::Body::Picture);
+    p.set_model(spent_on(Form::Ring), None);
+    p.rebuild(&cx, Fades::NONE);
+    let shut = checked();
+    assert!(!shut.is_empty() && shut.iter().all(|f| *f == Form::Ring), "with the menu shut only the chosen form is checked: {shut:?}");
+    p.set_offering(true);
+    p.rebuild(&cx, Fades::NONE);
+    let open = checked();
+    assert_eq!(open.iter().filter(|f| **f == Form::Mosaic).count(), 1, "opening the menu checks each other form once: {open:?}");
+    assert!(!open.contains(&Form::Parts), "the part list is never refused, so it is never checked");
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(checked(), [], "while the menu stays open and nothing changes nothing is checked again");
+    p.set_model(spent_on(Form::Ring), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(checked().iter().filter(|f| **f == Form::Mosaic).count(), 1, "a new model while the menu is open checks the other forms again");
+    p.set_offering(false);
+    p.rebuild(&cx, Fades::NONE);
+    assert!(checked().iter().all(|f| *f == Form::Ring), "and shutting the menu stops it");
+}
+
+#[test]
+fn a_breakdowns_view_chip_says_the_form_it_draws_while_the_saved_choice_stays() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let views = widget_core::ViewSwitch { label: "Spending view".into(), choices: vec!["Parts".into(), "Ring".into(), "Mosaic".into()], ids: vec!["parts", "ring", "mosaic"], current: 1, icon: widget_core::Icon::Sunburst };
+    let mut said = Vec::new();
+    for (w, h) in [(1180.0, 660.0), (640.0, 300.0), (560.0, 280.0), (480.0, 260.0)] {
+        let mut p = Panel::<Breakdown>::new(FrameContent { title: "Spending".into(), views: Some(views.clone()), ..FrameContent::default() }, widget_core::body::Subject { subject: "spending".into(), things: "parts".into(), loading_label: None, pinned: false }, (w, h));
+        p.set_body(widget_core::Body::Picture);
+        p.set_model(spent_on(Form::Ring), None);
+        p.rebuild(&cx, Fades::NONE);
+        let drawn = p.layout().unwrap().form;
+        let chip = p.semantics().into_iter().find_map(|n| n.name.strip_prefix("Spending view: ").map(str::to_owned));
+        assert_eq!(p.frame().views.as_ref().map(|v| v.current), Some(1), "at {w}x{h}: the saved choice stays Ring");
+        if let Some(chip) = chip {
+            assert_eq!(chip, ["Parts", "Ring", "Mosaic"][usize::from(drawn != Form::Parts) + usize::from(drawn == Form::Mosaic)], "at {w}x{h}: the chip names the form drawn");
+            said.push((chip, drawn));
+        }
+    }
+    assert!(said.iter().any(|(_, drawn)| *drawn == Form::Parts) && said.iter().any(|(_, drawn)| *drawn == Form::Ring), "the chip is seen over a ring and over a ring that fell back: {said:?}");
 }
 
 #[test]
@@ -1113,6 +1178,26 @@ fn a_parts_own_parts_take_lightness_steps_of_its_colour_that_stay_apart_and_clea
             }
         }
         assert!(own.iter().skip(shaded.len()).all(|o| o.shade.is_none() && o.colour == Colour::Other || matches!(o.piece, Piece::Other { .. })), "{mode:?}: the parts past the steps are named in Other's ink");
+        for (whole, guns) in [(1_000, 400), (1_000, 900)] {
+            let mut b = BreakdownBuilder::new(1, Form::Mosaic, "Used", Format::Integer);
+            b.whole(known(whole));
+            b.part("a", Who::new(TextValue::Known(widget_core::Text::new("Guns").unwrap()), Paint::Series(0)), known(guns));
+            let kids = [guns * 30 / 100, guns * 20 / 100, guns * 12 / 100, guns * 8 / 100, guns * 6 / 100, guns * 5 / 100, guns * 5 / 100, guns * 4 / 100, guns * 4 / 100, guns * 3 / 100, guns * 3 / 100];
+            for (i, v) in kids.into_iter().enumerate() {
+                b.child("a", &format!("k{i}"), plain(&format!("Kid {i}")), known(v));
+            }
+            b.part("b", Who::new(TextValue::Known(widget_core::Text::new("Tanks").unwrap()), Paint::Series(1)), known(whole - guns));
+            let m = b.build().unwrap();
+            let tree = Tree::of(&m.rows);
+            let l = level::level(&m, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 12, small: true, rules: rules(&kit.tokens), tokens: &kit.tokens });
+            let guns_part = l.parts.iter().find(|p| p.name == "Guns").unwrap();
+            assert_eq!(guns_part.open, guns > 600, "{mode:?}: the rule is held both in a part opened across the level and in one shaded inside its tile");
+            let own = &guns_part.own;
+            let smallest = own.iter().filter(|o| matches!(o.piece, Piece::Row(_))).filter_map(|o| o.amount).fold(f64::INFINITY, f64::min);
+            let other = own.iter().find(|o| matches!(o.piece, Piece::Other { .. })).and_then(|o| o.amount);
+            assert!(other.is_none_or(|o| o <= smallest), "{mode:?} Guns at {guns} of {whole}: its own Other ({other:?}) holds more than the smallest own part named beside it ({smallest})");
+            assert!(own.iter().filter(|o| matches!(o.piece, Piece::Row(_))).count() >= 3, "{mode:?} Guns at {guns} of {whole}: its own parts are still drawn");
+        }
     }
 }
 
@@ -1187,19 +1272,34 @@ fn a_rows_figures_sit_beside_its_name_however_wide_the_list() {
 }
 
 #[test]
-fn every_series_colour_dimmed_over_the_panel_takes_a_label_ink_that_clears_the_text_floor() {
-    for mode in [Mode::Dark, Mode::Light] {
-        let kit = Kit { tokens: Tokens::resolve(Theme::built_in(mode), Scale::ONE), ..Kit::new() };
-        let cx = kit.cx();
-        let s = |c: scene_marks::Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
-        for slot in 0..u8::try_from(scene_style::SERIES_SLOTS).unwrap() {
-            let fill = Paint::Series(slot).resolve(&kit.tokens);
-            for dim in [false, true] {
-                let drawn = crate::breakdown::layout::drawn_over(fill, dim, crate::breakdown::layout::ground(&cx), &cx);
-                let ink = crate::breakdown::layout::ink_on(fill, dim, &cx);
-                let ratio = scene_style::contrast_ratio(s(widget_core::ctx::over(ink, drawn)), s(drawn));
-                let floor = if dim { scene_style::text_floor() } else { scene_style::mark_floor() };
-                assert!(ratio >= floor, "{mode:?} slot {slot} dimmed {dim}: its label reads at {ratio:.2}:1");
+fn every_fill_a_family_writes_on_in_every_theme_dimmed_or_not_takes_a_label_ink_that_clears_the_text_floor() {
+    use scene_style::{BuiltInTheme, ColourRole, RampKind};
+    let s = |c: scene_marks::Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
+    for built_in in BuiltInTheme::all() {
+        for mode in [Mode::Dark, Mode::Light] {
+            let theme = Theme::overridden(built_in.half(mode).inputs, &built_in.overrides(mode)).expect("a built-in theme derives");
+            let kit = Kit { tokens: Tokens::resolve(&theme, Scale::ONE), ..Kit::new() };
+            let cx = kit.cx();
+            let rules = Rules::of(&cx.styles.breakdown, &kit.tokens);
+            let mut fills: Vec<(String, scene_marks::Color)> = Vec::new();
+            for slot in 0..u8::try_from(scene_style::SERIES_SLOTS).unwrap() {
+                fills.push((format!("slot {slot}"), Paint::Series(slot).resolve(&kit.tokens)));
+                fills.extend(level::shades(Colour::Slot(slot), rules, &kit.tokens).into_iter().enumerate().map(|(step, c)| (format!("slot {slot} step {step}"), c)));
+            }
+            for kind in [RampKind::Sequential, RampKind::Diverging] {
+                fills.extend(kit.tokens.ramp(kind).steps().iter().enumerate().map(|(i, &c)| (format!("{kind:?} stop {i}"), c.into())));
+            }
+            for role in [ColourRole::StateGood, ColourRole::StateCaution, ColourRole::StateBad] {
+                fills.push((role.name().to_owned(), cx.ink(role)));
+            }
+            fills.push(("other".to_owned(), crate::breakdown::layout::resolve(Colour::Other, &cx)));
+            for (name, fill) in fills {
+                for dim in [false, true] {
+                    let drawn = crate::breakdown::layout::drawn_over(fill, dim, crate::breakdown::layout::ground(&cx), &cx);
+                    let ink = crate::breakdown::layout::ink_on(fill, dim, &cx);
+                    let ratio = scene_style::contrast_ratio(s(widget_core::ctx::over(ink, drawn)), s(drawn));
+                    assert!(ratio >= scene_style::text_floor(), "{} {mode:?} {name} dimmed {dim}: its label reads at {ratio:.2}:1", built_in.id);
+                }
             }
         }
     }
