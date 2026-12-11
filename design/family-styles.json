@@ -1655,6 +1655,12 @@
    "on": [
     "panel"
    ]
+  },
+  "litEdgeMark": {
+   "role": "text-primary",
+   "on": [
+    "panel"
+   ]
   }
  },
  "card": {

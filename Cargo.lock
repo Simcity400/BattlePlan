@@ -11971,6 +11971,7 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "replay-recording",
+ "scene-marks",
  "smallvec",
  "test-unify",
  "widget-core",

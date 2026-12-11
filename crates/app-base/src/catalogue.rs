@@ -506,6 +506,7 @@ pub fn switch(view: &ViewRef, title: &str) -> Option<widget_data::ViewSwitch> {
     (kin.len() > 1).then(|| widget_data::ViewSwitch {
         label: format!("{title} view"),
         choices: kin.iter().map(|other| view_label(other).to_owned()).collect(),
+        ids: kin.iter().map(|other| other.view).collect(),
         current: u16::try_from(current).unwrap_or(u16::MAX),
         icon: view_icon(kin[current]),
     })

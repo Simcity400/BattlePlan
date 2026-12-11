@@ -17,6 +17,15 @@ pub const AT_HOUR_NOT_AVAILABLE: &str = "not available at this hour";
 pub const HOUR_NOT_RECORDED: &str = "This hour was not recorded";
 pub const NAME_NOT_HELD: &str = "This recording does not hold this name";
 
+pub fn unrecorded_part(kind: scene_marks::Unrecorded) -> &'static str {
+    match kind {
+        scene_marks::Unrecorded::Name => "This recording does not hold the name the game shows here",
+        scene_marks::Unrecorded::Adjective => "This recording does not hold the adjective the game shows here",
+        scene_marks::Unrecorded::Value => "This recording does not hold the value the game shows here",
+        scene_marks::Unrecorded::Text => "This recording does not hold the text the game shows here",
+    }
+}
+
 pub fn made_before(what: &str) -> String {
     format!("This recording was made before the recorder kept {what}")
 }

@@ -41,8 +41,11 @@ impl Design {
             Mode::Dark => ("#0b0d11", ["#3d8bf0", "#e85556"]),
             Mode::Light => ("#eceef2", ["#2672d9", "#d93d3e"]),
         };
+        let mut sources = [Source::Input { input: Input::Canvas, alpha: None }; ColourRole::COUNT];
+        sources[ColourRole::FillInkLight as usize] = literal("#ffffff", 1.0, Keep::Fixed, None, None);
+        sources[ColourRole::FillInkDark as usize] = literal("#000000", 1.0, Keep::Fixed, None, None);
         Self {
-            sources: [Source::Input { input: Input::Canvas, alpha: None }; ColourRole::COUNT],
+            sources,
             order: ColourRole::ALL.to_vec(),
             reference: ThemeInputs { mode, canvas: hex(canvas), accent: hex("#3d8bf0"), glow: hex("#5394ff"), contrast: 100.0 },
             series: series.map(hex).to_vec(),
@@ -187,6 +190,7 @@ impl Approved {
             series,
             palette: PaletteRules { lightness: self.lightness, ..APPROVED_RULES },
             pending: Vec::new(),
+            fill_inks: FILL_INKS,
         }
     }
 }
@@ -206,8 +210,11 @@ fn white_gate(series: &[Colour]) -> Gate<'_> {
         series,
         palette: PaletteRules { lightness: APPROVED_LIGHT.lightness, ..APPROVED_RULES },
         pending: Vec::new(),
+        fill_inks: FILL_INKS,
     }
 }
+
+const FILL_INKS: [Colour; 2] = [Colour::new(Srgb8::new(255, 255, 255), 1.0), Colour::new(Srgb8::new(0, 0, 0), 1.0)];
 
 fn greys_at_the_floor(panel: &Panel, floor: f64) -> (Srgb8, Srgb8) {
     let grey = |v: u8| Srgb8::new(v, v, v);
@@ -527,6 +534,29 @@ fn every_pending_pairing_fails_where_the_built_in_themes_draw_it_and_records_wha
         let worst = mine.iter().map(|p| f64::from(p.worst)).fold(f64::MAX, f64::min);
         assert_eq!(at, (worst * 100.0).floor() / 100.0, "{name}: gate.pending records {at}; it measures {worst:.4} today");
     }
+}
+
+#[test]
+fn the_better_of_the_two_fill_inks_reads_as_text_on_every_fill_and_a_theme_that_weakens_one_is_refused() {
+    use crate::library::{BuiltInTheme, Overrides};
+    let floor = GATE.text;
+    let inks = |theme: &Theme| [ColourRole::FillInkLight, ColourRole::FillInkDark].map(|role| theme.colour().get(role));
+    let levels: Vec<Srgb8> = (0..=u8::MAX).flat_map(|v| [Srgb8::new(v, v, v), Srgb8::new(v, u8::MAX - v, v / 2), Srgb8::new(u8::MAX - v, v / 3, v)]).collect();
+    for built_in in BuiltInTheme::all() {
+        for mode in [Mode::Dark, Mode::Light] {
+            let theme = Theme::overridden(built_in.half(mode).inputs, &built_in.overrides(mode)).expect("a built-in theme derives");
+            let [light, dark] = inks(&theme);
+            assert_eq!((light.alpha, dark.alpha), (1.0, 1.0), "{} {mode:?}: both fill inks are opaque", built_in.id);
+            for &fill in &levels {
+                let better = contrast_ratio(light.srgb, fill).max(contrast_ratio(dark.srgb, fill));
+                assert!(f64::from(better) >= floor, "{} {mode:?}: on {} the better fill ink reads at {better:.2}:1", built_in.id, fill.to_hex());
+            }
+        }
+    }
+    let refused = |role: ColourRole, colour: Colour| Theme::overridden(ThemeInputs::DARK, &Overrides { colours: vec![(role, colour)], series: vec![] }).unwrap_err();
+    assert!(matches!(refused(ColourRole::FillInkDark, Colour::opaque(hex("#303030"))), ThemeError::FillInksBelowGate { .. }), "a grey dark ink leaves a mid fill below text");
+    assert!(matches!(refused(ColourRole::FillInkLight, Colour::opaque(hex("#d0d0d0"))), ThemeError::FillInksBelowGate { .. }), "so does a grey light ink");
+    assert!(matches!(refused(ColourRole::FillInkDark, Colour::new(hex("#000000"), 0.88)), ThemeError::FillInkTranslucent { .. }), "a translucent ink is refused by name");
 }
 
 #[test]

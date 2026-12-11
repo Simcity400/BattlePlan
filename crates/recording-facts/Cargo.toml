@@ -42,6 +42,7 @@ dataset = { workspace = true, features = ["test-support"] }
 proptest.workspace = true
 recording-format.workspace = true
 recording-writer.workspace = true
+scene-marks.workspace = true
 widget-core.workspace = true
 
 [lints]

@@ -164,7 +164,7 @@ pub(crate) fn with_zoom_cache_locked<R>(f: impl FnOnce() -> R) -> R {
 
 fn bodied<'a>(zoomed: Option<&'a Arc<Zoomed>>, zoom: f32, factor: f32, cx: &Ctx<'a>) -> Ctx<'a> {
     match zoomed.filter(|z| z.factor == factor && z.zoom == zoom && z.revision == cx.revision) {
-        Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, ..*cx },
+        Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, text: cx.text.restyled(&z.tokens), ..*cx },
         None => *cx,
     }
 }
@@ -198,7 +198,7 @@ fn fit_rules(cx: &Ctx<'_>) -> crate::natural::Rules {
 
 fn within<'a>(zoomed: &'a Option<Arc<Zoomed>>, cx: &Ctx<'a>) -> Ctx<'a> {
     match zoomed {
-        Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, ..*cx },
+        Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, text: cx.text.restyled(&z.tokens), ..*cx },
         None => *cx,
     }
 }
@@ -364,6 +364,8 @@ pub struct Panel<F: Family> {
     counted: Option<frame::Scope>,
     placed: frame::FootPlaced,
     foot_height: f32,
+    drawn_view: Option<frame::ViewDrawn>,
+    offering: bool,
     scroll_due: Option<f32>,
 }
 
@@ -426,6 +428,8 @@ impl<F: Family> Panel<F> {
             counted: None,
             placed: frame::FootPlaced::default(),
             foot_height: 0.0,
+            drawn_view: None,
+            offering: false,
             scroll_due: None,
         }
     }
@@ -732,25 +736,11 @@ impl<F: Family> Panel<F> {
             said.as_ref().unwrap_or(state_body).shows_picture()
         };
         let held = self.held(cx);
+        let column = fit_rules(cx).column(self.size.0, self.natural);
         let (full, measured) = {
-            let presented = backed(presented(&self.frame, self.steady, self.playing, held), self.drill());
-            let column = fit_rules(cx).column(self.size.0, self.natural);
-            let unchanged = self.frame_inputs.as_ref().is_some_and(|f| {
-                f.content == *presented && f.size == self.size && f.column == column && f.shows == shows && f.hover == self.hover && f.keyed == self.keyed && f.lit == self.lit() && f.reduced == self.reduced
-            });
-            if !unchanged || self.frame_layout.is_none() {
-                self.frame_layout = Some(frame::layout_in(&presented, self.size, shows, column, cx));
-                self.frame_inputs = Some(FrameInputs { content: presented.clone().into_owned(), size: self.size, column, shows, hover: self.hover, keyed: self.keyed, lit: self.lit(), reduced: self.reduced });
-                self.frame_stamp = Stamp::fresh();
-            }
-            let fl = self.frame_layout.as_ref().expect("frame layout");
-            let (hover, keyed, lit, reduced) = (self.hover, self.keyed, self.lit(), self.reduced);
-            self.out.group(Key::of("frame"), self.frame_stamp, |out| {
-                frame::marks(&presented, fl, hover, lit, reduced, cx, out);
-                if let Some(stop) = keyed {
-                    frame::ring(fl, stop, None, cx, out);
-                }
-            });
+            let presented = backed(presented(&self.frame, self.steady, self.playing, held, self.drawn_view.as_ref()), self.drill());
+            let looks = (self.hover, self.keyed, self.lit(), self.reduced);
+            let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, shows), looks, cx);
             let full = fl.body;
             self.counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&presented, fl).as_ref());
             let body_cx = bodied(self.zoomed.as_ref(), self.zoom, self.factor(), cx);
@@ -767,13 +757,43 @@ impl<F: Family> Panel<F> {
         self.foot_height = foot_h;
         let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
         let laid = self.fitted(shows, body, cx);
+        let drawn_view = match (&laid, self.model.as_deref()) {
+            (Some(layout), Some(model)) => F::drawn_view(model, layout).map(|mut drawn| {
+                if self.offering {
+                    let body_cx = bodied(self.zoomed.as_ref(), self.zoom, self.factor(), cx);
+                    drawn.refused.extend(F::other_views_refused(model, &self.state, body, &body_cx));
+                }
+                drawn
+            }),
+            _ => None,
+        };
+        let presented = if drawn_view == self.drawn_view {
+            backed(presented(&self.frame, self.steady, self.playing, held, self.drawn_view.as_ref()), self.drill())
+        } else {
+            self.drawn_view = drawn_view;
+            let presented = backed(presented(&self.frame, self.steady, self.playing, held, self.drawn_view.as_ref()), self.drill());
+            let looks = (self.hover, self.keyed, self.lit(), self.reduced);
+            let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, shows), looks, cx);
+            let counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&presented, fl).as_ref());
+            if counted != self.counted {
+                self.counted = counted;
+                self.dirty = true;
+            }
+            presented
+        };
+        let fl = self.frame_layout.as_ref().expect("frame layout");
+        let (hover, keyed, lit, reduced) = (self.hover, self.keyed, self.lit(), self.reduced);
+        self.out.group(Key::of("frame"), self.frame_stamp, |out| {
+            frame::marks(&presented, fl, hover, lit, reduced, cx, out);
+            if let Some(stop) = keyed {
+                frame::ring(fl, stop, None, cx, out);
+            }
+        });
         let body_cx = bodied(self.zoomed.as_ref(), self.zoom, self.factor(), cx);
         let empty = match (&laid, self.model.as_deref()) {
             (Some(layout), Some(model)) => F::empty(model, layout),
             _ => false,
         };
-        let (hover, keyed) = (self.hover, self.keyed);
-        let presented = backed(presented(&self.frame, self.steady, self.playing, held), self.drill());
         let share = self.foot.share.clone().or_else(|| self.drillable().and_then(|d| d.share.as_deref().map(str::to_owned)));
         if let (Some(layout), Some(model)) = (&laid, self.model.as_deref())
             && let Some(seen) = F::in_view(model, &self.state, layout).map(|seen| parted(seen, &self.part, self.counted.as_ref())).filter(|seen| frame::foot_height(&foot_content(&presented, seen, share.as_deref(), shows, cx), cx) == measured)
@@ -1090,6 +1110,17 @@ impl<F: Family> Panel<F> {
             }
             Some(_) => {}
             None => self.set_drilling(self.drilling.holding(drill)),
+        }
+    }
+
+    pub fn drawn_view(&self) -> Option<&frame::ViewDrawn> {
+        self.drawn_view.as_ref()
+    }
+
+    pub fn set_offering(&mut self, offering: bool) {
+        if self.offering != offering {
+            self.offering = offering;
+            self.dirty = true;
         }
     }
 
@@ -1453,11 +1484,33 @@ fn key_stops(l: &FrameLayout) -> Vec<KeyStop> {
 
 const KEYED: &[FrameControl] = &[FrameControl::Back, FrameControl::Measure, FrameControl::Country, FrameControl::ViewMenu, FrameControl::Time, FrameControl::Expand, FrameControl::Menu];
 
-fn presented(frame: &FrameContent, steady: Option<TimeChip>, playing: bool, held: HeldLook) -> std::borrow::Cow<'_, FrameContent> {
-    let Some(chip) = frame.time.filter(|chip| matches!(chip.unwrapped(), TimeChip::Held { .. })) else { return std::borrow::Cow::Borrowed(frame) };
-    let steady = steady.unwrap_or(TimeChip::Live { playing });
-    let time = if chip.is_static() { steady.as_static() } else { steady };
-    std::borrow::Cow::Owned(FrameContent { time: Some(time), busy: held.spinner, ..frame.clone() })
+fn lay_frame<'a>(
+    (layout, inputs, stamp): (&'a mut Option<FrameLayout>, &mut Option<FrameInputs>, &mut Stamp),
+    content: &FrameContent,
+    (size, column, shows): ((f32, f32), Option<f32>, bool),
+    (hover, keyed, lit, reduced): (Option<FrameControl>, Option<KeyStop>, bool, bool),
+    cx: &Ctx<'_>,
+) -> &'a FrameLayout {
+    let unchanged = inputs.as_ref().is_some_and(|f| f.content == *content && f.size == size && f.column == column && f.shows == shows && f.hover == hover && f.keyed == keyed && f.lit == lit && f.reduced == reduced);
+    if !unchanged || layout.is_none() {
+        *layout = Some(frame::layout_in(content, size, shows, column, cx));
+        *inputs = Some(FrameInputs { content: content.clone(), size, column, shows, hover, keyed, lit, reduced });
+        *stamp = Stamp::fresh();
+    }
+    layout.as_ref().expect("frame layout")
+}
+
+fn presented<'a>(frame: &'a FrameContent, steady: Option<TimeChip>, playing: bool, held: HeldLook, drawn: Option<&frame::ViewDrawn>) -> std::borrow::Cow<'a, FrameContent> {
+    let views = frame.views.as_ref().zip(drawn).map(|(views, drawn)| views.drawing(drawn)).filter(|views| Some(views) != frame.views.as_ref());
+    let time = frame.time.filter(|chip| matches!(chip.unwrapped(), TimeChip::Held { .. })).map(|chip| {
+        let steady = steady.unwrap_or(TimeChip::Live { playing });
+        if chip.is_static() { steady.as_static() } else { steady }
+    });
+    if views.is_none() && time.is_none() {
+        return std::borrow::Cow::Borrowed(frame);
+    }
+    let busy = if time.is_some() { held.spinner } else { frame.busy };
+    std::borrow::Cow::Owned(FrameContent { time: time.or(frame.time), busy, views: views.or_else(|| frame.views.clone()), ..frame.clone() })
 }
 
 fn foot_content<'a>(frame: &'a FrameContent, foot: &'a frame::Foot, share: Option<&'a str>, shows: bool, cx: &Ctx<'_>) -> frame::FootContent<'a> {

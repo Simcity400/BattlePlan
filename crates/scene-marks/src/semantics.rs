@@ -93,4 +93,17 @@ impl Node {
     pub fn clocked(self) -> Self {
         Self { hour: Some(CLOCK), ..self }
     }
+
+    pub fn spoken(self) -> Self {
+        let said = |text: String| match crate::text::spoken(&text) {
+            std::borrow::Cow::Borrowed(_) => text,
+            std::borrow::Cow::Owned(said) => said,
+        };
+        Self {
+            name: said(self.name),
+            label: self.label.map(said),
+            value: self.value.map(|v| SpokenValue { spoken: said(v.spoken), ..v }),
+            ..self
+        }
+    }
 }

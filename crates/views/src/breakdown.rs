@@ -37,11 +37,7 @@ pub fn label_of(form: Form) -> &'static str {
 }
 
 pub fn view_of(form: Form) -> &'static str {
-    match form {
-        Form::Parts => "parts",
-        Form::Ring => "ring",
-        Form::Mosaic => "mosaic",
-    }
+    form.view()
 }
 
 #[derive(Clone, Copy, Debug)]

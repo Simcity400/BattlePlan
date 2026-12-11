@@ -1,4 +1,4 @@
-use scene_marks::{Color, ShapedText, TextMeasure};
+use scene_marks::{Color, Part, Pill, PlacedGlyph, ShapedText, TextMeasure, holds_unrecorded, parts};
 
 use crate::art::{ArtAtlas, NoArt};
 use scene_style::{ColourRole, FamilyStyles, RadiusRole, SpaceRole, StrokeRole, Tokens, TypeFamily, TypeRole, TypeStyle};
@@ -7,7 +7,7 @@ use scene_style::{ColourRole, FamilyStyles, RadiusRole, SpaceRole, StrokeRole, T
 pub struct Ctx<'a> {
     pub tokens: &'a Tokens,
     pub styles: &'a FamilyStyles,
-    pub text: &'a dyn TextMeasure,
+    pub text: Measure<'a>,
     pub art: &'a dyn ArtAtlas,
     pub revision: u64,
     pub withheld: &'a [&'a str],
@@ -39,7 +39,7 @@ fn ends(text: &str) -> Vec<usize> {
 
 impl<'a> Ctx<'a> {
     pub fn new(tokens: &'a Tokens, styles: &'a FamilyStyles, text: &'a dyn TextMeasure, revision: u64) -> Self {
-        Self { tokens, styles, text, art: &NoArt, revision, withheld: &[], collected: &[], family: None }
+        Self { tokens, styles, text: Measure::new(text, tokens), art: &NoArt, revision, withheld: &[], collected: &[], family: None }
     }
 
     pub fn in_family(self, family: TypeFamily) -> Self {
@@ -266,6 +266,128 @@ impl<'a> Ctx<'a> {
             lines.push(self.text.shape(&line, &style, Some(max_width)));
         }
         lines
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PillLook {
+    pub ink: Color,
+    pub plate: Color,
+    pub pad: f32,
+    pub radius: f32,
+}
+
+impl PillLook {
+    pub fn of(tokens: &Tokens) -> Self {
+        Self {
+            ink: tokens.colour(ColourRole::Missing).into(),
+            plate: tokens.colour(ColourRole::MissingFill).into(),
+            pad: tokens.space.get(SpaceRole::Xs),
+            radius: tokens.radius.get(RadiusRole::Chip),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Measure<'a> {
+    inner: &'a dyn TextMeasure,
+    pub look: PillLook,
+}
+
+impl<'a> Measure<'a> {
+    pub fn new(inner: &'a dyn TextMeasure, tokens: &Tokens) -> Self {
+        Self { inner, look: PillLook::of(tokens) }
+    }
+
+    pub fn over<'b>(self, inner: &'b dyn TextMeasure) -> Measure<'b> {
+        Measure { inner, look: self.look }
+    }
+
+    pub fn restyled(self, tokens: &Tokens) -> Self {
+        Self { look: PillLook::of(tokens), ..self }
+    }
+
+    pub fn shape(&self, text: &str, style: &TypeStyle, max_width: Option<f32>) -> ShapedText {
+        if !holds_unrecorded(text) {
+            return self.inner.shape(text, style, max_width);
+        }
+        let whole = self.lay(text, style);
+        let Some(max) = max_width.filter(|&max| whole.width > max + 0.01) else { return whole };
+        let ends = scene_marks::cuts(text);
+        let fits = ends.partition_point(|&end| self.width(&format!("{}\u{2026}", &text[..end]), style) <= max);
+        match fits.checked_sub(1) {
+            Some(n) => ShapedText { truncated: true, ..self.lay(&format!("{}\u{2026}", &text[..ends[n]]), style) },
+            None => ShapedText { ascent: whole.ascent, descent: whole.descent, truncated: true, ..ShapedText::default() },
+        }
+    }
+
+    pub fn width(&self, text: &str, style: &TypeStyle) -> f32 {
+        if !holds_unrecorded(text) {
+            return self.inner.width(text, style);
+        }
+        parts(text)
+            .into_iter()
+            .map(|part| match part {
+                Part::Text(plain) => self.inner.width(plain, style),
+                Part::Unrecorded(kind) => self.inner.width(kind.word(), style) + 2.0 * self.look.pad,
+            })
+            .sum()
+    }
+
+    fn lay(&self, text: &str, style: &TypeStyle) -> ShapedText {
+        let mut out = ShapedText::default();
+        let mut pen = 0.0f32;
+        for part in parts(text) {
+            let (shaped, pad) = match part {
+                Part::Text(plain) => (self.inner.shape(plain, style, None), 0.0),
+                Part::Unrecorded(kind) => (self.inner.shape(kind.word(), style, None), self.look.pad),
+            };
+            out.ascent = out.ascent.max(shaped.ascent);
+            out.descent = out.descent.max(shaped.descent);
+            let first = out.glyphs.len();
+            let dx = (pen + pad).round() as i32;
+            out.glyphs.extend(shaped.glyphs.iter().map(|g| PlacedGlyph { x: g.x + dx, ..*g }));
+            if let (true, Some(lead)) = (pad > 0.0, out.glyphs.get(first).map(|g| pen - g.x as f32)) {
+                out.pills.push(Pill {
+                    first: first as u32,
+                    end: out.glyphs.len() as u32,
+                    lead,
+                    width: shaped.width + 2.0 * pad,
+                    radius: self.look.radius,
+                    ink: self.look.ink,
+                    plate: self.look.plate,
+                });
+            }
+            pen += shaped.width + 2.0 * pad;
+        }
+        let round = (out.ascent + out.descent) * 0.5;
+        for pill in &mut out.pills {
+            pill.radius = pill.radius.min(round);
+        }
+        out.width = pen;
+        out
+    }
+}
+
+pub struct Pilled(pub std::sync::Arc<dyn TextMeasure + Send + Sync>, pub PillLook);
+
+impl TextMeasure for Pilled {
+    fn shape(&self, text: &str, style: &TypeStyle, max_width: Option<f32>) -> ShapedText {
+        Measure { inner: &*self.0, look: self.1 }.shape(text, style, max_width)
+    }
+
+    fn width(&self, text: &str, style: &TypeStyle) -> f32 {
+        Measure { inner: &*self.0, look: self.1 }.width(text, style)
+    }
+}
+
+impl TextMeasure for Measure<'_> {
+    fn shape(&self, text: &str, style: &TypeStyle, max_width: Option<f32>) -> ShapedText {
+        Measure::shape(self, text, style, max_width)
+    }
+
+    fn width(&self, text: &str, style: &TypeStyle) -> f32 {
+        Measure::width(self, text, style)
     }
 }
 

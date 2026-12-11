@@ -34,7 +34,7 @@ fn content() -> FrameContent {
         icon: Some(Art::new("icon:army", "A")),
         summary: Some("Ranked by divisions".into()),
         country: Some(CountryChip { label: "Arvenia".into(), art: Some(Art::new("flag:ARV", "ARV")), count: None }),
-        views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Army size view".into(), choices: vec!["Race".into(), "Mix".into()], current: 0 }),
+        views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Army size view".into(), choices: vec!["Race".into(), "Mix".into()], ids: Vec::new(), current: 0 }),
         time: Some(TimeChip::Live { playing: true }),
         editing: false,
         expand_key: None,
@@ -234,7 +234,7 @@ fn the_view_switch_is_one_chip_naming_the_current_view_for_any_number_of_views_a
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
-    let with = |choices: &[&str]| FrameContent { views: Some(ViewSwitch { icon: widget_core::Icon::ChartLine, label: "Army size view".into(), choices: choices.iter().map(|c| (*c).to_owned()).collect(), current: 1 }), ..content() };
+    let with = |choices: &[&str]| FrameContent { views: Some(ViewSwitch { icon: widget_core::Icon::ChartLine, label: "Army size view".into(), choices: choices.iter().map(|c| (*c).to_owned()).collect(), ids: Vec::new(), current: 1 }), ..content() };
     let views = |c: &FrameContent, width: f32| frame::layout(c, width, 300.0, true, &cx).controls.into_iter().filter(|p| matches!(p.control, FrameControl::ViewMenu)).collect::<Vec<_>>();
     for choices in [&["Race", "Lines"][..], &["Race", "Lines", "Mix"], &["Race", "Lines", "Mix", "Table"]] {
         for width in [900.0, 420.0, 380.0] {
@@ -1645,8 +1645,11 @@ fn every_declaration_through_out_survives_a_kept_group() {
     for (name, _) in &listed {
         assert!(methods.iter().any(|m| m == name), "{name} is listed but Out has no such method");
     }
-    let draw = |out: &mut Out<u8>, stamp: Stamp| {
+    let draw = |out: &mut Out<u8>, stamp: Stamp, scene: Option<&Scene>| {
         out.begin();
+        if let Some(scene) = scene {
+            out.b.bind(scene);
+        }
         out.group(Key::of("g"), stamp, |out| {
             for (_, declare) in declarations() {
                 declare(out);
@@ -1657,11 +1660,11 @@ fn every_declaration_through_out_survives_a_kept_group() {
     let stamp = Stamp::fresh();
     let mut kept: Out<u8> = Out::new();
     let mut scene = Scene::new();
-    draw(&mut kept, stamp);
+    draw(&mut kept, stamp, None);
     scene.reconcile_from(&mut kept.b, Fades::NONE);
-    draw(&mut kept, stamp);
+    draw(&mut kept, stamp, Some(&scene));
     let mut fresh: Out<u8> = Out::new();
-    draw(&mut fresh, stamp);
+    draw(&mut fresh, stamp, None);
     let (a, b) = (kept.picture(), fresh.picture());
     assert_eq!(a.moving, b.moving, "moving");
     assert_eq!(a.axes, b.axes, "axis");

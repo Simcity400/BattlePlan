@@ -2382,6 +2382,18 @@ fn a_row_with_no_recorded_paint_takes_the_missing_mark_binding() {
     let p = &layout_of(&kit, &m, None, 500.0, 200.0).visible[0];
     let missing = kit.cx().ink(kit.styles.bars.missing_mark);
     assert!(p.marks.iter().any(|m| matches!(m, Mark::Bar { colour, .. } if *colour == missing)), "{:?}", p.marks);
+    for mode in [Mode::Dark, Mode::Light] {
+        let mut kit = Kit { tokens: Tokens::resolve(Theme::built_in(mode), Scale::ONE), ..Kit::new() };
+        kit.styles.bars.value_placement = scene_style::BarsValuePlacement::Inside;
+        let p = &layout_of(&kit, &m, None, 500.0, 200.0).visible[0];
+        let primary = kit.cx().ink(kit.styles.bars.primary_ink);
+        let ink = p.marks.iter().find_map(|m| match m { Mark::Text { text, ink, .. } if glyph_string(text) == "5" => Some(*ink), _ => None }).expect("the figure is drawn");
+        assert_ne!(ink, primary, "{mode:?}: the figure sits inside the bar, in a fill ink");
+        let s = |c: scene_marks::Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
+        let drawn = widget_core::ctx::over(kit.cx().ink(kit.styles.bars.missing_mark), kit.cx().ink(ColourRole::GlassPanelFlat));
+        let ratio = scene_style::contrast_ratio(s(widget_core::ctx::over(ink, drawn)), s(drawn));
+        assert!(ratio >= scene_style::text_floor(), "{mode:?}: a figure inside the bar reads as text against the bar as drawn over the panel: {ratio:.2}:1");
+    }
 }
 
 #[test]
@@ -3071,6 +3083,56 @@ fn a_hatched_part_is_drawn_hatched_in_its_own_colour_keyed_in_the_legend_named_i
     assert!(m.admits(&delta).is_err(), "and a delta that hatches a part the model does not hold");
     let plain = BarsBuilder::shares(9, "Factories", Format::Integer, &parts[..1]).build().unwrap().into_model();
     assert!(plain.spec.0.hatched.is_empty(), "nothing is hatched unless a part asks");
+}
+
+#[test]
+fn of_two_parts_the_recording_paints_alike_the_later_is_striped_on_its_segment_and_its_key() {
+    let kit = Kit::new();
+    let alike = (scene_marks::Color::rgba(0x33, 0x66, 0xcc, 255), scene_marks::Color::rgba(0x35, 0x69, 0xce, 255));
+    let parts = [PartSpec::new("arv", "Arvenia", Paint::Recorded(alike.0)), PartSpec::new("bel", "Belmont", Paint::Recorded(alike.1)), PartSpec::new("cor", "Cordia", Paint::Series(4))];
+    let mut b = BarsBuilder::shares(9, "Dominance Share", Format::Integer, &parts);
+    b.share_row("north", who("North Sea", 0), known(100), [(Arc::from("arv"), known(40)), (Arc::from("bel"), known(35)), (Arc::from("cor"), known(25))]);
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 680.0, 220.0));
+    let panel = kit.cx().ink(ColourRole::GlassPanelFlat);
+    let p = d.layout.placed(&RowKey::from("north")).unwrap();
+    let mut owner = None;
+    let mut striped = Vec::new();
+    for mk in &p.marks {
+        match mk {
+            Mark::Own(Some(BarTarget::Part(_, k))) => owner = Some(k.to_string()),
+            Mark::Hatched { hatch, .. } if hatch.line == panel => striped.extend(owner.clone()),
+            _ => {}
+        }
+    }
+    assert_eq!(striped.first().map(String::as_str), Some("part:bel"), "the later of the two look-alike parts takes stripes in the panel's colour across its segment: {:?}", p.marks);
+    assert!(striped.iter().all(|k| k == "part:bel"), "and no other part does: {striped:?}");
+    let bel = p.marks.iter().skip_while(|mk| !matches!(mk, Mark::Own(Some(BarTarget::Part(_, k))) if &**k == "part:bel")).take_while(|mk| !matches!(mk, Mark::Own(None)));
+    let (mut pieces, mut label) = (Vec::new(), None);
+    for mk in bel {
+        match mk {
+            Mark::Hatched { rect, hatch, .. } if hatch.line == panel => pieces.push(rect.from),
+            Mark::Text { origin, text, .. } if glyph_string(text) == "35%" => label = Some(origin.from.x),
+            _ => {}
+        }
+    }
+    let label = label.expect("the striped segment carries its share label");
+    assert!(pieces.len() == 2 && pieces[0].x1 < label && label < pieces[1].x0, "the stripes stop clear of the label's box, either side of it: {pieces:?} around {label}");
+    let legend = &d.layout.legend.as_ref().expect("a shares legend").1;
+    use widget_core::paint::Pattern;
+    let keyed: Vec<(&str, Pattern)> = legend.iter().map(|e| (e.label.as_str(), e.pattern)).collect();
+    assert_eq!(keyed, [("Arvenia", Pattern::Solid), ("Belmont", Pattern::Striped), ("Cordia", Pattern::Solid)], "its key shows the stripes beside its name");
+
+    let slot = Paint::Series(1).resolve(kit.cx().tokens);
+    let sides = [PartSpec::new("friendly", "Arvenia And Friends", Paint::Recorded(slot)), PartSpec::new("enemy", "Enemies Of Arvenia", Paint::Series(1))];
+    let mut b = BarsBuilder::shares(9, "Dominance Share", Format::Integer, &sides);
+    b.share_row("north", who("North Sea", 0), known(100), [(Arc::from("friendly"), known(60)), (Arc::from("enemy"), known(40))]);
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 680.0, 220.0));
+    let legend = &d.layout.legend.as_ref().expect("a shares legend").1;
+    let s8 = |c: scene_marks::Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
+    assert!(legend.iter().all(|e| e.pattern == Pattern::Solid), "a side dealt a slot steps away from a recorded colour it looks like, so two sides are never alike and take no stripes");
+    assert!(scene_style::series_apart(s8(legend[0].colour), s8(legend[1].colour)), "the two sides are drawn apart");
 }
 
 fn army_race() -> Valid<BarsModel> {

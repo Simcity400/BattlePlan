@@ -861,10 +861,13 @@ impl Map {
             Some(Exported::Failed(names)) => return Readiness::Failed(names.into_iter().map(|name| Failed { placement: Some(placement), name }).collect()),
             Some(Exported::Cancelled) => return Readiness::Cancelled,
         };
-        self.held().viewer.chrome_hidden = true;
+        let held = self.held();
+        held.viewer.chrome_hidden = true;
+        held.viewer.exported = Some((fraction, sample.motion));
         self.frame_at(View { sample: None, ..view }, frame.virtual_time.elapsed_seconds);
         let held = self.held();
         held.viewer.chrome_hidden = false;
+        held.viewer.exported = None;
         if !held.viewer.export_painted(branch, hour, generation, fraction) {
             held.painting = None;
             return picture();

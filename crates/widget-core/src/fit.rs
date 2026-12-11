@@ -212,6 +212,44 @@ mod tests {
     }
 
     #[test]
+    fn a_part_not_recorded_is_one_quiet_pill_that_wraps_fits_and_shortens_whole() {
+        use scene_style::{ColourRole, SpaceRole};
+        let (tokens, styles, text) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE), MonoMeasure { em: 0.55 });
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let style = cx.ty(TypeRole::Body);
+        let plain = |s: &str| scene_marks::TextMeasure::width(&text, s, &style);
+        let pad = cx.space(SpaceRole::Xs);
+        let pilled = |t: &scene_marks::ShapedText| t.pills.iter().map(|p| t.glyphs[p.first as usize..p.end as usize].iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()).collect::<Vec<_>>();
+
+        let elect = cx.text.shape("Elect \u{2039}text\u{203a}", &style, None);
+        assert_eq!(glyph_text(&elect), "Elect Text", "the part is drawn as its kind in label case, with no angle quotes");
+        assert_eq!(pilled(&elect), ["Text"], "and the kind is one pill");
+        let pill = elect.pills[0];
+        assert_eq!((pill.ink, pill.plate), (cx.ink(ColourRole::Missing), cx.ink(ColourRole::MissingFill)), "in the dash's ink on the hatch's ground");
+        assert!((elect.width - (plain("Elect Text") + 2.0 * pad)).abs() < 0.01, "the pill's plate adds its padding to the line");
+        assert!((cx.text.width("Elect \u{2039}text\u{203a}", &style) - elect.width).abs() < 0.01, "measuring agrees with drawing");
+        assert!(cx.text.shape("Elect \u{2039}motto\u{203a}", &style, None).pills.is_empty(), "an angle-quoted word of no known kind stays text");
+
+        let name = "Eliminate \u{2039}name\u{203a} Guerrillas";
+        let shown = |room: f32| cx.fit_words(name, TypeRole::Body, room).map(|t| (glyph_text(&t), pilled(&t)));
+        let whole = cx.text.width(name, &style);
+        assert_eq!(shown(whole), Some(("Eliminate Name Guerrillas".to_owned(), vec!["Name".to_owned()])), "a text that fits keeps its pill");
+        let to_pill = cx.text.width("Eliminate \u{2039}name\u{203a}\u{2026}", &style);
+        assert_eq!(shown(to_pill), Some(("Eliminate Name\u{2026}".to_owned(), vec!["Name".to_owned()])), "a shortened text keeps the whole pill before its ellipsis");
+        assert_eq!(shown(to_pill - 1.0), Some(("Eliminate\u{2026}".to_owned(), Vec::new())), "a pill with no room is left out whole and the text ends in the ellipsis");
+
+        let cut = cx.fit_label(name, TypeRole::Body, plain("Eliminate Na\u{2026}") + pad);
+        assert!(cut.truncated && cut.pills.is_empty() && glyph_text(&cut) == "Eliminate \u{2026}", "a cut by letters never ends inside a pill: {:?}", glyph_text(&cut));
+
+        let lines = cx.wrap_clamped("\u{2039}adjective\u{203a} Exile Leader Offers Service", TypeRole::Body, plain("Adjective Exile") + 2.0 * pad + 0.5, 3);
+        let drawn: Vec<(String, Vec<String>)> = lines.iter().map(|l| (glyph_text(l), pilled(l))).collect();
+        assert_eq!(drawn[0], ("Adjective Exile".to_owned(), vec!["Adjective".to_owned()]), "a wrapped line holds the pill whole: {drawn:?}");
+        assert!(drawn[1..].iter().all(|(_, p)| p.is_empty()), "and no other line holds part of it: {drawn:?}");
+        let set = cx.flag_set([(name, to_pill)], TypeRole::Body);
+        assert_eq!(set, crate::ctx::FlagSet::Named, "a pill counts as a whole word for the names rule beside flags");
+    }
+
+    #[test]
     fn wrapped_text_keeps_each_of_its_lines_apart() {
         let (tokens, styles, text) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE), MonoMeasure { em: 0.55 });
         let cx = Ctx::new(&tokens, &styles, &text, 0);

@@ -495,7 +495,7 @@ impl Chrome {
         }
         self.kept = None;
         if let Some(text) = &self.measure {
-            crate::menu::measure_with(&self.ctx, Arc::clone(text));
+            crate::menu::measure_with(&self.ctx, Arc::new(widget_core::ctx::Pilled(Arc::clone(text), widget_core::ctx::PillLook::of(&self.kit.tokens))));
         }
         let mut access_acts = Vec::new();
         if let Some(area) = self.area {
@@ -763,7 +763,7 @@ impl Chrome {
         let kit = self.kit.clone();
         let mut acts = Vec::new();
         if let Some(text) = &self.measure {
-            crate::menu::measure_with(&self.ctx, Arc::clone(text));
+            crate::menu::measure_with(&self.ctx, Arc::new(widget_core::ctx::Pilled(Arc::clone(text), widget_core::ctx::PillLook::of(&self.kit.tokens))));
         }
         let overlay = &mut self.overlay;
         let mut central = screen;
@@ -2449,7 +2449,7 @@ pub(crate) mod tests {
 
     impl scene_marks::TextMeasure for Mono {
         fn shape(&self, text: &str, style: &scene_style::TypeStyle, _: Option<f32>) -> scene_marks::ShapedText {
-            scene_marks::ShapedText { glyphs: Vec::new(), width: text.chars().count() as f32 * style.size * 0.55, ascent: style.size * 0.8, descent: style.size * 0.2, truncated: false }
+            scene_marks::ShapedText { glyphs: Vec::new(), width: text.chars().count() as f32 * style.size * 0.55, ascent: style.size * 0.8, descent: style.size * 0.2, truncated: false, pills: Vec::new() }
         }
     }
 
@@ -3045,7 +3045,7 @@ pub(crate) mod tests {
         let mut app = listed_app(&["alpha"], &["alpha"]);
         assert!(app.step(AppEvent::Go(Location::Analytics)).applied());
         let placements: Vec<_> = app.pages().placements().iter().take(2).map(|placement| placement.id).collect();
-        let spot = |placement, x: f32| crate::arrange::Spot { placement, title: format!("Widget {}", placement.0), rect: egui::Rect::from_min_size(egui::pos2(x, 220.0), egui::vec2(380.0, 260.0)), controls: Default::default(), table: None, drilled: None, held: Vec::new() };
+        let spot = |placement, x: f32| crate::arrange::Spot { placement, title: format!("Widget {}", placement.0), rect: egui::Rect::from_min_size(egui::pos2(x, 220.0), egui::vec2(380.0, 260.0)), controls: Default::default(), table: None, drilled: None, held: Vec::new(), drawn_view: None };
         let spots = [spot(placements[0], 320.0), spot(placements[1], 720.0)];
         let (unavailable, refused) = (BTreeMap::new(), crate::settings_page::DraftRefused::default());
         let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());

@@ -73,6 +73,54 @@ fn node(k: &str) -> FlowTarget {
     FlowTarget::Node(End::Node(RowKey::from(k)))
 }
 
+#[test]
+fn of_two_senders_the_recording_paints_alike_the_later_s_links_are_striped_and_a_hovered_link_is_edged_end_to_end() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = trade();
+    b.tint(crate::Tint::Sender);
+    b.node("ARV", Side::Centre, Who::named("Arvenia"));
+    let alike = [scene_marks::Color::rgba(0x33, 0x66, 0xcc, 255), scene_marks::Color::rgba(0x35, 0x69, 0xce, 255)];
+    for (k, name, paint) in [("BEL", "Belmont", Paint::Recorded(alike[0])), ("COR", "Cordia", Paint::Recorded(alike[1])), ("DRA", "Dravia", Paint::Series(4))] {
+        b.node(k, Side::Left, Who::named(name).paint(paint));
+        b.edge(k, "ARV", known(10));
+    }
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 320.0);
+    let striped = |from: &str| placed(&d.layout, &ribbon(from, "ARV")).marks.iter().any(|mk| matches!(mk, Mark::Stripes { .. }));
+    assert_eq!((striped("BEL"), striped("COR"), striped("DRA")), (false, true, false), "the later of two senders the recording paints alike takes stripes across its links");
+
+    let edge = cx.ink(cx.styles.flow.lit_edge_mark);
+    for how in ["hovered", "focused"] {
+        let mut state = FlowState::default();
+        if how == "hovered" {
+            state.list.hover = Some(ribbon("COR", "ARV"));
+        } else {
+            state.list.focus = Some(ribbon("COR", "ARV"));
+            state.list.keyboard = true;
+        }
+        let d = draw_with(&kit, &m, None, &state, Rect::new(0.0, 0.0, 640.0, 320.0));
+        let link = placed(&d.layout, &ribbon("COR", "ARV"));
+        let band = link.marks.iter().find_map(|mk| if let Mark::Band { x, .. } = mk { Some(*x) } else { None }).expect("the link is drawn");
+        let edges: Vec<(f32, f32)> = link.marks.iter().filter_map(|mk| match mk { Mark::Band { x, ink, .. } if *ink == edge => Some(*x), _ => None }).collect();
+        assert_eq!(edges, [band, band], "a {how} link is edged along both sides from end to end, so it is followed without its colour");
+        assert!(placed(&d.layout, &ribbon("BEL", "ARV")).marks.iter().all(|mk| !matches!(mk, Mark::Band { ink, .. } if *ink == edge)), "only that link is edged");
+    }
+
+    let mut b = trade();
+    b.legend(widget_core::legend_at::LegendAt::Top, true);
+    b.part("bel", text("Belmont Ore"), Some(Paint::Recorded(alike[0])));
+    b.part("cor", text("Cordia Ore"), Some(Paint::Recorded(alike[1])));
+    b.node("ARV", Side::Centre, Who::named("Arvenia"));
+    b.node("DRA", Side::Left, Who::named("Dravia"));
+    b.edge("DRA", "ARV", known(26)).part("bel", known(16)).part("cor", known(10));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 320.0);
+    assert_eq!(placed(&d.layout, &ribbon("DRA", "ARV")).marks.iter().filter(|mk| matches!(mk, Mark::Stripes { .. })).count(), 1, "of two parts the recording paints alike, the later's band in a link is striped");
+    let keyed: Vec<(String, widget_core::paint::Pattern)> = d.layout.fixed.legend.as_ref().expect("a parts legend").1.iter().map(|e| (e.label.clone(), e.pattern)).collect();
+    assert_eq!(keyed, [("Belmont Ore".to_owned(), widget_core::paint::Pattern::Solid), ("Cordia Ore".to_owned(), widget_core::paint::Pattern::Striped)], "and its key shows the stripes");
+}
+
 fn ribbon(a: &str, b: &str) -> FlowTarget {
     FlowTarget::Ribbon(End::Node(RowKey::from(a)), End::Node(RowKey::from(b)))
 }

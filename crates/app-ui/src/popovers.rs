@@ -385,8 +385,8 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement, entry), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand)))), acts, &set),
-            Popover::View => view_menu(m, placement, acts, &set),
+            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement, entry), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand))), spot.drawn_view.as_ref()), acts, &set),
+            Popover::View => view_menu(m, placement, spot.drawn_view.as_ref(), acts, &set),
             Popover::Countries => countries(m, app.pages().catalogue(), placement, entry, chooser, acts, &set),
             Popover::Time => time(m, app, placement, entry, acts, &set),
             Popover::Measure if crate::catalogue::measure(&placement.view).is_none() => header_rows_menu(m, placement, chooser, acts, &set),
@@ -676,20 +676,38 @@ fn row_entry<'a>(row: &'a views::choices::Listed, label: &'a str, selected: bool
     }
 }
 
-fn view_menu(m: &mut Menu<'_>, placement: &Placement, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn view_rows<'a>(views: &'a [(ViewRef, String, Icon)], placement: &Placement, drawn: Option<&widget_core::ViewDrawn>) -> Vec<(&'a ViewRef, MenuItem<'a>)> {
+    let shown = drawn.map(|d| d.view).filter(|id| views.iter().any(|(view, ..)| &*view.view == *id)).unwrap_or(&placement.view.view);
+    views
+        .iter()
+        .map(|(view, label, icon)| {
+            let item = MenuItem::new(label).icon(*icon).checked(&*view.view == shown);
+            let item = match drawn.and_then(|d| d.refused(&view.view)) {
+                Some(why) => item.hint(why).disabled(true),
+                None => item,
+            };
+            (view, item)
+        })
+        .collect()
+}
+
+fn view_menu(m: &mut Menu<'_>, placement: &Placement, drawn: Option<&widget_core::ViewDrawn>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     m.caption(popover_name(Popover::View));
     let mut enabled_ids = Vec::new();
     let mut focus_target = None;
-    for (other, label, icon) in own_views(&placement.view.kind) {
-        let checked = other == placement.view;
-        let response = m.item(&MenuItem::new(&label).icon(icon).checked(checked));
+    let views = own_views(&placement.view.kind);
+    for (other, item) in view_rows(&views, placement, drawn) {
+        let response = m.item(&item);
+        if item.disabled {
+            continue;
+        }
         enabled_ids.push(response.id);
-        if focus_target.is_none() || checked {
+        if focus_target.is_none() || item.checked {
             focus_target = Some(response.clone());
         }
         if response.clicked() {
-            if other != placement.view {
-                acts.push(set(Change::View(other)));
+            if !item.checked && *other != placement.view {
+                acts.push(set(Change::View(other.clone())));
             }
             m.scope.close();
         }
@@ -801,11 +819,17 @@ pub fn expand_key(keymap: &app_state::keys::Keymap, expand: widget_core::Expand)
     app_state::keys::expand_key(keymap, expand == widget_core::Expand::Restore)
 }
 
-fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expand): (&[Popover], Option<&str>, Option<(widget_core::Expand, Option<app_state::keys::Chord>)>), acts: &mut Vec<Act>) {
+type Folded<'a> = (&'a [Popover], Option<&'a str>, Option<(widget_core::Expand, Option<app_state::keys::Chord>)>, Option<&'a widget_core::ViewDrawn>);
+
+fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expand, drawn): Folded<'_>, acts: &mut Vec<Act>) {
     for &popover in folded {
         let (current, icon) = match popover {
             Popover::Measure => (crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| measured.map(str::to_owned)), Icon::Sliders),
-            Popover::View => own_views(&placement.view.kind).into_iter().find(|(view, ..)| *view == placement.view).map_or((None, Icon::Layers), |(_, label, icon)| (Some(label), icon)),
+            Popover::View => {
+                let views = own_views(&placement.view.kind);
+                let drawn = drawn.and_then(|d| views.iter().position(|(view, ..)| &*view.view == d.view));
+                drawn.or_else(|| views.iter().position(|(view, ..)| *view == placement.view)).map_or((None, Icon::Layers), |at| (Some(views[at].1.clone()), views[at].2))
+            }
             Popover::Time => (None, Icon::Clock),
             Popover::Countries => (None, Icon::Flag),
             Popover::Settings => continue,
@@ -831,7 +855,7 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expan
 }
 
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
-fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: (&[Popover], Option<&str>, Option<(widget_core::Expand, Option<app_state::keys::Chord>)>), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: Folded<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let c = m.kit.c;
     let id = placement.id;
     let title = placement.title.clone().unwrap_or_else(|| entry.title.clone());
@@ -2109,6 +2133,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_view_menu_ticks_the_form_drawn_and_holds_a_form_that_cannot_be_drawn_with_its_reason() {
+        let view = app_state::layout::ViewRef { kind: "political-power-spending-breakdown".into(), view: "ring".into() };
+        let placement = crate::catalogue::build().placement(&view, PlacementId(1), None).expect("the ring is catalogued");
+        let views = own_views(&view.kind);
+        let rows = |drawn: Option<&widget_core::ViewDrawn>| view_rows(&views, &placement, drawn).into_iter().map(|(v, item)| (v.view.to_string(), item.checked, item.disabled.then_some(item.hint).flatten())).collect::<Vec<_>>();
+        fn state<'a>(rows: &[(String, bool, Option<&'a str>)], id: &str) -> (bool, Option<&'a str>) {
+            rows.iter().find(|(v, ..)| v == id).map(|(_, checked, why)| (*checked, *why)).unwrap_or_else(|| panic!("{id} is offered: {rows:?}"))
+        }
+        let saved = rows(None);
+        assert_eq!((state(&saved, "ring"), state(&saved, "parts")), ((true, None), (false, None)), "with nothing said of the drawing, the saved choice is ticked");
+        let why = "Too many small parts to show as a ring at this size.";
+        let fell = widget_core::ViewDrawn { view: "parts", refused: vec![("ring", why)] };
+        let fell = rows(Some(&fell));
+        assert_eq!(state(&fell, "parts"), (true, None), "the form drawn is ticked");
+        assert_eq!(state(&fell, "ring"), (false, Some(why)), "the saved form that cannot be drawn is held, its reason kept for the hover and a screen reader");
+        assert_eq!(state(&fell, "mosaic"), (false, None), "a form that can be drawn stays offered");
+        assert_eq!(placement.view, view, "the saved choice is kept, so the ring comes back when its parts allow");
+    }
+
+    #[test]
     fn the_speed_menu_types_a_custom_speed_in_place_and_applies_it_only_inside_its_range() {
         let (styled, ctx) = kit_and_context();
         let kit = Kit::new(&styled.tokens, &styled.styles, true);
@@ -2231,6 +2275,7 @@ pub(crate) mod tests {
             rect: egui::Rect::from_min_size(egui::pos2(100.0, 100.0), Vec2::new(400.0, 300.0)),
             drilled: None,
             held: Vec::new(),
+            drawn_view: None,
             controls: SpotControls {
                 grip: None,
                 menu: Some(menu),

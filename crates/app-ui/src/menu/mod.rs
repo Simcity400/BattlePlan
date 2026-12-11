@@ -160,7 +160,7 @@ impl TextMeasure for EguiMeasure {
     fn shape(&self, text: &str, style: &scene_style::TypeStyle, max_width: Option<f32>) -> scene_marks::ShapedText {
         let font = egui::FontId::proportional(style.size);
         let width = self.0.fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER).size().x);
-        scene_marks::ShapedText { glyphs: Vec::new(), width: max_width.map_or(width, |most| width.min(most)), ascent: style.size, descent: 0.0, truncated: max_width.is_some_and(|most| width > most) }
+        scene_marks::ShapedText { glyphs: Vec::new(), width: max_width.map_or(width, |most| width.min(most)), ascent: style.size, descent: 0.0, truncated: max_width.is_some_and(|most| width > most), pills: Vec::new() }
     }
 }
 

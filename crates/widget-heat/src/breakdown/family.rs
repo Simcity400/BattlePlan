@@ -6,7 +6,7 @@ use widget_core::{Ctx, Drawn, Family, Format, HeldOption, Input, Intent, Nav, Ou
 use crate::breakdown::facts;
 use crate::breakdown::layout::{self, BreakdownLayout, BreakdownState, Mark, Seen2};
 use crate::breakdown::level::{self, Piece, Shown, Step, Tree};
-use crate::breakdown::model::{BreakdownDelta, BreakdownModel, col};
+use crate::breakdown::model::{BreakdownDelta, BreakdownModel, Form, col};
 use widget_core::model::RowKey;
 
 pub struct Breakdown;
@@ -235,6 +235,14 @@ impl Family for Breakdown {
         back(state)
     }
 
+    fn drawn_view(_: &BreakdownModel, layout: &BreakdownLayout) -> Option<widget_core::ViewDrawn> {
+        Some(widget_core::ViewDrawn { view: layout.form.view(), refused: layout.refused.iter().map(|&form| refusal(form)).collect() })
+    }
+
+    fn other_views_refused(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &Ctx<'_>) -> Vec<(&'static str, &'static str)> {
+        layout::refused_others(model, state, body, cx).into_iter().map(refusal).collect()
+    }
+
     fn held_options(model: &BreakdownModel, state: &BreakdownState) -> Vec<HeldOption> {
         let level = state.path.iter().rev().find_map(|step| match step {
             Step::Row(key) => Some(key.clone()),
@@ -289,6 +297,10 @@ impl Family for Breakdown {
             })
             .collect()
     }
+}
+
+fn refusal(form: Form) -> (&'static str, &'static str) {
+    (form.view(), if form == Form::Ring { facts::TOO_MANY_FOR_RING } else { facts::TOO_MANY_FOR_MOSAIC })
 }
 
 fn verb_label(model: &BreakdownModel) -> String {

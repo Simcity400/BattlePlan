@@ -58,6 +58,13 @@ impl DayNight {
         }
     }
 
+    pub fn at_position(hour: i32, fraction: f64) -> Self {
+        Self {
+            hour_fraction: ((hour.rem_euclid(24) as f32 + fraction as f32) / 24.0).rem_euclid(1.0),
+            ..Self::at_hour(hour)
+        }
+    }
+
     pub fn with_cycle(mut self, enabled: bool) -> Self {
         self.strength = if enabled { 1.0 } else { 0.0 };
         self
