@@ -2382,6 +2382,18 @@ fn a_row_with_no_recorded_paint_takes_the_missing_mark_binding() {
     let p = &layout_of(&kit, &m, None, 500.0, 200.0).visible[0];
     let missing = kit.cx().ink(kit.styles.bars.missing_mark);
     assert!(p.marks.iter().any(|m| matches!(m, Mark::Bar { colour, .. } if *colour == missing)), "{:?}", p.marks);
+    for mode in [Mode::Dark, Mode::Light] {
+        let mut kit = Kit { tokens: Tokens::resolve(Theme::built_in(mode), Scale::ONE), ..Kit::new() };
+        kit.styles.bars.value_placement = scene_style::BarsValuePlacement::Inside;
+        let p = &layout_of(&kit, &m, None, 500.0, 200.0).visible[0];
+        let primary = kit.cx().ink(kit.styles.bars.primary_ink);
+        let ink = p.marks.iter().find_map(|m| match m { Mark::Text { text, ink, .. } if glyph_string(text) == "5" => Some(*ink), _ => None }).expect("the figure is drawn");
+        assert_ne!(ink, primary, "{mode:?}: the figure sits inside the bar, in a fill ink");
+        let s = |c: scene_marks::Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
+        let drawn = widget_core::ctx::over(kit.cx().ink(kit.styles.bars.missing_mark), kit.cx().ink(ColourRole::GlassPanelFlat));
+        let ratio = scene_style::contrast_ratio(s(widget_core::ctx::over(ink, drawn)), s(drawn));
+        assert!(ratio >= scene_style::text_floor(), "{mode:?}: a figure inside the bar reads as text against the bar as drawn over the panel: {ratio:.2}:1");
+    }
 }
 
 #[test]

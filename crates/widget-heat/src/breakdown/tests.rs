@@ -1182,19 +1182,34 @@ fn a_rows_figures_sit_beside_its_name_however_wide_the_list() {
 }
 
 #[test]
-fn every_series_colour_dimmed_over_the_panel_takes_a_label_ink_that_clears_the_text_floor() {
-    for mode in [Mode::Dark, Mode::Light] {
-        let kit = Kit { tokens: Tokens::resolve(Theme::built_in(mode), Scale::ONE), ..Kit::new() };
-        let cx = kit.cx();
-        let s = |c: scene_marks::Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
-        for slot in 0..u8::try_from(scene_style::SERIES_SLOTS).unwrap() {
-            let fill = Paint::Series(slot).resolve(&kit.tokens);
-            for dim in [false, true] {
-                let drawn = crate::breakdown::layout::drawn_over(fill, dim, crate::breakdown::layout::ground(&cx), &cx);
-                let ink = crate::breakdown::layout::ink_on(fill, dim, &cx);
-                let ratio = scene_style::contrast_ratio(s(widget_core::ctx::over(ink, drawn)), s(drawn));
-                let floor = if dim { scene_style::text_floor() } else { scene_style::mark_floor() };
-                assert!(ratio >= floor, "{mode:?} slot {slot} dimmed {dim}: its label reads at {ratio:.2}:1");
+fn every_fill_a_family_writes_on_in_every_theme_dimmed_or_not_takes_a_label_ink_that_clears_the_text_floor() {
+    use scene_style::{BuiltInTheme, ColourRole, RampKind};
+    let s = |c: scene_marks::Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
+    for built_in in BuiltInTheme::all() {
+        for mode in [Mode::Dark, Mode::Light] {
+            let theme = Theme::overridden(built_in.half(mode).inputs, &built_in.overrides(mode)).expect("a built-in theme derives");
+            let kit = Kit { tokens: Tokens::resolve(&theme, Scale::ONE), ..Kit::new() };
+            let cx = kit.cx();
+            let rules = Rules::of(&cx.styles.breakdown, &kit.tokens);
+            let mut fills: Vec<(String, scene_marks::Color)> = Vec::new();
+            for slot in 0..u8::try_from(scene_style::SERIES_SLOTS).unwrap() {
+                fills.push((format!("slot {slot}"), Paint::Series(slot).resolve(&kit.tokens)));
+                fills.extend(level::shades(Colour::Slot(slot), rules, &kit.tokens).into_iter().enumerate().map(|(step, c)| (format!("slot {slot} step {step}"), c)));
+            }
+            for kind in [RampKind::Sequential, RampKind::Diverging] {
+                fills.extend(kit.tokens.ramp(kind).steps().iter().enumerate().map(|(i, &c)| (format!("{kind:?} stop {i}"), c.into())));
+            }
+            for role in [ColourRole::StateGood, ColourRole::StateCaution, ColourRole::StateBad] {
+                fills.push((role.name().to_owned(), cx.ink(role)));
+            }
+            fills.push(("other".to_owned(), crate::breakdown::layout::resolve(Colour::Other, &cx)));
+            for (name, fill) in fills {
+                for dim in [false, true] {
+                    let drawn = crate::breakdown::layout::drawn_over(fill, dim, crate::breakdown::layout::ground(&cx), &cx);
+                    let ink = crate::breakdown::layout::ink_on(fill, dim, &cx);
+                    let ratio = scene_style::contrast_ratio(s(widget_core::ctx::over(ink, drawn)), s(drawn));
+                    assert!(ratio >= scene_style::text_floor(), "{} {mode:?} {name} dimmed {dim}: its label reads at {ratio:.2}:1", built_in.id);
+                }
             }
         }
     }
