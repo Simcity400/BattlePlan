@@ -217,6 +217,7 @@ pub struct EndLabel {
     pub name_room: f32,
     pub reading: Option<Answer>,
     pub printed: String,
+    pub drawn: String,
     pub who: Stamp,
     pub stamp: Stamp,
 }
@@ -770,20 +771,17 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let next_v = next.filter(|n| gliding && glides(model, n, k)).and_then(|n| valued(n.answer(k, n.hour()), Scale::Linear)).map_or(anchor_now, |(_, y)| y);
             let before = prior.as_ref().filter(|p| p.extends).and_then(|p| p.layout.labels.iter().find(|e| &e.key == k));
             let printed = shares.iter().find(|(key, _)| key == k).map_or_else(|| spokens[i].printed.clone(), |(_, share)| share.clone());
-            let (value, value_ink) = match before.filter(|e| e.reading == p && e.printed == printed) {
+            let drawn = match &p {
+                Some(Answer::At { value, .. }) if spec.form != Form::Share => match widget_core::format::format_value(value, &spec.format, &widget_core::format::FormatOptions { compact: true, ..Default::default() }) {
+                    Ok(f) if f.look.is_missing() || f.look == widget_core::Look::Zero => f.drawn,
+                    Ok(f) => value.measured().and_then(|m| widget_core::format::format_shared(m, &spec.format, &shared).ok()).unwrap_or(f.drawn),
+                    Err(_) => printed.clone(),
+                },
+                _ => printed.clone(),
+            };
+            let (value, value_ink) = match before.filter(|e| e.reading == p && e.printed == printed && e.drawn == drawn) {
                 Some(e) => (e.value.clone(), e.value_ink),
-                None => {
-                    let negative = v < 0.0;
-                    let drawn = match &p {
-                        Some(Answer::At { value, .. }) if spec.form != Form::Share => match widget_core::format::format_value(value, &spec.format, &widget_core::format::FormatOptions { compact: true, ..Default::default() }) {
-                            Ok(f) if f.look.is_missing() || f.look == widget_core::Look::Zero => f.drawn,
-                            Ok(f) => value.measured().and_then(|m| widget_core::format::format_shared(m, &spec.format, &shared).ok()).unwrap_or(f.drawn),
-                            Err(_) => printed.clone(),
-                        },
-                        _ => printed.clone(),
-                    };
-                    (cx.shape(&drawn, TypeRole::Data, None), cx.ink(if negative { st.negative_value_ink } else { st.value_ink }))
-                }
+                None => (cx.shape(&drawn, TypeRole::Data, None), cx.ink(if v < 0.0 { st.negative_value_ink } else { st.value_ink })),
             };
             let art = model.art(k).cloned();
             let unshown = art.as_ref().and_then(|a| widget_core::art::unshown(a, cx));
@@ -794,7 +792,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let name = show_name.then(|| named(before, &full_name, f32::INFINITY).unwrap_or_else(|| cx.shape(&full_name, st.end_label_font, None)));
             let name_w = name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap);
             let colour = line_look(model, &paints, k, state, cx).0;
-            labels.push(EndLabel { key: k.clone(), colour, sample, art, unshown, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0, shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: f32::INFINITY, reading: p, printed, who: Stamp::fresh(), stamp: Stamp::fresh() });
+            labels.push(EndLabel { key: k.clone(), colour, sample, art, unshown, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0, shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: f32::INFINITY, reading: p, printed, drawn, who: Stamp::fresh(), stamp: Stamp::fresh() });
         }
         for l in &mut labels {
             l.width += l.value.width;
