@@ -199,6 +199,10 @@ impl Zoom {
     pub fn point(&self, at: [f32; 2]) -> [f32; 2] {
         [0, 1].map(|axis| self.pivot[axis] + (at[axis] - self.pivot[axis]) * self.scale + self.shift[axis])
     }
+
+    pub fn unpoint(&self, at: [f32; 2]) -> [f32; 2] {
+        [0, 1].map(|axis| self.pivot[axis] + (at[axis] - self.shift[axis] - self.pivot[axis]) / self.scale)
+    }
 }
 
 impl Quad {

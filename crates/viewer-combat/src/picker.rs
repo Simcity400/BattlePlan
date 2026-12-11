@@ -7,6 +7,7 @@ use super::{
 };
 use std::{collections::BTreeMap, io, sync::Arc};
 use viewer_native_gui::native_gui::{self, lifecycle, pointer::Input};
+use viewer_native_gui::sprites::Zoom;
 
 pub const PICKER_WINDOW: &str = "MapmodesInterface_Ingame";
 pub const ALL_MODES_WINDOW: &str = "WindowWithAllMapModes_Standalone";
@@ -112,6 +113,7 @@ pub struct Placed {
     alpha: Option<std::sync::Arc<(native_gui::HitGeometry, [f32; 2])>>,
     pub click: Option<(String, Vec<u8>)>,
     pub disabled: bool,
+    zoom: Option<Zoom>,
 }
 
 impl Placed {
@@ -122,7 +124,13 @@ impl Placed {
             alpha: None,
             click: None,
             disabled: false,
+            zoom: None,
         }
+    }
+
+    pub(crate) fn zoom(&mut self, zoom: Zoom) {
+        self.rect = zoom.rect(self.rect);
+        self.zoom = Some(zoom);
     }
 
     pub(crate) fn region(
@@ -147,6 +155,7 @@ impl Placed {
             alpha,
             click,
             disabled: region.disabled,
+            zoom: None,
         })
     }
 
@@ -154,6 +163,7 @@ impl Placed {
         viewer_runtime::geometry::contains(self.rect, at)
             && self.alpha.as_ref().is_none_or(|alpha| {
                 let (hit, origin) = alpha.as_ref();
+                let at = self.zoom.map_or(at, |zoom| zoom.unpoint(at));
                 hit.contains([at[0] - origin[0], at[1] - origin[1]])
             })
     }
@@ -164,6 +174,7 @@ pub struct PickerDrawn {
     pub drawn: Drawn,
     pub controls: Vec<Placed>,
     pub clicked: Vec<(Control, usize)>,
+    pub beside: f32,
     popup: Popup,
     find: Popup,
     window_at: Option<usize>,
@@ -196,6 +207,7 @@ impl PickerDrawn {
             drawn: self.drawn.again(),
             controls: self.controls.clone(),
             clicked: Vec::new(),
+            beside: self.beside,
             popup: self.popup.again(),
             find: self.find.again(),
             window_at: self.window_at,
@@ -307,6 +319,7 @@ pub struct Picker {
     above: Vec<[f32; 4]>,
     owners: Vec<(Part, Placed)>,
     held: Option<(Shown, PickerDrawn)>,
+    zoom: Option<Zoom>,
 }
 
 struct GrownList {
@@ -319,6 +332,7 @@ struct GrownList {
 struct Shown {
     fingerprint: u64,
     viewport: [i32; 2],
+    text: super::TextScale,
     hovers: bool,
     advance: bool,
     place: Option<native_gui::pointer::Place>,
@@ -404,12 +418,16 @@ impl Picker {
         state: &State<'_>,
         fingerprint: u64,
         extent: [f32; 2],
+        text: super::TextScale,
         hovers: bool,
         time: f32,
         advance: bool,
         input: Option<Input>,
     ) -> io::Result<PickerDrawn> {
         let viewport = extent.map(|value| value as i32);
+        let before = self.zoom;
+        let input = input.map(|input| input.unzoomed(before));
+        let screen = |at: [f32; 2]| before.map_or(at, |zoom| zoom.point(at));
         let windows = content.window_cache.at(extent.map(|value| value as u32))?;
         if self
             .built
@@ -428,6 +446,7 @@ impl Picker {
         let shown = Shown {
             fingerprint,
             viewport,
+            text,
             hovers,
             advance,
             place: input.as_ref().and_then(|input| input.place),
@@ -478,11 +497,11 @@ impl Picker {
             input
                 .as_ref()
                 .map(|input| input.shared(holder, owner, me))
-                .map(|input| if me == Part::Root { input } else { input.filter(|at| !covered(state.over_modes, at)) })
+                .map(|input| if me == Part::Root { input } else { input.filter(|at| !covered(state.over_modes, screen(at))) })
         };
         let above = std::mem::take(&mut self.above);
         let root_input = shared(Part::Root).map(|input| {
-            input.filter(|at| !covered(&above, at) && !covered(state.over_root, at))
+            input.filter(|at| !covered(&above, at) && !covered(state.over_root, screen(at)))
         });
         let values = &self.values;
         let generation = self.generation;
@@ -542,6 +561,7 @@ impl Picker {
         if hovers {
             gui::append_hovers(&mut out.drawn.tooltips, prepared.hovers, origin);
         }
+        let cluster = art(&out.drawn.batch.quads);
         let root_controls = out.controls.len();
         let mut slot_controls = root_controls;
         let mut popup = PickerDrawn::default();
@@ -631,9 +651,42 @@ impl Picker {
             .filter(|placed| placed.control == Control::Window)
             .map(|placed| placed.rect)
             .collect();
+        self.zoom = cluster.and_then(|cluster| corner_zoom(cluster, extent, text));
+        if let (Some(zoom), Some([x0, y0, _, _])) = (self.zoom, cluster) {
+            for drawn in [&mut out.drawn, &mut out.popup.drawn] {
+                drawn.zoom(zoom);
+            }
+            for placed in out.controls.iter_mut().chain(&mut out.popup.controls) {
+                placed.zoom(zoom);
+            }
+            out.beside = zoom.point([x0, y0])[0] - x0;
+        }
         self.held = Some((shown, out.again()));
         Ok(out)
     }
+}
+
+fn art(quads: &[viewer_native_gui::sprites::Quad]) -> Option<[f32; 4]> {
+    quads
+        .iter()
+        .filter_map(viewer_native_gui::sprites::Quad::art_bounds)
+        .map(|[x, y, w, h]| [x, y, x + w, y + h])
+        .reduce(|[a, b, c, d], [e, f, g, h]| [a.min(e), b.min(f), c.max(g), d.max(h)])
+}
+
+pub(crate) fn corner_zoom([x0, y0, x1, y1]: [f32; 4], view: [f32; 2], super::TextScale(want): super::TextScale) -> Option<Zoom> {
+    let [low, high] = [[x0, y0], [x1, y1]];
+    let pivot = [0, 1].map(|axis| if low[axis] + high[axis] > view[axis] { high[axis] } else { low[axis] });
+    let fit = [0, 1]
+        .map(|axis| {
+            let size = high[axis] - low[axis];
+            let room = if pivot[axis] == high[axis] { pivot[axis] } else { view[axis] - pivot[axis] };
+            if size > 0.0 { room / size } else { f32::INFINITY }
+        })
+        .into_iter()
+        .fold(want, f32::min);
+    let scale = fit.max(want.min(1.0));
+    (scale != 1.0).then_some(Zoom { pivot, scale, shift: [0.0; 2] })
 }
 
 fn picker_control(leaf: &str, state: &State<'_>) -> Option<Control> {
@@ -1347,6 +1400,21 @@ mod tests {
         }
         let window = slots_window_values("", "Default");
         assert_eq!(window["default"].text.as_deref(), Some("Default"), "Default reads the game's own word for its authored text");
+    }
+
+    #[test]
+    fn the_cluster_grows_with_the_font_size_from_its_corner_and_stays_in_the_view() {
+        use crate::TextScale;
+        let cluster = [1845.0, 840.0, 1920.0, 1080.0];
+        assert_eq!(corner_zoom(cluster, [1920.0, 1080.0], TextScale::default()), None, "at the default size the cluster is the game's");
+        let zoom = corner_zoom(cluster, [1920.0, 1080.0], TextScale(1.25)).expect("it grows with the text");
+        assert_eq!((zoom.pivot, zoom.scale), ([1920.0, 1080.0], 1.25), "about the corner it rests in");
+        assert_eq!(zoom.point([1845.0, 840.0]), [1826.25, 780.0], "so it grows into the map, and the minimap beside it moves over by as much");
+        assert_eq!(corner_zoom(cluster, [1920.0, 1080.0], TextScale(0.75)).map(|zoom| zoom.scale), Some(0.75), "and shrinks with it");
+        let tile = [325.0, 10.0, 400.0, 250.0];
+        let zoom = corner_zoom(tile, [400.0, 250.0], TextScale(1.25)).expect("in a small tile it grows as far as the view allows");
+        assert!((zoom.scale - 250.0 / 240.0).abs() < 1e-4, "{}", zoom.scale);
+        assert_eq!(corner_zoom([325.0, 0.0, 400.0, 240.0], [400.0, 200.0], TextScale(1.25)), None, "and is never drawn smaller than the game draws it to fit");
     }
 
     #[test]

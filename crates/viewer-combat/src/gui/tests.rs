@@ -1300,11 +1300,42 @@ fn a_window_rests_clear_of_the_place_that_opened_it_where_the_view_has_room() {
 #[test]
 fn a_window_larger_than_the_view_is_drawn_whole_at_the_largest_scale_that_fits_down_to_the_floor() {
     let close = |scale: Option<f32>, expected: f32| scale.is_some_and(|scale| (scale - expected).abs() < 1e-4);
-    assert_eq!(fitted_scale([400, 300], [792, 515]), Some(1.0), "a window that fits keeps the map's scale");
-    assert!(close(fitted_scale([455, 655], [792, 515]), 514.0 / 655.0), "the state window at 1024 by 640 is drawn whole, smaller");
-    assert!(close(fitted_scale([567, 617], [792, 515]), 514.0 / 617.0), "and the battle window");
-    assert!(close(fitted_scale([1000, 300], [701, 515]), 0.7), "down to the floor");
-    assert_eq!(fitted_scale([455, 655], [947, 277]), None, "below it the window is not drawn in the tile");
+    assert_eq!(fitted_scale([400, 300], [792, 515], TextScale::default()), Some(1.0), "a window that fits keeps the map's scale");
+    assert!(close(fitted_scale([455, 655], [792, 515], TextScale::default()), 514.0 / 655.0), "the state window at 1024 by 640 is drawn whole, smaller");
+    assert!(close(fitted_scale([567, 617], [792, 515], TextScale::default()), 514.0 / 617.0), "and the battle window");
+    assert!(close(fitted_scale([1000, 300], [701, 515], TextScale::default()), 0.7), "down to the floor");
+    assert_eq!(fitted_scale([455, 655], [947, 277], TextScale::default()), None, "below it the window is not drawn in the tile");
+}
+
+#[test]
+fn a_window_grows_with_the_font_size_and_fitting_still_wins() {
+    let close = |scale: Option<f32>, expected: f32| scale.is_some_and(|scale| (scale - expected).abs() < 1e-4);
+    let [small, largest] = [TextScale(0.75), TextScale(1.25)];
+    assert_eq!(fitted_scale([400, 300], [792, 515], largest), Some(1.25), "a window with room grows with the text");
+    assert_eq!(fitted_scale([400, 300], [792, 515], small), Some(0.75), "and shrinks with it");
+    assert!(close(fitted_scale([455, 655], [1600, 900], largest), 1.25), "the state window grows whole where it fits");
+    assert!(close(fitted_scale([455, 655], [1000, 700], largest), 699.0 / 655.0), "and only as far as the view allows");
+    assert!(close(fitted_scale([455, 655], [792, 515], largest), 514.0 / 655.0), "where it does not fit at the map's scale, fitting wins");
+    assert!(close(fitted_scale([1000, 300], [701, 515], largest), 0.7), "down to the same floor of the map's scale");
+    assert_eq!(fitted_scale([455, 655], [947, 277], largest), None, "below which it is not drawn");
+}
+
+#[test]
+fn at_a_larger_font_size_the_whole_window_is_drawn_larger_and_pressed_where_it_is_drawn() {
+    let drawn = scaled_window([1920.0, 1080.0], None, TextScale(1.25));
+    assert!(!drawn.unfitted);
+    let zoom = drawn.batch.quads[0].zoom.expect("a window at a larger font size is drawn larger");
+    assert!((zoom.scale - 1.25).abs() < 1e-4, "by the font size's factor: {}", zoom.scale);
+    assert!(drawn.batch.quads.iter().all(|quad| quad.zoom == Some(zoom)), "every quad at the same scale and place");
+    let [x0, y0, x1, y1] = art(&drawn);
+    let [w0, h0] = { let [a, b, c, d] = art(&fitted_window([1920.0, 1080.0])); [c - a, d - b] };
+    assert!(((x1 - x0) - w0 * 1.25).abs() < 0.5 && ((y1 - y0) - h0 * 1.25).abs() < 0.5, "its art a quarter larger each way");
+    assert!(drawn.closes(zoom.point([104.0, 9.0])), "its close is where it is drawn");
+    let [x0, _, x1, _] = art(&fitted_window([1920.0, 1080.0]));
+    let view = ((x1 - x0) * 1.1).floor();
+    let fitted = scaled_window([view, 1080.0], None, TextScale(1.25));
+    let zoom = fitted.batch.quads[0].zoom.expect("drawn larger as far as the view allows");
+    assert!((zoom.scale - (view - 1.0) / (x1 - x0)).abs() < 1e-4, "fitting wins over the font size: {}", zoom.scale);
 }
 
 fn fitted_window(extent: [f32; 2]) -> crate::Drawn {
@@ -1312,6 +1343,10 @@ fn fitted_window(extent: [f32; 2]) -> crate::Drawn {
 }
 
 fn opened_window(extent: [f32; 2], opener: Option<[f32; 2]>) -> crate::Drawn {
+    scaled_window(extent, opener, TextScale::default())
+}
+
+fn scaled_window(extent: [f32; 2], opener: Option<[f32; 2]>, text: TextScale) -> crate::Drawn {
     content_reader_script::test_game::enter();
     let windows = windows(
         br#"guiTypes={containerWindowType={name=countrystateview size={width=100 height=50}
@@ -1321,6 +1356,7 @@ fn opened_window(extent: [f32; 2], opener: Option<[f32; 2]>) -> crate::Drawn {
     );
     let resources = fixture();
     let mut gui = Windows::default();
+    gui.set_text(text);
     let mut draw = || {
         gui.draw(&windows, &resources, &Bindings::default(), 1, Selection::State(9904), [0.0; 2], opener, false, &mut None, extent, false, Tick { time: 0.0, dt: 0.0 }, true, false, None)
             .unwrap()
