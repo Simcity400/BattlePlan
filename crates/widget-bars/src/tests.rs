@@ -365,6 +365,14 @@ fn a_shown_lower_bound_is_said_once_in_the_foot_and_never_on_a_row() {
     assert_eq!(foot(&narrow).map(|(name, _)| name), Some("Top 10 By Damage Inflicted \u{b7} Part Not Recorded".to_owned()), "a narrow foot still speaks the words");
     let dot = narrow.scene().painted().iter().any(|m| m.key == scene_marks::Key::of(("frame", "scope", "dot")));
     assert!(dot, "and marks them with the Total's dot where they do not fit");
+
+    let unread = "This country is in no war at this hour";
+    let dashed = drawn(butterfly(Value::NotRecorded(reason(unread)), None), (700.0, 240.0));
+    assert_eq!(foot(&dashed), Some(("Top 10 By Damage Inflicted \u{b7} \u{2014} Not Recorded".to_owned(), Some(unread.to_owned()))), "a dash on a row is keyed in the same tile's foot, with its reason on the foot's note");
+    let narrow = drawn(butterfly(Value::NotRecorded(reason(unread)), None), (180.0, 240.0));
+    let key = narrow.scene().painted().iter().any(|m| m.key == scene_marks::Key::of(("frame", "scope", "key")));
+    assert!(key, "a narrow foot cuts its own words before the key");
+    assert_eq!(foot(&drawn(butterfly(Value::NotApplicable(reason(unread)), None), (700.0, 240.0))).map(|(name, _)| name), Some("Top 10 By Damage Inflicted".to_owned()), "a reading that does not apply is no dash, so nothing is keyed");
 }
 
 #[test]

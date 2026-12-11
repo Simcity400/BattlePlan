@@ -61,10 +61,14 @@ impl Family for TableFamily {
         layout::part_not_recorded(model)
     }
 
+    fn not_recorded(model: &TableModel) -> Option<Arc<str>> {
+        layout::not_recorded(model)
+    }
+
     fn in_view(model: &TableModel, state: &TableState, layout: &TableLayout) -> Option<widget_core::frame::Foot> {
         let view = layout::in_view(model, state, layout);
         match layout::part_in_top(model, state, layout) {
-            Some(part) => Some(widget_core::frame::Foot { part, ..layout::foot_in_view(model, state, view) }),
+            Some((part, dash)) => Some(widget_core::frame::Foot { part, dash, ..layout::foot_in_view(model, state, view) }),
             None => view.map(|view| layout::foot_in_view(model, state, Some(view))),
         }
     }

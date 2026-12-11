@@ -968,6 +968,11 @@ fn a_table_says_part_not_recorded_for_the_rows_it_shows_and_not_for_those_its_to
         let d = draw(&kit, m, None, &state, body(500.0, 300.0));
         TableFamily::in_view(m, &state, &d.layout).map(|f| f.part)
     };
+    let unread = "This country's losses were not recorded at this hour";
+    let dash = || Value::NotRecorded(reason(unread));
+    assert_eq!(TableFamily::not_recorded(&table(known(1), dash(), None)).as_deref(), Some(unread), "a dash in a row is keyed in the foot with its reason");
+    assert_eq!(TableFamily::not_recorded(&table(dash(), dash(), None)), None, "a column of dashes is said by its own foot words, never keyed again");
+    assert_eq!(TableFamily::not_recorded(&table(known(1), bound(2), None)), None, "a lower bound is no dash");
     let left_out = table(known(1), bound(2), Some(1));
     assert_eq!(TableFamily::part_not_recorded(&left_out), None, "a top is applied as the table is laid out");
     assert_eq!(decided(&left_out), Some(None), "so the rows it keeps decide: the lower bound it leaves out is not said");

@@ -414,6 +414,14 @@ fn part_of_rows(model: &TableModel, rows: impl Iterator<Item = usize>) -> Option
     widget_core::frame::part_not_recorded(rows.flat_map(|r| store.cells(r).iter().flat_map(TableCell::shown_values)))
 }
 
+fn dash_of_rows(model: &TableModel, rows: impl Iterator<Item = usize>) -> Option<Arc<str>> {
+    let store = &model.rows;
+    let said = |cell: &TableCell| cell.shown_values().any(|v| !matches!(v, widget_core::Value::NotRecorded(_)));
+    let width = (0..store.len()).map(|r| store.cells(r).len()).max().unwrap_or(0);
+    let keyed: Vec<bool> = (0..width).map(|c| (0..store.len()).any(|r| store.cells(r).get(c).is_some_and(said))).collect();
+    widget_core::frame::not_recorded(rows.flat_map(|r| store.cells(r).iter().enumerate().filter(|&(c, _)| keyed[c]).flat_map(|(_, cell)| cell.shown_values())))
+}
+
 pub fn part_not_recorded(model: &TableModel) -> Option<Arc<str>> {
     if topped(model, &TableState::default()) {
         return None;
@@ -421,7 +429,14 @@ pub fn part_not_recorded(model: &TableModel) -> Option<Arc<str>> {
     part_of_rows(model, 0..model.rows.len())
 }
 
-pub fn part_in_top(model: &TableModel, state: &TableState, l: &TableLayout) -> Option<Option<Arc<str>>> {
+pub fn not_recorded(model: &TableModel) -> Option<Arc<str>> {
+    if topped(model, &TableState::default()) {
+        return None;
+    }
+    dash_of_rows(model, 0..model.rows.len())
+}
+
+pub fn part_in_top(model: &TableModel, state: &TableState, l: &TableLayout) -> Option<(Option<Arc<str>>, Option<Arc<str>>)> {
     if !topped(model, state) {
         return None;
     }
@@ -429,7 +444,8 @@ pub fn part_in_top(model: &TableModel, state: &TableState, l: &TableLayout) -> O
         Some(pick) => pick.iter().map(|&at| at as usize).collect::<Vec<_>>(),
         None => p.lines.clone().collect(),
     });
-    Some(part_of_rows(model, lines.filter_map(|at| l.order.lines.get(at)).filter(|line| line.is_row()).map(|line| line.row as usize)))
+    let rows: Vec<usize> = lines.filter_map(|at| l.order.lines.get(at)).filter(|line| line.is_row()).map(|line| line.row as usize).collect();
+    Some((part_of_rows(model, rows.iter().copied()), dash_of_rows(model, rows.into_iter())))
 }
 
 pub fn foot(model: &TableModel, state: &TableState) -> widget_core::frame::Foot {
@@ -465,7 +481,7 @@ pub fn foot_in_view(model: &TableModel, state: &TableState, view: Option<(usize,
         Some((said, why)) => Scope { text: format!("{text} \u{b7} {said}"), note: Some(note.into_iter().chain(why).collect::<Vec<_>>().join("\n")) },
         None => Scope { text, note },
     };
-    Foot { scope: Some(scope), total: spec.total.clone(), share: None, part: None }
+    Foot { scope: Some(scope), total: spec.total.clone(), share: None, part: None, dash: None }
 }
 
 pub fn folded(model: &TableModel, choices: &Choices) -> Option<(String, Vec<String>)> {

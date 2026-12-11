@@ -567,7 +567,7 @@ pub fn foot(model: &BarsModel) -> widget_core::frame::Foot {
         _ if spec.tracks => unit.map(str::to_owned),
         _ => None,
     };
-    widget_core::frame::Foot { scope: scope.map(|text| widget_core::frame::Scope { text, note: None }), total: spec.total.clone(), share: None, part: None }
+    widget_core::frame::Foot { scope: scope.map(|text| widget_core::frame::Scope { text, note: None }), total: spec.total.clone(), share: None, part: None, dash: None }
 }
 
 pub fn in_view(model: &BarsModel, l: &BarsLayout) -> Option<widget_core::frame::InView> {
@@ -776,11 +776,19 @@ fn shown_rows(t: &Table, cols: &Cols, top: Option<u32>) -> usize {
     n
 }
 
-pub fn part_not_recorded(model: &BarsModel) -> Option<Arc<str>> {
+fn shown_values(model: &BarsModel) -> impl Iterator<Item = &widget_core::Value> {
     let t = &model.rows;
     let shown = shown_rows(t, &Cols::of(t), model.spec.0.top);
     let held = model.spec.0.followed.as_ref().and_then(|key| t.position(key)).filter(|&at| at >= shown);
-    widget_core::frame::part_not_recorded((0..shown).chain(held).flat_map(|i| t.rows()[i].cells.iter().filter_map(Cell::value)))
+    (0..shown).chain(held).flat_map(|i| t.rows()[i].cells.iter().filter_map(Cell::value))
+}
+
+pub fn part_not_recorded(model: &BarsModel) -> Option<Arc<str>> {
+    widget_core::frame::part_not_recorded(shown_values(model))
+}
+
+pub fn not_recorded(model: &BarsModel) -> Option<Arc<str>> {
+    widget_core::frame::not_recorded(shown_values(model))
 }
 
 fn is_section(t: &Table, cols: &Cols, row: usize) -> bool {

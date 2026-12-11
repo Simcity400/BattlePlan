@@ -92,6 +92,10 @@ impl Family for Bars {
         layout::part_not_recorded(model)
     }
 
+    fn not_recorded(model: &BarsModel) -> Option<std::sync::Arc<str>> {
+        layout::not_recorded(model)
+    }
+
     fn in_view(model: &BarsModel, _: &BarsState, layout: &BarsLayout) -> Option<widget_core::frame::Foot> {
         layout::in_view(model, layout).map(|view| layout::foot_in_view(model, view))
     }
