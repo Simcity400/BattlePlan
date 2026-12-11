@@ -425,3 +425,30 @@ fn produced_models_carry_across_a_load() {
     };
     assert_eq!(day(&carried).units_total.value, Some(20 + 2), "a period inside the new run is the difference of two carried totals");
 }
+
+#[test]
+fn produced_models_handed_the_parents_reading_of_the_load_hour_count_it() {
+    let recording = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |synthetic, run, ordinal| {
+        let from = if run == 0 { 0 } else { 4 };
+        let made = i64::from(ordinal) + i64::from(run == 0);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KQA", 0, 0, KQA)]);
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KQA".to_vec() }]);
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: KQA, canonical_slot: 0 }]);
+        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 11, literal: b"zq_carbine_arch".to_vec() }]);
+        snapshot(synthetic, TableId::VariantDefinitions, &[variant(CARBINE, "Keqqa Carbine Mk 1", 11)]);
+        snapshot(synthetic, TableId::ProductionCountryTotals, &[ProductionCountryTotalRow { country: KQA, units: 10 * made, ..ProductionCountryTotalRow::default() }]);
+        snapshot(synthetic, TableId::ProductionTotals, &[ProductionTotalRow { country: KQA, variant: CARBINE, purpose: PURPOSE_NEW, units: 10 * made, spent: Recorded::Value(1_000_000 * made), archetype: 11, ..ProductionTotalRow::default() }]);
+        let coverage = |source| ProductionCoverageRow { country: ProductionCoverageRow::RUN, source, observation_since: Some(from), units_unknown_from: None, spending_unknown_from: None, spending_reason: 0 };
+        snapshot(synthetic, TableId::ProductionCoverage, &[coverage(ProductionCoverageRow::LINES), coverage(ProductionCoverageRow::ROCKET)]);
+        snapshot(synthetic, TableId::RocketProductionOutput, &[RocketProductionOutputRow { country: 0, variant: 0, since_hour: from, exact: true, units_exact: true, ..RocketProductionOutputRow::default() }]);
+    });
+    let campaign = Campaign { recording, stretches: vec![(0, 0, 4), (1, 4, 9)], span: Span::new(0, 9).unwrap(), facts: facts(), witnessed: BTreeMap::new() };
+    let instance = produced::QUERY.descriptor.instance(produced::QUERY.descriptor.defaults());
+    let units = |handed: i32| {
+        let state = dataset_fixtures::across_a_load(&campaign, Registration::Chain(&produced::QUERY), &instance, (0, 0), (1, 4, 9), handed).state.expect("a table");
+        let snapshot = produced::read_country_snapshot(&state, "KQA#0", 9, false).unwrap().unwrap();
+        evaluate_produced(&snapshot, None, ProducedMeasure::Total, false, None).units_total.value
+    };
+    assert_eq!(units(4), Some(100), "handed the parent's reading of the hour of the load, the branch counts every hour an unbroken run would");
+    assert_eq!(units(3), Some(90), "handed the hour before, the units the parent counted in the hour of the load are lost, as the run counts again from zero");
+}

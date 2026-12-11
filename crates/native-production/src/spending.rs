@@ -42,7 +42,7 @@ const COLUMNS: [ColumnSpec; 13] = {
 
 pub static SPENDING: Descriptor = Descriptor {
     name: "production.spending",
-    version: 2,
+    version: 3,
     title: "Production spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), its first level (TAG#slot/source or purpose), the equipment type under it (TAG#slot/first/type) and the design under that (TAG#slot/first/type/design)",
@@ -935,6 +935,10 @@ impl Fold for Spending {
         let settled = self.shown.settle();
         self.settle_kept();
         settled
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        true
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {
