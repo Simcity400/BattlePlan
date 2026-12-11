@@ -394,10 +394,16 @@
                       "body": {
                         "type": "string"
                       },
+                      "control": {
+                        "type": "string"
+                      },
                       "n": {
                         "type": "integer"
                       },
                       "reason": {
+                        "type": "string"
+                      },
+                      "says": {
                         "type": "string"
                       },
                       "title": {
@@ -3922,6 +3928,9 @@
           "body": {
             "type": "string"
           },
+          "control": {
+            "type": "string"
+          },
           "expanded": {
             "type": "boolean"
           },
@@ -3966,6 +3975,9 @@
             "type": "boolean"
           },
           "reason": {
+            "type": "string"
+          },
+          "says": {
             "type": "string"
           },
           "settled": {
