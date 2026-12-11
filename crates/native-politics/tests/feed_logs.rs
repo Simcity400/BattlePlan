@@ -767,7 +767,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let row = comet(&later);
     assert!(
         matches!(later.rows().cell(row, later.column("choice").unwrap()), widget_models::table::TableCell::Text(TextValue::NotRecorded(why), _) if why.as_str() == feed_logs::UNSEEN_END),
-        "shown on a day after it fell due, an event the log never saw removed is not recorded, since the game removes it by then: {:?}", later.rows().cell(row, later.column("choice").unwrap())
+        "shown on a day after it fell due, an event whose removal the history it is read in never saw is not recorded"
     );
     let page = choices.page(13, all());
     let ended = shown(&CHOICES_VIEW, &page, labels(&campaign, 3), 13);

@@ -367,6 +367,28 @@ impl RecordedForms {
         }
     }
 
+    pub(crate) fn end(dataset: &mut Recorded, tables: &mut FormTables<'_>, last: Hour) -> io::Result<()> {
+        if dataset.withheld.is_some() {
+            return Ok(());
+        }
+        let Recorded { fold, writer, bytes, carry, .. } = &mut *dataset;
+        let (Folding::Stream(stream), Writer::Log(log)) = (&mut *fold, writer) else { return Ok(()) };
+        if !stream.ended(last) {
+            return Ok(());
+        }
+        bytes.clear();
+        stream.take(bytes);
+        log.hour(tables, last, bytes, stream.keys_mut().map(|keys| &*keys))?;
+        stream.closed(&mut |born: i32, id: u64| log.close(born, id));
+        if let Some(carry) = carry {
+            let kept = carry.kept();
+            if !carry.apply_changed(tables, |put| if kept { fold.changed_kept_with(put) } else { fold.changed_with(put) }) {
+                carry.hour(tables, if kept { fold.kept() } else { fold.records() });
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn write(dataset: &mut Recorded, tables: &mut FormTables<'_>, hour: Hour, first: bool) -> io::Result<()> {
         let Recorded { fold, writer, bytes, name, decl, reseed, .. } = &mut *dataset;
         let fault = match (fold, writer) {
@@ -624,7 +646,9 @@ impl Forms for RecordedForms {
     }
 
     fn end_run(&mut self, last: Hour, tables: &mut FormTables<'_>) -> io::Result<()> {
-        let _ = (last, tables);
+        for dataset in &mut self.datasets {
+            Self::end(dataset, tables, last)?;
+        }
         self.last = None;
         Ok(())
     }
