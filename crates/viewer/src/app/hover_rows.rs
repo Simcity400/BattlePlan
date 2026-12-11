@@ -155,11 +155,12 @@ pub(crate) struct Job {
     build: Build,
     prepare: Option<Arc<dyn Prepare>>,
     wake: Wake,
+    scope: Option<job_priority::Context>,
 }
 
 impl Job {
     pub(crate) fn new(build: Build, wake: Wake) -> Self {
-        Self { build, prepare: None, wake }
+        Self { build, prepare: None, wake, scope: job_priority::context() }
     }
 
     pub(crate) fn preparing(mut self, prepare: Arc<dyn Prepare>) -> Self {
@@ -624,7 +625,8 @@ fn run(shared: &Arc<Shared>) {
                 wake();
             })
         };
-        let made = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(&mut posted, &retry))) {
+        let scope = posted.job.scope;
+        let made = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job_priority::with_context(scope, || make(&mut posted, &retry)))) {
             Ok(made) => made,
             Err(_) => {
                 let mut text = Tooltip::default();

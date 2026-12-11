@@ -89,6 +89,30 @@ fn a_text_shows_only_for_its_target_at_the_presented_hour() {
 }
 
 #[test]
+fn a_hover_is_built_with_the_recording_in_scope_where_it_was_asked_for() {
+    use super::{Family, Job, Key, Posted, What, Worker};
+    use replay_frame::frame::DecodedFrame;
+    static RECORDING: &str = "the recording's tables";
+    let frame = Arc::new(DecodedFrame { branch: 1, hour: 5, tables: std::array::from_fn(|_| replay_frame::frame::not_selected()), metrics: Default::default() });
+    let job = job_priority::with_context(Some(&RECORDING), || {
+        Job::new(
+            Box::new(|_, _| {
+                let seen = job_priority::context().and_then(|context| context.downcast_ref::<&str>()).copied();
+                Arc::new(viewer_foundation::tooltip_text::Tooltip { title: seen.unwrap_or("nothing in scope").to_owned(), ..Default::default() })
+            }),
+            Arc::new(|| {}),
+        )
+    });
+    let worker = Worker::spawn(Family::Province).unwrap();
+    let key = Key::new(What::Location(7), [0; 4], (false, false));
+    worker.post(Posted { key, frame: 0, rows: frame, at_head: false, job });
+    let made = worker.wait(|_| true, Some(Instant::now() + Duration::from_secs(30))).expect("the worker builds the text");
+    drop(worker);
+    super::HoverRows::join(Family::Province);
+    assert_eq!(made.text.unwrap().title, RECORDING, "the worker builds within the scope the hover was asked in, so the recording's executable tables are read");
+}
+
+#[test]
 fn texts_made_ahead_wait_for_their_hour() {
     use super::{Family, Hover, Key, Made, What};
     let key = Key::new(What::Mines(7), [1, 10, 2, 3], (false, false));
