@@ -42,7 +42,7 @@ const COLUMNS: [ColumnSpec; 13] = {
 
 pub static SPENDING: Descriptor = Descriptor {
     name: "production.spending",
-    version: 6,
+    version: 7,
     title: "Production spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), its first level (TAG#slot/source or purpose), the equipment type under it (TAG#slot/first/type) and the design under that (TAG#slot/first/type/design)",
@@ -105,7 +105,7 @@ const UNAVAILABLE: &str = "Spending is unavailable at this time";
 const UNASSIGNED: &str = "Some designs\u{2019} equipment types are not recorded at this hour, so which factories spent their IC is not known";
 pub(crate) const NOTHING: &str = "Nothing spent yet";
 const UNPLACED: &str = "Some production spending could not be placed on a country because no tag holds its country at this hour";
-const TYPE_NOT_RECORDED: &str = "Equipment type not recorded";
+const TYPE_NOT_RECORDED: &str = "Equipment Type Not Recorded";
 pub const MISSED_AT_LOAD: &str = "Spending in hours the recording missed at a load is not counted";
 
 const HELD: u8 = handover::OWN;

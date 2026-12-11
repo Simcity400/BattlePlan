@@ -53,7 +53,7 @@ const COLUMNS: [ColumnSpec; 13] = {
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "production.losses",
-    version: 8,
+    version: 9,
     title: "Equipment losses",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the loss cause (TAG#slot/cause), the equipment type under it (TAG#slot/cause/type) and the design under that (TAG#slot/cause/type/design)",
@@ -123,6 +123,7 @@ const AMOUNT_SCALE: i128 = 100_000;
 const LEND_LEASE_SUNK_CODE: u8 = EquipmentLossTotalRow::LEND_LEASE + 1;
 const NOTHING: &str = "No equipment losses recorded";
 const TYPE_NOT_RECORDED: &str = "Equipment type not recorded";
+const TYPE_PART: &str = "Equipment Type Not Recorded";
 const TOO_LARGE: &str = "The sum is too large to show";
 const IN_COMBAT: &str = "COMBAT_LOG_LOSS_REASON_COMBAT";
 const BY_ATTRITION: &str = "COMBAT_LOG_LOSS_REASON_ATTRITION";
@@ -693,13 +694,13 @@ impl Losses {
             imported: false,
             convoy_part_cache: None,
             type_parts: HashMap::new(),
-            no_type_part: Arc::new(Part::named(2 << 40, "~type", TYPE_NOT_RECORDED, None)),
+            no_type_part: Arc::new(Part::named(2 << 40, "~type", TYPE_PART, None)),
             cause_parts: HashMap::new(),
             design_parts: HashMap::new(),
             design_part_memo: HashMap::new(),
             palette,
-            unread_combat_log_part: Arc::new(Part::named(901, "~combat-log-unread", "Unread land losses", None)),
-            unread_destruction_part: Arc::new(Part::named(900, "~destruction-unread", "Unread destruction losses", None)),
+            unread_combat_log_part: Arc::new(Part::named(901, "~combat-log-unread", "Unread Land Losses", None)),
+            unread_destruction_part: Arc::new(Part::named(900, "~destruction-unread", "Unread Destruction Losses", None)),
             ledgers: HashMap::new(),
             pruned: false,
             value_at: COLUMNS.iter().position(|column| column.key == parts::VALUE).expect("production.losses has a value column"),

@@ -24,7 +24,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(SPENT);
 
 pub static CONSTRUCTION: Descriptor = Descriptor {
     name: "production.construction",
-    version: 6,
+    version: 7,
     title: "Construction spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), new buildings or repairs (TAG#slot/new, TAG#slot/repair) and the building type under each (TAG#slot/new/type)",
@@ -211,7 +211,7 @@ impl Construction {
             return Part { code: MID_RAILWAY, key: "railway".to_owned(), name: railway_text(&self.names, &self.definitions), paint: None, art: None, named: Some(SharedKey::new(NameKey::List(vec![NameKey::Code(RAILWAY_NAME)]))), category: None };
         }
         if token == TagHolderRow::NONE {
-            return Part::named(MID_NONE, "~building", "Building type not recorded", None);
+            return Part::named(MID_NONE, "~building", "Building Type Not Recorded", None);
         }
         let (code, key) = (MID_BUILDING | u64::from(token), format!("b{token}"));
         if !lexical.complete() {
