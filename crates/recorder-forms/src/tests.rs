@@ -2566,6 +2566,36 @@ fn air_losses_taken(writing: &Writing<'_>) -> Cell {
 }
 
 #[test]
+fn the_folds_that_take_up_the_hour_of_a_load_are_those_whose_ledgers_start_empty_at_a_load() {
+    let facts = Facts::default();
+    let taking: BTreeSet<&str> = crate::registrations()
+        .filter(|registration| crate::instances(registration.descriptor()).iter().any(|instance| Folding::open(*registration, instance, &facts).takes_up_load_hour()))
+        .map(|registration| registration.descriptor().name)
+        .collect();
+    let want = BTreeSet::from([
+        "air.bombing",
+        "air.bombing-totals",
+        "air.losses",
+        "land.leader-career",
+        "land.leader-choices",
+        "naval.losses",
+        "naval.sunk-classes",
+        "politics.power-spending",
+        "production.construction",
+        "production.lines",
+        "production.losses",
+        "production.produced",
+        "production.produced-models",
+        "production.produced-types",
+        "production.spending",
+        "production.spending-month-totals",
+        "production.spending-months",
+        "wars.scoreboard",
+    ]);
+    assert_eq!(taking, want, "every fold summing a ledger the collector starts empty at a load takes up the parent's reading of the hour of the load, and no fold that reads its ledger again does");
+}
+
+#[test]
 fn a_run_that_starts_at_its_parents_last_hour_counts_what_the_parent_read_there_when_the_games_counters_follow() {
     let facts = taken_up_facts();
     let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
