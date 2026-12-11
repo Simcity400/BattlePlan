@@ -6,13 +6,12 @@ use widget_data::icons::Icon;
 const ACROSS: u32 = 3;
 const ROWS: u16 = 10;
 const MATRIX_ROWS: u16 = 13;
-const LEAST_ROWS: u16 = 5;
-const TALL_LEAST_ROWS: u16 = 6;
+const LEAST_ROWS: u16 = 7;
+const CARD_LEAST_ROWS: u16 = 5;
 const MAP_LEAST_ROWS: u16 = 8;
 
 fn least_rows(view: &views::View) -> u16 {
-    let tall = view.family == views::Family::TimeChart || matches!(view.program, views::Program::Log(_) | views::Program::Stamped(views::Stamped::Log(_)));
-    if tall { TALL_LEAST_ROWS } else { LEAST_ROWS }
+    if view.family == views::Family::Card { CARD_LEAST_ROWS } else { LEAST_ROWS }
 }
 
 fn option(spec: &views::OptionSpec) -> OptionEntry {
@@ -742,14 +741,15 @@ mod tests {
     }
 
     #[test]
-    fn the_default_pages_sit_three_thirds_across_and_no_view_needs_more_rows_than_before() {
+    fn the_default_pages_sit_three_thirds_across_and_every_list_and_chart_holds_three_rows_at_its_least() {
         use app_state::layout::Share;
         let built = super::build();
         for entry in &built.views {
-            assert!(entry.least_rows <= if entry.map { 8 } else { 6 }, "{:?} is no taller at least than before", entry.view);
+            assert!(entry.least_rows <= if entry.map { 8 } else { 7 }, "{:?} is no taller at least than three rows need", entry.view);
         }
-        let least = |kind: &str| built.views.iter().find(|e| &*e.view.kind == kind).map(|e| e.least_rows);
-        assert_eq!((least("division-log"), least("market-ledger"), least("division-template")), (Some(6), Some(6), Some(5)), "a log holds a read-in-part marker and one whole entry at its least height, as a time chart holds its legend and two labels; a table needs no more than the rest");
+        let least = |kind: &str, view: &str| built.views.iter().find(|e| &*e.view.kind == kind && &*e.view.view == view).map(|e| e.least_rows);
+        assert_eq!((least("division-log", "default"), least("scoreboard", "default"), least("factories", "lines"), least("factories", "race")), (Some(7), Some(7), Some(7), Some(7)), "a log, a table, a chart and a race show three rows or a readable plot at their least height");
+        assert_eq!(least("national-focus", "default"), Some(5), "a card holds its one reading in five rows");
         for page in &built.pages {
             for (view, cell) in &page.views {
                 assert!(cell.w == Share::new(1, 3) && [0, 1, 2].map(|k| Share::new(k, 3)).contains(&cell.x), "{view:?} on {:?} sits a third wide: {cell:?}", page.id);
