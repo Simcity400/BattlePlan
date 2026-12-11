@@ -815,6 +815,13 @@ fn a_part_opens_at_two_thirds_stays_open_down_to_sixty_two_percent_and_keeps_its
     let mut every: Vec<String> = names.iter().map(|name| format!("Zeqq Treads: {name}")).collect();
     every.insert(0, "Zeqq Gear".to_owned());
     assert_eq!(labels(&wide), every, "an open part hands every one of its parts, however many; the bars fold what has no room");
+
+    let drilled = |path: &[&str]| race.options([]).unwrap().drilled(Some(views::Drilled { path: path.iter().map(|p| Arc::from(*p)).collect(), root: 0, label: None }));
+    let category = project(&drilled(&[&armor]), &empty, &Population::default(), &Beside::new(race.beside(), &sides), BASE_HOUR).unwrap();
+    assert_eq!(labels(&category), names.map(str::to_owned), "a category hands every one of its types, however many; the bars fold what has no room");
+    let saved = project(&drilled(&[&armor, "o:", "t:tread_i"]), &empty, &Population::default(), &Beside::new(race.beside(), &sides), BASE_HOUR).unwrap();
+    let trail: Vec<String> = saved.spec.0.drill.as_ref().unwrap().trail.iter().map(|s| s.title.to_string()).collect();
+    assert_eq!(trail, ["Zeqq Treads Produced", "Tread I Produced"], "a drill saved through the Other the view once made still reaches its type");
 }
 
 #[test]

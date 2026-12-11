@@ -1072,7 +1072,7 @@ mod tests {
                 notices: None,
                 actions_shown: 1.0,
                 actions_was: None,
-                tools: (location == Location::Map).then(|| crate::frame::Tools { restart: false, popout: Some(false), full_screen: true, camera: Some((0, true)), overlays: false, export: true, muted: Some(false), pane_cut: false }),
+                tools: (location == Location::Map).then(|| crate::frame::Tools { restart: false, popout: Some(false), full_screen: true, camera: Some((0, true)), overlays: false, export: true, muted: Some(false), pane_cut: None }),
             },
             timeline: Some(Timeline { extent: line::Extent { first: 0.0, last: 10_000.0 }, position: 500.0, drawn: 500.0, gaps: Vec::new(), loads: vec![(4_000.0, "14 Apr 1939 · Loaded A Save".into())], enabled: true, playing: false, dim: 0.0, key: 1 }),
             maximised: false,
@@ -1428,6 +1428,22 @@ mod tests {
         }
         assert_eq!(narrow.folded.as_slice(), &all[1..], "at 800 px only Map Settings stays; every other tool folds into More Map Tools");
         assert!(narrow.find(Ctl::Tool(Tool::Settings)).is_some());
+    }
+
+    #[test]
+    fn a_game_window_that_does_not_fit_the_page_is_named_on_full_screen_as_the_widget_names_it() {
+        let mut m = model(Location::Map, 3, 3, false);
+        let note = crate::map::cut_note("Example Window");
+        m.bar.tools.as_mut().expect("map tools").pane_cut = Some(note.clone());
+        assert_eq!(note, "Example Window doesn’t fit here");
+        let wide = laid(&m, (2400.0, 900.0), &Scroll::default());
+        assert_eq!(super::super::cue(&m, &wide, Ctl::Tool(Tool::FullScreen)), Some(note.as_str()), "Full Screen names the window that does not fit");
+        assert_eq!(super::super::cue(&m, &wide, Ctl::Tool(Tool::Export)), None, "no other tool is cued");
+        let narrow = laid(&m, (800.0, 700.0), &Scroll::default());
+        assert!(narrow.folded.contains(&Tool::FullScreen));
+        assert_eq!(super::super::cue(&m, &narrow, Ctl::More), Some(note.as_str()), "folded, More names it");
+        m.bar.tools.as_mut().expect("map tools").pane_cut = Some(crate::map::cut_note(""));
+        assert_eq!(super::super::cue(&m, &wide, Ctl::Tool(Tool::FullScreen)), Some("The open game window doesn’t fit here"), "a window with no name is the open game window");
     }
 
     #[test]

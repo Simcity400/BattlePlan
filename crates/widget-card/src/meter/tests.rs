@@ -1000,6 +1000,17 @@ fn a_research_reading_keeps_its_value_and_sign_in_the_figure() {
     }
 }
 
+#[test]
+fn a_meter_that_draws_a_dash_keys_it_in_its_foot_and_one_that_draws_none_does_not() {
+    let kit = Kit::new();
+    for (model, w) in [(one(unread(), known(1)), 480.0), (one(unread(), known(1)), 160.0), (one(known(1), unread()), 480.0), (one(known(1), known(4)), 480.0)] {
+        let d = draw(&kit, &model, w, 200.0);
+        let dashes: Vec<String> = d.layout.visible.iter().flat_map(|p| texts(&p.row)).filter(|t| t.contains('\u{2014}')).collect();
+        assert!(dashes.is_empty() || Meters::not_recorded(&model).is_some(), "{w}: a dash the meter draws is keyed in its foot as Not Recorded: {dashes:?}");
+        assert_eq!(Meters::not_recorded(&model).is_some(), model.rows.rows().iter().any(|row| row.cells.iter().any(|cell| matches!(cell, widget_core::model::Cell::Value(Value::NotRecorded(_))))), "{w}: the key follows the readings the meter holds");
+    }
+}
+
 fn texts(row: &crate::meter::row::Row) -> Vec<String> {
     row.marks.iter().filter_map(|m| if let crate::meter::row::Mark::Text { text, .. } = m { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect()
 }

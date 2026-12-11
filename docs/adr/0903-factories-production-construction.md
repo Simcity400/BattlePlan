@@ -73,7 +73,7 @@ Datasets that name a design or an equipment type carry `factory`, `category`, `c
 
 Equipment Produced, Ships Produced, Military Factory Spending and Dockyard Spending ask whether a type can be the **output** of a conversion or refit. The recording supplies the equipment definitions and the design definitions at the displayed hour. An archetype qualifies when any of its concrete types qualifies. An explicit source on an unproduced member counts too. Both datasets expose the result in their `reworks` column.
 
-A part of Equipment Produced or Ships Produced that opens in its place (at two thirds of its level, staying open down to 62%) hands every one of its own parts. How many parts the bars name before Other is the bars family's room ([1439](1439-series-colours.md)), never a count the view keeps.
+Equipment Produced and Ships Produced hand every type of a category, and a part that opens in its place (at two thirds of its level, staying open down to 62%) hands every one of its own parts. How many parts the bars name before Other is the bars family's room ([1439](1439-series-colours.md)), never a count the view keeps; that Other is a legend group, not a level to drill into. A drill saved through the Other the view once made (`o:`) still goes on to its type.
 
 In game build 1.20.1.0 (724a), the equipment reader copies `can_convert_from` names when it assigns an archetype. The finalizer resolves valid names and adds the other members of the original type’s generated duplicate family. Listing a source qualifies the target that owns the list. The reader stores `is_convertable` separately from the flag set by the generated duplicate constructor. Module slots configure a DLC-enabled designer. Slots and `is_convertable` alone do not grant eligibility.
 
