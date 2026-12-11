@@ -47,11 +47,11 @@ fn country(labels: &Labels, cell: &Cell, hour: i32) -> Who {
 
 pub fn clock_table(_: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let table = &state.table;
     let at = |key: &str| table.column(key).ok_or_else(|| format!("the pause and speed changes hold no {key} column"));
-    let (date_at, time_at, change_at, player_at, slot_at) = (at(DATE.key)?, at(TIME.key)?, at(CHANGE.key)?, at(PLAYER.key)?, at(SLOT.key)?);
+    let (date_at, time_at, change_at, player_at, slot_at) = (at(DATE.key).map_err(views::not_recorded)?, at(TIME.key).map_err(views::not_recorded)?, at(CHANGE.key).map_err(views::not_recorded)?, at(PLAYER.key).map_err(views::not_recorded)?, at(SLOT.key).map_err(views::not_recorded)?);
     let labels = Labels::of(beside);
     let mut t = TableBuilder::new(hour);
     let date = t.date(DATE.key, DATE.label).id();

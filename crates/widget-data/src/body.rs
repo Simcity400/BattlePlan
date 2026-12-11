@@ -234,18 +234,6 @@ impl Blocked {
     }
 }
 
-impl From<String> for Blocked {
-    fn from(reason: String) -> Blocked {
-        Blocked::NotRecorded(reason)
-    }
-}
-
-impl From<&str> for Blocked {
-    fn from(reason: &str) -> Blocked {
-        Blocked::NotRecorded(reason.to_owned())
-    }
-}
-
 impl fmt::Display for Blocked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.ask() {

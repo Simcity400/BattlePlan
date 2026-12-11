@@ -32,7 +32,7 @@ pub const CONVOYS_COL: ColumnSpec = ColumnSpec::new("convoys", CellKind::Value, 
 
 pub static SUNK_CLASSES: Descriptor = Descriptor {
     name: "naval.sunk-classes",
-    version: 3,
+    version: 4,
     title: "Naval losses by ship class",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded naval loss totals",
@@ -904,6 +904,10 @@ impl Fold for SunkClasses {
         self.settle_kept();
         self.shown.settle()
 
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        true
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {

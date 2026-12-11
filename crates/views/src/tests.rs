@@ -1800,7 +1800,7 @@ const ROUTES: crate::flow::FlowLook = crate::flow::FlowLook {
 };
 
 fn routes(state: &State, beside: &crate::Beside<'_>) -> Result<widget_data::model::Valid<widget_models::flow::FlowModel>, crate::Blocked> {
-    let flows = crate::flow::rates(state, "shipped", Some("part:"), ROUTES.unread)?;
+    let flows = crate::flow::rates(state, "shipped", Some("part:"), ROUTES.unread).map_err(crate::not_recorded)?;
     crate::flow::project(&ROUTES, &crate::flow::Chosen::default(), flows, beside, 9, "Tonnes")
 }
 
@@ -2655,8 +2655,8 @@ fn time_chart_hosts_companion_log_and_steps_markers_and_overlay() {
         options: crate::series::OPTIONS,
         choose: None,
         program: crate::Program::TimeChart(crate::Stepping {
-            project: |_, _, _, _| Err("unused".to_owned().into()),
-            step: |_, _, _, _, _, _| Err("unused".to_owned().into()),
+            project: |_, _, _, _| Err(crate::not_recorded("unused".to_owned())),
+            step: |_, _, _, _, _, _| Err(crate::not_recorded("unused".to_owned())),
             trailing: |_| None,
         }),
     };

@@ -39,11 +39,11 @@ fn said(words: String) -> TextValue {
 
 pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if !matches!(slice.window.base, Base::History { .. }) {
-        return Err(NOT_HISTORY.to_owned().into());
+        return Err(views::not_recorded(NOT_HISTORY));
     }
     let (tag, labels, country) = resolve_viewer(options, beside)?;
     let chosen_folders = if options.rows(FOLDERS_OPTION.name).is_empty() { None } else { Some(views::choices::any(options, beside, &FOLDERS_OPTION)?) };
-    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
     let first = slice.window.first;
     let hour = hour.min(slice.through).max(first);
     let stints: Vec<(u32, i32, i32)> = tenancy.stints(country, first, hour).into_iter().filter_map(|(slot, a, z)| Some((u32::try_from(slot).ok()?, a, z))).collect();

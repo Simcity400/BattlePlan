@@ -55,7 +55,7 @@ pub const COLUMNS: [ColumnSpec; OWN_COLUMNS.len() + template_stats::COLUMNS.len(
 
 pub static TEMPLATES: Descriptor = Descriptor {
     name: "land.templates",
-    version: 2,
+    version: 3,
     title: "Division templates",
     shape: Shape::Table,
     key: "The template's recorded id; one row for every division template whose owner a slot holds",

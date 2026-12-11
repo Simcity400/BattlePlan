@@ -744,3 +744,29 @@ fn a_design_comparison_reads_designs_from_any_country_and_marks_those_absent() {
     assert!(matches!(model.rows().cell(cache, col), TableCell::Figure(f) if matches!(f.value, Value::NotRecorded(_))), "a design with no stat cache reads not recorded outside its lanes, never zero");
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n.contains("2 Countries") && n.contains("1 Not At This Date")), "{:?}", model.spec().end_note);
 }
+
+#[test]
+fn a_lines_output_handed_the_parents_reading_of_the_load_hour_counts_it() {
+    let recording = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |synthetic, run, ordinal| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KQA".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KQA", 0, 0, KQA)]);
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: KQA, canonical_slot: 0 }]);
+        snapshot(synthetic, TableId::CountryAppearance, &[CountryAppearanceRow { country: KQA, ..Default::default() }]);
+        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 11, literal: b"zq_carbine_kit".to_vec() }]);
+        let line = ProductionLineRow { handle: LINE_A, country: KQA, kind: 0, variant: CARBINE, active_factories: 12, requested_factories: 15, max_factories: 20, cost_raw: 200_000, speed_raw: 400_000, efficiency_raw: 1_638_400, ..Default::default() };
+        snapshot(synthetic, TableId::ProductionLines, &[line]);
+        let units = (i64::from(ordinal) + i64::from(run == 0)) * 10;
+        let since_hour = if run == 0 { BASE_HOUR } else { 4 };
+        let output = ProductionLineOutputRow { line: LINE_A, ordinal: 0, country: KQA, variant: CARBINE, units, since_hour, observed_since_creation: run == 0, ended: false, exact: true, ..Default::default() };
+        snapshot(synthetic, TableId::ProductionLineOutput, &[output]);
+    });
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs(None)))), ..Facts::default() };
+    let campaign = Campaign { recording, stretches: vec![(0, 0, 4), (1, 4, 9)], span: Span::new(0, 9).unwrap(), facts, witnessed: BTreeMap::new() };
+    let instance = lines::DATASET.descriptor.instance(lines::DATASET.descriptor.defaults());
+    let produced = |handed: i32| {
+        let state = dataset_fixtures::across_a_load(&campaign, Registration::Chain(&lines::DATASET), &instance, (0, 0), (1, 4, 9), handed).state.expect("a table");
+        cell(&state, &format!("KQA#0/{LINE_A}"), lines::PRODUCED.key).clone()
+    };
+    assert_eq!(produced(4), Cell::Value(Value::known(Fixed::from(100))), "handed the parent's reading of the hour of the load, the line's units count every hour an unbroken run would");
+    assert_eq!(produced(3), Cell::Value(Value::known(Fixed::from(90))), "handed the hour before, the units the parent counted in the hour of the load are lost, as the run counts the line again from zero");
+}

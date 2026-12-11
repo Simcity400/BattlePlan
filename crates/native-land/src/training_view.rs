@@ -26,7 +26,7 @@ pub const NEEDED: &str = "needed";
 pub fn queue(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = chosen::tag(options)?;
     let t = &state.table;
-    let c: Vec<usize> = ["country", "parent", "name", "counter", "divisions", "training", "equipment", "manpower", "needed", "priority", "ordinal", "waves", "closed", "exile", "location", "held", "need"].iter().map(|key| t.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<_, _>>()?;
+    let c: Vec<usize> = ["country", "parent", "name", "counter", "divisions", "training", "equipment", "manpower", "needed", "priority", "ordinal", "waves", "closed", "exile", "location", "held", "need"].iter().map(|key| t.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<_, _>>().map_err(views::not_recorded)?;
     let chosen_rows = chosen::rows(t, c[0], tag)?;
     let parent_of = |row: usize| chosen::text(t, row, c[1]).text().map(|p| p.as_str().to_owned());
     let place = |row: usize| (chosen::number(t, row, c[10]).is_none(), chosen::number(t, row, c[10]), t.rows()[row].key.as_str().to_owned());

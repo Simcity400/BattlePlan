@@ -428,11 +428,11 @@ fn part_specs(look: &MixLook, parts: &[u32], beside: &Beside<'_>) -> Vec<PartSpe
 
 pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, crate::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(crate::not_recorded(why));
     }
     let t = &state.table;
-    let key_col = t.column(KEY).ok_or(NOT_SERIES_STATE)?;
-    let val_col = t.columns().iter().position(|c| ![dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, SLOT, PART, KEY].contains(&&*c.key)).ok_or(NOT_SERIES_STATE)?;
+    let key_col = t.column(KEY).ok_or(NOT_SERIES_STATE).map_err(crate::not_recorded)?;
+    let val_col = t.columns().iter().position(|c| ![dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, SLOT, PART, KEY].contains(&&*c.key)).ok_or(NOT_SERIES_STATE).map_err(crate::not_recorded)?;
     let mut by_country: BTreeMap<u64, BTreeMap<u32, Value>> = BTreeMap::new();
     let mut seen_parts: BTreeSet<u32> = BTreeSet::new();
     for row in t.rows() {
@@ -2203,7 +2203,7 @@ fn normalized_gaps(gaps: &[(i32, Option<i32>, Darkness, Arc<str>)], first: i32, 
 }
 
 pub fn empty_chart(look: &Look, slice: &Slice, hour: i32, empty: &widget_data::body::Empty) -> Result<Valid<TimeChartModel>, crate::Blocked> {
-    let origin = origin(read_of(slice)?);
+    let origin = origin(read_of(slice).map_err(crate::not_recorded)?);
     let mut b = TimeChartBuilder::lines(origin, hour.min(slice.through).max(origin), look.measure, look.format.clone());
     b.empty_state(empty.clone());
     b.build().map_err(crate::not_built)
@@ -2232,8 +2232,8 @@ pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice:
 }
 
 pub fn chart_scaled_marked(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice: &Slice, hour: i32, markers: Option<&MarkerSet>) -> Result<Valid<TimeChartModel>, crate::Blocked> {
-    lines.check()?;
-    let read = read_of(slice)?;
+    lines.check().map_err(crate::not_recorded)?;
+    let read = read_of(slice).map_err(crate::not_recorded)?;
     let asked = Asked { look, scale, axis, lines, slice, read, hour: hour.min(slice.through), markers };
     match slice.window.kept().filter(|_| read.shift != 0) {
         Some(kept) => slice.window.opened(read, asked.hour, |opened| charted(&asked, opened, Closed::of(read, scale, Some(&**kept)))),
@@ -2299,7 +2299,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
                 b.min(lo);
                 b.max(hi);
             }
-            _ => return Err(AXIS_EMPTY.to_owned().into()),
+            _ => return Err(crate::not_recorded(AXIS_EMPTY)),
         },
     }
     if area {
@@ -2493,7 +2493,7 @@ pub fn step(look: &Look, lines: &Lines, slice: &Slice, model: &mut Valid<TimeCha
 }
 
 pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), crate::Blocked> {
-    step_scaled_with(look, scale, lines, slice, model, gains, hour, |_, _, _| Ok(())).map_err(Into::into)
+    step_scaled_with(look, scale, lines, slice, model, gains, hour, |_, _, _| Ok(())).map_err(crate::not_recorded)
 }
 
 #[expect(clippy::too_many_arguments, reason = "stepping a marked time chart updates both the primary series and its companion marker log in one delta")]

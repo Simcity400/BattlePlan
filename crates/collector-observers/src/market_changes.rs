@@ -1807,6 +1807,8 @@ mod tests {
         VARIABLES_FORWARDED.store(true, Ordering::SeqCst);
         refresh_coverage();
         LEDGER.reset();
+        // SAFETY: Isolated serial unit test; no hook or capture runs, so the registry an earlier test left draining is freed whole.
+        unsafe { VARIABLES_WATCH.release() };
         let base_cap = VARIABLES_WATCH.capacity().max(8);
         // SAFETY: Isolated serial unit test owns market observer sizing state.
         unsafe { presize(8, base_cap) };

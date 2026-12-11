@@ -18,9 +18,9 @@ const MISSING: &str = "Refits were not recorded";
 pub fn table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
-    let c = columns(t, &["country", "parent", "name", "art", "progress", "strength", "dockyards"], MISSING)?;
-    let amounts = columns(t, &["done", "cost", "remaining", "ships"], MISSING)?;
-    let ship = columns(t, &SHIP_KEYS, MISSING)?;
+    let c = columns(t, &["country", "parent", "name", "art", "progress", "strength", "dockyards"], MISSING).map_err(views::not_recorded)?;
+    let amounts = columns(t, &["done", "cost", "remaining", "ships"], MISSING).map_err(views::not_recorded)?;
+    let ship = columns(t, &SHIP_KEYS, MISSING).map_err(views::not_recorded)?;
     let rows = tree(t, &chosen(t, c[0], tag)?, c[1], |_| true);
     let mut b = TableBuilder::new(hour);
     let name = b.who("name", "Refit To").pinned().id();

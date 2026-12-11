@@ -156,11 +156,11 @@ fn matches_country(row_key: &str, wanted: &str) -> bool {
 
 fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let (by, label) = score_key(options);
     let t = &state.table;
-    let value_col = t.column(by).ok_or_else(|| TABLE_MISSING.to_owned())?;
+    let value_col = t.column(by).ok_or_else(|| TABLE_MISSING.to_owned()).map_err(views::not_recorded)?;
     let chosen = options.countries(COUNTRIES.name);
     let follow = options.country(FOLLOW.name);
     let filtered = if chosen.is_empty() {
@@ -171,7 +171,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
             if is_zero && !followed {
                 continue;
             }
-            kept.push(row.key.clone(), row.cells.clone()).map_err(|_| "The game score race could not be drawn at this hour".to_owned())?;
+            kept.push(row.key.clone(), row.cells.clone()).map_err(|_| "The game score race could not be drawn at this hour".to_owned()).map_err(views::not_recorded)?;
         }
         kept
     } else {
@@ -324,7 +324,7 @@ fn multiplier_tips(beside: &Beside<'_>) -> Vec<TipLine> {
 
 fn scores(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let tips = multiplier_tips(beside);
     let members = Members::of(beside);
@@ -338,7 +338,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     let live = zero.as_ref().and_then(|z| z.live);
     let mut cols: Vec<(usize, &str, Col<kind::Figure>)> = Vec::with_capacity(COLUMNS.len());
     for &(key, label, hint) in &COLUMNS {
-        let at = t.column(key).ok_or_else(|| TABLE_MISSING.to_owned())?;
+        let at = t.column(key).ok_or_else(|| TABLE_MISSING.to_owned()).map_err(views::not_recorded)?;
         let format = t.columns()[at].format.clone();
         let hint = match zero.as_ref().and_then(|z| z.empty.why()).filter(|_| key == sort_key) {
             Some(why) => format!("{hint} {why}"),
@@ -356,7 +356,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         cols.push((at, key, id));
     }
     let shown_by = live.unwrap_or(sort_key);
-    let sort_col = cols.iter().find(|(_, k, _)| *k == shown_by).map(|(_, _, id)| *id).ok_or_else(|| TABLE_MISSING.to_owned())?;
+    let sort_col = cols.iter().find(|(_, k, _)| *k == shown_by).map(|(_, _, id)| *id).ok_or_else(|| TABLE_MISSING.to_owned()).map_err(views::not_recorded)?;
     b.sort(sort_col, Direction::Descending);
     if let Some(zero) = &zero {
         b.end_note(zero.empty.label()).empty(zero.empty.label(), zero.empty.why());

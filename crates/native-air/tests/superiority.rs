@@ -469,7 +469,7 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     assert_eq!(pinned_outside.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["8", "7"]);
     assert!(matches!(pinned_outside.rows.cell(0, pinned_outside.rows.column(col::READOUT).unwrap()), Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == superiority_region::OUTSIDE_THEATRES), "a chosen region outside the theatres says so");
     let unknown = theatre_beside(Some("The regions of the air theatres are not known at this hour"));
-    assert_eq!(superiority_region::project(&theatre_opts(vec![]), &view_hours[&0], &Population::default(), &Beside::new(REGION.beside(), &unknown), 0).unwrap_err(), views::Blocked::from("The regions of the air theatres are not known at this hour"));
+    assert_eq!(superiority_region::project(&theatre_opts(vec![]), &view_hours[&0], &Population::default(), &Beside::new(REGION.beside(), &unknown), 0).unwrap_err(), views::not_recorded("The regions of the air theatres are not known at this hour"));
 }
 
 struct Hours {
