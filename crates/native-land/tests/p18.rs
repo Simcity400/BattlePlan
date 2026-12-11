@@ -16,7 +16,7 @@ use native_land::losses_months_view;
 use native_land::supply::{self, IN_SUPPLY_PART, NO_SUPPLY_PART, STRAINED_PART, SUPPLY};
 use native_land::supply_view;
 use replay_data::rows::{
-    ArmyMixRow, ArmyTotalRow, COMBAT_LOG_VARIANT_TYPE, CombatLogDroppedRow, DivisionEquipmentCountRow, DivisionEquipmentDesignRow, VariantStatsRow, CombatLogEnemyEquipmentRow, CombatLogEquipmentRow, CombatLogGroupRow, CombatLogManpowerRow, CombatLogMonthRow, CountryLinkRow,
+    ArmyMixRow, ArmyTotalRow, COMBAT_LOG_VARIANT_TYPE, CombatLogDroppedRow, CombatLogStateRow, PlayerRow, DivisionEquipmentCountRow, DivisionEquipmentDesignRow, VariantStatsRow, CombatLogEnemyEquipmentRow, CombatLogEquipmentRow, CombatLogGroupRow, CombatLogManpowerRow, CombatLogMonthRow, CountryLinkRow,
     LexicalTokenRow, OrdersGroupRow, Recorded, SliceReadRow, SupplyHealthRow, TableId, TagNameRow, VariantDefinitionRow,
 };
 use timeline::Span;
@@ -392,6 +392,7 @@ fn losses_months_campaign() -> Campaign {
         snapshot(synthetic, TableId::TagNames, &names);
         snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
         snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
+        played(synthetic, 100, &[100]);
         snapshot(
             synthetic,
             TableId::OrdersGroups,
@@ -466,7 +467,10 @@ fn land_losses_months_sums_surviving_armies_per_calendar_month_and_resets_at_mon
     assert_eq!(read.at(jan_end, key(0, GROUND_PART)), Held::Value(600));
     assert_eq!(read.at(jan_end, key(0, AIR_PART)), Held::Value(100));
     assert_eq!(read.at(jan_end, key(0, NAVY_PART)), Held::Value(20));
-    assert_eq!(read.at(jan_end, key(1, GROUND_PART)), Held::Value(0));
+    assert!(
+        matches!(read.at(jan_end, key(1, GROUND_PART)), Held::Missing(why) if why.as_ref() == losses_month_totals::NOT_LOGGED),
+        "a country no one plays has its battles against countries the game runs left out of the game's log, so an empty log is not zero"
+    );
 
     assert_eq!(read.at(feb_start, key(0, GROUND_PART)), Held::Value(0));
     assert_eq!(read.at(feb_start, key(0, AIR_PART)), Held::Value(0));
@@ -689,6 +693,7 @@ fn equipment_campaign() -> Campaign {
         snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
         snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
         snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
+        played(synthetic, 100, &[100, 101]);
         snapshot(
             synthetic,
             TableId::OrdersGroups,
@@ -723,6 +728,54 @@ fn equipment_campaign() -> Campaign {
     names.insert("zq_rifle", "Rifles");
     let facts = Facts { names: Arc::new(names), definitions: Arc::new(dataset::definitions::Definitions::with_source(Arc::new(EquipmentDefs))), ..Facts::default() };
     Campaign { facts, recording, stretches: vec![(0, JAN_FIRST_DAY, LOSSES_FEB_START + 7)], span: Span::new(JAN_FIRST_DAY, LOSSES_FEB_START + 7).unwrap(), witnessed: BTreeMap::new() }
+}
+
+fn played(synthetic: &mut replay_journal::synthetic::Synthetic, viewing: i32, countries: &[u32]) {
+    snapshot(synthetic, TableId::CombatLogState, &[CombatLogStateRow { viewing_country_raw: viewing, prune_observed: 0 }]);
+    let players: Vec<PlayerRow> = countries.iter().enumerate().map(|(at, &country)| PlayerRow { ordinal: Recorded::Value(at as u32), id: at as i32 + 1, country, ..PlayerRow::default() }).collect();
+    snapshot(synthetic, TableId::Players, &players);
+}
+
+#[test]
+fn a_country_no_one_plays_has_only_its_battles_against_players_in_the_games_log_so_its_empty_month_is_not_zero() {
+    let switched = LOSSES_FEB_START + 4;
+    let recording = recording(3, move |synthetic, hour| {
+        let hour = hour as i32;
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }, TagNameRow { number: 2, tag: b"QQQ".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101), holder("QQQ", 2, 2, 102)]);
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }, CountryLinkRow { id: 102, canonical_slot: 2 }]);
+        let players: &[u32] = if hour >= switched { &[100, 102] } else { &[100] };
+        played(synthetic, 100, players);
+        snapshot(synthetic, TableId::OrdersGroups, &[OrdersGroupRow { handle: 1u64 << 32 | 1, country: 101, is_army_group: 0, ..OrdersGroupRow::default() }]);
+        snapshot(synthetic, TableId::CombatLogGroups, &[CombatLogGroupRow { country: 101, group: 1u64 << 32 | 1, ordinal: 0 }]);
+        snapshot(synthetic, TableId::CombatLogManpower, &[CombatLogManpowerRow { country: 101, group: 1, ordinal: 0, reason: 0, date: LOSSES_FEB_START + 1, losses_0: 310, losses_1: 0, losses_2: 0 }]);
+    });
+    let facts = Facts { definitions: Arc::new(dataset::definitions::Definitions::with_source(Arc::new(EquipmentDefs))), ..Facts::default() };
+    let campaign = Campaign { facts, recording, stretches: vec![(0, JAN_FIRST_DAY, LOSSES_FEB_START + 7)], span: Span::new(JAN_FIRST_DAY, LOSSES_FEB_START + 7).unwrap(), witnessed: BTreeMap::new() };
+    let (jan, feb) = (month_bucket(JAN_DATE), month_bucket(LOSSES_FEB_START));
+    let not_logged = |value: Option<widget_data::Value>| matches!(value, Some(widget_data::Value::NotRecorded(why)) if why.as_str() == losses_month_totals::NOT_LOGGED);
+
+    let totals = dataset_fixtures::states(&campaign, Registration::Chain(&losses_month_totals::DATASET), &LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.defaults()));
+    let at = &totals[&(LOSSES_FEB_START + 6)];
+    assert!(at.missing.is_none(), "{:?}", at.missing);
+    assert_eq!(amount_at(at, &format!("s0/m{jan}/")), Some(widget_data::Value::known(Fixed::ZERO)), "the played country's log holds every battle it fought, so a month read from its first day with nothing in it is zero");
+    assert!(not_logged(amount_at(at, &format!("s1/m{jan}/"))), "a country no one plays with nothing in its log is not zero: {:?}", amount_at(at, &format!("s1/m{jan}/")));
+    assert!(
+        matches!(amount_at(at, &format!("s1/m{feb}/ground")), Some(widget_data::Value::Partial { bound: widget_data::Bound::AtLeast, .. })),
+        "what the log holds for a country no one plays is a lower bound: {:?}",
+        amount_at(at, &format!("s1/m{feb}/ground"))
+    );
+    assert!(not_logged(amount_at(at, &format!("s2/m{feb}/"))), "a country played only from part way through the month was not logged for all of it");
+    assert!(not_logged(amount_at(at, &format!("s2/m{jan}/"))));
+
+    let read = dataset_fixtures::series(&campaign, Registration::Stream(&losses_months::DATASET), &LOSSES_MONTHS.instance(LOSSES_MONTHS.defaults()));
+    let key = views::series::part_key;
+    let hour = LOSSES_FEB_START + 6;
+    assert_eq!(read.at(hour, key(0, GROUND_PART)), Held::Value(0));
+    assert!(matches!(read.at(hour, key(1, GROUND_PART)), Held::AtLeast(310, _)), "{:?}", read.at(hour, key(1, GROUND_PART)));
+    assert!(matches!(read.at(hour, key(1, AIR_PART)), Held::Missing(_)));
+    assert!(matches!(read.at(LOSSES_FEB_START + 2, key(2, GROUND_PART)), Held::Missing(_)), "before anyone plays it, its month so far is not zero");
+    assert_eq!(read.at(hour, key(2, GROUND_PART)), Held::Value(0), "once played, the hour's figure is the log's");
 }
 
 fn amount_at(state: &State, key: &str) -> Option<widget_data::Value> {
@@ -784,6 +837,7 @@ fn a_retired_army_s_month_read_before_the_game_prunes_its_log_keeps_the_figure_r
         snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
         snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100)]);
         snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }]);
+        played(synthetic, 100, &[100]);
         let army = OrdersGroupRow { handle: 1u64 << 32 | 1, country: 100, is_army_group: 0, ..OrdersGroupRow::default() };
         let orders: &[OrdersGroupRow] = if hour < retired { std::slice::from_ref(&army) } else { &[] };
         snapshot(synthetic, TableId::OrdersGroups, orders);
@@ -900,6 +954,7 @@ fn quiet_months_campaign(facts: Facts, stretches: Vec<(u32, i32, i32)>) -> Campa
         snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
         snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
         snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
+        played(synthetic, 100, &[100, 101]);
         snapshot(synthetic, TableId::OrdersGroups, &[OrdersGroupRow { handle: 1u64 << 32 | 1, country: 100, is_army_group: 0, ..OrdersGroupRow::default() }]);
         snapshot(synthetic, TableId::CombatLogGroups, &[CombatLogGroupRow { country: 100, group: 1u64 << 32 | 1, ordinal: 0 }]);
         snapshot(synthetic, TableId::CombatLogManpower, &[CombatLogManpowerRow { country: 100, group: 1, ordinal: 0, reason: 0, date: fought, losses_0: 420, losses_1: 80, losses_2: 15 }]);

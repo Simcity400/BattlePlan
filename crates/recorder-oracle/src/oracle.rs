@@ -831,7 +831,7 @@ fn compare_extended(
         game_score::wings(frame, save, report)
     });
     report.attempt_table(TableId::GameScoreMultipliers, |report| {
-        game_score::multipliers(frame, report)
+        game_score::multipliers(frame, defines.clone(), report)
     });
     report.attempt("war overview operands", |report| {
         wars::compare(
