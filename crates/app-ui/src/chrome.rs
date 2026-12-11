@@ -1958,22 +1958,31 @@ pub fn detail_groups(notices: &[Notice]) -> Vec<(&'static str, Vec<String>)> {
     groups
 }
 
-pub fn unheld_title(group: &unheld::Group) -> String {
-    let values = group.data.len();
-    let only = group.data.first().filter(|_| values == 1).map(|(data, _)| data.as_str());
-    let title = match &group.cause {
-        Some(unheld::Cause::Mod { name }) => match only {
-            Some(data) => format!("{name} changes how {data} is stored"),
-            None => format!("{name} changes how {values} values are stored"),
-        },
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnheldRow {
+    pub names: Vec<String>,
+    pub reason: String,
+}
+
+pub fn unheld_row(group: &unheld::Group, limit: usize) -> UnheldRow {
+    let names: Vec<String> = group.data.iter().map(|(data, hour)| match hour {
+        Some(hour) => format!("{data} · {}", widget_core::date::format_date_time(*hour)),
+        None => data.clone(),
+    }).collect();
+    UnheldRow { names: shown_names(&names, limit), reason: unheld_reason(group) }
+}
+
+fn unheld_reason(group: &unheld::Group) -> String {
+    let one = group.data.len() == 1;
+    match &group.cause {
+        Some(unheld::Cause::Mod { name }) => format!("{name} changes how {} stored", if one { "this is" } else { "these are" }),
         Some(unheld::Cause::Dlc { name }) => format!("Requires {name}"),
         Some(unheld::Cause::GameBuild { version }) => format!("{GAME_VERSION_UNVERIFIED} · {version}"),
         Some(unheld::Cause::Damage) => RECORDING_DAMAGE.to_owned(),
         Some(unheld::Cause::CaptureMode) => MAP_AND_BATTLES_ONLY.to_owned(),
         Some(unheld::Cause::OlderFormat | unheld::Cause::FormatChanged) => OLDER_RECORDING.to_owned(),
         None => group.reason.trim_end_matches('.').to_owned(),
-    };
-    format!("{title} · {values} {}", if values == 1 { "value" } else { "values" })
+    }
 }
 
 pub fn shown_names(names: &[String], limit: usize) -> Vec<String> {
@@ -2074,14 +2083,11 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &Detai
             let all = m.ctx().data(|data| data.get_temp::<bool>(all_id)).unwrap_or(false);
             let shown = if all { unheld.len() } else { unheld.len().min(limit) };
             for group in &unheld[..shown] {
-                m.wrapped(&unheld_title(group), TypeRole::Body, c.quiet_ink);
-                let names: Vec<String> = group.data.iter().map(|(data, hour)| match hour {
-                    Some(hour) => format!("{data} · {}", widget_core::date::format_date_time(*hour)),
-                    None => data.clone(),
-                }).collect();
-                for name in shown_names(&names, limit) {
-                    m.wrapped(&format!("  {name}"), TypeRole::Body, c.quiet_ink);
+                let row = unheld_row(group, limit);
+                for name in &row.names {
+                    m.wrapped(name, TypeRole::Body, c.row_ink);
                 }
+                m.wrapped(&row.reason, TypeRole::Label, c.quiet_ink);
             }
             if shown < unheld.len() && m.link(all_id, &format!("{SHOW_ALL} · {}", unheld.len())).clicked() {
                 m.ctx().data_mut(|data| data.insert_temp(all_id, true));
@@ -2563,13 +2569,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn met_reasons_read_as_their_cause_with_a_count_and_long_lists_collapse() {
+    fn an_unheld_value_leads_with_its_name_and_its_cause_follows_and_long_lists_collapse() {
         let group = |cause, data: &[&str]| unheld::Group { cause, reason: "the stored layout is unread".into(), data: data.iter().map(|data| ((*data).to_owned(), None)).collect() };
         let overhaul = || Some(unheld::Cause::Mod { name: "Overhaul".into() });
-        assert_eq!(unheld_title(&group(overhaul(), &["Fuel"])), "Overhaul changes how Fuel is stored · 1 value");
-        assert_eq!(unheld_title(&group(overhaul(), &["Fuel", "Oil"])), "Overhaul changes how 2 values are stored · 2 values");
-        assert_eq!(unheld_title(&group(Some(unheld::Cause::Dlc { name: "Naval pack".into() }), &["Ships"])), "Requires Naval pack · 1 value");
-        assert_eq!(unheld_title(&group(None, &["Men", "Casualties"])), "the stored layout is unread · 2 values");
+        let unheld = |names: &[&str], reason: &str| UnheldRow { names: names.iter().map(|name| (*name).to_owned()).collect(), reason: reason.to_owned() };
+        assert_eq!(unheld_row(&group(overhaul(), &["Fuel"]), 5), unheld(&["Fuel"], "Overhaul changes how this is stored"));
+        assert_eq!(unheld_row(&group(overhaul(), &["Fuel", "Oil"]), 5), unheld(&["Fuel", "Oil"], "Overhaul changes how these are stored"));
+        assert_eq!(unheld_row(&group(Some(unheld::Cause::Dlc { name: "Naval pack".into() }), &["Ships"]), 5), unheld(&["Ships"], "Requires Naval pack"));
+        assert_eq!(unheld_row(&group(None, &["Men", "Casualties"]), 1), unheld(&["Men", "+1"], "the stored layout is unread"));
+        let dated = unheld::Group { data: vec![("Men".into(), Some(0))], ..group(None, &[]) };
+        assert_eq!(unheld_row(&dated, 5).names, [format!("Men · {}", widget_core::date::format_date_time(0))], "a value read at one hour names it after the value");
         let names: Vec<String> = (0..8).map(|at| format!("Data {at}")).collect();
         assert_eq!(shown_names(&names, 5), ["Data 0", "Data 1", "Data 2", "Data 3", "Data 4", "+3"]);
         let with = crate::io::RecordedWith { game_version: "v1".into(), format: Some(42), recorder: Some("1.4.2".into()), mods: vec!["Overhaul".into()], dlc: Vec::new(), histories: 3 };
@@ -2582,7 +2591,7 @@ pub(crate) mod tests {
         let with = crate::io::RecordedWith { dlc: (0..24).map(|at| format!("dlc{at:03}_pack")).collect(), ..with };
         assert_eq!(shown(&with), [row(GAME, "v1"), row(FORMAT, "42"), row(RECORDER, "1.4.2"), row(MODS, "Overhaul"), row(DLC, "24"), row(HISTORIES, "3")], "DLC folder identifiers are for the log; the panel counts them");
         let sentence = unheld::Group { cause: None, reason: "This recording holds no localisation.".into(), data: vec![("Name".into(), None), ("Commander".into(), None)] };
-        assert_eq!(unheld_title(&sentence), "This recording holds no localisation · 2 values");
+        assert_eq!(unheld_row(&sentence, 5), unheld(&["Name", "Commander"], "This recording holds no localisation"));
     }
 
     #[test]
