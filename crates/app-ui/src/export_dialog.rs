@@ -879,8 +879,9 @@ pub fn draw(ctx: &egui::Context, kit: &Kit, app: &App, shown: &Shown<'_>, viewpo
     let previewing = panes == Panes::Turns && ctx.data(|data| data.get_temp::<bool>(pane_key)).unwrap_or(false);
     let dimmed = running || !matches!(state, Exporting::Configuring { .. });
     let form_pane = |m: &mut Menu<'_>, width: Option<f32>, height: f32, acts: &mut Vec<Act>| {
+        let grow = if width.is_some() { 0.0 } else { 1.0 };
         let width = width.map_or_else(auto, length);
-        m.boxed(Style { size: Size { width, height: length(height) }, ..build::column(0.0) }, |m| {
+        m.boxed(Style { size: Size { width, height: length(height) }, flex_grow: grow, ..build::column(0.0) }, |m| {
             m.scroll(Id::new("export form scroll"), height, |m| {
                 m.boxed(Style { padding: build::pad(kit.menu.popover_pad + c.menu_item_gap, kit.menu.popover_pad + c.menu_item_gap), ..build::column(0.0) }, |m| m.dimmed(dimmed, |m| form(m, &form_state, acts)));
             });
@@ -899,7 +900,7 @@ pub fn draw(ctx: &egui::Context, kit: &Kit, app: &App, shown: &Shown<'_>, viewpo
                 });
             }
             Panes::Turns => {
-                let switch = Style { size: Size { width: auto(), height: length(c.export_head_height) }, padding: build::pad(c.export_preview_pad, 0.0), align_items: AlignItems::CENTER, ..build::row(0.0) };
+                let switch = Style { size: Size { width: auto(), height: length(c.export_head_height) }, padding: build::pad(c.export_preview_pad, 0.0), justify_content: JustifyContent::CENTER, align_items: AlignItems::STRETCH, ..build::column(0.0) };
                 let chosen = m.boxed(switch, |m| m.segments(Id::new("export panes"), &Segments::new(PANES, &[SETTINGS_PANE, PREVIEW], Some(usize::from(previewing))).full()));
                 if let Some(at) = chosen {
                     m.ctx().data_mut(|data| data.insert_temp(pane_key, at == 1));
