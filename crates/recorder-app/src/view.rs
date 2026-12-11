@@ -291,7 +291,11 @@ impl Draw<'_> {
 
     fn card_frame(&self) -> egui::Frame {
         let fill = if self.dark() { ColourRole::MenuControl } else { ColourRole::FillControl };
-        egui::Frame::new().fill(self.kit.ink(fill)).corner_radius(egui::CornerRadius::same(CARD_RADIUS)).inner_margin(egui::Margin::same(10))
+        egui::Frame::new()
+            .fill(self.kit.ink(fill))
+            .stroke(egui::Stroke::new(self.kit.c.control_stroke, self.kit.ink(self.kit.frame.panel_edge)))
+            .corner_radius(egui::CornerRadius::same(CARD_RADIUS))
+            .inner_margin(egui::Margin::same((10.0 - self.kit.c.control_stroke).round() as i8))
     }
 
     fn group_frame(&self) -> egui::Frame {
@@ -367,7 +371,7 @@ impl Draw<'_> {
         };
         let asking = words::stop_prompt_visible(model.prompting(), &model.snapshot);
         let country = words::name_parts(&card.name).0.to_owned();
-        self.card_frame().show(ui, |ui| {
+        let shown = self.card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             self.card_row(ui, &card, &country, asking);
             if asking {
@@ -375,6 +379,7 @@ impl Draw<'_> {
                 self.question(ui);
             }
         });
+        self.kit.rim(ui.painter(), shown.response.rect, f32::from(CARD_RADIUS));
     }
 
     fn card_row(&mut self, ui: &mut Ui, card: &words::Card, country: &str, asking: bool) {
@@ -582,7 +587,7 @@ impl Draw<'_> {
         let model = self.model;
         let (Some(state), Some(ask)) = (model.update.as_ref(), model.update_ask.as_ref()) else { return };
         let version = state.downloaded_version.clone().or_else(|| state.available_version.clone()).unwrap_or_default();
-        self.card_frame().show(ui, |ui| {
+        let shown = self.card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(self.kit.strong(words::restart_question(&version, state.downgrade), TypeRole::Body, self.kit.c.overlay_ink));
             match words::blocked_reason(Some(state)) {
@@ -608,6 +613,7 @@ impl Draw<'_> {
                 });
             });
         });
+        self.kit.rim(ui.painter(), shown.response.rect, f32::from(CARD_RADIUS));
     }
 
     fn footer(&mut self, ui: &mut Ui) {
@@ -996,7 +1002,7 @@ pub fn panel(ui: &mut Ui, kit: &Kit, model: &Model, now: u64, pictures: &mut Pic
         let scrolled = egui::ScrollArea::vertical().auto_shrink([false, true]).scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..egui::scroll_area::ScrollSource::ALL }).show(ui, |ui| ui.vertical(|ui| draw(ui, kit, model, now, pictures)).inner);
         (scrolled.inner, scrolled.content_size.y)
     });
-    kit.rim(&ui.ctx().layer_painter(response.response.layer_id), response.response.rect);
+    kit.rim(&ui.ctx().layer_painter(response.response.layer_id), response.response.rect, 0.0);
     let (out, content) = response.inner;
     (out, (content + frame.total_margin().sum().y).ceil())
 }

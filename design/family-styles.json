@@ -2374,7 +2374,7 @@
   },
   "overlayPlate": "menu-plate",
   "overlayGround": "surface-canvas",
-  "overlayLine": "glass-edge",
+  "overlayLine": "panel-rim",
   "overlayEdge": "panel-rim",
   "overlayHighlight": "panel-rim-top",
   "overlayInk": {
