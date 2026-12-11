@@ -956,7 +956,18 @@ fn worker_sampler_config(mut config: Value, requested: Option<String>) -> Value 
     config
 }
 
+#[cfg(feature = "oracle")]
+fn oracle_usage() -> (&'static str, &'static str) {
+    (crate::oracle::USAGE, crate::movement_oracle::USAGE)
+}
+
+#[cfg(not(feature = "oracle"))]
+fn oracle_usage() -> (&'static str, &'static str) {
+    ("", "")
+}
+
 fn usage() -> String {
+    let (oracle, movement_oracle) = oracle_usage();
     let fault_option = " [--alloc-fault <phase>:<ordinal>[:<committed-hours>]]";
     format!(
         "BattlePlan command-line recorder
@@ -982,8 +993,8 @@ Environment: BATTLEPLAN_MAP_EVENTS (comma-separated map event family names, or n
   The map event families the collector installs; every family when unset. The others record unavailable coverage.",
         crate::clock::USAGE,
         crate::metrics::USAGE,
-        crate::oracle::USAGE,
-        crate::movement_oracle::USAGE,
+        oracle,
+        movement_oracle,
         crate::ship_name_witness::USAGE,
         crate::sizes::USAGE,
         crate::derived::USAGE
@@ -1069,10 +1080,16 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
         return inspect_characters(&args);
     }
     if command == "oracle" {
+        #[cfg(feature = "oracle")]
         return crate::oracle::command(args).map_err(|error| error.to_string());
+        #[cfg(not(feature = "oracle"))]
+        return Err("oracle requires the `recorder/oracle` feature".into());
     }
     if command == "movement-oracle" {
+        #[cfg(feature = "oracle")]
         return crate::movement_oracle::command(args);
+        #[cfg(not(feature = "oracle"))]
+        return Err("movement-oracle requires the `recorder/oracle` feature".into());
     }
     if command == "ship-name-witness" {
         return crate::ship_name_witness::command(args);

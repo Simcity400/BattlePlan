@@ -11,6 +11,8 @@ doctest = false
 
 
 [features]
+default = ["oracle"]
+oracle = ["dep:recorder-oracle", "dep:recorder-movement-oracle"]
 
 [dependencies]
 engine-native-memory.workspace = true
@@ -39,8 +41,8 @@ job-priority.workspace = true
 replay-frame.workspace = true
 serde.workspace = true
 replay-data.workspace = true
-recorder-oracle.workspace = true
-recorder-movement-oracle.workspace = true
+recorder-oracle = { workspace = true, optional = true }
+recorder-movement-oracle = { workspace = true, optional = true }
 recorder-derived.workspace = true
 recorder-replay.workspace = true
 recorder-sizes.workspace = true

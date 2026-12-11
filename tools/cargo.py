@@ -25,7 +25,7 @@ def settings(root):
     try:
         return json.loads((root / "settings.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"cap": 4, "boat": False}
+        return {"cap": 6, "boat": False}
 
 
 def live(root, prefix):
@@ -60,7 +60,7 @@ def admission(root, can_spill, heavy=False):
                 waiting = live(root, wait_prefix)
                 active = live(root, "slot")
                 heavy_active = live(root, "heavy") if heavy else []
-                heavy_cap = max(1, config["cap"] // 2)
+                heavy_cap = min(2, max(1, config["cap"] // 2))
                 ahead = len(waiting) if ticket is None else sum(n < ticket for n in waiting)
                 if len(active) < config["cap"] and ahead == 0 and (not heavy or len(heavy_active) < heavy_cap):
                     number = max(active, default=0) + 1
@@ -156,6 +156,8 @@ def run_local(args, slot):
     if program is None:
         raise FileNotFoundError("cargo is not on PATH")
     env = local_env(args)
+    if slot is None:
+        return subprocess.call([program, *args], env=env)
     slots = slot if isinstance(slot, tuple) else (slot,)
     if os.name == "nt":
         import msvcrt
@@ -268,6 +270,10 @@ def main(args):
             return 0
         args = expanded
 
+    heavy = is_heavy_build(args)
+    if not heavy and not settings(root).get("boat", False):
+        return run_local(args, None)
+
     @cache
     def can_spill():
         if local_only or not args or args[0] not in {"clippy", "test", "build"}:
@@ -275,7 +281,7 @@ def main(args):
         checkout = git_directory("--show-toplevel")
         return Path.cwd().resolve() == checkout.resolve() and spillable(args, checkout, portable)
 
-    with admission(root, can_spill, heavy=is_heavy_build(args)) as slot:
+    with admission(root, can_spill, heavy=heavy) as slot:
         if slot is not None:
             return run_local(args, slot)
     command = [sys.executable, str(Path(__file__).with_name("boat.py")), *args]

@@ -1,6 +1,6 @@
 
 #[cfg(any(test, feature = "recording"))]
-use replay::campaign::{live, recorded::is_development_build};
+use replay::campaign::{file as live, recorded::is_development_build};
 #[cfg(any(test, feature = "recording"))]
 use std::collections::BTreeMap;
 use std::{

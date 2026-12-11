@@ -138,6 +138,19 @@ class Slots(unittest.TestCase):
             with cargo.admission(self.root, lambda: True, heavy=False) as light:
                 self.assertIsNotNone(light)
 
+    def test_light_builds_skip_outer_queue_when_boat_is_off(self):
+        shared = self.root / "cargo-slots"
+        directories = {"--git-common-dir": self.root, "--show-toplevel": ROOT}
+        with (
+            mock.patch.object(cargo, "git_directory", side_effect=directories.__getitem__),
+            mock.patch.object(Path, "cwd", return_value=ROOT),
+        ):
+            cargo.main(["config", "cap", "1"])
+            cargo.main(["config", "boat", "off"])
+            with cargo.admission(shared, lambda: False), mock.patch.object(cargo, "run_local", return_value=0) as local:
+                self.assertEqual(cargo.main(["clippy", "-p", "replay", "--no-deps"]), 0)
+                local.assert_called_once_with(["clippy", "-p", "replay", "--no-deps"], None)
+
 
 class Routing(unittest.TestCase):
     @mock.patch.dict(os.environ, {}, clear=True)
