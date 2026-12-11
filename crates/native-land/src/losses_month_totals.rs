@@ -42,7 +42,7 @@ pub const STACK: ParamSpec = ParamSpec {
 
 pub static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
     name: "land.losses-month-totals",
-    version: 4,
+    version: 5,
     title: "Army manpower losses of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month the log holds nothing for, for each slot held in it",

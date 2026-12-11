@@ -960,7 +960,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     };
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
     let natural = match feed {
-        Some(_) => Natural::tall(tall),
+        Some(_) => Natural::size(cx.styles.card.row_max_width, tall),
         None => Natural::size(fit.natural * pane_count as f32 + gutter * (pane_count - 1) as f32, tall),
     };
     let max_scroll_x = (fit.content - fit.room).max(0.0);

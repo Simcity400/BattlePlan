@@ -164,6 +164,27 @@ impl<'a> Ctx<'a> {
         self.stroke(StrokeRole::Hairline)
     }
 
+    pub fn wrap_within(&self, text: &str, role: TypeRole, width: f32, most: usize) -> Vec<ShapedText> {
+        let style = self.ty(role);
+        if most <= 1 || self.text.width(text, &style) <= width {
+            return Vec::new();
+        }
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let (mut lines, mut line, mut at) = (Vec::new(), String::new(), 0);
+        while at < words.len() && lines.len() + 1 < most {
+            let longer = if line.is_empty() { words[at].to_owned() } else { format!("{line} {}", words[at]) };
+            if !line.is_empty() && self.text.width(&longer, &style) > width {
+                lines.push(std::mem::take(&mut line));
+            } else {
+                line = longer;
+                at += 1;
+            }
+        }
+        let rest = std::iter::once(line.as_str()).chain(words[at..].iter().copied()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+        let out: Vec<ShapedText> = lines.iter().map(String::as_str).chain(std::iter::once(rest.as_str())).filter_map(|l| self.fit_words(l, role, width)).collect();
+        if out.len() <= 1 { Vec::new() } else { out }
+    }
+
     pub fn wrap(&self, text: &str, role: TypeRole, max_width: f32) -> Vec<ShapedText> {
         let style = self.ty(role);
         let mut lines = Vec::new();

@@ -361,12 +361,12 @@ pub trait Stream: Send {
         let _ = seam;
     }
 
-    fn ended(&mut self, hour: i32) -> bool {
-        let _ = hour;
+    fn takes_up_load_hour(&self) -> bool {
         false
     }
 
-    fn takes_up_load_hour(&self) -> bool {
+    fn ended(&mut self, hour: i32) -> bool {
+        let _ = hour;
         false
     }
 
