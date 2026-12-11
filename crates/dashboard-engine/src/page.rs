@@ -165,7 +165,7 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
         Shape::History | Shape::Log => 0,
         Shape::Series | Shape::Table => 1u32 << rect.width().max(1.0).log2().round().clamp(0.0, 30.0) as u32,
     };
-    let log = view.program.log().map(|program| views::LogAsk { offset: 0, limit: views::log::ROWS, filter: views::log::asked(&program, options, &views::Beside::NONE), shallow: false });
+    let log = view.program.log().map(|program| views::LogAsk { offset: 0, limit: views::log::ROWS, filter: views::log::asked(&program, view.options, options, &views::Beside::NONE), shallow: false });
     Some(Scope { trailing, px, zoom: None, log })
 }
 
@@ -842,7 +842,7 @@ impl Page {
             let Some(scope) = self.engine.scope(widget.source()) else { continue };
             checked += 1;
             let (reads, sides): (Vec<views::Read>, Vec<Side>) = placement.view.sides().into_iter().zip(widget.sides()).filter_map(|(read, source)| self.held_side(*source).map(|sided| (read, sided.side.clone()))).unzip();
-            let wanted = views::log::asked(&program, &placement.options, &views::Beside::new(&reads, &sides));
+            let wanted = views::log::asked(&program, placement.view.options, &placement.options, &views::Beside::new(&reads, &sides));
             if scope.log.as_ref().is_some_and(|ask| ask.filter != wanted) {
                 moved.push((i, Scope { log: scope.log.map(|ask| views::LogAsk { offset: 0, filter: wanted, ..ask }), ..scope }));
             }

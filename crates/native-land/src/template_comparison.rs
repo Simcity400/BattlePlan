@@ -26,7 +26,7 @@ fn base_tag(text: &str) -> &str {
     text.split_once('#').map_or(text, |(tag, _)| tag)
 }
 
-pub fn most_fielded_of(country: &str, state: &State) -> Result<Followed<Vec<String>>, String> {
+pub fn most_fielded_of(country: &str, state: &State, _: &Beside<'_>) -> Result<Followed<Vec<String>>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -212,8 +212,8 @@ mod tests {
 
     #[test]
     fn with_a_country_followed_the_comparison_starts_on_its_two_most_fielded_templates_and_says_why_when_it_fields_none() {
-        assert_eq!(most_fielded_of("KQA", &rostered()), Ok(Followed::Row(vec!["14".to_owned(), "12".to_owned()])), "most fielded first, a tie broken by roster order, any slot of the tag");
-        assert_eq!(most_fielded_of("KQC", &rostered()), Ok(Followed::Absent(NONE_FIELDED.to_owned())), "a country fielding none says so rather than guessing");
+        assert_eq!(most_fielded_of("KQA", &rostered(), &Beside::NONE), Ok(Followed::Row(vec!["14".to_owned(), "12".to_owned()])), "most fielded first, a tie broken by roster order, any slot of the tag");
+        assert_eq!(most_fielded_of("KQC", &rostered(), &Beside::NONE), Ok(Followed::Absent(NONE_FIELDED.to_owned())), "a country fielding none says so rather than guessing");
         let followed = DEFAULT.options([(views::common::COUNTRY.name.to_owned(), OptionValue::Country(Some("KQA".into())))]).unwrap();
         assert_eq!(DEFAULT.prompt(&followed), None, "with a country followed the body does not ask");
         let sides = [Side::Read(Arc::new(rostered())), Side::Without(Arc::from("no countries"))];

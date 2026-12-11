@@ -11,7 +11,7 @@ use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use game_model::division_career::{HISTORY_AWARDS, HISTORY_SUMMARY, enemy_killed_men, history_division, history_list, history_ordinal, manpower_sum, unidentified_awards};
 use replay_data::rows::{DivisionEventRow, DivisionManpowerContributor, NameOperands, TableId};
-use views::{Choices, OptionKind, OptionSpec, Unset};
+use views::{Beside, Choices, Followed, OptionKind, OptionSpec, Unset};
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Fixed, Format, Text, TextValue, Value};
 
@@ -96,8 +96,27 @@ pub static DIVISION_CHOICES: Choices = Choices {
     choose: "Choose A Division",
     find: "Find A Division",
     every: None,
-    unset: Unset::Choose,
+    unset: Unset::Lead(most_decorated_of),
 };
+
+pub const NO_DIVISIONS: &str = "This country has no divisions at this hour.";
+
+pub fn most_decorated_of(country: &str, state: &State, _: &Beside<'_>) -> Result<Followed<Vec<String>>, String> {
+    if let Some(why) = &state.missing {
+        return Err(why.to_string());
+    }
+    let t = &state.table;
+    let (Some(country_c), Some(medals_c)) = (t.column(COUNTRY.key), t.column(MEDALS.key)) else { return Ok(Followed::Row(Vec::new())) };
+    let base = |tag: &str| tag.split_once('#').map_or(tag, |(tag, _)| tag).to_owned();
+    let wanted = base(country);
+    let own: Vec<usize> = (0..t.len()).filter(|&row| matches!(t.cell(row, country_c), Cell::Text(TextValue::Known(tag)) if base(tag.as_str()) == wanted)).collect();
+    if own.is_empty() {
+        return Ok(Followed::Absent(NO_DIVISIONS.to_owned()));
+    }
+    let medals = |row: usize| t.cell(row, medals_c).value().and_then(Value::measured).map(|medals| medals.trunc());
+    let most = own.into_iter().filter_map(|row| Some((medals(row)?, row))).max_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    Ok(Followed::Row(most.map(|(_, row)| t.rows()[row].key.as_str().to_owned()).into_iter().collect()))
+}
 
 pub const DIVISION_OPTION: OptionSpec = OptionSpec {
     name: "division",
