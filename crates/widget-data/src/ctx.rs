@@ -22,7 +22,7 @@ pub fn collected_key(into: &str, option: &str, key: &str) -> String {
 }
 
 pub fn word_ends(text: &str) -> Vec<usize> {
-    let kept = |end: usize| text[..end].trim_end_matches(|c: char| !c.is_alphanumeric()).len();
+    let kept = |end: usize| text[..end].trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':' | '\u{b7}' | '-' | '\u{2013}' | '\u{2014}' | '/' | '&' | '+' | '(')).len();
     let lettered = |end: usize| text[..end].split(|c: char| c.is_whitespace() || c == '-').any(|w| w.chars().next().is_some_and(char::is_alphabetic));
     let mut ends: Vec<usize> = text.char_indices().filter(|&(_, c)| c.is_whitespace() || c == '-').map(|(i, _)| kept(i)).filter(|&end| end > 0 && lettered(end)).collect();
     ends.dedup();

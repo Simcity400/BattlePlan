@@ -193,6 +193,8 @@ mod tests {
         assert_eq!(short("6 Brigada de Vessin", "6 Brigada de"), Some("6 Brigada\u{2026}".to_owned()), "a name keeps a word that begins with a letter, never its number alone");
         assert_eq!(short("6 Brigada de Vessin", "6 Briga"), None, "a name too narrow for its first lettered word is not drawn");
         assert_eq!(short("1st Vessin Lancers", "1st Vessin La"), Some("1st Vessin\u{2026}".to_owned()));
+        assert_eq!(short("Vessin 1.0% \u{b7} Marrowfen 98%", "Vessin 1.0% \u{b7} Marr"), Some("Vessin 1.0%\u{2026}".to_owned()), "a figure keeps its unit when the words after it are cut");
+        assert_eq!(short("Rifles & Field Guns", "Rifles & Fie"), Some("Rifles\u{2026}".to_owned()), "a cut never ends on a joining sign");
     }
 
     #[test]
