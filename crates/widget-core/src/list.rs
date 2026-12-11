@@ -282,16 +282,28 @@ pub(crate) fn tightened(tops: &mut [(f32, f32)], trim: f32) -> f32 {
     shift + if open.is_some_and(|(_, held)| held) { trim } else { 0.0 }
 }
 
-pub fn rail(rows: Rect, (scroll, window, extent): (f32, f32, f32), f: &scene_style::FrameStyle) -> Option<(Rect, Rect)> {
-    let window = window.min(rows.height());
+fn thumb(room: f32, (scroll, window, extent): (f32, f32, f32), f: &scene_style::FrameStyle) -> Option<(f32, f32, f32)> {
+    let window = window.min(room);
     if extent <= window || window <= 0.0 {
         return None;
     }
-    let x0 = (rows.x1 + f.rail_gap).round();
-    let track = Rect::new(x0, rows.y0, x0 + f.rail_width, rows.y0 + window);
     let length = (window * window / extent).clamp(f.rail_min_length.min(window), window);
     let travel = (scroll / (extent - window)).clamp(0.0, 1.0) * (window - length);
+    Some((window, travel, length))
+}
+
+pub fn rail(rows: Rect, view: (f32, f32, f32), f: &scene_style::FrameStyle) -> Option<(Rect, Rect)> {
+    let (window, travel, length) = thumb(rows.height(), view, f)?;
+    let x0 = (rows.x1 + f.rail_gap).round();
+    let track = Rect::new(x0, rows.y0, x0 + f.rail_width, rows.y0 + window);
     Some((track, Rect::new(track.x0, (track.y0 + travel).round(), track.x1, (track.y0 + travel + length).round())))
+}
+
+pub fn rail_across(columns: Rect, view: (f32, f32, f32), f: &scene_style::FrameStyle) -> Option<(Rect, Rect)> {
+    let (window, travel, length) = thumb(columns.width(), view, f)?;
+    let y0 = (columns.y1 + f.rail_gap).round();
+    let track = Rect::new(columns.x0, y0, columns.x0 + window, y0 + f.rail_width);
+    Some((track, Rect::new((track.x0 + travel).round(), track.y0, (track.x0 + travel + length).round(), track.y1)))
 }
 
 pub fn kept_in_sight(row: usize, height: f32, seen: std::ops::Range<usize>, span: impl Fn(usize) -> (f32, f32), (scroll, window): (f32, f32)) -> Option<(usize, f32)> {

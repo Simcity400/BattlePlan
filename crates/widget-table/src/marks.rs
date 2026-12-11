@@ -197,7 +197,9 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     }
     out.b.set_clip(ClipId::WIDGET);
     out.still();
-    rail(out, Key::of(("table", "rail")), Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_top + l.viewport), (l.scroll, l.whole, l.extent), cx);
+    if let Some(rail) = widget_core::list::rail(Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_top + l.viewport), (l.scroll, l.whole, l.extent), &cx.styles.frame) {
+        widget_core::frame::rail(Key::of(("table", "rail")), rail, cx, out);
+    }
     if let Some((rect, text, stamp)) = &l.fresh {
         let key = Key::of(("table", "fresh"));
         out.group(key.child("group"), *stamp, |out| {
@@ -320,16 +322,6 @@ fn shown_part(rect: Rect, clip: Rect) -> Rect {
     Rect::new(x0, rect.y0, rect.x1.clamp(x0, clip.x1), rect.y1)
 }
 
-fn rail<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, rows: Rect, view: (f32, f32, f32), cx: &Ctx<'_>) {
-    let f = &cx.styles.frame;
-    let Some((track, thumb)) = widget_core::list::rail(rows, view, f) else { return };
-    let radius = f32::midpoint(f.rail_width, 0.0);
-    let (rail, mark) = (cx.ink(f.rail_track), cx.ink(f.rail_mark));
-    out.group(key, drawn_stamp((rect_bits(track), rect_bits(thumb), rail, mark)), |out| {
-        out.b.rect(key.child("track"), track, &RectStyle::fill(rail).radius(radius));
-        out.b.rect(key.child("thumb"), thumb, &RectStyle::fill(mark).radius(radius));
-    });
-}
 
 fn more_columns(model: &TableModel, l: &TableLayout, more: &crate::layout::More, hovered: bool, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
     let st = &cx.styles.table;
