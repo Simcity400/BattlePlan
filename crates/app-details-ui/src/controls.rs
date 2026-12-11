@@ -4,7 +4,7 @@ use scene_style::{FamilyStyles, Tokens};
 pub use widget_core::icons::Icon;
 use widget_core::icons::draw_marks;
 
-use crate::access::{Control, Node};
+use app_base::access::{Control, Node};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Face {

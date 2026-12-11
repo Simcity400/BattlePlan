@@ -5,16 +5,6 @@
   "crates/app-base/src/aircraft_state.rs": {
     "FamilyStyles::at": 1
   },
-  "crates/app-base/src/details_layout.rs": {
-    "&mutSceneBuilder": 1,
-    "RectStyle::fill": 5,
-    "SceneBuilder.rect(": 5,
-    "SceneBuilder.text(": 7,
-    "SceneBuilder::new": 1,
-    "tokens.colour": 2,
-    "tokens.space": 4,
-    "tokens.type_scale": 6
-  },
   "crates/app-base/src/shield_flag.rs": {
     "egui::Painter": 1
   },
@@ -33,77 +23,6 @@
   },
   "crates/app-capture/src/lib.rs": {
     "tokens.motion": 2
-  },
-  "crates/app-details/src/details/army.rs": {
-    "&mutSceneBuilder": 1,
-    "RectStyle::fill": 7,
-    "SceneBuilder.rect(": 7,
-    "SceneBuilder.text(": 19,
-    "SceneBuilder::new": 1,
-    "styles.chrome": 16,
-    "tokens.colour": 1,
-    "tokens.radius": 5,
-    "tokens.space": 3,
-    "tokens.type_scale": 5
-  },
-  "crates/app-details/src/details/controls.rs": {
-    "&mutSceneBuilder": 6,
-    "SceneBuilder.text(": 1,
-    "styles.chrome": 5,
-    "tokens.radius": 1,
-    "tokens.type_scale": 1
-  },
-  "crates/app-details/src/details/land_battle.rs": {
-    "&mutSceneBuilder": 5,
-    "RectStyle::fill": 10,
-    "SceneBuilder.hatch(": 1,
-    "SceneBuilder.line(": 3,
-    "SceneBuilder.rect(": 10,
-    "SceneBuilder.text(": 22,
-    "styles.chrome": 2,
-    "tokens.colour": 7,
-    "tokens.space": 6,
-    "tokens.type_scale": 10
-  },
-  "crates/app-details/src/details/mod.rs": {
-    "&mutscene_marks::SceneBuilder": 1,
-    "RectStyle::fill": 2,
-    "SceneBuilder.rect(": 2,
-    "tokens.colour": 1
-  },
-  "crates/app-details/src/details/naval_battle.rs": {
-    "&mutSceneBuilder": 5,
-    "RectStyle::fill": 9,
-    "SceneBuilder.rect(": 9,
-    "SceneBuilder.text(": 26,
-    "styles.chrome": 3,
-    "tokens.colour": 5,
-    "tokens.space": 6,
-    "tokens.type_scale": 10
-  },
-  "crates/app-details/src/details/production.rs": {
-    "&mutSceneBuilder": 4,
-    "RectStyle::fill": 8,
-    "SceneBuilder.rect(": 8,
-    "SceneBuilder.text(": 18,
-    "SceneBuilder::new": 1,
-    "tokens.colour": 5,
-    "tokens.radius": 2,
-    "tokens.space": 8,
-    "tokens.type_scale": 13
-  },
-  "crates/app-details/src/details/research.rs": {
-    "&'amutSceneBuilder": 1,
-    "RectStyle::fill": 11,
-    "SceneBuilder.art(": 1,
-    "SceneBuilder.rect(": 11,
-    "SceneBuilder.text(": 13,
-    "SceneBuilder::new": 1,
-    "tokens.colour": 2,
-    "tokens.radius": 5,
-    "tokens.space": 20,
-    "tokens.stroke": 7,
-    "tokens.type_scale": 11
   },
   "crates/app-runtime/src/dashboard.rs": {
     "implwidget_core::Familyfor": 1

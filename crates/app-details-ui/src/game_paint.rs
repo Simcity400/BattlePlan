@@ -1,5 +1,5 @@
 use app_base::access;
-use app_details::details::controls::{self, Face, Icon};
+use crate::controls::{self, Face, Icon};
 use app_details::details::game::{
     FOLLOW, FOLLOW_NAME, HEADER, Hit, Laid, Look, WINDOW, actionable, control, hour_text, key, panel_origin, region_key, region_name, region_value, role, tooltip_line,
 };
@@ -24,7 +24,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     let title_style = tokens.type_scale.get(TypeRole::BodyStrong);
     let label_style = tokens.type_scale.get(chrome.tooltip_font);
     let body_style = tokens.type_scale.get(TypeRole::Body);
-    app_details::details::panel(&mut b, Key::of("game panel"), Rect::new(0.0, 0.0, w, h), pad, chrome.control_stroke, tokens);
+    crate::parts::panel(&mut b, Key::of("game panel"), Rect::new(0.0, 0.0, w, h), pad, chrome.control_stroke, tokens);
     b.rect(Key::of("game header"), Rect::new(0.0, 0.0, w, header), &RectStyle::fill(ink(ColourRole::FillControl)).radius(pad));
     let close = Rect::new(w - header, 0.0, w, header);
     let follow = Rect::new(close.x0 - pad - chrome.game_follow_width, half(pad), close.x0 - pad, header - half(pad));
