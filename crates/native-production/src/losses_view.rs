@@ -25,7 +25,8 @@ pub const LAND_SOURCE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("destruction", "Every Destruction"), ("combat-log", "Game's Combat Log")], default: "destruction" },
 };
 
-const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Option(LAND_SOURCE.name))] }, views::series::HOLDERS];
+const NONE_LOST: &str = "This country has lost no equipment up to this date";
+const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Option(LAND_SOURCE.name))] }];
 const CHOOSE: &str = "Choose a country to see its equipment losses.";
 const NONE: &str = "Equipment losses hold no country";
 const TITLE: &str = "Equipment Losses";
@@ -99,7 +100,7 @@ fn factory_of(branch: &str) -> &'static str {
     }
 }
 
-pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
+pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     if let Some(why) = &state.missing {
         return Err(why.to_string().into());
     }
@@ -264,22 +265,22 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
     let mut out = Parts::new(format, whole);
     out.parts = parts;
     out.count_label = Some((UNITS, Some(AVERAGE_COST)));
-    out.why = views::series::Labels::of(beside).tag_name(tag).map(|name| format!("{name} has lost no equipment up to this date"));
+    out.why = Some(NONE_LOST.to_owned());
     let hierarchy = if by_cause { "cause" } else { "branch" };
     let basis = format!("{tag}:{scope}:{}", options.choice(LAND_SOURCE.name));
     breakdown::build(&LOOK, &Setup { form, basis: &basis, hierarchy }, options, out, hour)
 }
 
-fn parts_form(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
-    losses(Form::Parts, options, state, beside, hour)
+fn parts_form(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
+    losses(Form::Parts, options, state, hour)
 }
 
-fn ring_form(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
-    losses(Form::Ring, options, state, beside, hour)
+fn ring_form(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
+    losses(Form::Ring, options, state, hour)
 }
 
-fn mosaic_form(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
-    losses(Form::Mosaic, options, state, beside, hour)
+fn mosaic_form(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
+    losses(Form::Mosaic, options, state, hour)
 }
 
 const BASE: View = View {
