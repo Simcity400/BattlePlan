@@ -26,6 +26,9 @@ const GENERIC: u64 = 5003;
 const NO_TOKEN_VAR: u64 = 5004;
 const UNPLACED_VAR: u64 = 5005;
 const PLAIN: u64 = 5006;
+const SHIP: u64 = 5007;
+const OLD_SHIP: u64 = 5008;
+const SHIP_SPEED: u32 = 50;
 
 const FOUNDRY: u64 = 7001;
 const DOCKYARD_GUILD: u64 = 7002;
@@ -96,7 +99,8 @@ impl DefinitionSource for SpriteDefs {
     }
 
     fn equipment_stat(&self, index: u32) -> Result<Option<EquipmentStat>, String> {
-        Ok((index < 78).then(|| EquipmentStat { keyword: format!("zq_stat_{index}"), label_key: format!("ZQ_STAT_{index}"), higher_is_better: index != 77 }))
+        let keyword = if index == SHIP_SPEED { "naval_speed".to_owned() } else { format!("zq_stat_{index}") };
+        Ok((index < 78).then(|| EquipmentStat { keyword, label_key: format!("ZQ_STAT_{index}"), higher_is_better: index != 77 }))
     }
 
     fn digest(&self, hash: &mut dataset::definitions::Hasher) {
@@ -198,6 +202,20 @@ fn campaign_of(loaded: bool) -> Campaign {
                 design: replay_data::rows::Recorded::Value(VariantDesignState::default()),
                 ..Default::default()
             },
+            VariantDefinitionRow {
+                id: SHIP,
+                equipment_token: 12,
+                archetype_token: 12,
+                creator_link: KQB,
+                classifier_flags: dataset::variant_icons::CAPITAL_FLAG,
+                display_name: b"Zeqq Cruiser".to_vec(),
+                design: replay_data::rows::Recorded::Value(VariantDesignState {
+                    stat_cache: VariantStatsRow::cache_stats().map(|index| VariantStatEntry { index, value: if index == SHIP_SPEED { 3_150_000 } else { 0 } }).collect(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            VariantDefinitionRow { id: OLD_SHIP, equipment_token: 12, archetype_token: 12, creator_link: KQB, classifier_flags: dataset::variant_icons::CAPITAL_FLAG, display_name: b"Zeqq Monitor".to_vec(), ..Default::default() },
         ];
         if h != 3 {
             snapshot(synthetic, TableId::VariantDefinitions, &variants);
@@ -501,6 +519,8 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     assert_eq!(cell(h0, &carbine_key, designs::COST.key), &Cell::Value(Value::known(Fixed::from_i64(1_250_000, 5).unwrap())), "the cached build cost is the design's cost");
     assert_eq!(cell(h0, &carbine_key, designs::SPEED.key), &Cell::Value(Value::known(Fixed::from_i64(1_250_000, 5).unwrap())));
     assert!(matches!(cell(h0, &carbine_key, designs::RELIABILITY.key), Cell::Value(Value::NotRecorded(_))), "a stat the game holds no cached value for is not recorded, never zero");
+    assert_eq!(cell(h0, &format!("KQB#1/{SHIP}"), designs::SPEED.key), &Cell::Value(Value::known(Fixed::from_i64(3_150_000, 5).unwrap())), "a ship's speed is its naval speed in the design's own stat cache");
+    assert!(matches!(cell(h0, &format!("KQB#1/{OLD_SHIP}"), designs::SPEED.key), Cell::Value(Value::NotRecorded(why)) if why.as_str() == "This recording was made before the recorder kept ship speeds"), "a ship from a recording without stat caches says so: {:?}", cell(h0, &format!("KQB#1/{OLD_SHIP}"), designs::SPEED.key));
     assert!(matches!(cell(h0, &cannon_key, designs::COST.key), Cell::Value(Value::NotRecorded(_))), "a design with no stats row is not recorded");
     assert_eq!(cell(h0, &carbine_key, designs::MIO.key), &Cell::Text(TextValue::Known(Text::new("Zeqq Iron Foundry").unwrap())), "the design company is named as the organisations name it");
     assert_eq!(cell(h0, &carbine_key, designs::MIO_ART.key), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_zq_foundry_explicit", "Zeqq Iron Foundry"))), "and drawn with the organisation's own icon");
@@ -563,7 +583,7 @@ fn every_designs_stats_come_from_its_stat_cache_and_lanes_and_name_what_is_not_r
     assert_eq!(carbine("zq_stat_77"), &Cell::Value(Value::known(Fixed::from_i64(1_250_000, 5).unwrap())), "build cost is the VariantStats lane");
     assert!(matches!(carbine("zq_stat_65"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("could not be checked")), "a withheld lane is not recorded, never zero");
     let cannon = |keyword: &str| cell(h0, &format!("KQA#0/{CANNON}/{keyword}"), design_stats::VALUE.key);
-    assert!(matches!(cannon("zq_stat_3"), Cell::Value(Value::NotRecorded(why)) if why.as_str() == "This design's stats were not recorded"), "a design recorded without its stat cache is not recorded: {:?}", cannon("zq_stat_3"));
+    assert!(matches!(cannon("zq_stat_3"), Cell::Value(Value::NotRecorded(why)) if why.as_str() == "This recording was made before the recorder kept every stat of every design"), "a design recorded without its stat cache is not recorded: {:?}", cannon("zq_stat_3"));
     assert!(matches!(cannon("zq_stat_77"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("stats were not recorded at this hour")));
     assert_eq!(h0.table.rows().iter().filter(|row| row.key.as_str().starts_with(&format!("KQA#0/{CARBINE}/"))).count(), 78, "one row for every stat");
     assert!(by_hour[&(BASE_HOUR + 3)].missing.as_deref().is_some_and(|m| m.ends_with("at this hour")));
@@ -571,7 +591,7 @@ fn every_designs_stats_come_from_its_stat_cache_and_lanes_and_name_what_is_not_r
     let plain = |stat: u32| cell(h0, &format!("KQB#1/{PLAIN}/zq_stat_{stat}"), design_stats::VALUE.key);
     assert!(matches!(plain(lane), Cell::Value(Value::NotApplicable(why)) if why.as_str() == designs::UNLISTED), "a stat the game holds as zero is one its production tooltip does not list: {:?}", plain(lane));
     assert_eq!(plain(77), &Cell::Value(Value::Zero), "the tooltip lists the build cost on its own line even at zero");
-    assert!(matches!(plain(3), Cell::Value(Value::NotRecorded(why)) if why.as_str() == "This design's stats were not recorded"), "a stat outside the lanes of a design with no stat cache is not recorded, never zero: {:?}", plain(3));
+    assert!(matches!(plain(3), Cell::Value(Value::NotRecorded(why)) if why.as_str() == "This recording was made before the recorder kept every stat of every design"), "a stat outside the lanes of a design with no stat cache is not recorded, never zero: {:?}", plain(3));
     let h6 = &by_hour[&(BASE_HOUR + 6)];
     assert_eq!(cell(h6, &format!("KQA#0/{CARBINE}/zq_stat_3"), design_stats::VALUE.key), &Cell::Value(Value::known(Fixed::from_i64(325_000, 5).unwrap())), "the stat cache stands without VariantStats");
     assert!(matches!(cell(h6, &format!("KQA#0/{CARBINE}/zq_stat_77"), design_stats::VALUE.key), Cell::Value(Value::NotRecorded(_))), "a lane is not recorded while VariantStats is not complete");

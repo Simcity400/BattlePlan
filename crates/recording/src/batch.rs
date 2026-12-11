@@ -474,7 +474,7 @@ impl<'r> Ctx<'r> {
     }
 
     pub fn table(&self, run: RunId, table: TableId) -> Result<(&'r RunInfo, &'r TableInfo), Refusal> {
-        self.table_if_held(run, table)?.ok_or_else(|| Refusal::refused("not in format", format!("session {} holds no table {table:?}", run.0)))
+        self.table_if_held(run, table)?.ok_or_else(|| Refusal::refused("not in format", format!("session {}: {table:?} {}", run.0, replay_data::scope::NOT_IN_SESSION)))
     }
 
     pub fn table_if_held(&self, run: RunId, table: TableId) -> Result<Option<(&'r RunInfo, &'r TableInfo)>, Refusal> {
