@@ -552,7 +552,7 @@ fn the_upgrade_in_progress_reads_a_mod_key_level_progress_and_cost_and_names_eve
     assert!(matches!(cell(h0, "PQQ#2", "upgrade-key"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("could not be identified")));
     assert!(matches!(cell(h0, "VXX#3", "upgrade-cost"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("agency upgrade time")));
     assert_eq!(cell(h0, "VXX#3", "upgrade-level"), &whole(2));
-    assert!(matches!(cell(h0, "ZYY#4", "upgrade-level"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("predates")));
+    assert!(matches!(cell(h0, "ZYY#4", "upgrade-level"), Cell::Value(Value::NotRecorded(why)) if why.as_str() == native_intelligence::agencies::UPGRADE_NOT_RECORDED), "a recording made before agency upgrades were recorded says so in the player's words");
     assert_eq!(
         cell(h0, "KRR#0", "upgrade-days-left"),
         &whole(31),
@@ -561,7 +561,7 @@ fn the_upgrade_in_progress_reads_a_mod_key_level_progress_and_cost_and_names_eve
     assert!(matches!(cell(h0, "QRR#5", "upgrade-days-left"), Cell::Value(Value::NotApplicable(why)) if why.as_str().contains("blocked")));
     assert!(matches!(cell(h0, "MNN#1", "upgrade-days-left"), Cell::Value(Value::NotApplicable(_))));
     assert!(matches!(cell(h0, "VXX#3", "upgrade-days-left"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("agency upgrade time")));
-    assert!(matches!(cell(h0, "ZYY#4", "upgrade-days-left"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("predates")));
+    assert!(matches!(cell(h0, "ZYY#4", "upgrade-days-left"), Cell::Value(Value::NotRecorded(why)) if why.as_str() == native_intelligence::agencies::UPGRADE_NOT_RECORDED), "a recording made before agency upgrades were recorded says so in the player's words");
 
     let mut undefined = campaign;
     undefined.facts.definitions = Arc::new(dataset::definitions::Definitions::default());
