@@ -3105,7 +3105,19 @@ fn of_two_parts_the_recording_paints_alike_the_later_is_striped_on_its_segment_a
             _ => {}
         }
     }
-    assert_eq!(striped, ["part:bel"], "the later of the two look-alike parts takes stripes in the panel's colour across its segment: {:?}", p.marks);
+    assert_eq!(striped.first().map(String::as_str), Some("part:bel"), "the later of the two look-alike parts takes stripes in the panel's colour across its segment: {:?}", p.marks);
+    assert!(striped.iter().all(|k| k == "part:bel"), "and no other part does: {striped:?}");
+    let bel = p.marks.iter().skip_while(|mk| !matches!(mk, Mark::Own(Some(BarTarget::Part(_, k))) if &**k == "part:bel")).take_while(|mk| !matches!(mk, Mark::Own(None)));
+    let (mut pieces, mut label) = (Vec::new(), None);
+    for mk in bel {
+        match mk {
+            Mark::Hatched { rect, hatch, .. } if hatch.line == panel => pieces.push(rect.from),
+            Mark::Text { origin, text, .. } if glyph_string(text) == "35%" => label = Some(origin.from.x),
+            _ => {}
+        }
+    }
+    let label = label.expect("the striped segment carries its share label");
+    assert!(pieces.len() == 2 && pieces[0].x1 < label && label < pieces[1].x0, "the stripes stop clear of the label's box, either side of it: {pieces:?} around {label}");
     let legend = &d.layout.legend.as_ref().expect("a shares legend").1;
     use widget_core::paint::Pattern;
     let keyed: Vec<(&str, Pattern)> = legend.iter().map(|e| (e.label.as_str(), e.pattern)).collect();

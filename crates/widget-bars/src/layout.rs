@@ -2404,23 +2404,35 @@ fn place(
                         true => r.marks.push(Mark::Hatched { axis: 0, rect, hatch: widget_core::paint::hatch_in(cx, pc, radius) }),
                         false => r.marks.push(Mark::Bar { axis: 0, rect, colour: pc, corners, radius, sign: Sign::Any }),
                     }
-                    if cols.alike.contains(&p.key) {
-                        r.marks.push(Mark::Hatched { axis: 0, rect, hatch: widget_core::paint::stripes(cx, radius) });
-                    }
                     let (x0, x1) = (s.from.0 as f32, s.from.1 as f32);
-                    if let Some(share) = &p.share {
-                        let px = a.px(x1) - a.px(x0) - st.segment_gap;
-                        let st_ = share.text();
-                        if spec.segment_labels && px >= st.segment_label_min {
-                            let label_ink = readable_on(pc, light_ink, dark_ink);
-                            let shaped = cx.shape(&st_.drawn, st.segment_label_font, None);
-                            if shaped.width <= px - st.segment_label_pad - st.segment_label_pad {
-                                let w = shaped.width;
-                                let middle = Tween::new(f64::midpoint(s.from.0, s.from.1) as f32, f64::midpoint(s.to.0, s.to.1) as f32);
-                                let shifted = widget_core::ctx::shifted(shaped, -f32::midpoint(w, 0.0));
-                                let x0 = f32::midpoint(a.px(x0), a.px(x1)) - f32::midpoint(w, 0.0);
-                                r.text(Some(0), middle, shifted, label_ink, (x0, x0 + w));
+                    let px = a.px(x1) - a.px(x0) - st.segment_gap;
+                    let label = p.share.as_ref().filter(|_| spec.segment_labels && px >= st.segment_label_min).and_then(|share| {
+                        let shaped = cx.shape(&share.text().drawn, st.segment_label_font, None);
+                        (shaped.width <= px - st.segment_label_pad - st.segment_label_pad).then_some(shaped)
+                    });
+                    let middle = Tween::new(f64::midpoint(s.from.0, s.from.1) as f32, f64::midpoint(s.to.0, s.to.1) as f32);
+                    if cols.alike.contains(&p.key) {
+                        let stripes = |rect: Tween<Rect>| Mark::Hatched { axis: 0, rect, hatch: widget_core::paint::stripes(cx, radius) };
+                        match &label {
+                            Some(shaped) => {
+                                let per_px = if a.px(x1) > a.px(x0) { (x1 - x0) / (a.px(x1) - a.px(x0)) } else { 0.0 };
+                                let half = (f32::midpoint(shaped.width, 0.0) + st.segment_label_pad) * per_px;
+                                let left = |r: Rect, m: f32| Rect::new(r.x0, r.y0, (m - half).clamp(r.x0, r.x1), r.y1);
+                                let right = |r: Rect, m: f32| Rect::new((m + half).clamp(r.x0, r.x1), r.y0, r.x1, r.y1);
+                                r.marks.push(stripes(Tween::new(left(rect.from, middle.from), left(rect.to, middle.to))));
+                                r.marks.push(stripes(Tween::new(right(rect.from, middle.from), right(rect.to, middle.to))));
                             }
+                            None => r.marks.push(stripes(rect)),
+                        }
+                    }
+                    if let Some(share) = &p.share {
+                        let st_ = share.text();
+                        if let Some(shaped) = label {
+                            let label_ink = readable_on(pc, light_ink, dark_ink);
+                            let w = shaped.width;
+                            let shifted = widget_core::ctx::shifted(shaped, -f32::midpoint(w, 0.0));
+                            let x0 = f32::midpoint(a.px(x0), a.px(x1)) - f32::midpoint(w, 0.0);
+                            r.text(Some(0), middle, shifted, label_ink, (x0, x0 + w));
                         }
                         r.shows(Field::Share(p.key.clone()), st_.look);
                     }
