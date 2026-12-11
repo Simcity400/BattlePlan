@@ -828,6 +828,40 @@ fn a_country_no_one_plays_has_only_its_battles_against_players_in_the_games_log_
     assert_eq!(read.at(hour, key(2, GROUND_PART)), Held::Value(0), "once played, the hour's figure is the log's");
 }
 
+#[test]
+fn with_no_local_player_the_game_logs_the_observed_country_and_the_players_and_says_so_when_the_observed_country_was_not_recorded() {
+    let campaign = |observed: bool| {
+        let recording = recording(3, move |synthetic, _| {
+            snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }, TagNameRow { number: 2, tag: b"QQQ".to_vec() }]);
+            snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101), holder("QQQ", 2, 2, 102)]);
+            snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }, CountryLinkRow { id: 102, canonical_slot: 2 }]);
+            played(synthetic, -1, &[100]);
+            if observed {
+                snapshot(synthetic, TableId::LocalPlayer, &[replay_data::rows::LocalPlayerRow { country: 0, observer_country: 101 }]);
+            }
+            snapshot::<OrdersGroupRow>(synthetic, TableId::OrdersGroups, &[]);
+            snapshot::<CombatLogGroupRow>(synthetic, TableId::CombatLogGroups, &[]);
+            snapshot::<CombatLogManpowerRow>(synthetic, TableId::CombatLogManpower, &[]);
+        });
+        let facts = Facts { definitions: Arc::new(dataset::definitions::Definitions::with_source(Arc::new(EquipmentDefs))), ..Facts::default() };
+        Campaign { facts, recording, stretches: vec![(0, JAN_FIRST_DAY, LOSSES_FEB_START + 7)], span: Span::new(JAN_FIRST_DAY, LOSSES_FEB_START + 7).unwrap(), witnessed: BTreeMap::new() }
+    };
+    let jan = month_bucket(JAN_DATE);
+    let zero = Some(widget_data::Value::known(Fixed::ZERO));
+    let totals = |observed: bool| dataset_fixtures::states(&campaign(observed), Registration::Chain(&losses_month_totals::DATASET), &LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.defaults()));
+    let seen = totals(true);
+    let at = &seen[&(LOSSES_FEB_START + 6)];
+    assert_eq!(amount_at(at, &format!("s0/m{jan}/")), zero, "a human player's country is logged");
+    assert_eq!(amount_at(at, &format!("s1/m{jan}/")), zero, "with no local player the game logs the country the viewer observes");
+    assert!(matches!(amount_at(at, &format!("s2/m{jan}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str() == losses_month_totals::NOT_LOGGED), "a country no one plays or observes is not logged");
+    let unseen = totals(false);
+    let at = &unseen[&(LOSSES_FEB_START + 6)];
+    assert!(
+        matches!(amount_at(at, &format!("s1/m{jan}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str() == losses_month_totals::LOGGING_UNREAD),
+        "with no local player and the observed country not recorded, whom the game logged is not known, never everyone"
+    );
+}
+
 fn amount_at(state: &State, key: &str) -> Option<widget_data::Value> {
     let at = state.table.column("amount")?;
     state.table.row(&RowKey::new(key.to_owned()))?.cells[at].value().cloned()

@@ -47,7 +47,7 @@ pub const NAVY_COL: ColumnSpec = ColumnSpec::new(
 
 pub static LOSSES_MONTHS: Descriptor = Descriptor {
     name: "land.losses-months",
-    version: 3,
+    version: 4,
     title: "Army manpower losses by month and source",
     shape: Shape::Series,
     key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the loss source (0 ground, 1 air, 2 navy)",
@@ -55,7 +55,7 @@ pub static LOSSES_MONTHS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "The hour is dark while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a combat log row without a recorded date or loss count makes that country's source not recorded with its reason; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; the game writes only a combat a player's country fights in into the combat logs, so at an hour a slot is neither the local player's nor another player's country, or CombatLogState or Players is not complete, the slot reads at least what the log holds for its month so far, and not recorded where the log holds nothing, with that reason",
+    missing: "The hour is dark while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a combat log row without a recorded date or loss count makes that country's source not recorded with its reason; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; the game writes only a combat a player's country fights in into the combat logs, so at an hour a slot is neither the local player's country (or, when there is none, the observed country LocalPlayer names) nor another player's, or Players is not complete or neither CombatLogState nor LocalPlayer names the viewing country, the slot reads at least what the log holds for its month so far, and not recorded where the log holds nothing, with that reason",
 };
 
 pub static DATASET: StreamDataset = StreamDataset {
@@ -69,6 +69,7 @@ pub static DATASET: StreamDataset = StreamDataset {
         Input { table: TableId::CombatLogManpower, columns: &["date", "losses_0", "losses_1", "losses_2"], keyed: false },
         crate::losses_month_totals::LOGGING_INPUTS[0],
         crate::losses_month_totals::LOGGING_INPUTS[1],
+        crate::losses_month_totals::LOGGING_INPUTS[2],
     ],
     kind: Kind::Series,
     seed: Seed::HourBefore,
@@ -134,8 +135,7 @@ pub struct LossesMonths {
     link_col: usize,
     is_group_col: usize,
     mp_cols: [usize; 4],
-    viewing_col: usize,
-    player_col: usize,
+    logging: crate::losses_month_totals::Logging,
 }
 
 impl Default for LossesMonths {
@@ -164,17 +164,12 @@ impl LossesMonths {
                 fold::column(TableId::CombatLogManpower, "losses_1"),
                 fold::column(TableId::CombatLogManpower, "losses_2"),
             ],
-            viewing_col: fold::column(TableId::CombatLogState, "viewing_country_raw"),
-            player_col: fold::column(TableId::Players, "country"),
+            logging: crate::losses_month_totals::Logging::new(),
         }
     }
 
-    fn note_logged(&mut self, state: &In<'_>, players: &In<'_>) -> bool {
-        let logged: Option<BTreeSet<u32>> = (state.complete() && players.complete()).then(|| {
-            let viewing = state.rows().into_iter().filter_map(|(row, _)| state.number(self.viewing_col, row)).filter(|&raw| raw > 0);
-            let played = players.rows().into_iter().filter_map(|(row, _)| players.number(self.player_col, row));
-            viewing.chain(played).filter_map(|raw| u32::try_from(raw).ok()).filter_map(|raw| self.links.get(&raw).copied()).collect()
-        });
+    fn note_logged(&mut self, state: &In<'_>, players: &In<'_>, local: &In<'_>) -> bool {
+        let logged: Option<BTreeSet<u32>> = self.logging.countries(state, players, local).map(|raws| raws.into_iter().filter_map(|raw| self.links.get(&raw).copied()).collect());
         let unlogged: BTreeMap<u32, bool> = self.holding.slots().into_iter().filter_map(|slot| match &logged {
             Some(logged) if logged.contains(&slot) => None,
             Some(_) => Some((slot, false)),
@@ -380,7 +375,7 @@ impl Stream for LossesMonths {
             self.last_month = Some(month);
             dirty = true;
         }
-        dirty |= self.note_logged(&at.input(6), &at.input(7));
+        dirty |= self.note_logged(&at.input(6), &at.input(7), &at.input(8));
 
         let lit = self.out.lit();
         if lit || dirty {
