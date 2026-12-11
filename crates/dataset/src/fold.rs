@@ -322,7 +322,11 @@ impl<'a> In<'a> {
     }
 
     pub fn unrecorded(&self) -> bool {
-        self.src.status() == Status::NotRecorded
+        match self.src.status() {
+            Status::NotRecorded => true,
+            Status::Unavailable { .. } => self.src.reason().is_some_and(|reason| reason.ends_with(replay_data::scope::NOT_IN_SESSION)),
+            Status::Complete | Status::Truncated { .. } => false,
+        }
     }
 
     pub fn witnessed(&self, slot: u32) -> bool {

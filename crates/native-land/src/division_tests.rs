@@ -125,6 +125,7 @@ const UNREAD: u32 = 10;
 fn templates_campaign() -> Campaign {
     let recording = recording(1, |s, h| {
         holders!(s);
+        s.unavailable_unwritten(&[TableId::SubunitDesigns], format!("SubunitDesigns {}", replay_data::scope::NOT_IN_SESSION).as_bytes()).unwrap();
         snapshot(s, TableId::LexicalTokens, &[literal(7, "zq_inf"), literal(8, "zq_eng"), literal(9, "zq_rec"), literal(11, "zq_odd")]);
         if h != REFUSED {
             let named = |template: u64, owner: u32, name: &str, key: Option<&str>| DivisionTemplateRow { template, owner, name: name.as_bytes().to_vec(), name_key: key.map_or(Recorded::NotRecorded, |k| Recorded::Value(k.as_bytes().to_vec())), ..Default::default() };
