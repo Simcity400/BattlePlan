@@ -10,6 +10,7 @@ use widget_data::format::{NumberFormat, Percent};
 use widget_data::model::Cell;
 use widget_data::{Fixed, Format, Value};
 
+pub mod clones;
 pub mod division;
 pub mod pick;
 
@@ -181,6 +182,7 @@ struct Ready {
     groups: HashMap<u32, bool>,
     picks: HashMap<(u32, u32), Option<u64>>,
     best_picks: HashMap<(u32, u32), Option<u64>>,
+    clones: clones::Holders,
 }
 
 pub struct Inputs<'a> {
@@ -312,7 +314,7 @@ impl Designer {
         for roster in rosters.values_mut().chain(best.values_mut()) {
             roster.sort_unstable();
         }
-        Ok(Ready { defines, support_category, dlc_mask, designs: HashMap::new(), variants: HashMap::new(), upgrades, modules, rosters, best, ranks: HashMap::new(), groups: HashMap::new(), picks: HashMap::new(), best_picks: HashMap::new() })
+        Ok(Ready { defines, support_category, dlc_mask, designs: HashMap::new(), variants: HashMap::new(), upgrades, modules, rosters, best, ranks: HashMap::new(), groups: HashMap::new(), picks: HashMap::new(), best_picks: HashMap::new(), clones: clones::Holders::of(inputs.designs.rows().into_iter().map(|(_, key)| ((key >> 32) as u32, key as u32))) })
     }
 
     pub fn refresh(&mut self, inputs: &Inputs<'_>) {
@@ -360,7 +362,14 @@ impl Designer {
         };
         let mut designs = Vec::with_capacity(subunits.len());
         for subunit in &subunits {
-            let key = if subunit.local != 0 { (scope, subunit.token) } else { (SubunitDesignRow::GLOBAL, subunit.token) };
+            let key = if subunit.local != 0 {
+                if !ready.clones.attributed(scope, subunit.token) {
+                    return Err(clones::UNATTRIBUTED.to_owned());
+                }
+                (scope, subunit.token)
+            } else {
+                (SubunitDesignRow::GLOBAL, subunit.token)
+            };
             let design = self.design(ready, inputs, key)?;
             let support_group = self.support_group(ready, inputs, design.group)?;
             let support = design.types & ready.support_category != 0;
