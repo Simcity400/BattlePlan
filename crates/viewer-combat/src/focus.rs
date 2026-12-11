@@ -1,7 +1,7 @@
 use super::{
     find_view::Control as FindControl,
     minimap::Control as MinimapControl,
-    picker::{Control, Placed, TOGGLES, pane_of},
+    picker::{Control, Placed, pane_of},
     stack::{Pane, Stack},
 };
 
@@ -77,12 +77,8 @@ fn group(control: &Control) -> Option<Group> {
 
 fn rank(control: &Control) -> usize {
     match control {
-        Control::Slot(slot) => *slot,
-        Control::All => usize::MAX,
-        Control::Toggle(name) => TOGGLES.iter().position(|held| held == name).unwrap_or(usize::MAX),
-        Control::Minimap(MinimapControl::Handle) => 0,
-        Control::Minimap(MinimapControl::OffensivePing) => 1,
-        Control::Minimap(_) => 2,
+        Control::All => 0,
+        Control::Slot(slot) => slot + 1,
         Control::SlotEntry(slot) => *slot,
         Control::Default => usize::MAX,
         Control::Find(FindControl::Result(index)) => *index,
@@ -91,6 +87,60 @@ fn rank(control: &Control) -> usize {
         Control::Find(FindControl::Back) => 2,
         _ => 0,
     }
+}
+
+fn reading(rects: &[[f32; 4]]) -> Vec<Reading> {
+    let mut by_top: Vec<usize> = (0..rects.len()).collect();
+    by_top.sort_by(|&a, &b| rects[a][1].total_cmp(&rects[b][1]).then(rects[a][0].total_cmp(&rects[b][0])));
+    let mut keys = vec![(0, 0.0, 0.0); rects.len()];
+    let (mut line, mut bottom) = (0, f32::NEG_INFINITY);
+    for index in by_top {
+        let [x, y, _, h] = rects[index];
+        if y + h / 2.0 >= bottom {
+            line += 1;
+            bottom = y + h;
+        }
+        keys[index] = (line, x, y);
+    }
+    keys
+}
+
+type Reading = (usize, f32, f32);
+
+fn before(a: &Reading, b: &Reading) -> std::cmp::Ordering {
+    a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.total_cmp(&b.2))
+}
+
+fn in_reading_order(stops: Vec<Stop>, rank_of: impl Fn(&Stop) -> usize) -> Vec<Stop> {
+    let rects = |members: &[usize]| members.iter().map(|&index| stops[index].rect).collect::<Vec<_>>();
+    let every: Vec<usize> = (0..stops.len()).collect();
+    let mut starts: Vec<(Group, Reading)> = Vec::new();
+    for (index, key) in reading(&rects(&every)).into_iter().enumerate() {
+        match starts.iter_mut().find(|(group, _)| *group == stops[index].group) {
+            Some((_, start)) => {
+                if before(&key, start).is_lt() {
+                    *start = key;
+                }
+            }
+            None => starts.push((stops[index].group, key)),
+        }
+    }
+    starts.sort_by(|a, b| before(&a.1, &b.1));
+    let mut keys: Vec<(usize, Reading)> = vec![(0, (0, 0.0, 0.0)); stops.len()];
+    for (place, (group, _)) in starts.iter().enumerate() {
+        let members: Vec<usize> = every.iter().copied().filter(|&index| stops[index].group == *group).collect();
+        let within = if *group == Group::Modes {
+            members.iter().map(|&index| (rank_of(&stops[index]), 0.0, 0.0)).collect()
+        } else {
+            reading(&rects(&members))
+        };
+        for (index, key) in members.into_iter().zip(within) {
+            keys[index] = (place, key);
+        }
+    }
+    let mut keyed: Vec<((usize, Reading), Stop)> = keys.into_iter().zip(stops).collect();
+    keyed.sort_by(|a, b| a.0.0.cmp(&b.0.0).then(before(&a.0.1, &b.0.1)));
+    keyed.into_iter().map(|(_, stop)| stop).collect()
 }
 
 pub fn order(placed: &[Placed], window: &[WindowTarget], stack: &Stack, name: impl Fn(&Control) -> String) -> Vec<Stop> {
@@ -122,7 +172,7 @@ pub fn order(placed: &[Placed], window: &[WindowTarget], stack: &Stack, name: im
         Target::Picker(control) => rank(control),
         Target::Window(_) => 0,
     };
-    fixed.sort_by_key(|stop| (stop.group, rank_of(stop)));
+    let fixed = in_reading_order(fixed, rank_of);
     if !window.is_empty() {
         panes.push((Pane::Window, window.iter().map(|target| Stop {
             target: Target::Window(target.key.clone()),
@@ -332,14 +382,14 @@ mod tests {
     fn tab_walks_the_cluster_then_the_open_panes_from_the_top_and_arrows_move_within_a_group() {
         let cluster = [
             placed(Control::Minimap(MinimapControl::World)),
-            placed(Control::Minimap(MinimapControl::Handle)),
             placed(Control::All),
-            placed(Control::FindView),
-            placed(Control::Toggle("button_fog")),
-            placed(Control::Toggle("day_night_toggle")),
             placed(Control::Slot(1)),
             placed(Control::Slot(0)),
             dimmed(Control::Slot(2)),
+            placed(Control::FindView),
+            placed(Control::Minimap(MinimapControl::Handle)),
+            placed(Control::Toggle("button_fog")),
+            placed(Control::Toggle("day_night_toggle")),
         ];
         let hidden = placed(Control::SlotEntry(4));
         let list = [hidden.clone(), placed(Control::Window), placed(Control::Entry("states".into())), Placed::new(hidden.rect, Control::Entry("supply".into()))];
@@ -353,8 +403,8 @@ mod tests {
         let stops = order(&every, &window, &stack, named);
         assert_eq!(
             names(&stops),
-            ["Slot(0)", "Slot(1)", "Slot(2)", "All", "Toggle(\"day_night_toggle\")", "Toggle(\"button_fog\")", "Minimap(Handle)", "FindView", "Find(Field)", "Find(Result(0))", "Find(Home)", "Close", "Entry(\"states\")", "Entry(\"supply\")"],
-            "the mode cluster, its options, the minimap handle and Find, then the panes from the top down; the windows' own backgrounds and a slot row the list covers are no stops"
+            ["All", "Slot(0)", "Slot(1)", "Slot(2)", "FindView", "Minimap(Handle)", "Toggle(\"button_fog\")", "Toggle(\"day_night_toggle\")", "Find(Field)", "Find(Result(0))", "Find(Home)", "Close", "Entry(\"states\")", "Entry(\"supply\")"],
+            "the cluster's groups as drawn, then the panes from the top down; the windows' own backgrounds and a slot row the list covers are no stops"
         );
         let mut focus = Focus::default();
         let target = |focus: &Focus| focus.stop(&stops).map(|stop| stop.name.clone());
@@ -362,17 +412,17 @@ mod tests {
         assert_eq!((close.name.as_str(), close.shortcut.as_deref()), ("Close", Some("Escape")), "a window's close is named for what it does, with its key");
         assert_eq!(focus.key(&stops, Key::Next), (false, None), "arrows belong to the map's camera until a control is focused");
         assert_eq!(focus.key(&stops, Key::Tab), (true, None));
-        assert_eq!(target(&focus).as_deref(), Some("Slot(0)"));
+        assert_eq!(target(&focus).as_deref(), Some("All"));
         focus.key(&stops, Key::Next);
         focus.key(&stops, Key::Next);
         focus.key(&stops, Key::Next);
-        assert_eq!(target(&focus).as_deref(), Some("All"), "arrows walk the mode buttons");
+        assert_eq!(target(&focus).as_deref(), Some("Slot(2)"), "arrows walk the mode buttons");
         focus.key(&stops, Key::Next);
-        assert_eq!(target(&focus).as_deref(), Some("All"), "and stop at the group's end");
+        assert_eq!(target(&focus).as_deref(), Some("Slot(2)"), "and stop at the group's end");
         focus.key(&stops, Key::Tab);
-        assert_eq!(target(&focus).as_deref(), Some("Toggle(\"day_night_toggle\")"), "Tab moves to the next group");
+        assert_eq!(target(&focus).as_deref(), Some("FindView"), "Tab moves to the next group");
         focus.key(&stops, Key::BackTab);
-        assert_eq!(target(&focus).as_deref(), Some("Slot(0)"), "Shift+Tab goes back to the start of the group before");
+        assert_eq!(target(&focus).as_deref(), Some("All"), "Shift+Tab goes back to the start of the group before");
         focus.key(&stops, Key::BackTab);
         assert_eq!(focus.focused(), None, "and from the first group back to the map itself");
         assert_eq!(focus.key(&stops, Key::BackTab), (false, None), "then out to the app's chrome");
@@ -380,6 +430,50 @@ mod tests {
         assert_eq!(target(&focus).as_deref(), Some("Entry(\"states\")"), "Shift+Tab into the map lands on its last group");
         assert_eq!(focus.key(&stops, Key::Tab), (false, None), "Tab after the last stop hands the keys back to the chrome");
         assert_eq!(focus.focused(), None);
+    }
+
+    #[test]
+    fn tab_walks_the_cluster_groups_in_reading_order_as_they_are_drawn() {
+        let at = |rect: [f32; 4], control: Control| Placed::new(rect, control);
+        let cluster = [
+            at([300.0, 196.0, 12.0, 48.0], Control::Minimap(MinimapControl::Handle)),
+            at([316.0, 218.0, 16.0, 16.0], Control::Minimap(MinimapControl::DefensivePing)),
+            at([316.0, 198.0, 16.0, 16.0], Control::Minimap(MinimapControl::OffensivePing)),
+            at([560.0, 222.0, 20.0, 20.0], Control::Toggle("day_night_toggle")),
+            at([582.0, 222.0, 20.0, 20.0], Control::Toggle("button_fog")),
+            at([560.0, 200.0, 20.0, 20.0], Control::Toggle("player_counters_toggle")),
+            at([582.0, 200.0, 20.0, 20.0], Control::Toggle("button_allied_plans")),
+            at([608.0, 42.0, 18.0, 18.0], Control::Slot(4)),
+            at([564.0, 48.0, 40.0, 40.0], Control::Slot(0)),
+            at([564.0, 95.0, 40.0, 40.0], Control::Slot(1)),
+            at([590.0, 0.0, 30.0, 30.0], Control::FindView),
+            at([564.0, 11.0, 22.0, 22.0], Control::All),
+        ];
+        let stops = order(&cluster, &[], &Stack::default(), named);
+        assert_eq!(
+            names(&stops),
+            [
+                "All",
+                "Slot(0)",
+                "Slot(1)",
+                "Slot(4)",
+                "FindView",
+                "Minimap(Handle)",
+                "Minimap(OffensivePing)",
+                "Minimap(DefensivePing)",
+                "Toggle(\"player_counters_toggle\")",
+                "Toggle(\"button_allied_plans\")",
+                "Toggle(\"day_night_toggle\")",
+                "Toggle(\"button_fog\")",
+            ],
+            "All Map Modes and Find on the top row, then the minimap's controls and the switches along the bottom from left to right; the slots follow the game's numbering and the switches their rows"
+        );
+        let mut focus = Focus::default();
+        let mut tabbed = Vec::new();
+        while focus.key(&stops, Key::Tab).0 {
+            tabbed.push(focus.stop(&stops).unwrap().name.clone());
+        }
+        assert_eq!(tabbed, ["All", "FindView", "Minimap(Handle)", "Toggle(\"player_counters_toggle\")"], "Tab lands on each group where it begins");
     }
 
     #[test]

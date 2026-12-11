@@ -6319,6 +6319,7 @@ pub struct TimelineStyle {
     pub label_width: f32,
     pub label_min: f32,
     pub label_max_ratio: f32,
+    pub label_grow_ratio: f32,
     pub compact_below: f32,
     pub plot_gap: f32,
     pub plot_min: f32,
@@ -6405,6 +6406,7 @@ impl TimelineStyle {
         label_width: 240.0,
         label_min: 112.0,
         label_max_ratio: 0.48,
+        label_grow_ratio: 0.6,
         compact_below: 420.0,
         plot_gap: 12.0,
         plot_min: 24.0,
@@ -6491,6 +6493,7 @@ impl TimelineStyle {
             label_width: scale.px(d.label_width),
             label_min: scale.px(d.label_min),
             label_max_ratio: d.label_max_ratio,
+            label_grow_ratio: d.label_grow_ratio,
             compact_below: scale.px(d.compact_below),
             plot_gap: scale.px(d.plot_gap),
             plot_min: scale.px(d.plot_min),
@@ -6566,7 +6569,7 @@ impl TimelineStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("timeline", &["laneHeight", "laneHeightCompact", "headingHeight", "barHeight", "barRadius", "groupRuleHeight", "axisHeight", "topPad", "labelWidth", "labelMin", "labelMaxRatio", "compactBelow", "plotGap", "plotMin", "outcomeWidth", "outcomeMaxRatio", "outcomeMinWidth", "outcomeGap", "indent", "chevronWidth", "chevronGap", "chevronSize", "chevronStroke", "flagW", "flagH", "iconSize", "iconRadius", "swatchSize", "swatchRadius", "mediaGap", "pairGap", "nameRise", "subDrop", "runLabelGap", "insideMin", "insideStepCount", "minRun", "eventSize", "leadingEdge", "leadingEdgeOpacity", "endedOpacity", "lighterOpacity", "minorGridOpacity", "subIconSize", "markStroke", "playheadWidth", "dateChipHeight", "dateChipPad", "dateChipRadius", "dateChipClear", "zoomMinHours", "zoomStep", "panRatio", "nameFont", "subFont", "runLabel", "insideFont", "tickFont", "outcomeFont", "headingFont", "dateChipFont", "hoverBand", "selectedBand", "selectedEdge", "selectedEdgeMark", "nameInk", "subInk", "runLabelInk", "outcomeInk", "headingInk", "tickInk", "yearInk", "runFill", "chevronMark", "playhead", "groupDivider", "tickGrid", "fillInkDark", "fillInkLight", "dateChipPlate", "dateChipInk", "leadingEdgeLine"])?;
+        let t = r.family("timeline", &["laneHeight", "laneHeightCompact", "headingHeight", "barHeight", "barRadius", "groupRuleHeight", "axisHeight", "topPad", "labelWidth", "labelMin", "labelMaxRatio", "labelGrowRatio", "compactBelow", "plotGap", "plotMin", "outcomeWidth", "outcomeMaxRatio", "outcomeMinWidth", "outcomeGap", "indent", "chevronWidth", "chevronGap", "chevronSize", "chevronStroke", "flagW", "flagH", "iconSize", "iconRadius", "swatchSize", "swatchRadius", "mediaGap", "pairGap", "nameRise", "subDrop", "runLabelGap", "insideMin", "insideStepCount", "minRun", "eventSize", "leadingEdge", "leadingEdgeOpacity", "endedOpacity", "lighterOpacity", "minorGridOpacity", "subIconSize", "markStroke", "playheadWidth", "dateChipHeight", "dateChipPad", "dateChipRadius", "dateChipClear", "zoomMinHours", "zoomStep", "panRatio", "nameFont", "subFont", "runLabel", "insideFont", "tickFont", "outcomeFont", "headingFont", "dateChipFont", "hoverBand", "selectedBand", "selectedEdge", "selectedEdgeMark", "nameInk", "subInk", "runLabelInk", "outcomeInk", "headingInk", "tickInk", "yearInk", "runFill", "chevronMark", "playhead", "groupDivider", "tickGrid", "fillInkDark", "fillInkLight", "dateChipPlate", "dateChipInk", "leadingEdgeLine"])?;
         Ok(Self {
             lane_height: t.real("laneHeight")?,
             lane_height_compact: t.real("laneHeightCompact")?,
@@ -6579,6 +6582,7 @@ impl TimelineStyle {
             label_width: t.real("labelWidth")?,
             label_min: t.real("labelMin")?,
             label_max_ratio: t.real("labelMaxRatio")?,
+            label_grow_ratio: t.real("labelGrowRatio")?,
             compact_below: t.real("compactBelow")?,
             plot_gap: t.real("plotGap")?,
             plot_min: t.real("plotMin")?,

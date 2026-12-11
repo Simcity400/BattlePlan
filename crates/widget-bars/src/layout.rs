@@ -1226,7 +1226,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             geometry(model, &cols, shown, plot_body, plot_body.width() + pad2, has_media, cx, &mut name_widths)
         }
     };
-    let geo = Geo { names: names_beside_flags(t, &cols, shown, (cols.name, cols.art, geo.name_w), row_h, cx), right_names: names_beside_flags(t, &cols, shown, (cols.opp_name, cols.opp_art, geo.right_name_w), row_h, cx), ..geo };
+    let geo = Geo { names: names_beside_flags(t, &cols, shown, (cols.name, cols.art, geo.name_w), cx), right_names: names_beside_flags(t, &cols, shown, (cols.opp_name, cols.opp_art, geo.right_name_w), cx), ..geo };
 
     let next_rows = next.map(|n| (&n.rows, if n.rows.columns() == t.columns() { cols.clone() } else { cols.mapped(t, &n.rows) }, &n.spec.0));
     let next_value = |i: usize, key: &RowKey, pick: fn(&Cols) -> Option<usize>| -> Option<f32> {
@@ -1739,6 +1739,7 @@ fn sample_total_width(t: &Table, col: Option<usize>, shown: usize, sample: usize
 }
 
 fn fit_name_plot(avail: f32, name_min: f32, name_desired: f32, name_max: f32, min_plot: f32) -> f32 {
+    let name_max = name_max.max(name_desired.min((avail - min_plot).max(0.0)));
     let slots = [
         Slot { min: name_min, desired: name_desired.max(name_min), max: name_max, priority: Priority::Primary, grow: false },
         Slot { min: min_plot, desired: min_plot, max: avail.max(0.0), priority: Priority::Secondary, grow: true },
@@ -1935,7 +1936,7 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
             let share = (room * st.paired_name_ratio).round().max(min.min(room));
             let widest = sample_name_width(t, cols.name, shown, sample, st.name_font, cx, name_widths);
             let wanted = if widest > 0.0 { (widest + st.ordered_name_pad).ceil().max(min) } else { share };
-            g.name_w = wanted.min(share).min(st.paired_name_max);
+            g.name_w = wanted.min(share.min(st.paired_name_max).max((room - least_plot.max(st.min_plot)).max(0.0)));
             g.plot_left = name_x + g.name_w + g.gap + g.gutter_left + g.gap;
             g.plot_right = (g.pair_x - g.gap).max(g.plot_left + least_plot);
             g.centre = f32::midpoint(g.plot_left, g.plot_right).round();
@@ -1978,9 +1979,8 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
     g
 }
 
-fn names_beside_flags(t: &Table, cols: &Cols, shown: usize, (name, art, width): (Option<usize>, Option<usize>, f32), row_h: f32, cx: &Ctx<'_>) -> FlagSet {
+fn names_beside_flags(t: &Table, cols: &Cols, shown: usize, (name, art, width): (Option<usize>, Option<usize>, f32), cx: &Ctx<'_>) -> FlagSet {
     let st = &cx.styles.bars;
-    let most = (row_h / cx.ty(st.name_font).line_height).floor() as usize;
     let alt = |i: usize| if name == cols.name { alt_of(t, cols, i) } else { None };
     let flagged: Vec<String> = (0..shown.min(t.len()))
         .filter(|&i| !is_section(t, cols, i) && cell(t, i, art).art().is_some_and(Art::is_flag))
@@ -1989,7 +1989,7 @@ fn names_beside_flags(t: &Table, cols: &Cols, shown: usize, (name, art, width): 
     if width <= 0.0 {
         return FlagSet::Named;
     }
-    cx.flag_set_wrapped(flagged.iter().map(|n| (n.as_str(), width)), st.name_font, most)
+    cx.flag_set(flagged.iter().map(|n| (n.as_str(), width)), st.name_font)
 }
 
 fn alt_of<'t>(t: &'t Table, cols: &Cols, i: usize) -> Option<&'t str> {

@@ -175,7 +175,7 @@ pub fn name_fits(t: &TextValue, width: f32, cx: &Ctx<'_>) -> bool {
     let st = &cx.styles.meter;
     let f = text_of(t, "Name");
     let dot = if f.reason.is_some() && !f.look.is_missing() { st.partial_dot + st.partial_dot_gap } else { 0.0 };
-    cx.text.width(&f.drawn, &cx.ty(st.name_font)) <= (width - dot).max(0.0)
+    cx.shows_a_word(&f.drawn, st.name_font, (width - dot).max(0.0))
 }
 
 pub fn flagged_name<'f>(facts: &Facts<'f>) -> Option<&'f TextValue> {

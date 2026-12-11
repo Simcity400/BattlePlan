@@ -602,8 +602,7 @@
    "sparsePointCount",
    "wheelZoomRatio",
    "minZoomCount",
-   "dimOpacity",
-
+   "dimOpacity",
    "followRestOpacity",
    "readoutPlotMin",
    "readoutFigureFont",
@@ -1159,6 +1158,7 @@
    "labelWidth",
    "labelMin",
    "labelMaxRatio",
+   "labelGrowRatio",
    "compactBelow",
    "plotGap",
    "plotMin",

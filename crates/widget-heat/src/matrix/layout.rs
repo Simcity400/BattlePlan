@@ -330,7 +330,6 @@ pub struct Sums {
     pub tally: Tally,
     art_rows: usize,
     names: BTreeMap<u32, usize>,
-    flag_names: BTreeMap<u32, usize>,
     margins: BTreeMap<u32, usize>,
     margins_full: BTreeMap<u32, usize>,
     art_cols: bool,
@@ -375,7 +374,7 @@ pub fn margin_text(m: &MatrixModel, i: usize, compact: bool, cx: &Ctx<'_>) -> Op
 
 impl Sums {
     fn of(model: &MatrixModel, cx: &Ctx<'_>) -> Sums {
-        let mut s = Sums { tally: Tally::default(), art_rows: 0, names: BTreeMap::new(), flag_names: BTreeMap::new(), margins: BTreeMap::new(), margins_full: BTreeMap::new(), art_cols: has_art(&model.columns, |c| c) };
+        let mut s = Sums { tally: Tally::default(), art_rows: 0, names: BTreeMap::new(), margins: BTreeMap::new(), margins_full: BTreeMap::new(), art_cols: has_art(&model.columns, |c| c) };
         for i in 0..model.rows.len() {
             s.row(model, i, true, cx);
         }
@@ -395,9 +394,6 @@ impl Sums {
         }
         let name = cx.text.width(&facts::row_head(m, i).name.drawn, &cx.ty(st.name_font));
         bump(&mut self.names, name.max(0.0).to_bits(), add);
-        if base(col::ART).and_then(|c| c.art()).is_some_and(widget_core::Art::is_flag) {
-            bump(&mut self.flag_names, name.max(0.0).to_bits(), add);
-        }
         if let Some(t) = margin_text(m, i, true, cx) {
             bump(&mut self.margins, cx.text.width(&t, &cx.ty(st.margin_font)).max(0.0).to_bits(), add);
         }
@@ -470,7 +466,13 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let flags = sums.flags() && !tiny;
     let flag_part = if flags { st.flag_w + st.flag_gap } else { 0.0 };
     let wanted = flag_part + Sums::widest(&sums.names).ceil() + st.pad;
-    let gutter = wanted.min(name_width(size, cx)).min(fits(plot.width()));
+    let least_cell = row_min_tiny(cx).max(figure_need(model, sums, cx));
+    let least_margin = match (&spec.margin, tiny) {
+        (Some(m), false) => Sums::widest(&sums.margins).max(cx.text.width(&m.header, &cx.ty(st.head_font))).ceil() + st.margin_gap,
+        _ => 0.0,
+    };
+    let free = fits(plot.width() - least_margin - model.columns.len().max(1) as f32 * least_cell);
+    let gutter = wanted.min(name_width(size, cx).max(free)).min(fits(plot.width()));
     let margin_of = |most: f32| {
         let compact = Sums::widest(&sums.margins_full) > most;
         let w = match (&spec.margin, tiny) {
@@ -529,7 +531,11 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         ch,
         gutter,
         flags,
-        names: widget_core::ctx::FlagSet::all(Sums::widest(&sums.flag_names) <= fits(grid_x0 - st.pad - body.x0 - st.flag_w - st.flag_gap)),
+        names: {
+            let room = fits(grid_x0 - st.pad - body.x0 - st.flag_w - st.flag_gap);
+            let flagged = |i: usize| model.rows.column(col::ART).and_then(|c| model.rows.get(i, c)).map(MCell::base).and_then(|c| c.art()).is_some_and(widget_core::Art::is_flag);
+            widget_core::ctx::FlagSet::all((0..model.rows.len()).filter(|&i| flagged(i)).all(|i| cx.shows_a_word(&facts::row_head(model, i).name.drawn, st.name_font, room)))
+        },
         column_flag,
         extent_x,
         rows_extent,

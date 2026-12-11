@@ -550,7 +550,8 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
     let logged = model.spec().log.and_then(|_| candidates.iter().skip(1).copied().find(|&c| matches!(model.look(c).kind, Kind::Who | Kind::Text)));
     let tree = candidates.iter().copied().find(|&c| model.look(c).kind != Kind::Mark);
     let lanes = tree_lanes(model, placed, st);
-    let names = |c: usize| choices.names(model, c);
+    let named = |c: usize| choices.names(model, c);
+    let names = |c: usize| named(c) && model.look(c).kind != Kind::Flags;
     let lane = |c: usize| if Some(c) == tree { lanes } else { 0.0 };
     let set = |c: usize| choices.width(&model.columns()[c].key).map(|w| cx.tokens.scale.px(w));
     let widths: Vec<(usize, f32)> = candidates
@@ -640,16 +641,11 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
     let mut bare = Vec::new();
     if model.spec().narrow == NarrowMode::Hide {
         let country = crate::choices::country_column(model);
-        let flagged = |c: usize| placed.iter().any(|&i| matches!(model.rows.cell(i, c), TableCell::Who(w) if w.art.as_ref().is_some_and(widget_core::Art::is_flag)));
         let names_least: Vec<Option<f32>> = sized
             .iter()
             .map(|&(c, _)| {
                 let named = names(c) || model.look(c).kind != Kind::Who;
-                let name = match () {
-                    () if !named => 0.0,
-                    () if Some(c) == country && flagged(c) => whole_names_width(model, c, placed, true, lane(c), cx),
-                    () => least_name_width(model, c, placed, cx) + lane(c),
-                };
+                let name = if named { least_name_width(model, c, placed, cx) + lane(c) } else { 0.0 };
                 shrinks(c).then_some(st.slim_width.max(name).max(least_head(model, c, sorted, cx)))
             })
             .collect();
@@ -716,6 +712,9 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
                 let l = model.look(c);
                 if grows(c) && l.kind.text_like() {
                     let want = desired_content(model, c, cx);
+                    if want > 0.0 { ((want + pad2).ceil() - w).max(0.0) } else { 0.0 }
+                } else if l.kind == Kind::Flags && named(c) && set(c).is_none() {
+                    let want = flag_names_width(model, c, cx);
                     if want > 0.0 { ((want + pad2).ceil() - w).max(0.0) } else { 0.0 }
                 } else {
                     0.0
@@ -789,7 +788,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
         }
         let country_who = shown_who == Some(c);
         let form = if look.kind == Kind::Figure { fitted_form(model, c, placed, (width - lead - trail - st.cell_pad_x - st.cell_pad_x).max(0.0), compacted.contains(&c), sorted == Some(c), cx) } else { column_form(model, c, compacted.contains(&c)) };
-        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, names: names(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || form.compacted(), form });
+        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, names: named(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || form.compacted(), form });
         x += width;
     }
     Fit { cols, rank_w, rank_folded: ranked > 0.0 && rank_w == 0.0, markers, content: x, pinned_w, hidden, folded, squeezed, terse: false, natural, room: width }

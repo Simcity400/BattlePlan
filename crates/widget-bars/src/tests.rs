@@ -3502,7 +3502,7 @@ fn flag_of(tag: &str) -> Art {
 }
 
 #[test]
-fn a_bar_column_shows_every_countrys_name_whole_or_every_flag_alone() {
+fn a_bar_column_keeps_a_word_of_every_country_name_or_shows_every_flag_alone() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race(1, "Factories", Format::Integer);
     b.row("SPA", Who::named("Nationalist Spain", Paint::Series(1)).art(flag_of("SPA")), known(94));
@@ -3514,7 +3514,8 @@ fn a_bar_column_shows_every_countrys_name_whole_or_every_flag_alone() {
         let l = layout_of(&kit, &m, None, w, 200.0);
         let named: Vec<String> = ["SPA", "ITA"].iter().map(|key| texts(&l, key).into_iter().filter(|t| t.chars().any(char::is_alphabetic)).collect::<Vec<_>>().join(" ")).collect();
         for n in &named {
-            assert!(n.is_empty() || ["Nationalist Spain", "Italy"].contains(&n.as_str()), "at {w} px a country's name {n:?} is cut where its flag could stand alone");
+            let kept = n.trim_end_matches('\u{2026}');
+            assert!(n.is_empty() || ["Nationalist Spain", "Italy"].contains(&n.as_str()) || (n.ends_with('\u{2026}') && "Nationalist Spain".starts_with(&format!("{kept} "))), "at {w} px a country's name {n:?} is whole or cut after a whole word");
         }
         assert_eq!(named[0].is_empty(), named[1].is_empty(), "at {w} px one country is named and another shows its flag alone: {named:?}");
         bare += usize::from(named.iter().all(String::is_empty));
@@ -3522,7 +3523,7 @@ fn a_bar_column_shows_every_countrys_name_whole_or_every_flag_alone() {
             assert!(!l.placed(&RowKey::from(key)).unwrap().spoken.name.is_empty(), "at {w} px a flag shown alone still names its country to a screen reader");
         }
     }
-    assert!(bare > 0, "some width is too narrow for Nationalist Spain, so Italy's flag stands alone with it");
+    assert!(bare > 0, "some width is too narrow for any first word, so every flag stands alone");
     let narrow = layout_of(&kit, &m, None, 200.0, 200.0);
     assert!(texts(&narrow, "INF").iter().any(|t| t.starts_with("Inf")), "a row with no flag keeps a shortened name: {:?}", texts(&narrow, "INF"));
 }
@@ -3620,4 +3621,37 @@ fn a_signed_race_never_runs_its_bars_into_its_figures() {
         let g = layout_of(&kit, &m, None, w, 200.0).geo;
         assert!(g.plot_right <= g.readout_x - g.gap + 0.5, "at {w} px the bars reach {} into the figures starting at {}", g.plot_right, g.readout_x);
     }
+}
+
+#[test]
+fn a_paired_name_column_takes_free_room_and_keeps_a_word_of_every_country_beside_its_flag() {
+    let kit = Kit::new();
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let long = "Grand Duchy of the Western Marches and the Northern Coastal Isles";
+    let mut b = BarsBuilder::butterfly(1, "Industry Received", "Industry Sent", Format::Integer);
+    b.name_header("Country").ratio(RatioTone::Neutral, 2);
+    for (i, (tag, name)) in [("VES", "Vessin"), ("KOR", "Korrland of the Upper Valleys"), ("GDW", long)].into_iter().enumerate() {
+        b.sides_row(tag, Who::named(name, Paint::Series(i as u8)).art(flag(tag)), known(100 * (i as i64 + 1)), known(50));
+    }
+    let m = b.build().unwrap();
+    let mut cut = 0;
+    for w in [560.0, 420.0, 330.0] {
+        let l = layout_of(&kit, &m, None, w, 260.0);
+        let said = |k: &str| texts(&l, k).into_iter().filter(|t| t.chars().any(char::is_alphabetic)).collect::<Vec<_>>().join(" ");
+        let (ves, kor, gdw) = (said("VES"), said("KOR"), said("GDW"));
+        if l.geo.names.named() {
+            assert_eq!(ves, "Vessin", "at {w} px a short name stays whole beside a long one");
+            for (t, n) in [(&kor, "Korrland of the Upper Valleys"), (&gdw, long)] {
+                let kept = t.trim_end_matches('\u{2026}');
+                assert!(t == n || (t.ends_with('\u{2026}') && n.starts_with(&format!("{kept} "))), "at {w} px {t:?} is whole or cut after a whole word");
+                cut += usize::from(t.ends_with('\u{2026}'));
+            }
+        } else {
+            assert!(ves.is_empty() && kor.is_empty() && gdw.is_empty(), "at {w} px a column too narrow for a first word shows every flag alone");
+        }
+    }
+    let l = layout_of(&kit, &m, None, 560.0, 260.0);
+    let said = |k: &str| texts(&l, k).into_iter().filter(|t| t.chars().any(char::is_alphabetic)).collect::<Vec<_>>().join(" ");
+    assert_eq!(said("KOR"), "Korrland of the Upper Valleys", "at the default size the name column takes the room a middling name needs");
+    assert!(cut > 0, "the longest name is shortened after whole words rather than costing the column its names");
 }
