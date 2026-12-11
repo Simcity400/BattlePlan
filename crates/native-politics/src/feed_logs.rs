@@ -22,7 +22,7 @@ use widget_data::date::format_date_time;
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
-use crate::occurrence::{self, DecisionScope, Naming};
+use crate::occurrence::{self, Aim, DecisionScope, Naming};
 
 pub const SCRIPT_EVENT: u8 = 8;
 pub const NEWS_EVENT: u8 = 9;
@@ -128,7 +128,7 @@ const CHOICE_INPUTS: [Input; 4] = [
 
 pub static DECISIONS: Descriptor = Descriptor {
     name: "politics.decisions",
-    version: 5,
+    version: 7,
     title: "Decisions",
     shape: Shape::Log,
     key: "One occurrence for every decision the recording saw taken or activated, born at its first recorded event; its child rows are the decision's dated events, linked by the recording's opener",
@@ -564,9 +564,14 @@ pub(crate) fn decision_cells(definitions: &Definitions, naming: Naming<'_>, owne
     Some((name, decision_category(definitions, owner, token), art))
 }
 
-pub(crate) fn decision_scope(definitions: &Definitions, token: Option<&str>, actor: Option<u32>, target: Option<Option<u32>>, state_target: bool) -> DecisionScope {
-    let known = token.is_some_and(|token| matches!(definitions.decision(token), Ok(Some(decision)) if !decision.state_in_title));
-    DecisionScope { actor, target, state_in_title: state_target || !known }
+pub(crate) fn decision_scope(definitions: &Definitions, token: Option<&str>, actor: Option<u32>, country: Option<Option<u32>>, state: Option<i64>) -> DecisionScope {
+    let plain = token.is_some_and(|token| matches!(definitions.decision(token), Ok(Some(decision)) if !decision.state_in_title));
+    let aim = match (country, state.and_then(|state| u32::try_from(state).ok()).filter(|&state| state > 0)) {
+        (Some(target), _) => Aim::Country(target),
+        (None, Some(state)) => Aim::State(state),
+        (None, None) => Aim::Untargeted,
+    };
+    DecisionScope { actor, aim, highlights: !plain }
 }
 
 fn decision_named_cells(definitions: &Definitions, names: &Names, scripted: &Scripted, key: &NameKey) -> Option<[Cell; 5]> {
@@ -1487,7 +1492,7 @@ impl FeedLog {
                     _ => None,
                 };
                 let aimed = edge.country_target.map(|id| self.slot(None, Some(id), NO_TARGET).1.and_then(|slot| u32::try_from(slot).ok()));
-                let scope = decision_scope(&self.definitions, edge.token.as_deref(), actor_u32, aimed, edge.numeric_target.is_some_and(|state| state > 0));
+                let scope = decision_scope(&self.definitions, edge.token.as_deref(), actor_u32, aimed, edge.numeric_target);
                 let named = NameKey::List(vec![decision_key(edge.token.as_deref(), look.as_ref()), place_key(edge), occurrence::decision_key(edge.hour, scope), occurrence::country_key(edge.hour, actor_u32)]);
                 let [name, category, art, place, token] = decision_named_cells(&self.definitions, &self.names, &self.scripted, &named).expect("a decision key the fold just made reads");
                 let target = match edge.country_target {

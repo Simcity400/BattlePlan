@@ -179,7 +179,7 @@ const INPUTS: [Input; 18] = [
 
 pub static FEED_LOG: Descriptor = Descriptor {
     name: "politics.feed",
-    version: 7,
+    version: 9,
     title: "Event feed",
     shape: Shape::Log,
     key: "One occurrence for every dated event the recording holds or derives of the kinds the feed lists: native war, peace, annexation, release, state and guarantee events, country or news events fired, options chosen, decisions, event windows, nuclear strikes, war starts, capitulations, inferred peace (amended when a late native peace arrives), faction joins and departures, subject relations and finished special projects; its child rows are the event's recorded details",
@@ -1588,8 +1588,7 @@ impl Feed {
             };
             let aimed = if aimed.slot().is_some() && aimed == actor { Party::Nobody } else { aimed };
             let look = token.as_ref().map(|_| self.look.decision_look(&self.holding, appearance, parties_in, actor.slot(), actor_id));
-            let state_target = n(f.numeric_target).is_some_and(|state| state > 0);
-            let scope = feed_logs::decision_scope(&self.definitions, token.as_deref(), actor.slot(), title_target, state_target);
+            let scope = feed_logs::decision_scope(&self.definitions, token.as_deref(), actor.slot(), title_target, n(f.numeric_target));
             let event = code(words::DECISION, [feed_logs::decision_key(token.as_deref(), look.as_ref()), occurrence::decision_key(date, scope)]);
             if let Some(token) = &token {
                 details.push(Detail::named(date, "Decision category", code(words::CATEGORY, [spelling(token), occurrence::country_key(date, actor.slot())])));

@@ -77,7 +77,8 @@ impl DefinitionSource for Content {
 
     fn decision(&self, token: &str) -> Result<Option<definitions::Decision>, String> {
         let defined = matches!(token, "synth_dec_bridge" | "synth_dec_border" | "synth_dec_mission" | "synth_dec_abort" | "synth_dec_demand");
-        Ok(defined.then(|| definitions::Decision { category: "synth_cat_works".to_owned(), state_in_title: false }))
+        let highlighted = matches!(token, "synth_dec_sweep" | "synth_dec_invite" | "synth_dec_rally");
+        Ok((defined || highlighted).then(|| definitions::Decision { category: "synth_cat_works".to_owned(), state_in_title: highlighted }))
     }
 
     fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> {
@@ -112,7 +113,7 @@ impl DefinitionSource for Content {
             "synth_dec_border" if tag == "MNN" => Ok(Some("MNN_synth_dec_border".to_owned())),
             "synth_dec_mission" => Ok(Some("synth_dec_mission".to_owned())),
             "synth_dec_abort" => Ok(Some("synth_dec_abort".to_owned())),
-            "synth_dec_demand" => Ok(Some("synth_dec_demand".to_owned())),
+            "synth_dec_demand" | "synth_dec_sweep" | "synth_dec_invite" | "synth_dec_rally" => Ok(Some(token.to_owned())),
             _ => Ok(None),
         }
     }
@@ -539,6 +540,9 @@ const ENVOY_DESCRIPTION: &str = "The [ROOT.GetAdjective] court receives them.";
 const ENVOY_OPTION: &str = "Welcome the [From.GetAdjective] envoy";
 const DEMAND: &str = "Demand Tribute from [FROM.GetNameDef]";
 const WORKS: &str = "[ROOT.GetAdjective] Works";
+const SWEEP: &str = "Sweep [From.GetName] for [ROOT.GetAdjective] Rebels";
+const INVITE: &str = "Invite [FROM.GetNameDef] to [ROOT.GetNameDef]";
+const RALLY: &str = "Rally [From.GetName] for [ROOT.GetNameDef]";
 
 struct Scripted;
 
@@ -550,6 +554,9 @@ impl Scripted {
             "synth_event_envoy.a" => Some(ENVOY_OPTION),
             "synth_dec_demand" => Some(DEMAND),
             "synth_cat_works" => Some(WORKS),
+            "synth_dec_sweep" => Some(SWEEP),
+            "synth_dec_invite" => Some(INVITE),
+            "synth_dec_rally" => Some(RALLY),
             _ => None,
         }
     }
@@ -601,6 +608,7 @@ impl ScriptedSource for InScopes {
             match (&held.holds, &held.names) {
                 (Holds::Country(_), Some(names)) => Ok(names[which].to_string()),
                 (Holds::Country(slot), None) => Ok(format!("slot {slot} at hour {hour}")),
+                (Holds::State(state), _) => Ok(format!("state {state} at hour {hour}")),
                 (other, _) => Err(format!("{key}: {other:?}")),
             }
         };
@@ -609,7 +617,9 @@ impl ScriptedSource for InScopes {
             .replace("[From.GetNameDef]", &name(this.from, 1)?)
             .replace("[FROM.GetNameDef]", &name(this.from, 1)?)
             .replace("[From.GetAdjective]", &name(this.from, 2)?)
-            .replace("[ROOT.GetAdjective]", &name(this.root, 2)?))
+            .replace("[ROOT.GetAdjective]", &name(this.root, 2)?)
+            .replace("[ROOT.GetNameDef]", &name(this.root, 1)?)
+            .replace("[From.GetName]", &name(this.from, 0)?))
     }
 }
 
@@ -635,6 +645,9 @@ fn envoys(hour: u32) -> Vec<FeedEventRow> {
             FeedEventRow { scopes: Recorded::Value(graph), instance: Some(80), ..edge(1, h, feed_logs::SCRIPT_EVENT, MNN, KRR, "synth_event_envoy") },
             FeedEventRow { instance: Some(81), ..edge(2, h, feed_logs::SCRIPT_EVENT, MNN, KRR, "synth_event_envoy") },
             FeedEventRow { country_target: Some(MNN), ..edge(3, h, feed_logs::SELECTED, KRR, 0, "synth_dec_demand") },
+            FeedEventRow { numeric_target: Some(7), ..edge(5, h, feed_logs::SELECTED, KRR, 0, "synth_dec_sweep") },
+            FeedEventRow { country_target: Some(MNN), ..edge(6, h, feed_logs::SELECTED, KRR, 0, "synth_dec_invite") },
+            FeedEventRow { numeric_target: Some(-1), ..edge(7, h, feed_logs::SELECTED, KRR, 0, "synth_dec_rally") },
         ],
         2 => vec![FeedEventRow { opener: Some(1), option: Some(0), instance: Some(80), ..edge(4, h, feed_logs::EVENT_OPTION, MNN, KRR, "synth_event_envoy") }],
         _ => Vec::new(),
@@ -687,9 +700,15 @@ fn event_and_decision_text_is_named_in_the_scopes_its_occurrence_recorded() {
     assert!(matches!(&unscoped.cells[choice::OPTION], Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == feed_logs::UNSEEN), "an event the recording never saw the game hold for a choice says so");
 
     let mut decisions = dataset_fixtures::log(&campaign, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
-    let demand = &decisions.page(1, all()).rows[0].occurrence;
-    assert_eq!(words(&demand.cells[decision::NAME]).as_deref(), Some("Demand Tribute from slot 1 at hour 1"), "a targeted decision's FROM is its target at the hour it was taken");
+    let taken = decisions.page(1, all());
+    let named = |token: &str| taken.rows.iter().find(|row| words(&row.occurrence.cells[decision::TOKEN]).as_deref() == Some(token)).unwrap().occurrence.cells[decision::NAME].clone();
+    assert_eq!(words(&named("synth_dec_demand")).as_deref(), Some("Demand Tribute from slot 1 at hour 1"), "a targeted decision's FROM is its target at the hour it was taken");
+    let demand = &taken.rows.iter().find(|row| words(&row.occurrence.cells[decision::TOKEN]).as_deref() == Some("synth_dec_demand")).unwrap().occurrence;
     assert_eq!(words(&demand.cells[decision::CATEGORY]).as_deref(), Some("slot 0 at hour 1 Works"), "a category is named for the deciding country");
+    assert_eq!(words(&named("synth_dec_sweep")).as_deref(), Some("Sweep state 7 at hour 1 for slot 0 at hour 1 Rebels"), "a decision taken on a state names it as FROM, and its owner stays ROOT though a state joins its title");
+    assert_eq!(words(&named("synth_dec_invite")).as_deref(), Some("Invite slot 1 at hour 1 to slot 0 at hour 1"), "a highlighted decision on a country keeps its owner and its target");
+    let rally = named("synth_dec_rally");
+    assert_eq!(partial(&rally).as_deref(), Some("Rally \u{2039}name\u{203a} for \u{2039}name\u{203a}"), "an untargeted decision whose title takes a highlighted state the recording does not hold keeps that part a pill");
 }
 
 fn omens(hour: u32) -> Vec<FeedEventRow> {
