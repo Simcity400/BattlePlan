@@ -464,12 +464,13 @@ fn land_losses_months_sums_surviving_armies_per_calendar_month_and_resets_at_mon
     let read = dataset_fixtures::series(&campaign, reg, &instance);
     let key = views::series::part_key;
 
-    assert_eq!(read.at(jan_end, key(0, GROUND_PART)), Held::Value(600));
-    assert_eq!(read.at(jan_end, key(0, AIR_PART)), Held::Value(100));
-    assert_eq!(read.at(jan_end, key(0, NAVY_PART)), Held::Value(20));
+    let late = |value: i64| Held::AtLeast(value, Arc::from(losses_month_totals::READ_LATE));
+    assert_eq!(read.at(jan_end, key(0, GROUND_PART)), late(600), "January was read only from late in the month, so its month so far is a lower bound");
+    assert_eq!(read.at(jan_end, key(0, AIR_PART)), late(100));
+    assert_eq!(read.at(jan_end, key(0, NAVY_PART)), late(20));
     assert!(
-        matches!(read.at(jan_end, key(1, GROUND_PART)), Held::Missing(why) if why.as_ref() == losses_month_totals::NOT_LOGGED),
-        "a country no one plays has its battles against countries the game runs left out of the game's log, so an empty log is not zero"
+        matches!(read.at(jan_end, key(1, GROUND_PART)), Held::Missing(why) if why.as_ref() == losses_month_totals::READ_LATE),
+        "an empty log in a month read only from late in it is not zero"
     );
 
     assert_eq!(read.at(feb_start, key(0, GROUND_PART)), Held::Value(0));
@@ -825,7 +826,28 @@ fn a_country_no_one_plays_has_only_its_battles_against_players_in_the_games_log_
     assert!(matches!(read.at(hour, key(1, GROUND_PART)), Held::AtLeast(310, _)), "{:?}", read.at(hour, key(1, GROUND_PART)));
     assert!(matches!(read.at(hour, key(1, AIR_PART)), Held::Missing(_)));
     assert!(matches!(read.at(LOSSES_FEB_START + 2, key(2, GROUND_PART)), Held::Missing(_)), "before anyone plays it, its month so far is not zero");
-    assert_eq!(read.at(hour, key(2, GROUND_PART)), Held::Value(0), "once played, the hour's figure is the log's");
+    assert!(matches!(read.at(hour, key(2, GROUND_PART)), Held::Missing(why) if why.as_ref() == losses_month_totals::NOT_LOGGED), "played from part way through the month, its month so far still misses the battles of the hours no one played it");
+
+    let loaded = |handed: i32| {
+        let recording = dataset::testing::recording_runs(&[(LOSSES_FEB_START, 6), (LOSSES_FEB_START + 5, 5)], move |synthetic, _, ordinal| {
+            let hour = LOSSES_FEB_START + ordinal as i32;
+            snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+            snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+            snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
+            played(synthetic, 100, if hour >= LOSSES_FEB_START + 3 { &[100, 101] } else { &[100] });
+            snapshot(synthetic, TableId::OrdersGroups, &[OrdersGroupRow { handle: 1u64 << 32 | 1, country: 101, is_army_group: 0, ..OrdersGroupRow::default() }]);
+            snapshot(synthetic, TableId::CombatLogGroups, &[CombatLogGroupRow { country: 101, group: 1u64 << 32 | 1, ordinal: 0 }]);
+            snapshot(synthetic, TableId::CombatLogManpower, &[CombatLogManpowerRow { country: 101, group: 1, ordinal: 0, reason: 0, date: LOSSES_FEB_START + 1, losses_0: 310, losses_1: 0, losses_2: 0 }]);
+        });
+        let campaign = Campaign { facts: Facts::default(), recording, stretches: vec![(0, LOSSES_FEB_START, LOSSES_FEB_START + 5), (1, LOSSES_FEB_START + 5, LOSSES_FEB_START + 9)], span: Span::new(LOSSES_FEB_START, LOSSES_FEB_START + 9).unwrap(), witnessed: BTreeMap::new() };
+        dataset_fixtures::across_a_load(&campaign, Registration::Stream(&losses_months::DATASET), &LOSSES_MONTHS.instance(LOSSES_MONTHS.defaults()), (0, LOSSES_FEB_START), (1, LOSSES_FEB_START + 5, LOSSES_FEB_START + 9), handed)
+    };
+    let taken_up = loaded(LOSSES_FEB_START + 5);
+    assert!(
+        matches!(taken_up.series.get(&key(1, GROUND_PART)), Some(Held::AtLeast(310, why)) if why.as_ref() == losses_month_totals::NOT_LOGGED),
+        "a load that takes up the hour of the load keeps the month's unplayed hours: {:?}",
+        taken_up.series.get(&key(1, GROUND_PART))
+    );
 }
 
 #[test]

@@ -2601,6 +2601,7 @@ fn the_folds_that_take_up_the_hour_of_a_load_are_those_whose_ledgers_start_empty
         "air.losses",
         "land.leader-career",
         "land.leader-choices",
+        "land.losses-months",
         "naval.losses",
         "naval.sunk-classes",
         "politics.power-spending",
@@ -2615,7 +2616,7 @@ fn the_folds_that_take_up_the_hour_of_a_load_are_those_whose_ledgers_start_empty
         "production.spending-months",
         "wars.scoreboard",
     ]);
-    assert_eq!(taking, want, "every fold summing a ledger the collector starts empty at a load takes up the parent's reading of the hour of the load, and no fold that reads its ledger again does");
+    assert_eq!(taking, want, "every fold summing a ledger the collector starts empty at a load takes up the parent's reading of the hour of the load, and so does the army losses' month so far, which carries the month's unplayed hours across it; no other fold that reads its ledger again does");
 }
 
 #[test]
