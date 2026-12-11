@@ -353,11 +353,13 @@ pub struct Ledger {
     told: Scalars,
     keyed: Keyed,
     itemised: HashSet<u64>,
+    known: Kept<u128, ()>,
 }
 
 const SCALARS: u8 = handover::OWN;
 const CONTRACTS: u8 = handover::OWN + 1;
 const OPEN: u8 = handover::OWN + 2;
+const KNOWN: u8 = handover::OWN + 3;
 
 fn small(r: &mut Reader<'_>) -> Result<i32, CodecError> {
     i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
@@ -534,6 +536,7 @@ impl Ledger {
             told: Scalars::default(),
             keyed: Keyed::default(),
             itemised: HashSet::new(),
+            known: Kept::new(),
         }
     }
 
@@ -553,6 +556,7 @@ impl Ledger {
         }
         self.contracts.clear();
         self.open.clear();
+        self.known.clear();
         self.ended.clear();
         self.next = 0;
         self.dark = None;
@@ -668,8 +672,17 @@ impl Ledger {
         if !terms.complete() {
             return;
         }
-        let rows = if terms.whole || at.fresh { terms.rows() } else { terms.touched() };
+        let rows = terms.rows();
+        let present: HashSet<u128> = rows.iter().map(|&(_, key)| key).collect();
+        let gone: Vec<u128> = self.known.keys().filter(|key| !present.contains(key)).copied().collect();
+        for key in gone {
+            self.known.remove(&key);
+        }
         for (slot, key) in rows {
+            if self.known.contains_key(&key) {
+                continue;
+            }
+            self.known.insert(key, ());
             let (seller, agreement, request) = (i64::from((key >> 72) as u32), (key >> 8) as u64, key as u8 == 0);
             if self.still_open(Opened(Some(seller), agreement, request)).is_some() {
                 continue;
@@ -927,6 +940,7 @@ impl Stream for Ledger {
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.contracts.settle();
         self.open.settle();
+        self.known.settle();
         self.out.take(out)
     }
 
@@ -936,11 +950,11 @@ impl Stream for Ledger {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.out.export(handover::LOG, out) && self.contracts.export(CONTRACTS, out, put_contract) && self.open.export(OPEN, out, put_id)
+        self.out.export(handover::LOG, out) && self.contracts.export(CONTRACTS, out, put_contract) && self.open.export(OPEN, out, put_id) && self.known.export(KNOWN, out, |_, _| {})
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::LOG, CONTRACTS, OPEN])?;
+        handover::claimed(records, &[SCALARS, handover::LOG, CONTRACTS, OPEN, KNOWN])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the market ledger's loose fields are not one record".to_owned());
@@ -951,7 +965,8 @@ impl Stream for Ledger {
         self.told.import();
         self.out.import(handover::LOG, records)?;
         self.contracts.import(CONTRACTS, records, contract_of)?;
-        self.open.import(OPEN, records, id_of)
+        self.open.import(OPEN, records, id_of)?;
+        self.known.import(KNOWN, records, |_| Ok(()))
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -959,7 +974,8 @@ impl Stream for Ledger {
         let log = self.out.changed(handover::LOG, out);
         let contracts = self.contracts.changed(CONTRACTS, out, put_contract);
         let open = self.open.changed(OPEN, out, put_id);
-        scalars && log && contracts && open
+        let known = self.known.changed(KNOWN, out, |_, _| {});
+        scalars && log && contracts && open && known
     }
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
