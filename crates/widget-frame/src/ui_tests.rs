@@ -1645,8 +1645,11 @@ fn every_declaration_through_out_survives_a_kept_group() {
     for (name, _) in &listed {
         assert!(methods.iter().any(|m| m == name), "{name} is listed but Out has no such method");
     }
-    let draw = |out: &mut Out<u8>, stamp: Stamp| {
+    let draw = |out: &mut Out<u8>, stamp: Stamp, scene: Option<&Scene>| {
         out.begin();
+        if let Some(scene) = scene {
+            out.b.bind(scene);
+        }
         out.group(Key::of("g"), stamp, |out| {
             for (_, declare) in declarations() {
                 declare(out);
@@ -1657,11 +1660,11 @@ fn every_declaration_through_out_survives_a_kept_group() {
     let stamp = Stamp::fresh();
     let mut kept: Out<u8> = Out::new();
     let mut scene = Scene::new();
-    draw(&mut kept, stamp);
+    draw(&mut kept, stamp, None);
     scene.reconcile_from(&mut kept.b, Fades::NONE);
-    draw(&mut kept, stamp);
+    draw(&mut kept, stamp, Some(&scene));
     let mut fresh: Out<u8> = Out::new();
-    draw(&mut fresh, stamp);
+    draw(&mut fresh, stamp, None);
     let (a, b) = (kept.picture(), fresh.picture());
     assert_eq!(a.moving, b.moving, "moving");
     assert_eq!(a.axes, b.axes, "axis");
