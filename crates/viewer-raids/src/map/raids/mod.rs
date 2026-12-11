@@ -701,12 +701,11 @@ fn sites(
     states: &BTreeMap<u32, content_reader_states::states::StateDefinition>,
     buildings: &Buildings,
 ) -> io::Result<BTreeMap<(u32, Site), Vec<u32>>> {
-    let raw: Vec<(u32, u8, Vec<u32>)> = content_reader_layers::disk_cache::cached_content(
-        layers,
+    let raw: Vec<(u32, u8, Vec<u32>)> = layers.cached_content(
         "raids",
         "sites",
         1,
-        || {
+        |layers| {
             let mut out: BTreeMap<(u32, u8), Vec<u32>> = BTreeMap::new();
             for slot in content_reader_map::positions::read_buildings(layers)? {
                 let Some(province) = province_at(map, slot.x, slot.z) else {

@@ -345,7 +345,7 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
     let wide = draw(&kit, &m, None, &TableState::default(), body(room, 200.0));
     assert!(wide.layout.fit.hidden.is_empty());
     let total: f32 = wide.layout.fit.rank_w + wide.layout.fit.cols.iter().map(|c| c.width).sum::<f32>();
-    assert!((total - room).abs() < 1e-3, "spare width is given out: {total} of {room}");
+    assert!(total <= room + 1e-3, "the columns never take more than the room: {total} of {room}");
     let tip = tooltip(&m, &narrow.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Column 5"), "a hidden column's value stays in the tooltip");
 
@@ -979,6 +979,10 @@ fn a_table_says_part_not_recorded_for_the_rows_it_shows_and_not_for_those_its_to
     t.row("d1").text(decision, TextValue::Partial { text: Text::new("Eliminate \u{2039}adjective\u{203a} Guerrillas").unwrap(), reason: reason(unread_part), bound: Bound::Partial });
     let decisions = t.build().unwrap().into_model();
     assert_eq!(TableFamily::part_not_recorded(&decisions).as_deref(), Some(unread_part), "a text read in part is said in the foot like a figure read in part");
+    let mut t = TableBuilder::log(1, None);
+    let named = t.who("decision", "Decision").id();
+    t.row("d1").who(named, Who::new(TextValue::Partial { text: Text::new("Eliminate \u{2039}name\u{203a} Guerrillas").unwrap(), reason: reason(unread_part), bound: Bound::Partial }));
+    assert_eq!(TableFamily::part_not_recorded(&t.build().unwrap().into_model()).as_deref(), Some(unread_part), "and so is a name read in part");
     let left_out = table(known(1), bound(2), Some(1));
     assert_eq!(TableFamily::part_not_recorded(&left_out), None, "a top is applied as the table is laid out");
     assert_eq!(decided(&left_out), Some(None), "so the rows it keeps decide: the lower bound it leaves out is not said");
@@ -1078,8 +1082,8 @@ fn a_narrow_table_shows_a_countrys_name_whole_or_its_flag_alone_and_keeps_its_fi
         let head = l.heads.iter().find(|h| h.column == amount.index()).unwrap();
         assert_eq!(glyphs(&head.text), "On Market", "at {w} px the sorted heading is cut while the names beside it can still fold to a whole word");
     }
-    assert!(alone > 0, "some width is too narrow for a whole name, so that row shows its flag alone");
-    assert!(flags > 0, "some width is too narrow for any whole word, so the names give way to the figures");
+    assert_eq!(alone, 0, "a column that shows names shows every one whole, never one row's flag alone beside its neighbours' names");
+    assert!(flags > 0, "some width is too narrow for every whole name, so the whole column shows its flags alone");
 }
 
 #[test]
@@ -4080,7 +4084,7 @@ fn name_column_reclaims_slack_from_short_text_and_date_columns_and_ellipsizes_ov
 }
 
 #[test]
-fn a_country_too_long_for_its_cell_shows_its_flag_alone_and_keeps_its_full_accessible_name() {
+fn a_column_with_one_country_too_long_for_its_cell_shows_every_flag_alone_and_keeps_each_full_accessible_name() {
     let kit = Kit::new();
     let long = "Democratic Republic of the Very Long Federation Name";
     let mut t = TableBuilder::new(1);
@@ -4101,13 +4105,18 @@ fn a_country_too_long_for_its_cell_shows_its_flag_alone_and_keeps_its_full_acces
             _ => None,
         })
     };
-    assert_eq!(drawn_of("ITA").as_deref(), Some("Italy"), "a country that fits keeps its name beside one that overflows");
+    assert_eq!(drawn_of("ITA"), None, "a country whose name would fit shows its flag alone when another in its column cannot, so no name looks missing");
     assert_eq!(drawn_of("DRC"), None, "a country whose name does not fit whole shows its flag alone, never a cut name or its tag");
     assert!(drawn_of("gun").is_some_and(|g| g.starts_with("Infan") && g != "ITA"), "a row that belongs to a country but names something else keeps its own label, shortened: {:?}", drawn_of("gun"));
     let row_node = d.scene.semantics().into_iter().find(|n| n.role == Role::Row && n.name == long).expect("full country name is accessible row name");
     assert_eq!(row_node.name, long);
     let tip = crate::family::tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("DRC"))).unwrap();
     assert_eq!(tip.title, long);
+    assert!(d.scene.semantics().into_iter().any(|n| n.role == Role::Row && n.name == "Italy"), "a flag shown alone still names its country to a screen reader");
+    assert_eq!(crate::family::tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("ITA"))).unwrap().title, "Italy", "and on hover");
+    let wide = draw(&kit, &m, None, &TableState::default(), body(900.0, 200.0));
+    let named = |key: &str| wide.layout.placed(&RowKey::from(key)).unwrap().outs.iter().find(|o| o.column == who.index()).unwrap().marks.iter().any(|mk| matches!(mk, crate::layout::Mark::Text { .. }));
+    assert!(named("ITA") && named("DRC"), "a column with room for every name shows them all");
 }
 
 struct FamilyMeasure {
@@ -4359,3 +4368,25 @@ fn a_feed_flag_stands_without_its_country_name_so_a_failed_one_carries_its_tag()
     }
 }
 
+
+#[test]
+fn a_sparse_table_sizes_its_columns_to_their_content_and_leaves_the_spare_room_after_them() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let stretch = t.text("stretch", "Stretch").id();
+    let recorded = t.figure("recorded", "Recorded", Format::Integer).id();
+    let playing = t.figure("playing", "Playing", Format::Integer).id();
+    t.row("a").label(stretch, "16 Oct 1940 \u{b7} 06:00").value(recorded, known(912)).value(playing, known(826));
+    let m = t.build().unwrap().into_model();
+    let st = &kit.styles.table;
+    for w in [900.0, 1400.0] {
+        let l = draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout;
+        let col = |c: usize| l.fit.cols.iter().find(|x| x.column == c).unwrap();
+        let name = col(stretch.index());
+        let words = cx.text.width("16 Oct 1940 \u{b7} 06:00", &cx.ty(st.name_font)).max(cx.text.width("Stretch", &cx.ty(st.head_font)));
+        assert!(name.width - name.lead - name.trail <= (words + st.cell_pad_x + st.cell_pad_x).ceil() + 1.0, "at {w} px the stretch column is {} wide for {words} of words, so its figures sit far from it", name.width);
+        let last = col(playing.index());
+        assert!(last.x + last.width < w - 100.0, "at {w} px the spare room sits after the figures, not between them and the name: the group ends at {}", last.x + last.width);
+    }
+}

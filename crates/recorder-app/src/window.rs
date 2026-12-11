@@ -140,6 +140,7 @@ fn work_area(bounds: Area) -> Option<Area> {
 
 impl PanelWindow {
     pub fn open(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<AppEvent>, instance: u64) -> Result<Self, String> {
+        let settings = kit::read_settings();
         let attributes = Window::default_attributes()
             .with_title(app_update::recorder_name())
             .with_decorations(false)
@@ -148,7 +149,7 @@ impl PanelWindow {
             .with_window_level(WindowLevel::AlwaysOnTop)
             .with_visible(false)
             .with_active(true)
-            .with_inner_size(LogicalSize::new(panel::WIDTH, panel::OPENING_HEIGHT))
+            .with_inner_size(LogicalSize::new(panel::width(kit::type_factor(&settings)), panel::OPENING_HEIGHT))
             .with_skip_taskbar(true)
             .with_undecorated_shadow(true)
             .with_window_icon(Icon::from_resource(1, None).ok());
@@ -156,9 +157,8 @@ impl PanelWindow {
         let gpu = Gpu::new(&window)?;
         let ctx = egui::Context::default();
         ctx.set_fonts(kit::fonts());
-        let settings = kit::read_settings();
         let dark = window.theme().is_none_or(|theme| theme == winit::window::Theme::Dark);
-        let kit = Kit::new(&kit::theme(&settings, kit::mode(&settings, dark)), kit::reduced(&settings));
+        let kit = Kit::new(&kit::theme(&settings, kit::mode(&settings, dark)), kit::reduced(&settings), kit::type_factor(&settings));
         ctx.set_global_style(kit.style());
         let mut state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, event_loop, Some(window.scale_factor() as f32), window.theme(), None);
         state.init_accesskit(event_loop, &window, proxy.clone());
@@ -202,18 +202,7 @@ impl PanelWindow {
         let pictures = &mut self.pictures;
         let mut out = Out::default();
         let mut used = self.height;
-        let output = self.ctx.run_ui(raw, |ui| {
-            let frame = kit.panel();
-            let response = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let content = ui.vertical(|ui| view::draw(ui, kit, model, now, pictures));
-                out = content.inner;
-                content.response.rect.height()
-            });
-            kit.rim(&ui.ctx().layer_painter(response.response.layer_id), response.response.rect);
-            let margins = frame.total_margin().sum().y;
-            used = (response.inner + margins).ceil();
-        });
+        let output = self.ctx.run_ui(raw, |ui| (out, used) = view::panel(ui, kit, model, now, pictures));
         let delay = output.viewport_output.get(&egui::ViewportId::ROOT).map(|viewport| viewport.repaint_delay);
         self.state.handle_platform_output(&self.window, output.platform_output.clone());
         let background = self.kit.ink(self.kit.c.overlay_plate);
@@ -232,13 +221,17 @@ impl PanelWindow {
                 self.window.set_outer_position(PhysicalPosition::new(placed.x, placed.y));
             }
             None => {
-                let _ = self.window.request_inner_size(LogicalSize::new(panel::WIDTH, f64::from(self.height)));
+                let _ = self.window.request_inner_size(LogicalSize::new(self.width(), f64::from(self.height)));
             }
         }
     }
 
     pub fn height(&self) -> f64 {
         f64::from(self.height)
+    }
+
+    pub fn width(&self) -> f64 {
+        panel::width(self.kit.type_factor)
     }
 
     pub fn show(&self, activate: bool) {

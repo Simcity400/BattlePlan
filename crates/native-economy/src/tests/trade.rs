@@ -484,6 +484,9 @@ fn trade_matrix_view_projects_directed_deliveries_zero_absent_pairs_and_missing_
 fn trade_totals_count_each_hours_paid_ic_across_the_branch_and_a_range_subtracts_its_start() {
     use crate::totals::{ic_at, ic_between};
     let states = states(&trade_campaign(), &crate::trade::TOTALS_DATASET);
+    let registration = Registration::Chain(&crate::trade::TOTALS_DATASET);
+    let descriptor = registration.descriptor();
+    dataset_fixtures::read_again_at_a_load(&trade_campaign(), registration, &descriptor.instance(descriptor.defaults()), (0, 0), 6, 12);
     let total = |hour: u32| {
         let state = at(&states, hour);
         ic_at(state, row(state, "0>1"), COL_IC, i32::try_from(hour).unwrap())

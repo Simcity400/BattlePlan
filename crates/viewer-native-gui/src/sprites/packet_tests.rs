@@ -264,6 +264,7 @@ fn quad(native: draw::Quad) -> Quad {
         shade: 0.,
         anchor: None,
         present: None,
+        zoom: None,
         exact: Some(Exact {
             native: Some(Arc::new(native)),
             corners: [[2., 2.], [14., 2.], [14., 14.], [2., 14.]],
@@ -490,4 +491,18 @@ fn sprite_packet_multiframe_pixels_refusals_bakes_and_arenas_match_fixed_expecta
     );
     assert!(pass.packet_views.capacity() >= 1);
     assert!(pass.bake_views.capacity() >= 1);
+}
+
+#[test]
+fn art_bounds_are_the_drawn_corners_clipped_to_the_scissor_and_placed_by_the_zoom() {
+    let mut drawn = quad(draw(effect(), "art bounds"));
+    drawn.rect = [0.; 4];
+    assert_eq!(drawn.art_bounds(), Some([2., 2., 12., 12.]), "a native quad is measured by its corners");
+    drawn.exact.as_mut().unwrap().scissor = Some([0, 0, 8, 20]);
+    assert_eq!(drawn.art_bounds(), Some([2., 2., 6., 12.]), "and only as far as its clip lets it draw");
+    drawn.exact.as_mut().unwrap().scissor = Some([20, 0, 30, 20]);
+    assert_eq!(drawn.art_bounds(), None, "a quad scrolled out of its list draws nothing");
+    drawn.exact.as_mut().unwrap().scissor = None;
+    drawn.zoom = Some(crate::sprites::Zoom { pivot: [2., 2.], scale: 0.5, shift: [10., 0.] });
+    assert_eq!(drawn.art_bounds(), Some([12., 2., 6., 6.]));
 }

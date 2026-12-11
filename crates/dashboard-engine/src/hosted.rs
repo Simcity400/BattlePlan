@@ -96,6 +96,7 @@ pub struct Presentation {
     pub expand_key: Option<String>,
     pub expand_note: Option<String>,
     pub counted: Option<widget_core::frame::Scope>,
+    pub campaign: Option<String>,
     pub root: Vec<String>,
     pub drill: Vec<String>,
     pub folded: Vec<String>,
@@ -103,7 +104,7 @@ pub struct Presentation {
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, expand: None, expand_key: None, expand_note: None, counted: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new() }
+        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, expand: None, expand_key: None, expand_note: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new() }
     }
 }
 
@@ -157,6 +158,10 @@ pub trait Hosted: Send {
     fn in_flight(&self) -> bool;
 
     fn waiting(&self) -> bool;
+
+    fn quiet(&mut self, quiet: bool);
+
+    fn waited_long(&self) -> bool;
 
     fn takes(&self, reading: &Reading) -> bool;
 

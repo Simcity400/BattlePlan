@@ -607,6 +607,10 @@
   "wheelZoomRatio": 1.25,
   "minZoomCount": 24,
   "dimOpacity": 0.3,
+  "followRestOpacity": 0.45,
+  "readoutPlotMin": 36,
+  "readoutFigureFont": "type-figure-large",
+  "readoutNameFont": "type-label",
   "stackFillOpacity": 1,
   "stackEdge": 0.75,
   "stackRule": "mark-ring",
@@ -1056,15 +1060,6 @@
   "tileNameMinCount": 5,
   "opensRatio": 0.6666666666666666,
   "closesRatio": 0.62,
-  "shadeRatios": [
-   0,
-   0.5,
-   0.25,
-   0.7,
-   0.12,
-   0.38,
-   0.6
-  ],
   "detailNoteRatio": 0.8,
   "detailRoomRatio": 0.5,
   "detailNameMin": 96,
@@ -1075,8 +1070,10 @@
   "tileMin": 0.5,
   "tileTopRatio": 0.6,
   "ringBandRatio": 1.6,
+  "ringOneRatio": 0.95,
   "holeFillRatio": 0.82,
   "holeNameDropRatio": 0.9,
+  "holeNameLineCount": 2,
   "hoverBand": "row-hover",
   "primaryInk": {
    "role": "text-primary",
@@ -1189,6 +1186,14 @@
    "opacity": "hoverMarkOpacity"
   },
   "trackGround": "bar-track",
+  "emptyMark": {
+   "role": "text-tertiary",
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
+  },
   "ownMark": "text-tertiary",
   "partialMark": "warning"
  },
@@ -2086,6 +2091,7 @@
   "exportHeadHeight": 50,
   "exportFootHeight": 60,
   "exportFormWidth": 440,
+  "exportPreviewMinWidth": 360,
   "exportPreviewPad": 22,
   "exportGroupGap": 16,
   "exportRowMinHeight": 44,
@@ -3155,6 +3161,7 @@
   "settingsModalHeaderHeight": 48,
   "settingsModalHeaderPadX": 20,
   "modalElevation": "elevation-modal",
+  "tooltipElevation": "elevation-tip",
   "settingsNavWidth": 248,
   "settingsNavCompactWidth": 184,
   "settingsNavPad": 12,

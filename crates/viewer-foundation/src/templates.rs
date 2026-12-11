@@ -383,14 +383,14 @@ impl TypeAtlas {
             Vec<String>,
         );
         let (size, columns, sheet_size, sheets, cells, index, source_dimensions, declared, warnings): CachedAtlas =
-            content_reader_layers::disk_cache::load_or_build_serde(
-                layers.cache_dir().as_deref(),
+            layers.cached_serde(
                 "counters",
                 "type_atlas",
                 1,
                 key,
-                || {
-                    let (atlas, recipe, _decoded, warnings) = Self::prepare(layers, sprites, decode)?;
+                |traced| {
+                    let (atlas, recipe, _decoded, warnings) =
+                        Self::prepare(&Arc::new(traced.clone()), sprites, decode)?;
                     Ok((
                         recipe.size,
                         recipe.columns,

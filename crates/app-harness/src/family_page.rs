@@ -233,6 +233,7 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
         expand_key: None,
         expand_note: None,
         counted: None,
+        campaign: None,
     }
 }
 

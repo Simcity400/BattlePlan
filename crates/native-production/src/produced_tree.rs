@@ -28,7 +28,6 @@ pub const NEW: &str = "new";
 pub const CONVERSIONS: &str = "conversions";
 pub const REFITS: &str = "refits";
 
-pub const MOST_TYPES: usize = 8;
 pub const OWN_DESIGNS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -250,7 +249,6 @@ pub enum Node {
     Category(Category),
     Kind(usize),
     Purpose(usize, Purpose),
-    Other(Vec<usize>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -328,7 +326,6 @@ impl Produced {
             Node::Top => None,
             Node::Category(c) => Some(c.factory()),
             Node::Kind(k) | Node::Purpose(k, _) => Some(self.kinds[*k].category.factory()),
-            Node::Other(members) => members.first().map(|k| self.kinds[*k].category.factory()),
         }
     }
 
@@ -340,7 +337,6 @@ impl Produced {
             Node::Category(c) => category == *c,
             Node::Kind(k) => kind == *k,
             Node::Purpose(k, p) => kind == *k && leaf.purpose == *p,
-            Node::Other(members) => members.contains(&kind),
         }
     }
 
@@ -365,11 +361,11 @@ impl Produced {
                     Node::Kind(k) => Some(Node::Purpose(k, p)),
                     _ => None,
                 }
-            } else if id.starts_with(OTHER) {
-                match &here {
-                    Node::Category(c) => Some(Node::Other(self.ranked_kinds(*c, None).into_iter().skip(MOST_TYPES - 1).collect())),
-                    _ => None,
+            } else if id.starts_with(OTHER) && matches!(here, Node::Category(_)) {
+                if let Some((_, ids)) = nodes.last_mut() {
+                    ids.push(Arc::clone(id));
                 }
+                continue;
             } else {
                 None
             };
@@ -383,30 +379,15 @@ impl Produced {
     }
 
     fn kind_in(&self, here: &Node, key: &str) -> Option<Node> {
-        let fits = |k: &Kind, at: usize| {
+        let fits = |k: &Kind| {
             *k.key == *key
                 && match here {
                     Node::Category(c) => k.category == *c,
-                    Node::Other(members) => members.contains(&at),
                     Node::Top => true,
                     _ => false,
                 }
         };
-        self.kinds.iter().enumerate().position(|(at, k)| fits(k, at)).map(Node::Kind)
-    }
-
-    fn ranked_kinds(&self, category: Category, countries: Option<&[usize]>) -> Vec<usize> {
-        let mut totals: HashMap<usize, i128> = HashMap::new();
-        for leaf in &self.leaves {
-            let d = &self.designs[leaf.design];
-            if self.kinds[d.kind].category != category || countries.is_some_and(|c| !c.contains(&d.country)) {
-                continue;
-            }
-            *totals.entry(d.kind).or_default() += leaf.ic.measured().map_or(0, Fixed::units);
-        }
-        let mut kinds: Vec<(usize, i128)> = totals.into_iter().collect();
-        kinds.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        kinds.into_iter().map(|(k, _)| k).collect()
+        self.kinds.iter().position(fits).map(Node::Kind)
     }
 
     pub fn name_of(&self, node: &Node, factory: Factory) -> TextValue {
@@ -415,7 +396,6 @@ impl Produced {
             Node::Category(c) => self.category_name(*c),
             Node::Kind(k) => self.kinds[*k].name.clone(),
             Node::Purpose(k, p) => TextValue::Known(Text::new(p.name(self.kinds[*k].category.factory())).expect("fixed label")),
-            Node::Other(members) => TextValue::Known(Text::new(format!("Other ({})", members.len())).expect("fixed label")),
         }
     }
 }
@@ -430,10 +410,6 @@ pub fn title_of(produced: &Produced, nodes: &[Node], widget: &str) -> String {
     match last {
         Node::Top => widget.to_owned(),
         Node::Purpose(k, p) => format!("{} {}", shown(&produced.kinds[*k].name), p.name(factory)),
-        Node::Other(_) => {
-            let parent = nodes.iter().rev().nth(1).map_or_else(String::new, |n| shown(&produced.name_of(n, factory)));
-            format!("Other {parent} Produced")
-        }
         node => format!("{} Produced", shown(&produced.name_of(node, factory))),
     }
 }
@@ -444,13 +420,11 @@ pub fn step_id(produced: &Produced, node: &Node) -> Arc<str> {
         Node::Category(c) => Arc::from(format!("{CATEGORY}{}", c.token())),
         Node::Kind(k) => Arc::from(format!("{TYPE}{}", produced.kinds[*k].key)),
         Node::Purpose(k, p) => Arc::from(format!("{PURPOSE}{}", p.id(produced.kinds[*k].category.factory()))),
-        Node::Other(_) => Arc::from(OTHER),
     }
 }
 
 pub const GROWS: f64 = 2.0 / 3.0;
 pub const CLOSES: f64 = 0.62;
-pub const PALETTE: usize = 7;
 
 impl Scope<'_> {
     fn counted(&self, leaf: &Leaf) -> bool {
@@ -474,7 +448,6 @@ impl Scope<'_> {
             Node::Top => p.kinds[kind].category.factory() == self.counting.factory,
             Node::Category(c) => p.kinds[kind].category == *c,
             Node::Kind(k) | Node::Purpose(k, _) => *k == kind,
-            Node::Other(members) => members.contains(&kind),
         }
     }
 
@@ -498,7 +471,7 @@ impl Scope<'_> {
             let d = &p.designs[leaf.design];
             let child = match node {
                 Node::Top => Node::Category(p.kinds[d.kind].category),
-                Node::Category(_) | Node::Other(_) => Node::Kind(d.kind),
+                Node::Category(_) => Node::Kind(d.kind),
                 Node::Kind(k) => Node::Purpose(*k, leaf.purpose),
                 Node::Purpose(..) => continue,
             };
@@ -532,17 +505,6 @@ impl Scope<'_> {
         children
     }
 
-    fn folded(&self, node: &Node, room: usize) -> Vec<Node> {
-        let children = self.children(node);
-        if children.len() <= room || !matches!(node, Node::Category(_) | Node::Other(_)) {
-            return children.into_iter().map(|(n, _)| n).collect();
-        }
-        let keep = room.saturating_sub(1).max(1);
-        let mut out: Vec<Node> = children.iter().take(keep).map(|(n, _)| n.clone()).collect();
-        out.push(Node::Other(children.iter().skip(keep).filter_map(|(n, _)| kind_index(n)).collect()));
-        out
-    }
-
     pub fn level(&self, nodes: &[Node], kept: &widget_data::drill::Kept) -> Level {
         let p = self.produced;
         let node = nodes.last().cloned().unwrap_or(Node::Top);
@@ -551,27 +513,23 @@ impl Scope<'_> {
         if let Node::Purpose(..) = node {
             return self.designs_level(node, factory, rows);
         }
-        let parts_of = |n: &Node, room: usize| -> Vec<Node> { if matches!(n, Node::Purpose(..)) { Vec::new() } else { self.folded(n, room) } };
-        let top = parts_of(&node, MOST_TYPES);
-        let whole: i128 = self.children(&node).iter().map(|(_, s)| *s).sum();
-        let sizes: HashMap<Node, i128> = self.children(&node).into_iter().collect();
-        let size = |n: &Node| match n {
-            Node::Other(members) => members.iter().map(|k| sizes.get(&Node::Kind(*k)).copied().unwrap_or(0)).sum(),
-            n => sizes.get(n).copied().unwrap_or(0),
-        };
-        let free = PALETTE.saturating_sub(top.len().saturating_sub(1));
+        let children = self.children(&node);
+        let whole: i128 = children.iter().map(|(_, s)| *s).sum();
+        let sizes: HashMap<Node, i128> = children.iter().cloned().collect();
+        let top: Vec<Node> = children.into_iter().map(|(n, _)| n).collect();
+        let size = |n: &Node| sizes.get(n).copied().unwrap_or(0);
         let opened = top.iter().position(|n| {
             let share = if whole > 0 { (size(n) as f64) / (whole as f64) } else { 0.0 };
             let id = || path_id(p, &[nodes, std::slice::from_ref(n)].concat());
             let grown = share >= GROWS || share >= CLOSES && kept.was_open(&id());
-            whole > 0 && grown && free >= 2 && !matches!(n, Node::Purpose(..)) && self.children(n).len() >= 2
+            whole > 0 && grown && !matches!(n, Node::Purpose(..)) && self.children(n).len() >= 2
         });
         let mut parts = Vec::new();
         let mut cells: Vec<Node> = Vec::new();
         for (at, n) in top.iter().enumerate() {
             if Some(at) == opened {
                 let group = shown(&p.name_of(n, factory));
-                for inner in self.folded(n, free) {
+                for (inner, _) in self.children(n) {
                     parts.push(self.part(nodes, Some(n), &inner, factory, Some(Arc::from(group.as_str()))));
                     cells.push(inner);
                 }
@@ -603,10 +561,7 @@ impl Scope<'_> {
             title: Some(title_of(p, &path, "")),
             group,
             owner: None,
-            members: match n {
-                Node::Other(m) => m.len(),
-                _ => 0,
-            },
+            members: 0,
         }
     }
 

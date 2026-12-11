@@ -147,9 +147,11 @@ where
                 (n.row, n.column, n.rule).hash(&mut hasher);
                 bytes.hash(&mut hasher);
             }
-            Refused::Delta { names: n, .. } => {
+            Refused::Delta { from, delta, names: n } => {
                 1u8.hash(&mut hasher);
                 (n.row, n.column, n.rule).hash(&mut hasher);
+                from.to_bytes().hash(&mut hasher);
+                delta.to_bytes().hash(&mut hasher);
             }
         }
     }
@@ -193,6 +195,19 @@ enum Act {
 }
 
 const ACTS: &[Act] = &[Act::Unchanged, Act::Still, Act::Environment, Act::Resize, Act::Input, Act::Clear, Act::Next];
+
+#[derive(Clone, Copy)]
+enum Seq {
+    Drag,
+    Click,
+    Arrows,
+    Wheel,
+    Keys,
+    Activate,
+    Home,
+}
+
+const SEQS: &[Seq] = &[Seq::Drag, Seq::Click, Seq::Arrows, Seq::Wheel, Seq::Keys, Seq::Activate, Seq::Home];
 
 fn another<'s, M: PartialEq>(steps: &'s [Step<M>], k: usize, shown: Option<&(Valid<M>, Option<Valid<M>>)>) -> Option<&'s Valid<M>> {
     let (m, n) = shown?;
@@ -459,18 +474,7 @@ where
     }
 
     fn sequence(&self, k: usize) -> Vec<Poke> {
-        #[derive(Clone, Copy)]
-        enum Seq {
-            Drag,
-            Click,
-            Arrows,
-            Wheel,
-            Keys,
-            Activate,
-            Home,
-        }
-        const ALL: &[Seq] = &[Seq::Drag, Seq::Click, Seq::Arrows, Seq::Wheel, Seq::Keys, Seq::Activate, Seq::Home];
-        let kind = ALL[k % ALL.len()];
+        let kind = SEQS[k % SEQS.len()];
         let (w, h) = self.kept.size();
         let turn = Point::new(0.0, if k & 1 == 0 { h } else { -h });
         match kind {
@@ -697,6 +701,7 @@ where
         let mut previous: Option<(Option<&(Valid<F::Model>, Option<Valid<F::Model>>)>, u64, (f32, f32))> = None;
         let mut cleared = false;
         let mut given: Option<&Valid<F::Model>> = None;
+        let (mut acts, mut inputs) = (0u32, 0u32);
         let seed = usize::try_from(self.kit.seed % u64::from(u32::MAX)).unwrap_or(0);
         for (k, step) in steps.iter().enumerate() {
             if let Some((m, n)) = &step.model {
@@ -719,6 +724,7 @@ where
             }
             let injected = scheduled && k > 0 && step.model.is_some() && (seed + k) & 1 == 0;
             if injected {
+                inputs |= 1 << ((seed + k) % SEQS.len());
                 for p in self.sequence(seed + k) {
                     self.poke_both(&p).map_err(|e| format!("step {k}, input before its rebuild: {e}"))?;
                 }
@@ -736,6 +742,10 @@ where
             cleared &= step.model.is_none();
             if scheduled {
                 let act = ACTS[(seed + k) % ACTS.len()];
+                acts |= 1 << ((seed + k) % ACTS.len());
+                if act == Act::Input {
+                    inputs |= 1 << (k % SEQS.len());
+                }
                 if self.act(act, k, shown, another(steps, k, shown), k + 1 < steps.len())? {
                     shown = None;
                     previous = None;
@@ -744,9 +754,12 @@ where
             }
         }
         if scheduled {
-            for j in 0..2 {
-                let act = ACTS[(seed + steps.len() + j) % ACTS.len()];
-                let _ = self.act(act, steps.len() + j, shown, another(steps, steps.len(), shown), false)?;
+            let after = steps.len().next_multiple_of(SEQS.len());
+            for (i, &act) in ACTS.iter().enumerate().filter(|&(i, &a)| acts & (1 << i) == 0 && a != Act::Input) {
+                let _ = self.act(act, after + i, shown, another(steps, steps.len(), shown), false)?;
+            }
+            for kind in (0..SEQS.len()).filter(|&kind| inputs & (1 << kind) == 0) {
+                let _ = self.act(Act::Input, after + kind, shown, another(steps, steps.len(), shown), false)?;
             }
         }
         Ok(reports)
@@ -797,7 +810,7 @@ mod tests {
             let body = Rect::new(0.0, 0.0, width, height);
             FrameLayout { width, height, stage: 0, body, grip: None, icon: None, back: None, title: None, measure: None, summary: None, controls: Vec::new(), folded: Vec::new() }
         }
-        crate::frame::register(FrameImpl { layout, marks: |_, _, _, _, _, _, _| {}, ring: |_, _, _, _, _| {}, tag: |_, _, _, _, _| {}, rail: |_, _, _, _| {} });
+        crate::frame::register(FrameImpl { layout, marks: |_, _, _, _, _, _, _| {}, ring: |_, _, _, _, _| {}, tag: |_, _, _, _, _| {}, foot_word: |_, _, _, _, _| {}, rail: |_, _, _, _| {} });
     }
 
     struct Echo;

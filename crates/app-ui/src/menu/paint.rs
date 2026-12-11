@@ -90,8 +90,8 @@ impl Sheeted<'_> {
                 let face = scene::Live { hovered: true, pressed: shown.pressed || shown.hovered || open, ring: shown.ring || open, held: shown.held };
                 scene::icon_face(b, &kit, key, rect, f32::midpoint(rect.height(), 0.0), false, face);
             }
-            Look::Field => scene::field(b, &kit, key, rect, false, live.focused || live.lit),
-            Look::Refused => scene::field(b, &kit, key, rect, true, live.focused),
+            Look::Field => scene::field(b, &kit, key, rect, false, live.focused || live.lit, active && !live.dim),
+            Look::Refused => scene::field(b, &kit, key, rect, true, live.focused, active && !live.dim),
             Look::Slider => {
                 if shown.ring {
                     self.ring(b, key, rect, f32::midpoint(rect.height(), 0.0), false);

@@ -5,7 +5,7 @@ pub const BUSY: &str = viewer::battle::BUSY;
 pub const NOT_RECORDED: &str = widget_data::missing::NOT_RECORDED;
 pub const RECORDING_GAP: &str = "Recording Gap";
 pub const HOUR_MISSING: &str = viewer::battle::HOUR_MISSING;
-pub const RESULT_UNKNOWN: &str = "Result unknown";
+pub const RESULT_UNKNOWN: &str = "Result Unknown";
 pub const LOCATION_UNKNOWN: &str = "Battle location unknown";
 
 pub fn met(data: &str, reason: &str, hour: Option<i32>) {

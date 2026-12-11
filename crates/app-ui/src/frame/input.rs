@@ -163,7 +163,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
         Ctl::Page(at) => match side.and_then(|side| side.pages.get(at)) {
             Some(page) => Named::button(page.label.clone()).with(|n| {
                 n.selected = Some(page.current);
-                n.description = Some(format!("{} widgets", page.count));
+                n.description = Some(if page.unsaved { format!("{} widgets, {}", page.count, crate::chrome::PAGE_NOT_SAVED) } else { format!("{} widgets", page.count) });
             }),
             None => Named::button(String::new()),
         },
@@ -231,7 +231,6 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             n.expanded = Some(kit_ui::popover_is_open(ctx, notices_id()));
             n.value = bar.notices.map(|(worst, count)| format!("{count} · {}", severity_name(worst)));
         }),
-        Ctl::Updating => Named::button(bar.updating.as_ref().map_or_else(|| crate::chrome::UPDATING_RECORDING.to_owned(), |chip| chip.spoken.clone())),
         Ctl::Exporting => Named::button(bar.exporting.as_ref().map_or_else(|| SHOW_EXPORT.to_owned(), |chip| chip.spoken.clone())),
         Ctl::Agent => Named::button(AGENT_CHIP).with(|n| n.value = bar.agent.as_ref().map(|agent| format!("{agent} is controlling BattlePlan"))),
         Ctl::Aircraft => match &bar.aircraft {
@@ -254,8 +253,8 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             if let (Tool::Camera(at), Some(tools)) = (tool, &bar.tools) {
                 n.selected = tools.camera.map(|(mode, _)| mode == at);
             }
-            if tool == Tool::FullScreen && bar.tools.as_ref().is_some_and(|tools| tools.pane_cut) {
-                n.description = Some(crate::map::PANE_CUT.to_owned());
+            if tool == Tool::FullScreen {
+                n.description = bar.tools.as_ref().and_then(|tools| tools.pane_cut.clone());
             }
         }),
         Ctl::Minimise => Named::button(MINIMISE),
@@ -336,12 +335,38 @@ fn tooltip(ctl: Ctl) -> bool {
     matches!(ctl, Ctl::Collapse | Ctl::AddPage | Ctl::AddRecording | Ctl::Close(_) | Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout | Ctl::More | Ctl::Notices | Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Tool(_) | Ctl::Minimise | Ctl::Maximise | Ctl::CloseWindow | Ctl::Play | Ctl::Speed)
 }
 
-fn sense(model: &Model, ctl: Ctl) -> egui::Sense {
+fn sense(model: &Model, ctl: Ctl, page_stop: Option<usize>) -> egui::Sense {
     match ctl {
+        Ctl::Page(at) if page_stop != Some(at) => egui::Sense::CLICK | egui::Sense::DRAG,
         Ctl::Timeline | Ctl::Rail | Ctl::Page(_) | Ctl::Date => egui::Sense::click_and_drag(),
         Ctl::Search => egui::Sense::CLICK,
         Ctl::Line(at) if matches!(model.side.as_ref().and_then(|side| side.library.get(at)), Some(LibLine::Note(_, None))) => egui::Sense::hover(),
         _ => egui::Sense::click(),
+    }
+}
+
+fn page_stop(ctx: &egui::Context, model: &Model, laid: &Laid) -> Option<usize> {
+    let shown: Vec<usize> = laid
+        .controls()
+        .filter(|(.., rect, clip)| clip.map_or(*rect, |clip| super::layout::intersect(*rect, clip)).height() >= 1.0)
+        .filter_map(|(_, ctl, ..)| match ctl {
+            Ctl::Page(at) => Some(at),
+            _ => None,
+        })
+        .collect();
+    let focused = shown.iter().copied().find(|at| ctx.memory(|memory| memory.has_focus(id_of(Ctl::Page(*at)))));
+    let current = model.side.as_ref().and_then(|side| side.pages.iter().position(|page| page.current)).filter(|at| shown.contains(at));
+    focused.or(current).or_else(|| shown.first().copied())
+}
+
+pub fn page_step(at: usize, count: usize, key: egui::Key) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    match key {
+        egui::Key::ArrowUp => Some(at.saturating_sub(1)),
+        egui::Key::ArrowDown => Some((at + 1).min(last)),
+        egui::Key::Home => Some(0),
+        egui::Key::End => Some(last),
+        _ => None,
     }
 }
 
@@ -446,6 +471,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         });
         ui.new_child(egui::UiBuilder::new().layer_id(egui::LayerId::new(egui::Order::Foreground, id)).max_rect(ui.max_rect()))
     });
+    let page_stop = page_stop(&ctx, model, &laid);
     let mut stops: Vec<Stop> = Vec::new();
     for (at, ctl, skin, rect, clip) in laid.controls() {
         let shown_rect = clip.map_or(rect, |clip| super::layout::intersect(rect, clip));
@@ -463,7 +489,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         if skin.hover == super::layout::Hover::Glow {
             glowing.push(ctl);
         }
-        stops.push(Stop { ctl, rect: shown_rect, side, owner, sense: sense(model, ctl) });
+        stops.push(Stop { ctl, rect: shown_rect, side, owner, sense: sense(model, ctl, page_stop) });
     }
     for placed in &laid.items {
         if let Kind::Hidden(ctl) = placed.kind {
@@ -476,10 +502,10 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     }
     let geometry = model.timeline.as_ref().zip(laid.line).map(|(timeline, tl)| (Geometry::of(c, tl, frame.view(timeline), timeline.position), timeline, tl));
     if let Some((geometry, _, tl)) = &geometry {
-        stops.push(Stop { ctl: Ctl::Date, rect: geometry.knob_rect(c, *tl, 1.0), side: false, owner: Owner::Frame, sense: sense(model, Ctl::Date) });
+        stops.push(Stop { ctl: Ctl::Date, rect: geometry.knob_rect(c, *tl, 1.0), side: false, owner: Owner::Frame, sense: sense(model, Ctl::Date, page_stop) });
     }
     if let Some(rail) = rail(&laid, c.rail_width) {
-        stops.push(Stop { ctl: Ctl::Rail, rect: rail, side: true, owner: Owner::Frame, sense: sense(model, Ctl::Rail) });
+        stops.push(Stop { ctl: Ctl::Rail, rect: rail, side: true, owner: Owner::Frame, sense: sense(model, Ctl::Rail, page_stop) });
     }
     stops.sort_by(|a, b| a.reading(laid.line).cmp_reading(b.reading(laid.line)));
     for stop in stops {
@@ -502,6 +528,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     if let Some((geometry, timeline, tl)) = &geometry {
         timeline_loads(ui, kit, timeline, *tl, geometry);
     }
+    page_note(ui, kit, model, &laid);
     for (ctl, response) in &responses {
         if response.hovered() {
             look.hovered = Some(*ctl);
@@ -558,15 +585,16 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         let opened = (ctl == Ctl::More && laid.aircraft_folded && flying) || (ctl == Ctl::Aircraft && flying);
         let tip = match ctl {
             Ctl::Aircraft => model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()),
-            Ctl::Updating => model.bar.updating.as_ref().and_then(|chip| chip.hover.clone()).or_else(|| Some(crate::chrome::UPDATING_RECORDING.to_owned())),
             Ctl::Exporting => Some(SHOW_EXPORT.to_owned()),
             Ctl::Agent => model.bar.agent.as_ref().map(|agent| format!("{agent} is controlling this window. Stop ends its control until BattlePlan restarts.")),
             Ctl::Steps => model.bar.transport.as_ref().zip(look.step_hover.filter(|_| response.hovered())).map(|(t, k)| match &t.steps.missing {
                 Some(_) => app_state::speeds::NO_LEVELS.to_owned(),
                 None => t.steps.hovers[usize::from(k.clamp(1, super::STEPS) - 1)].clone(),
             }),
-            _ if super::cued(model, &laid, ctl) => Some(format!("{} · {}", name(&ctx, model, &laid, ctl, frame).label, crate::map::PANE_CUT)),
-            _ => tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label),
+            _ => match super::cue(model, &laid, ctl) {
+                Some(cut) => Some(format!("{} · {cut}", name(&ctx, model, &laid, ctl, frame).label)),
+                None => tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label),
+            },
         }
         .filter(|_| !opened);
         let response = match tip {
@@ -651,14 +679,35 @@ fn body_stops(ui: &egui::Ui, kit: &Kit, shown: &Shown<'_>, laid: &Laid, acts: &m
         }
     }
     let step = ctx.input_mut(|input| {
-        if input.consume_key(egui::Modifiers::SHIFT, egui::Key::F6) {
+        if input.consume_key(egui::Modifiers::SHIFT, egui::Key::F6) || input.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::F6) {
             Some(true)
         } else {
-            input.consume_key(egui::Modifiers::NONE, egui::Key::F6).then_some(false)
+            (input.consume_key(egui::Modifiers::NONE, egui::Key::F6) || input.consume_key(egui::Modifiers::CTRL, egui::Key::F6)).then_some(false)
         }
     });
     if let Some(back) = step {
         region_step(ctx, laid, &stops, back, acts);
+    }
+    let opened = (app.location(), app.pages().document().shown.clone());
+    let fresh_id = egui::Id::new("frame page opened");
+    let pointed = ctx.input(|input| input.pointer.any_pressed());
+    let fresh = ctx.data_mut(|data| {
+        let (seen, fresh) = data.get_temp::<(Option<(Location, app_state::layout::PageId)>, bool)>(fresh_id).unwrap_or((None, false));
+        let fresh = if seen.as_ref() != Some(&opened) { true } else { fresh && !pointed };
+        data.insert_temp(fresh_id, (Some(opened), fresh));
+        fresh
+    });
+    let tabbed = ctx.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } if modifiers.is_none())));
+    let inside = ctx.memory(|memory| memory.focused()).is_some_and(|id| stops.iter().any(|(surface, ..)| stop_id(*surface) == id));
+    if fresh && tabbed && !inside && step.is_none() && !kit_ui::any_popover_open(ctx)
+        && let Some((into, ..)) = stops.first()
+    {
+        ctx.memory_mut(|memory| {
+            memory.move_focus(egui::FocusDirection::None);
+            memory.request_focus(stop_id(*into));
+        });
+        ctx.data_mut(|data| data.insert_temp(fresh_id, (Some((app.location(), app.pages().document().shown.clone())), false)));
+        acts.push(Act::KeysInto { into: *into, back: false });
     }
     if let Some(surface) = held.filter(|surface| stops.iter().any(|(stop, ..)| stop == surface)) {
         let id = stop_id(surface);
@@ -775,6 +824,22 @@ fn sidebar_over_keys(ui: &mut egui::Ui, model: &Model, laid: &Laid) {
         if let Some(ctl) = target {
             ctx.memory_mut(|memory| memory.request_focus(id_of(ctl)));
         }
+    }
+}
+
+fn page_note(ui: &egui::Ui, kit: &Kit, model: &Model, laid: &Laid) {
+    let (Some(note), Some(placed)) = (&model.bar.note, laid.items.iter().find(|p| p.kind == Kind::Region(super::layout::Region::Note))) else { return };
+    let response = ui.interact(egui_rect(placed.rect), egui::Id::new("frame page note"), egui::Sense::hover());
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(Role::Status);
+        node.set_live(egui::accesskit::Live::Polite);
+        node.set_label(note.title.as_str());
+        if let Some(value) = &note.value {
+            node.set_value(value.as_str());
+        }
+    });
+    if let Some(value) = &note.value {
+        let _ = kit_ui::on_hover_tooltip(response, kit, value, true);
     }
 }
 
@@ -1180,6 +1245,14 @@ fn page(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, (model, app_ref): (&M
         if down {
             app(acts, AppEvent::Pages(PagesEvent::MovePage(page.id.clone(), Shift::Down)));
         }
+        let moved = ui.input_mut(|input| [egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::Home, egui::Key::End].into_iter().find(|key| input.consume_key(egui::Modifiers::NONE, *key)));
+        if let Some(to) = moved.and_then(|key| page_step(at, side.pages.len(), key)) {
+            reveal_page(frame, laid, &kit.c, to);
+            ctx.memory_mut(|memory| {
+                memory.move_focus(egui::FocusDirection::None);
+                memory.request_focus(id_of(Ctl::Page(to)));
+            });
+        }
     }
     if let Some(anchor) = anchor {
         ctx.data_mut(|data| data.insert_temp(menu.with("page"), (page.id.clone(), anchor)));
@@ -1239,6 +1312,11 @@ fn library_line(ui: &mut egui::Ui, model: &Model, at: usize, response: &egui::Re
         Enter::Setup => app(acts, AppEvent::Go(Location::Settings(Section::Folders))),
         Enter::EditsRetry => app(acts, AppEvent::Edits(app_state::library::EditsEvent::Retry)),
         Enter::EditsDismiss => app(acts, AppEvent::Edits(app_state::library::EditsEvent::Dismiss)),
+        Enter::ClearSearch => {
+            ui.ctx().data_mut(|data| data.insert_temp(crate::chrome::clear_search_id(), true));
+            ui.ctx().memory_mut(|memory| memory.request_focus(crate::chrome::search_id()));
+            ui.ctx().request_repaint();
+        }
         Enter::Campaign(role, event) => app(acts, AppEvent::Campaign(*role, event.clone())),
         Enter::Detail(detail) => acts.push(Act::ShowDetail((**detail).clone())),
         Enter::More => ui.ctx().data_mut(|data| {

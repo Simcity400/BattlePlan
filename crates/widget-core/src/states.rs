@@ -185,7 +185,7 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     let f = &cx.styles.frame;
     match body {
         Body::Picture | Body::Waiting | Body::Held { .. } => return,
-        Body::Loading { .. } if text.title.is_none() => {
+        Body::Loading { .. } | Body::UpdatingAnalytics { .. } if text.title.is_none() => {
             busy(rect, cx, out);
             return;
         }

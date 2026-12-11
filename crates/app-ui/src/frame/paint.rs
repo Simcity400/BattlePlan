@@ -425,7 +425,7 @@ impl Painter<'_> {
         }
         if (ctl == Ctl::Steps
             && self.model.bar.transport.as_ref().is_some_and(|transport| transport.steps.missing.is_some()))
-            || super::cued(self.model, self.laid, ctl)
+            || super::cue(self.model, self.laid, ctl).is_some()
         {
             let (size, ring) = (self.c.speed_dot_size * self.s, self.c.speed_dot_ring * self.s);
             let dot = Rect::new(rect.x1 - size, rect.y0, rect.x1, rect.y0 + size);

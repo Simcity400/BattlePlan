@@ -1,12 +1,13 @@
 use scene_marks::{Key, Rect, Stamp};
 use widget_core::model::{Cell, RowKey, Table};
 use widget_core::stamp::{At, row_stamp, unchanged};
-use widget_core::{Ctx, ListState, Previous, Rows, TextValue};
+use widget_core::ctx::FlagSet;
+use widget_core::{Art, Ctx, ListState, Previous, Rows, TextValue};
 
 use crate::meter::facts::{Cols, Facts, cell, compose, heading, is_heading, line_of};
 use crate::meter::family::Meters;
 use crate::meter::model::MeterModel;
-use crate::meter::row::{ChipLook, ChipSpot, Columns, Presence, Row, chip_width, figure_width, place, place_chip, place_heading};
+use crate::meter::row::{ChipLook, ChipSpot, Columns, Presence, Row, chip_width, figure_width, flagged_name, name_fits, place, place_chip, place_heading};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MeterTarget {
@@ -282,10 +283,26 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
     let last = first + tops[first..].partition_point(|(top, _)| *top < scroll + window);
 
     let next_rows = next.map(|n| (n, if n.rows.columns() == t.columns() { cols.clone() } else { Cols::of(&n.rows) }));
-    let mut facts: Vec<Option<Facts<'_>>> = (first..last).map(|i| (!is_heading(t, &cols, i)).then(|| compose(t, &cols, spec, i))).collect();
+    let mut all: Vec<Option<Facts<'_>>> = (0..t.len()).map(|i| (!is_heading(t, &cols, i)).then(|| compose(t, &cols, spec, i))).collect();
+    let facts = &all[first..last];
     let widest = facts.iter().flatten().filter(|f| f.chip.is_none()).map(|f| figure_width(f, cx)).fold(0.0f32, f32::max);
     let mut columns = Columns::fit(presence, widest, width, spec, cx);
     columns.short = columns.note > 0.0 && facts.iter().flatten().any(|f| crate::meter::row::note_too_wide(f, columns.note, cx));
+    let chip_of = |i: usize| chips.get(i).copied().flatten();
+    let listed = all.iter().enumerate().filter(|&(i, _)| chip_of(i).is_none()).filter_map(|(_, f)| f.as_ref().and_then(flagged_name));
+    columns.names = FlagSet::all(listed.into_iter().all(|n| name_fits(n, columns.name, cx)));
+    let media_room = if base.media.0 > 0.0 { base.media.0 + st.media_gap } else { 0.0 };
+    let chip_names = FlagSet::all(all.iter().enumerate().all(|(i, f)| match (f, chip_of(i)) {
+            (Some(f), Some(spot)) => {
+                let owner_fits = !(spot.first && spot.look.owner) || f.name.filter(|_| f.picture.is_some_and(Art::is_flag)).is_none_or(|n| name_fits(n, owner.1 - owner.0 - media_room, cx));
+                let pair_fits = !spot.look.names || f.pair.filter(|_| f.pair_picture.is_some_and(Art::is_flag)).is_none_or(|n| name_fits(n, spot.x1 - spot.x0 - base.media.0 - st.media_gap, cx));
+                owner_fits && pair_fits
+            }
+            _ => true,
+        }));
+    columns.chip_names = chip_names;
+    let base = Columns { chip_names, ..base };
+    let facts = &mut all[first..last];
 
     let (mut kept, before) = match prior {
         Some(p) if p.columns == columns => {

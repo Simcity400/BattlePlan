@@ -102,12 +102,10 @@ fn grouped_count(mut n: usize) -> String {
 
 fn format_eta(remaining: Duration) -> String {
     let secs = remaining.as_secs().max(1);
-    if secs < 60 {
-        format!("~{secs}s")
+    if secs >= 60 {
+        format!("about {} min left", secs.div_ceil(60))
     } else {
-        let mins = secs / 60;
-        let rem = secs % 60;
-        if rem == 0 { format!("~{mins}m") } else { format!("~{mins}m {rem}s") }
+        format!("about {secs} s left")
     }
 }
 
@@ -137,9 +135,9 @@ impl UpdateProgress {
 
     pub fn quantity(&self) -> String {
         let base = if self.hours_total > 0 {
-            format!("{} / {} Hours", grouped_count(self.hours_done.min(self.hours_total)), grouped_count(self.hours_total))
+            format!("{} Of {} Hours", grouped_count(self.hours_done.min(self.hours_total)), grouped_count(self.hours_total))
         } else {
-            format!("{} / {} Forms", grouped_count(self.forms_done.min(self.forms_total)), grouped_count(self.forms_total))
+            format!("{} Of {} Forms", grouped_count(self.forms_done.min(self.forms_total)), grouped_count(self.forms_total))
         };
         match self.estimate_remaining() {
             Some(rem) => format!("{base} · {}", format_eta(rem)),

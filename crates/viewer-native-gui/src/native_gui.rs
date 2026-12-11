@@ -5075,6 +5075,7 @@ fn draw_fixture_part(
         exact: Some(exact),
         anchor: None,
         present: None,
+        zoom: None,
     };
     let missing = |what: String| Refusal::new(&part.path, RefusalKind::MissingResource, what);
     match &part.kind {

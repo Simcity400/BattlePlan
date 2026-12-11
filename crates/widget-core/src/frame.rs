@@ -51,7 +51,7 @@ pub fn dropped(content: &FrameContent, l: &FrameLayout) -> Option<Scope> {
         _ => None,
     }
     .filter(|_| !says(FrameControl::Time));
-    let said: Vec<String> = measure.into_iter().chain(when).collect();
+    let said: Vec<String> = content.campaign.iter().cloned().chain(measure).chain(when).collect();
     (!said.is_empty()).then(|| Scope { text: said.join(" \u{b7} "), note: None })
 }
 
@@ -119,7 +119,7 @@ fn scoped<T: Hash + Clone>(out: &mut Out<T>, scope: &Scope, rect: Rect, cx: &Ctx
     let mut end = rect.x0 + t.width;
     if let Some(k) = key {
         let x = if t.width > 0.0 { end + f.foot_word_gap } else { rect.x0 };
-        out.b.text(Key::of(("frame", "scope", "key")), Point::new(x.round(), baseline(rect.y0, rect.height(), &k)), &k, cx.ink(f.foot_ink));
+        foot_word(Key::of(("frame", "scope", "key")), Point::new(x.round(), baseline(rect.y0, rect.height(), &k)), &k, cx, out);
         end = x + k.width;
     }
     if dot {
@@ -358,6 +358,7 @@ pub struct FrameImpl {
     pub marks: fn(&FrameContent, &FrameLayout, Option<FrameControl>, bool, bool, &Ctx<'_>, &mut Out<()>),
     pub ring: fn(&FrameLayout, KeyStop, Option<Rect>, &Ctx<'_>, &mut Out<()>),
     pub tag: fn(Key, Rect, &str, &Ctx<'_>, &mut Out<()>),
+    pub foot_word: fn(Key, Point, &ShapedText, &Ctx<'_>, &mut Out<()>),
     pub rail: fn(Key, (Rect, Rect), &Ctx<'_>, &mut Out<()>),
 }
 
@@ -389,6 +390,11 @@ pub fn tag<T: Hash + Clone>(key: Key, rect: Rect, tag: &str, cx: &Ctx<'_>, out: 
     out.with_frame_out(|frame_out| (f.tag)(key, rect, tag, cx, frame_out));
 }
 
+pub fn foot_word<T: Hash + Clone>(key: Key, at: Point, text: &ShapedText, cx: &Ctx<'_>, out: &mut Out<T>) {
+    let f = FRAME_IMPL.get().expect("widget frame implementation was not registered; call widget_frame::install()");
+    out.with_frame_out(|frame_out| (f.foot_word)(key, at, text, cx, frame_out));
+}
+
 pub fn rail<T: Hash + Clone>(key: Key, (rail, chrome): ((Rect, Rect), scene_marks::Stamp), cx: &Ctx<'_>, out: &mut Out<T>) {
     let f = FRAME_IMPL.get().expect("widget frame implementation was not registered; call widget_frame::install()");
     out.group(key, crate::paint::drawn_stamp((crate::paint::rect_bits(rail.0), crate::paint::rect_bits(rail.1), chrome)), |out| out.with_frame_out(|frame_out| (f.rail)(key, rail, cx, frame_out)));
@@ -417,6 +423,10 @@ mod tests {
         assert_eq!(dropped(&content, &laid(false, false)), Some(Scope { text: "Air \u{b7} Pinned 1 Jan 1941".into(), note: None }), "and so is a pinned date folded to its icon");
         let live = FrameContent { time: Some(TimeChip::Live { playing: false }), measure: None, ..content };
         assert_eq!(dropped(&live, &laid(false, false)), None, "a live widget follows the playhead, so its folded chip says nothing new");
+        let elsewhere = FrameContent { campaign: Some("Second Campaign".into()), ..live };
+        assert_eq!(dropped(&elsewhere, &laid(true, true)), Some(Scope { text: "Second Campaign".into(), note: None }), "a widget reading a campaign the top bar does not name says which, at every width");
+        let pinned = FrameContent { time: Some(TimeChip::Pinned { hour: Some(hour) }), ..elsewhere };
+        assert_eq!(dropped(&pinned, &laid(true, false)), Some(Scope { text: "Second Campaign \u{b7} Pinned 1 Jan 1941".into(), note: None }), "the campaign leads what the foot says the header does not");
     }
 
     #[test]

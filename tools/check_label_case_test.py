@@ -87,9 +87,12 @@ const LOOK: TableLook = TableLook { who: "Seller", empty: "No contracts at this 
 const NO_WING: &str = "No wing";
 fn wing(t: &Text) -> TextValue { if t.is_empty() { known_text(NO_WING) } else { known_text("Wing Of Five") } }
 fn kind() -> TextValue { known_text("leader") }
-fn why() -> TextValue { known_text("Grouped as this country's own war overview groups its wars.") }"""
+fn why() -> TextValue { known_text("Grouped as this country's own war overview groups its wars.") }
+const TYPE_PART: &str = "Kind type not recorded";
+fn part() -> Part { Part::named(2, "~type", TYPE_PART, None) }
+fn named(name: &str) -> Part { Part::named(3, "~any", name, None) }"""
         found = [(site, label) for _, site, label, _ in lc.refusals(words)]
-        self.assertEqual(found, [("new label", "Ours and friends"), ("known_text label", "No wing")], "a part's name and a short word the app writes into a cell are labels; a cell's key or sentence is not")
+        self.assertEqual(found, [("new label", "Ours and friends"), ("known_text label", "No wing"), ("named label", "Kind type not recorded")], "a part's name and a short word the app writes into a cell are labels; a cell's key or sentence is not")
         found = [label for _, _, label, _ in lc.refusals('fn f(w: &mut Writer) { w.section("facts", "facts"); }', calls=False)]
         self.assertEqual(found, [])
         self.assertTrue(lc.product(Path("crates/native-land/src/view.rs")))

@@ -146,6 +146,7 @@ pub struct Geo {
     pub ch: f32,
     pub gutter: f32,
     pub flags: bool,
+    pub names: widget_core::ctx::FlagSet,
     pub column_flag: Option<(f32, f32)>,
     pub extent_x: f32,
     pub rows_extent: f32,
@@ -329,6 +330,7 @@ pub struct Sums {
     pub tally: Tally,
     art_rows: usize,
     names: BTreeMap<u32, usize>,
+    flag_names: BTreeMap<u32, usize>,
     margins: BTreeMap<u32, usize>,
     margins_full: BTreeMap<u32, usize>,
     art_cols: bool,
@@ -373,7 +375,7 @@ pub fn margin_text(m: &MatrixModel, i: usize, compact: bool, cx: &Ctx<'_>) -> Op
 
 impl Sums {
     fn of(model: &MatrixModel, cx: &Ctx<'_>) -> Sums {
-        let mut s = Sums { tally: Tally::default(), art_rows: 0, names: BTreeMap::new(), margins: BTreeMap::new(), margins_full: BTreeMap::new(), art_cols: has_art(&model.columns, |c| c) };
+        let mut s = Sums { tally: Tally::default(), art_rows: 0, names: BTreeMap::new(), flag_names: BTreeMap::new(), margins: BTreeMap::new(), margins_full: BTreeMap::new(), art_cols: has_art(&model.columns, |c| c) };
         for i in 0..model.rows.len() {
             s.row(model, i, true, cx);
         }
@@ -393,6 +395,9 @@ impl Sums {
         }
         let name = cx.text.width(&facts::row_head(m, i).name.drawn, &cx.ty(st.name_font));
         bump(&mut self.names, name.max(0.0).to_bits(), add);
+        if base(col::ART).and_then(|c| c.art()).is_some_and(widget_core::Art::is_flag) {
+            bump(&mut self.flag_names, name.max(0.0).to_bits(), add);
+        }
         if let Some(t) = margin_text(m, i, true, cx) {
             bump(&mut self.margins, cx.text.width(&t, &cx.ty(st.margin_font)).max(0.0).to_bits(), add);
         }
@@ -524,6 +529,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         ch,
         gutter,
         flags,
+        names: widget_core::ctx::FlagSet::all(Sums::widest(&sums.flag_names) <= fits(grid_x0 - st.pad - body.x0 - st.flag_w - st.flag_gap)),
         column_flag,
         extent_x,
         rows_extent,
@@ -569,7 +575,7 @@ fn legend_of(model: &MatrixModel, census: &Census, series: &Dealt<Arc<str>>, cx:
         entries.push(Entry::key(facts::OWN, Sample::Own));
     }
     if census.none {
-        entries.push(Entry::key(facts::NONE, Sample::Outline(cx.ink(st.track_ground))));
+        entries.push(Entry::key(facts::NONE, Sample::Outline(cx.ink(st.empty_mark))));
     }
     if census.seen.not_applicable {
         entries.push(Entry::key(facts::NOT_APPLICABLE, Sample::Blank));
@@ -678,7 +684,7 @@ fn place_row(f: &Frame<'_>, i: usize, y: f32, cx: &Ctx<'_>) -> PlacedRow {
     let name_look = rf.head.name.look;
     let ink = if name_look.is_missing() { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
     let room = fits(g.grid.x0 - st.pad - x);
-    let shaped = if art.as_ref().is_some_and(|(_, a)| a.is_flag()) { cx.fit_name(&rf.head.name.drawn, st.name_font, room, true) } else { cx.fit_label(&rf.head.name.drawn, st.name_font, room) };
+    let shaped = if art.as_ref().is_some_and(|(_, a)| a.is_flag()) { cx.fit_name(&rf.head.name.drawn, st.name_font, room, true, g.names) } else { cx.fit_label(&rf.head.name.drawn, st.name_font, room) };
     let name_end = x + shaped.width;
     let name = Some((x, shaped, ink));
     let remove = {

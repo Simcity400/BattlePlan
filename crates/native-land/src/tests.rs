@@ -183,6 +183,7 @@ fn whole(n: i128) -> Option<Fixed> {
 fn leaders_show_each_commander_of_the_force_with_its_traits_and_withhold_those_it_cannot_place() {
     let campaign = leaders_campaign(120);
     let army = dataset_fixtures::states(&campaign, Registration::Chain(&leaders::DATASET), &force("army"));
+    dataset_fixtures::read_again_at_a_load(&campaign, Registration::Chain(&leaders::DATASET), &force("army"), (0, 0), 40, 65);
     let (one, two) = (handle(1).to_string(), handle(2).to_string());
     let at = &army[&30];
     assert_eq!(known(cell(at, &one, "name")).as_deref(), Some("Varo Quill"), "the commander is named by its character's recorded name key");
@@ -450,6 +451,11 @@ fn enemy_killed_carries_across_a_load() {
     let missed = dataset_fixtures::states(&loaded_divisions(true), Registration::Chain(&crate::division_choices::DATASET), &choices_instance);
     let killed = cell(&missed[&19], "1", "enemy-killed").value().cloned().unwrap();
     assert!(matches!(&killed, Value::Partial { value, bound: widget_data::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == crate::division_choices::MISSED_AT_LOAD), "hours missed at the load make the carried kills a lower bound: {killed:?}");
+
+    let recording = dataset::testing::recording_runs(&[(0, 10), (9, 11)], |synthetic, _, ordinal| write_divisions(synthetic, 30 + ordinal, Some(i64::from(ordinal + 1) * 100_000), false));
+    let at_the_last_hour = Campaign { facts: decorated_facts(), recording, stretches: vec![(0, 0, 9), (1, 9, 19)], span: Span::new(0, 19).unwrap(), witnessed: BTreeMap::new() };
+    let handed_before = dataset_fixtures::across_a_load(&at_the_last_hour, Registration::Chain(&crate::division_choices::DATASET), &choices_instance, (0, 0), (1, 9, 19), 8).state.expect("a table");
+    assert_eq!(cell(&handed_before, "1", "enemy-killed").value(), Some(&Value::known(Fixed::integer(20))), "a run loaded at its parent's last hour counts that hour's kills from the damage rows it reads there, so handed the hour before it counts every kill an unbroken run would, exactly");
 }
 
 #[test]

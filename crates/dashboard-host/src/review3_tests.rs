@@ -241,6 +241,10 @@ fn r3_6_a_held_reading_that_cannot_be_drawn_keeps_what_was_drawn_and_the_chip_sa
             assert_eq!(shown, (Body::Waiting, Some(TimeChip::Live { playing: false }), None), "the chip still says Held from hour 47 over an empty widget");
             assert!(panel.frame().busy, "the live chip keeps its place and spins while the widget reads");
             assert_eq!(panel.subject().loading_label, Some(TimeChip::Reading { hour: 48, spinner: true }.label()), "the body is told what the widget reads, in the chip's old words");
+            page.quiet(0, true);
+            assert_eq!(page.panel(0).subject().loading_label, None, "a tile whose read the page names says no words of its own");
+            page.quiet(0, false);
+            assert_eq!(page.panel(0).subject().loading_label, Some(TimeChip::Reading { hour: 48, spinner: true }.label()), "a tile the page no longer speaks for says its own words again");
         }
     }
 }

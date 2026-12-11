@@ -2395,3 +2395,34 @@ fn an_exact_rebuild_decided_before_a_newer_seek_leaves_that_seek_in_place() {
     assert!(!entry.exact(4, decided));
     assert_eq!((entry.playhead().epoch(), entry.playhead().head(now)), (sought, 8), "the rebuild decided at hour 4 came after the seek to 8");
 }
+
+#[test]
+fn a_layer_whose_upload_fails_is_refused_by_name_and_the_others_still_upload() {
+    let (recording, _) = record(2, BLOCK, busy);
+    let entry = open(units(recording, "upload refused"), quick()).unwrap();
+    let mut failing = Sum::new(&Arc::new(Mutex::new(0)));
+    failing.second = true;
+    let mut side = MapSide::new(Arc::clone(&entry), vec![Box::new(failing), Box::new(Sum::new(&Arc::new(Mutex::new(0))))], View::default()).unwrap();
+    entry.playhead().play(4.0);
+    entry.playhead().seek(0);
+    frames_until(&mut side, |side, frame| frame.swapped.is_some() && !side.composing());
+    let mut uploaded = Vec::new();
+    side.upload_each(|layer| {
+        if layer.name() == "second" {
+            return Err(io::Error::other("its art could not be read"));
+        }
+        uploaded.push(layer.name());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(uploaded, ["sum"]);
+    let refused: Vec<String> = side.refusals().map(|(name, why)| format!("{name}: {why}")).collect();
+    assert_eq!(refused, ["second: not drawn: its art could not be read"]);
+    uploaded.clear();
+    side.upload_each(|layer| {
+        uploaded.push(layer.name());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(uploaded, ["sum"], "a refused layer is not asked to upload again");
+}

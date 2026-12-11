@@ -426,6 +426,7 @@ impl TimeChip {
     pub fn mark_in(&self, busy: bool, form: Form) -> TimeMark {
         match self.shown_mark(busy) {
             TimeMark::None if form == Form::Icon => TimeMark::Glyph(crate::icons::Icon::Clock),
+            TimeMark::Dot if form != Form::Full => TimeMark::LiveClock,
             mark => mark,
         }
     }
@@ -455,6 +456,7 @@ pub enum Form {
 pub enum TimeMark {
     None,
     Dot,
+    LiveClock,
     Glyph(crate::icons::Icon),
     Spinner,
 }
@@ -477,6 +479,7 @@ pub struct FrameContent {
     pub expand_key: Option<String>,
     pub expand_note: Option<String>,
     pub counted: Option<Scope>,
+    pub campaign: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

@@ -1450,7 +1450,9 @@ fn the_chrome_is_keyboard_operable_with_every_control_named_and_focus_visible() 
     let recording = run.recording("campaign");
     fixture::install(&run);
     let tabs = 40;
-    let mut steps = vec![opened(&recording)];
+    let key = |name: &str| json!({ "key": { "name": name } });
+    let to_bar = || vec![key("Tab"), frames(1), json!({ "snapshot": run.path("first.json") }), key("F6"), frames(1), key("F6"), frames(1)];
+    let mut steps = vec![opened(&recording), to_bar()];
     for at in 0..tabs {
         steps.push(vec![json!({ "key": { "name": "Tab" } }), frames(1), json!({ "snapshot": run.path(&format!("tab{at}.json")) })]);
     }
@@ -1460,12 +1462,13 @@ fn the_chrome_is_keyboard_operable_with_every_control_named_and_focus_visible() 
             assert!(node["label"].as_str().is_some_and(|l| !l.is_empty()) || node["value"].as_str().is_some_and(|v| !v.is_empty()), "every control has a name: {node:#}");
         }
     }
-    let focused: Vec<Option<String>> = (0..tabs)
-        .map(|at| run.snapshot(&format!("tab{at}.json"))["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).and_then(|n| n["label"].as_str().map(str::to_owned)))
-        .collect();
+    let focus_of = |name: &str| run.snapshot(name)["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).and_then(|n| n["label"].as_str().map(str::to_owned));
+    let first = focus_of("first.json");
+    assert!(first.as_deref().is_some_and(|label| label.contains(" · ")), "the first Tab after the page opens lands on its first widget: {first:?}");
+    let focused: Vec<Option<String>> = (0..tabs).map(|at| focus_of(&format!("tab{at}.json"))).collect();
     assert!(focused.iter().filter(|l| l.is_some()).count() > tabs / 2, "Tab moves the focus through named controls: {focused:?}");
     let at = focused.iter().position(|l| l.as_deref() == Some(EDIT)).unwrap_or_else(|| panic!("Tab reaches {EDIT}: {focused:?}"));
-    let mut steps = vec![opened(&recording)];
+    let mut steps = vec![opened(&recording), to_bar()];
     steps.extend((0..=at).map(|_| vec![json!({ "key": { "name": "Tab" } }), frames(1)]));
     steps.push(vec![json!({ "shot": run.path("focus.png") }), json!({ "key": { "name": "Space" } }), frames(2)]);
     let end = run.play(script(steps), &[]);
@@ -4209,7 +4212,7 @@ fn a_bad_file_cannot_hide_good_ones_and_every_listing_state_is_its_own() {
     let names: Vec<String> = labels(&listed).into_iter().filter(|label| label.starts_with("north")).collect();
     assert!(names.contains(&twin) && names.len() >= 2 && names.iter().collect::<std::collections::BTreeSet<_>>().len() == names.len(), "two recordings of one name are told apart: {names:?}");
     assert!(run.snapshot("opened.json")["app"]["shown"]["path"].as_str().is_some_and(|path| path.replace('\\', "/").ends_with("older/north.battleplan")), "the one chosen opens");
-    assert!(find(&run.snapshot("nomatch.json"), app_shell::chrome::NO_MATCH).is_some(), "a search with no matches says so");
+    assert!(find(&run.snapshot("nomatch.json"), &app_shell::chrome::no_match("zz-none")).is_some(), "a search with no matches says so");
 
     let empty = run.dir.join("empty");
     std::fs::create_dir_all(&empty).unwrap();

@@ -176,7 +176,15 @@ fn a_missing_cell_is_the_neutral_ground_and_never_the_lowest_ramp_colour() {
     assert!(matches!(cells[3].look, CellLook::Ramp { .. }));
     assert!(d.layout.legend.states.iter().any(|e| e.label == widget_core::missing::NOT_RECORDED), "a hatched cell is keyed");
     let keyed = |label: &str| d.layout.legend.entries.iter().find(|e| e.label == label).map(|e| e.look);
-    assert_eq!((keyed(crate::matrix::facts::NONE), keyed(crate::matrix::facts::NOT_APPLICABLE)), (Some(crate::legend::Sample::Outline(kit.cx().ink(kit.cx().styles.heat_matrix.track_ground))), Some(crate::legend::Sample::Blank)), "none and not applicable are each keyed in their own words");
+    assert_eq!((keyed(crate::matrix::facts::NONE), keyed(crate::matrix::facts::NOT_APPLICABLE)), (Some(crate::legend::Sample::Outline(kit.cx().ink(kit.cx().styles.heat_matrix.empty_mark))), Some(crate::legend::Sample::Blank)), "none and not applicable are each keyed in their own words");
+    for mode in [scene_style::Mode::Light, scene_style::Mode::Dark] {
+        let tokens = scene_style::Tokens::resolve(&scene_style::Theme::built_in(mode), scene_style::Scale::ONE);
+        let st = scene_style::FamilyStyles::at(scene_style::Scale::ONE).heat_matrix;
+        let panel = tokens.colour(scene_style::ColourRole::GlassPanel).over(tokens.colour(scene_style::ColourRole::SurfaceCanvas));
+        let line = tokens.colour(st.empty_mark).over(panel);
+        let ratio = scene_style::contrast_ratio(line.srgb, panel.srgb);
+        assert!(ratio >= scene_style::mark_floor(), "{mode:?}: a None cell's outline clears the marks gate against the panel, {ratio:.2}:1");
+    }
     assert!(!d.layout.legend.entries.iter().any(|e| e.label == crate::matrix::facts::OWN), "no Self key without a Self cell");
 }
 
@@ -1400,6 +1408,27 @@ fn every_ramp_cell_drawn_carries_its_figure_however_narrow_the_matrix() {
     assert!(short.layout.rows_window.1 - short.layout.rows_window.0 < 4 && down.is_some_and(|t| t.x0 >= short.layout.geo.grid.x1), "rows cut off below are told by a rail beside the grid: {:?} {down:?}", short.layout.rows_window);
     let tall = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(900.0, 300.0));
     assert!(tall.scene.painted_bounds(Key::of(("heat-matrix", "rail", "down")).child("thumb")).is_none() && tall.scene.painted_bounds(Key::of(("heat-matrix", "rail", "across")).child("thumb")).is_none(), "a matrix that shows everything draws no rail");
+}
+
+#[test]
+fn row_heads_show_every_countrys_name_whole_or_every_flag_alone() {
+    let kit = Kit::new();
+    let flagged = |name: &str, tag: &str| Head::named(name).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag));
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+    b.column("ITA", flagged("Vessin", "ITA"));
+    b.column("BOH", flagged("Grand Duchy of the Western Marches and Isles", "BOH"));
+    b.row("ITA", flagged("Vessin", "ITA")).cell("BOH", Entry::value(known(12)));
+    b.row("BOH", flagged("Grand Duchy of the Western Marches and Isles", "BOH")).cell("ITA", Entry::value(known(3)));
+    let m = b.build().unwrap();
+    let mut bare = 0;
+    for w in [900.0, 600.0, 420.0, 330.0] {
+        let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(w, 220.0));
+        let named: Vec<String> = d.layout.visible.iter().filter_map(|r| r.name.as_ref()).map(|(_, t, _)| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()).collect();
+        assert!(named.iter().all(String::is_empty) || named.iter().all(|t| !t.is_empty()), "at {w} px one row head is named and another shows its flag alone: {named:?}");
+        assert!(named.iter().all(|t| t.is_empty() || t == "Vessin" || t == "Grand Duchy of the Western Marches and Isles"), "at {w} px a name beside a flag is whole: {named:?}");
+        bare += usize::from(named.iter().all(String::is_empty));
+    }
+    assert!(bare > 0, "a gutter too narrow for the long name shows Vessin's flag alone too");
 }
 
 #[test]

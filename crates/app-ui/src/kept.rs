@@ -414,7 +414,8 @@ pub struct Inputs {
     map: Option<app_state::map::MapView>,
     map_refused: Option<String>,
     map_loading: Option<String>,
-    map_pane_cut: bool,
+    page_note: Option<app_base::chrome_host::PageNote>,
+    map_pane_cut: Option<String>,
     updating: Option<app_base::ui_types::UpdatingRecording>,
     map_tile: Option<Rect>,
     grid_height: f32,
@@ -435,6 +436,7 @@ impl Inputs {
             map: _,
             map_refused: _,
             map_loading: _,
+            page_note: _,
             map_pane_cut: _,
             pin_calendar,
             updating,
@@ -483,7 +485,8 @@ impl Inputs {
             map: shown.map.cloned(),
             map_refused: shown.map_refused.map(str::to_owned),
             map_loading: shown.map_loading.clone(),
-            map_pane_cut: shown.map_pane_cut,
+            page_note: shown.page_note.clone(),
+            map_pane_cut: shown.map_pane_cut.clone(),
             updating: shown.updating.cloned(),
             map_tile: shown.map_tile,
             grid_height: shown.grid_height,
@@ -505,6 +508,7 @@ impl Inputs {
             && self.map.as_ref() == shown.map
             && self.map_refused.as_deref() == shown.map_refused
             && self.map_loading == shown.map_loading
+            && self.page_note == shown.page_note
             && self.map_pane_cut == shown.map_pane_cut
             && self.updating.as_ref() == shown.updating
             && self.map_tile == shown.map_tile

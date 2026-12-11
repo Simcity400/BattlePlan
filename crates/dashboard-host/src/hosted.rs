@@ -354,6 +354,7 @@ pub struct Widget<P: Projection> {
     jobs: Vec<Job<Model<P>>>,
     pending: bool,
     waited: bool,
+    quiet: bool,
     options: Options,
     analytics_updating: Option<(Option<String>, String)>,
     not_up_to_date_reason: Option<String>,
@@ -383,6 +384,7 @@ pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presenta
         expand_key: presentation.expand_key.clone(),
         expand_note: presentation.expand_note.clone(),
         counted: presentation.counted.clone(),
+        campaign: presentation.campaign.clone(),
     }
 }
 
@@ -518,6 +520,7 @@ where
             jobs: Vec::new(),
             pending: false,
             waited: false,
+            quiet: false,
             analytics_updating: None,
             not_up_to_date_reason: None,
         })
@@ -526,11 +529,16 @@ where
     fn shown_body(&self, body: Body) -> Body {
         match body {
             Body::NotUpToDate { reason } => match &self.analytics_updating {
-                Some((progress, updating_reason)) => Body::UpdatingAnalytics { progress: progress.clone(), reason: updating_reason.clone() },
+                Some((progress, updating_reason)) => Body::UpdatingAnalytics { progress: progress.clone(), reason: updating_reason.clone(), quiet: self.quiet },
                 None => Body::NotUpToDate { reason },
             },
             other => other,
         }
+    }
+
+    fn say_reading(&mut self, chip: TimeChip) {
+        let loading_label = matches!(chip, TimeChip::Reading { spinner: true, .. }).then(|| chip.label()).filter(|_| !self.quiet);
+        self.panel.set_subject(Subject { loading_label, ..self.panel.subject().clone() });
     }
 
     fn projected(&mut self, ns: u64, content: &Content, hour: i32) {
@@ -633,10 +641,10 @@ where
         }
     }
 
-    fn framed(&self, chip: Option<TimeChip>) -> FrameContent {
+    fn framed(&self, chip: Option<TimeChip>, updating: bool) -> FrameContent {
         let reading = matches!(chip, Some(TimeChip::Reading { spinner: true, .. })) && self.rest.is_some();
         let mut content = frame(self.placement.view, if reading { self.rest } else { chip }, &self.presentation);
-        content.busy = reading;
+        content.busy = reading || updating;
         if self.presentation.title.is_none()
             && let Some(title) = self.panel.root_title()
         {
@@ -1016,7 +1024,10 @@ where
         self.analytics_updating = updating;
         if let Some(reason) = self.not_up_to_date_reason.clone() {
             let body = self.shown_body(Body::NotUpToDate { reason });
+            let busy = matches!(body, Body::UpdatingAnalytics { .. });
+            let frame = self.framed(self.chip.or(self.panel.frame().time), busy);
             self.panel.set_body(body);
+            self.panel.set_frame(frame);
         }
     }
 
@@ -1031,7 +1042,7 @@ where
                 self.panel.hold_drill(&presentation.drill);
             }
             self.presentation = presentation;
-            self.panel.set_frame(self.framed(self.chip.or(self.panel.frame().time)));
+            self.panel.set_frame(self.framed(self.chip.or(self.panel.frame().time), matches!(self.panel.body(), Body::UpdatingAnalytics { .. })));
             self.sync_drill();
         }
     }
@@ -1152,6 +1163,22 @@ where
         self.waited
     }
 
+    fn waited_long(&self) -> bool {
+        self.panel.waited_long()
+    }
+
+    fn quiet(&mut self, quiet: bool) {
+        if std::mem::replace(&mut self.quiet, quiet) != quiet {
+            if let Some(chip) = self.chip {
+                self.say_reading(chip);
+            }
+            if let Some(reason) = self.not_up_to_date_reason.clone() {
+                let body = self.shown_body(Body::NotUpToDate { reason });
+                self.panel.set_body(body);
+            }
+        }
+    }
+
     fn offer(&mut self, reading: &Reading) {
         if !self.takes(reading) {
             return;
@@ -1240,15 +1267,14 @@ where
         }
         self.rest = Some(decision.rest);
         self.chip = Some(chip);
-        let frame = self.framed(Some(chip));
-        let loading_label = matches!(chip, TimeChip::Reading { spinner: true, .. }).then(|| chip.label());
-        self.panel.set_subject(Subject { loading_label, ..self.panel.subject().clone() });
+        self.say_reading(chip);
         let retimed = std::mem::take(&mut self.retimed);
         self.not_up_to_date_reason = match &body {
             Body::NotUpToDate { reason } => Some(reason.clone()),
             _ => None,
         };
         let body = self.shown_body(body);
+        let frame = self.framed(Some(chip), matches!(body, Body::UpdatingAnalytics { .. }));
         if !retimed || self.panel.body() != &body || self.panel.frame() != &frame {
             self.work.applied += 1;
         }

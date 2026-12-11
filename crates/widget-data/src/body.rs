@@ -340,6 +340,7 @@ pub enum Body {
     UpdatingAnalytics {
         progress: Option<String>,
         reason: String,
+        quiet: bool,
     },
     Refused {
         refusal: Refusal,
@@ -1013,7 +1014,8 @@ impl Body {
                 why: Some(reason.clone()),
                 ..StateText::default()
             },
-            Body::UpdatingAnalytics { progress, reason } => StateText {
+            Body::UpdatingAnalytics { quiet: true, .. } => StateText::default(),
+            Body::UpdatingAnalytics { progress, reason, quiet: false } => StateText {
                 title: Some(UPDATING_ANALYTICS.to_owned()),
                 detail: progress.clone(),
                 why: Some(reason.clone()),

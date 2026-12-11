@@ -74,7 +74,7 @@ pub static BATTLE_DETAILS: Descriptor = Descriptor {
         ColumnSpec::new("province", CellKind::Value, "Recorded province id from LandCombats or LandBattleEnds, or not recorded"),
         ColumnSpec::new("place", CellKind::Text, "Battle place name resolved through recorded place tables and definitions"),
         ColumnSpec::new("terrain", CellKind::Text, "Province terrain title resolved through the recording's map definitions and localisation"),
-        ColumnSpec::new("result", CellKind::Text, "Ongoing, Attacker won, Defender won, or not recorded with its reason"),
+        ColumnSpec::new("result", CellKind::Text, "Ongoing, Attacker Won, Defender Won, or not recorded with its reason"),
         ColumnSpec::new("attackers", CellKind::Text, "Latest or final attacker canonical holder slots"),
         ColumnSpec::new("defenders", CellKind::Text, "Latest or final defender canonical holder slots"),
         ColumnSpec::new("peak_divisions", CellKind::Text, "Recorded peak divisions for attacker and defender sides; for a battle seen only by its result, its opening roster when every division that left it was in the opening"),

@@ -32,8 +32,8 @@ impl NavalBattleStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ongoing => "Ongoing",
-            Self::AttackerWon => "Attacker won",
-            Self::DefenderWon => "Defender won",
+            Self::AttackerWon => "Attacker Won",
+            Self::DefenderWon => "Defender Won",
             Self::Unknown => "Ended",
         }
     }
@@ -41,8 +41,8 @@ impl NavalBattleStatus {
     pub fn parse(raw: &str) -> Self {
         match raw {
             "Ongoing" => Self::Ongoing,
-            "Attacker won" => Self::AttackerWon,
-            "Defender won" => Self::DefenderWon,
+            "Attacker Won" => Self::AttackerWon,
+            "Defender Won" => Self::DefenderWon,
             _ => Self::Unknown,
         }
     }
@@ -530,5 +530,14 @@ mod tests {
         let occ = OccurrenceId { born: 105, id: 4 };
         let sub = encode_sinking_subject(104, occ);
         assert_eq!(parse_sinking_subject(&sub), Some((104, occ)));
+    }
+
+    #[test]
+    fn a_battle_status_reads_as_a_title_case_label_and_parses_back() {
+        for status in [NavalBattleStatus::Ongoing, NavalBattleStatus::AttackerWon, NavalBattleStatus::DefenderWon, NavalBattleStatus::Unknown] {
+            assert_eq!(NavalBattleStatus::parse(status.as_str()), status);
+        }
+        assert_eq!(NavalBattleStatus::AttackerWon.as_str(), "Attacker Won");
+        assert_eq!(NavalBattleStatus::DefenderWon.as_str(), "Defender Won");
     }
 }

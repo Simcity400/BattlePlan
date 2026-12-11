@@ -19,6 +19,7 @@ use content_reader_parser::parser::{self, Document};
 pub use crate::script_files::ScriptPath;
 
 pub mod facts;
+mod cached;
 mod changes;
 pub mod graph;
 pub use content_reader_image::Bytes;

@@ -952,7 +952,7 @@ impl Engine {
             Some(Answer::Failed(why)) => return broken(failed(why.clone()), &waiting),
             Some(Answer::NotOverTime(detail)) => return Decision { body: Body::NotOverTime { detail: detail.clone() }, chip: TimeChip::Reading { hour, spinner: false }, generation: Some(generation), ..waiting },
             Some(Answer::NotShown(detail)) => return Decision { body: Body::NotShown { detail: detail.clone() }, chip: TimeChip::Reading { hour, spinner: false }, generation: Some(generation), ..waiting },
-            Some(Answer::NotUpToDate(reason)) => return Decision { body: Body::NotUpToDate { reason: reason.clone() }, chip: TimeChip::Reading { hour, spinner: false }, generation: Some(generation), ..waiting },
+            Some(Answer::NotUpToDate(reason)) => return Decision { body: Body::NotUpToDate { reason: reason.clone() }, chip: TimeChip::Live { playing }, generation: Some(generation), ..waiting },
             _ => {}
         }
         match source.verdict_for(hour, generation) {

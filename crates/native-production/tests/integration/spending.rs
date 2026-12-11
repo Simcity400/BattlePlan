@@ -413,6 +413,8 @@ fn dockyard_production_and_factory_purposes_keep_their_own_designs() {
 fn repairs_sum_each_hours_rate_from_the_branch_start_and_mark_an_unsplit_hour() {
     let campaign = campaign();
     let by_hour = states(&campaign, &repairs::DATASET, &[]);
+    let registration = Registration::Chain(&repairs::DATASET);
+    dataset_fixtures::read_again_at_a_load(&campaign, registration, &repairs::DATASET.descriptor.instance(repairs::DATASET.descriptor.defaults()), (0, 0), 2, 6);
     let h2 = &by_hour[&2];
     assert_eq!(value(h2, "KRR#0/t9/v1003"), &ic(22_500), "three hours at a daily rate of 1.8 IC");
     assert_eq!(value(h2, "KRR#0/~unattributed"), &ic(7_500));

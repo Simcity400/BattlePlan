@@ -301,9 +301,10 @@ impl Viewer {
             None => None,
         };
         self.ground_selection = selection;
+        let opener = self.map_click_at;
         let open = |combat: &mut super::combat::Window, window: Window| {
             if combat.selection != Some(window) {
-                combat.open(window);
+                combat.open_at(window, opener);
             }
         };
         match route(mode, &picked) {

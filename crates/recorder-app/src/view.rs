@@ -192,19 +192,21 @@ impl Draw<'_> {
             Fix::Refresh => Some(Act::Relist),
             Fix::ShowFiles => Some(Act::ShowFiles),
             Fix::Dismiss => Some(Act::Dismiss),
+            Fix::OpenSettings => Some(Act::View(View::Settings)),
+            Fix::Download | Fix::Restart | Fix::Switch => Some(Act::UpdatePress),
         }
     }
 
     fn status(&mut self, ui: &mut Ui, key: &str, notice: &Notice, again: Option<Act>, ready: bool) {
         let fix = notice.fix.filter(|fix| ready && (*fix != Fix::Again || again.is_some()));
         let shown = Status { tone: notice.tone, title: &notice.title, quantity: notice.quantity.as_deref(), action: fix.map(Fix::label), reason: notice.reason.as_deref(), details: notice.details.as_deref() };
-        let hooks = Hooks { reduced: self.kit.reduced, ..Hooks::plain() };
+        let hooks = Hooks { reduced: self.kit.reduced, face: status::Face::Warnings, ..Hooks::plain() };
         let id = ui.id().with(("status", key));
         let pressed = if notice.tone == Tone::Error {
-            let [r, g, b, _] = self.kit.ink(ColourRole::Negative).to_srgba_unmultiplied();
-            let alpha = if self.dark() { 0.10 } else { 0.07 };
-            let plate = Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255.0_f32).round() as u8);
-            egui::Frame::new().fill(plate).corner_radius(egui::CornerRadius::same(CARD_RADIUS)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            let c = &self.kit.c;
+            let plate = self.kit.ink(c.error_band).gamma_multiply(c.notice_opacity);
+            let pad = egui::Margin::symmetric(c.notice_pad_x.round() as i8, c.notice_pad_y.round() as i8);
+            egui::Frame::new().fill(plate).corner_radius(self.kit.radius(c.control_radius)).inner_margin(pad).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 status::status(ui, self.kit.status_theme(), id, &shown, Layout::Inline, &hooks)
             })
@@ -298,8 +300,9 @@ impl Draw<'_> {
 
     fn row<R>(&mut self, ui: &mut Ui, label: &str, hover: Option<&str>, add: impl FnOnce(&mut Self, &mut Ui) -> R) -> R {
         let width = ui.available_width();
-        ui.allocate_ui_with_layout(Vec2::new(width, ROW_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.set_min_height(ROW_HEIGHT);
+        let height = self.kit.grown(ROW_HEIGHT);
+        ui.allocate_ui_with_layout(Vec2::new(width, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_min_height(height);
             let shown = ui.label(self.kit.text(label, TypeRole::Body, self.kit.c.overlay_ink));
             if let Some(hover) = hover {
                 shown.on_hover_text(hover);
@@ -338,15 +341,21 @@ impl Draw<'_> {
         let strong = |text: &str| self.kit.strong(text, TypeRole::Body, self.kit.c.overlay_ink);
         let shown = words::fitted_name(name, |text| drawn_width(ui, strong(text)) <= width);
         let cut = shown != name;
-        let label = ui.add(egui::Label::new(strong(&shown)).truncate());
         let hover = match (temporary, cut) {
             (true, true) => Some(format!("{name}\n{}", words::NAMED_ON_SAVE)),
             (true, false) => Some(words::NAMED_ON_SAVE.to_owned()),
             (false, true) => Some(name.to_owned()),
             (false, false) => None,
         };
+        let sense = if hover.is_some() { Sense::hover() | Sense::focusable_noninteractive() } else { Sense::hover() };
+        let label = ui.add(egui::Label::new(strong(&shown)).truncate().sense(sense));
+        label.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
         if let Some(hover) = hover {
-            label.on_hover_text(hover);
+            if label.has_focus() {
+                label.show_tooltip_text(hover);
+            } else {
+                label.on_hover_text(hover);
+            }
         }
     }
 
@@ -438,19 +447,31 @@ impl Draw<'_> {
     }
 
     fn waiting_row(&mut self, ui: &mut Ui) {
-        let snapshot = &self.model.snapshot;
+        let model = self.model;
+        let snapshot = &model.snapshot;
         ui.horizontal(|ui| {
             ui.label(self.kit.strong(words::phase_name(snapshot.phase), TypeRole::Body, self.kit.c.overlay_ink));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if snapshot.phase == Phase::NotRecording {
+            if snapshot.phase == Phase::NotRecording {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if kit::record_button(ui, self.kit).clicked() {
                         self.act(Act::Record);
                     }
-                } else {
-                    kit::chip(ui, self.kit, if snapshot.automatic { words::AUTO_RECORD_ON } else { words::AUTO_RECORD_OFF });
-                }
-            });
+                });
+            }
         });
+        if snapshot.phase == Phase::NotRecording {
+            return;
+        }
+        match &model.settings {
+            Some(view) => self.group(ui, None, |draw, ui| {
+                if let Some(on) = draw.switch_row(ui, "Auto Record", Some(words::AUTO_RECORD_HINT), view.settings.record_every_campaign) {
+                    draw.act(Act::Settings(SettingsPatch { record_every_campaign: Some(on), ..SettingsPatch::default() }));
+                }
+            }),
+            None => {
+                kit::chip(ui, self.kit, if snapshot.automatic { words::AUTO_RECORD_ON } else { words::AUTO_RECORD_OFF });
+            }
+        }
     }
 
     fn question(&mut self, ui: &mut Ui) {
@@ -655,7 +676,12 @@ impl Draw<'_> {
             }
             ui.scope(|ui| {
                 ui.set_opacity(dim);
-                ui.add_enabled_ui(!asking, |ui| draw.footer(ui));
+                ui.add_enabled_ui(!asking, |ui| {
+                    if let Some(line) = words::update_line(model.update.as_ref(), model.update_pending) {
+                        draw.status(ui, "update line", &line, Some(Act::UpdatePress), true);
+                    }
+                    draw.footer(ui);
+                });
             });
         });
     }
@@ -688,7 +714,7 @@ impl Draw<'_> {
                 }
                 return;
             };
-            egui::ScrollArea::vertical().max_height(LIST_HEIGHT).min_scrolled_height(LIST_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(draw.kit.grown(LIST_HEIGHT)).min_scrolled_height(draw.kit.grown(LIST_HEIGHT)).auto_shrink([false, true]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = BODY_GAP;
                 draw.waiting_group(ui);
                 if let Some(unreadable) = &recordings.unreadable {
@@ -707,8 +733,15 @@ impl Draw<'_> {
                     });
                 }
                 if recordings.saved.is_empty() && recordings.unsaved.is_empty() && recordings.unreadable.is_none() {
+                    let folder = model.settings.as_ref().map(|view| view.recordings_folder.as_str());
                     ui.vertical_centered(|ui| {
-                        ui.label(draw.kit.text("No Recordings", TypeRole::Body, ColourRole::TextTertiary));
+                        ui.label(draw.kit.strong(words::NO_RECORDINGS_YET, TypeRole::Body, draw.kit.c.overlay_ink));
+                        if let Some(folder) = folder {
+                            ui.add(egui::Label::new(draw.kit.text(words::saved_in(folder), TypeRole::Label, ColourRole::TextSecondary)).wrap()).on_hover_text(folder);
+                            if draw.button(ui, Kind::Secondary, Fix::ShowFolder.label(), true) {
+                                draw.act(Act::Folder);
+                            }
+                        }
                     });
                 }
             });
@@ -721,11 +754,11 @@ impl Draw<'_> {
         let name = words::recording_name(row.name.as_deref());
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                ui.set_min_height(ROW_HEIGHT + 8.0);
+                ui.set_min_height(self.kit.grown(ROW_HEIGHT + 8.0));
                 self.flag(ui, row.flag.as_ref(), words::name_parts(&name).0, ROW_FLAG);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    let room = (ui.available_width() - 130.0).max(60.0);
+                    let room = (ui.available_width() - self.kit.grown(130.0)).max(60.0);
                     let font = self.kit.font(TypeRole::Body);
                     let shown = words::fitted_name(&name, |text| text_width(ui, &font, text) <= room);
                     let label = ui.label(self.kit.text(shown.clone(), TypeRole::Body, self.kit.c.overlay_ink));
@@ -777,7 +810,7 @@ impl Draw<'_> {
         let full = words::qualified_name(folder, &row.path);
         let menu_open = self.model.row_menu.as_deref() == Some(row.path.as_str());
         let width = ui.available_width();
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT + 8.0), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, self.kit.grown(ROW_HEIGHT + 8.0)), Sense::click());
         if response.hovered() {
             ui.painter().rect_filled(rect, egui::CornerRadius::same(6), self.kit.ink(ColourRole::FillControlHover));
         }
@@ -839,7 +872,7 @@ impl Draw<'_> {
                         draw.act(Act::SaveFolder);
                     }
                     let name = words::folder_name(&view.recordings_folder);
-                    ui.label(draw.kit.text(short(ui, draw.kit, &name, 110.0), TypeRole::Label, ColourRole::TextSecondary)).on_hover_text(&hover);
+                    ui.label(draw.kit.text(short(ui, draw.kit, &name, draw.kit.grown(110.0)), TypeRole::Label, ColourRole::TextSecondary)).on_hover_text(&hover);
                 });
             });
             if let Some(unread) = &view.folders_unread {
@@ -882,7 +915,7 @@ impl Draw<'_> {
         let pad = kit.tokens.space.get(SpaceRole::Sm);
         let block = ui.id().with("version text block");
         let text_height: f32 = ui.ctx().data(|data| data.get_temp(block)).unwrap_or(0.0);
-        let height = (text_height.max(kit::button_height(kit)) + 2.0 * pad).max(ROW_HEIGHT);
+        let height = (text_height.max(kit::button_height(kit)) + 2.0 * pad).max(kit.grown(ROW_HEIGHT));
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
         let mut right = rect.right();
         if let Some((label, enabled)) = row.and_then(|row| row.button.map(|label| (label, row.enabled))) {
@@ -927,13 +960,15 @@ pub fn rows(snapshot: &crate::snapshot::Snapshot) -> Vec<(&'static str, Notice, 
         let files = problem.failure() && snapshot.session.is_some();
         let fix = problem.fix.or(files.then_some(Fix::ShowFiles));
         let again = (problem.title == words::NOT_CONNECTED).then_some(Act::Record);
-        rows.push(("problem", Notice { fix, ..problem.clone() }, again));
+        let earlier = snapshot.phase == Phase::Waiting && problem.failure() && problem.quantity.is_none();
+        let quantity = if earlier { Some(words::LAST_SESSION.to_owned()) } else { problem.quantity.clone() };
+        rows.push(("problem", Notice { fix, quantity, ..problem.clone() }, again));
     }
     if let Some(behind) = snapshot.behind.filter(|_| snapshot.live()) {
-        rows.push(("behind", Notice::warning("Falling Behind").quantity(words::hours_text(behind)).reason("The game is ahead of what has been written. It catches up when the game slows."), None));
+        rows.push(("behind", Notice::warning(words::FALLING_BEHIND).quantity(words::hours_text(behind)).reason(words::FALLING_BEHIND_REASON), None));
     }
     if let Some(build) = &snapshot.build_warning {
-        rows.push(("build", Notice::warning("Unrecognised Game Build").details(build.as_str()), None));
+        rows.push(("build", Notice::warning(words::UNRECOGNISED_BUILD).reason(words::UNRECOGNISED_BUILD_REASON).details(build.as_str()).fix(Fix::OpenSettings), None));
     }
     if let Some(omitted) = words::omitted(snapshot.omitted.as_ref()) {
         rows.push(("omitted", omitted, None));
@@ -954,7 +989,19 @@ fn corner(radius: f32) -> egui::CornerRadius {
     egui::CornerRadius::same(radius.round().clamp(0.0, f32::from(u8::MAX)) as u8)
 }
 
-pub fn draw(ui: &mut Ui, kit: &Kit, model: &Model, now: u64, pictures: &mut Pictures) -> Out {
+pub fn panel(ui: &mut Ui, kit: &Kit, model: &Model, now: u64, pictures: &mut Pictures) -> (Out, f32) {
+    let frame = kit.panel();
+    let response = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let scrolled = egui::ScrollArea::vertical().auto_shrink([false, true]).scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..egui::scroll_area::ScrollSource::ALL }).show(ui, |ui| ui.vertical(|ui| draw(ui, kit, model, now, pictures)).inner);
+        (scrolled.inner, scrolled.content_size.y)
+    });
+    kit.rim(&ui.ctx().layer_painter(response.response.layer_id), response.response.rect);
+    let (out, content) = response.inner;
+    (out, (content + frame.total_margin().sum().y).ceil())
+}
+
+fn draw(ui: &mut Ui, kit: &Kit, model: &Model, now: u64, pictures: &mut Pictures) -> Out {
     let mut draw = Draw { kit, model, now, pictures, out: Out::default() };
     ui.spacing_mut().item_spacing.y = 0.0;
     if model.compact {
@@ -984,5 +1031,14 @@ mod tests {
         assert!(rows(&Snapshot { phase: Phase::Recording, ..Snapshot::default() }).is_empty(), "nothing shows for a healthy recording");
         let saving = Snapshot { phase: Phase::Saving, behind: Some(14), ..Snapshot::default() };
         assert!(rows(&saving).is_empty(), "falling behind is only while recording");
+        let behind = rows(&snapshot).into_iter().find(|(key, ..)| *key == "behind").map(|(_, notice, _)| notice).expect("falling behind");
+        assert_eq!(behind.reason.as_deref(), Some(words::FALLING_BEHIND_REASON), "falling behind says what it means for the recording");
+        let build = rows(&snapshot).into_iter().find(|(key, ..)| *key == "build").map(|(_, notice, _)| notice).expect("the build warning");
+        assert_eq!(build.fix, Some(crate::fault::Fix::OpenSettings), "an unrecognised build offers its next step");
+        let waited = Snapshot { problem: Some(words::trouble(recorder::controller::Trouble::UnknownBuild, "withheld")), ..Snapshot::default() };
+        let last = rows(&waited).into_iter().next().map(|(_, notice, _)| notice).expect("the failure");
+        assert_eq!(last.quantity.as_deref(), Some(words::LAST_SESSION), "while waiting, a failure belongs to the last session");
+        let live = Snapshot { phase: Phase::Recording, ..waited };
+        assert_eq!(rows(&live).into_iter().next().and_then(|(_, notice, _)| notice.quantity), None, "while recording it is this session's");
     }
 }

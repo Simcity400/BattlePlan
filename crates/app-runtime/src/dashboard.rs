@@ -264,6 +264,10 @@ pub struct Dashboard {
     inputs: Option<Inputs>,
     turn: Turn,
     solo: Option<(PlacementId, f32)>,
+    read: Option<widget_core::page_read::PageRead>,
+    note: Option<widget_core::page_read::PageNote>,
+    bar_occupied: bool,
+    updating_by_role: BTreeMap<Role, usize>,
 }
 
 #[derive(Default)]
@@ -343,7 +347,7 @@ fn time_chip(time: app_state::layout::TimeMode) -> widget_core::TimeChip {
 }
 
 fn held(title: &str, presentation: &dashboard_engine::Presentation, body: Body, rect: Rect) -> Panel<EmptyFamily> {
-    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), editing: presentation.editing, expand: presentation.expand.filter(|_| !presentation.editing), expand_key: presentation.expand_key.clone(), expand_note: presentation.expand_note.clone(), ..FrameContent::default() };
+    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), editing: presentation.editing, expand: presentation.expand.filter(|_| !presentation.editing), expand_key: presentation.expand_key.clone(), expand_note: presentation.expand_note.clone(), counted: presentation.counted.clone(), ..FrameContent::default() };
     let mut panel = Panel::new(frame, subject(title), (rect.width(), rect.height()));
     panel.set_zoom(f32::from(presentation.zoom) / 100.0);
     panel.set_body(body);
@@ -1005,6 +1009,7 @@ impl Dashboard {
         }
         let left = || budget.saturating_sub(platform::meter::precise_thread_ns().saturating_sub(began));
         self.measure(cx);
+        self.hush();
         let mut failed = None;
         let ids: Vec<(Option<usize>, usize, usize, WidgetId)> = self.widgets.iter().enumerate().filter_map(|(shown, widget)| match widget.drawn {
             Drawn::Engine(at) => Some((None, at, shown, widget.id)),
@@ -1035,6 +1040,17 @@ impl Dashboard {
             part.page.set_reduced(reduced);
             part.page.set_budget(left());
             compared_bytes += part.page.update_on(cx, pool, &part.track.clock(clock), dt, fades, |_| true, |index, patch| apply(Some(at), index, patch)).patch_bytes;
+        }
+        if self.hush() {
+            if let Some(page) = self.page.as_mut() {
+                page.set_budget(left());
+                let extra = page.update_on(cx, pool, clock, 0.0, Fades::NONE, |_| true, |at, patch| apply(None, at, patch));
+                self.stats.patch_bytes += extra.patch_bytes;
+            }
+            for (at, part) in self.parts.iter_mut().enumerate() {
+                part.page.set_budget(left());
+                compared_bytes += part.page.update_on(cx, pool, &part.track.clock(clock), 0.0, Fades::NONE, |_| true, |index, patch| apply(Some(at), index, patch)).patch_bytes;
+            }
         }
         for widget in &mut self.widgets {
             let key = match widget.drawn {
@@ -1087,6 +1103,74 @@ impl Dashboard {
             }
         }
         failed.map_or(Ok(()), |(at, error)| Err(undrawn(&self.widgets[at].title, &error)))
+    }
+
+    pub fn set_bar_occupied(&mut self, occupied: bool) {
+        self.bar_occupied = occupied;
+    }
+
+    pub fn updating_tiles(&self, role: Role) -> usize {
+        self.updating_by_role.get(&role).copied().unwrap_or(0)
+    }
+
+    fn hush(&mut self) -> bool {
+        use widget_core::page_read::{Read, Waiting, awaits};
+        let mut waiting: Vec<(usize, Waiting)> = Vec::new();
+        let mut updating_counts: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut updating_by_role: BTreeMap<Role, usize> = BTreeMap::new();
+        let mut updating_tiles: Vec<(usize, u32)> = Vec::new();
+        for (at, widget) in self.widgets.iter().enumerate().filter(|(_, widget)| !is_preview(widget.placement) && !widget.excluded && !widget.hidden) {
+            let track = match widget.drawn {
+                Drawn::Engine(_) => 0,
+                Drawn::Part(part, _) => u32::try_from(part).map_or(u32::MAX, |part| part.saturating_add(1)),
+                Drawn::Alone(_) => continue,
+            };
+            let Some(hosted) = self.hosted(at) else { continue };
+            if matches!(hosted.body(), Body::UpdatingAnalytics { .. }) {
+                *updating_counts.entry(track).or_default() += 1;
+                if let Some(role) = self.campaign_of(at) {
+                    *updating_by_role.entry(role).or_default() += 1;
+                }
+                updating_tiles.push((at, track));
+            } else if let Some(hour) = awaits(hosted.body(), hosted.frame().time) {
+                waiting.push((at, Waiting { read: Read { track, hour }, dataset: hosted.source(), long: hosted.waited_long() }));
+            }
+        }
+        self.updating_by_role = updating_by_role;
+        let waits: Vec<Waiting> = waiting.iter().map(|(_, wait)| *wait).collect();
+        if self.bar_occupied {
+            self.read = None;
+            self.note = None;
+        } else {
+            self.read = widget_core::page_read::PageRead::step(self.read.take(), &waits);
+            self.note = self.read.as_ref().and_then(|read| read.note(&waits));
+        }
+        let mut flipped_updating = false;
+        for at in 0..self.widgets.len() {
+            let reading_quiet = self.read.as_ref().is_some_and(|read| waiting.iter().any(|(held, wait)| *held == at && read.quiets(wait.read)));
+            let updating_quiet = updating_tiles.iter().find(|(held, _)| *held == at).is_some_and(|(_, track)| updating_counts.get(track).copied().unwrap_or(0) >= 2);
+            let quiet = reading_quiet || updating_quiet;
+            let was_updating_quiet = match self.hosted(at).map(|hosted| hosted.body()) {
+                Some(Body::UpdatingAnalytics { quiet, .. }) => Some(*quiet),
+                _ => None,
+            };
+            let drawn = match self.widgets[at].drawn {
+                Drawn::Engine(index) => Drawn::Engine(index),
+                Drawn::Part(part, index) => Drawn::Part(part, index),
+                Drawn::Alone(_) => continue,
+            };
+            if let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &drawn) {
+                page.quiet(index, quiet);
+                if was_updating_quiet.is_some_and(|was| was != quiet) {
+                    flipped_updating = true;
+                }
+            }
+        }
+        flipped_updating
+    }
+
+    pub fn page_note(&self) -> Option<&widget_core::page_read::PageNote> {
+        self.note.as_ref()
     }
 
     pub fn body(&self, at: usize) -> Option<&Body> {
@@ -1267,7 +1351,7 @@ impl Dashboard {
         }
         let Drawn::Alone(panel) = &widget.drawn else { return None };
         let shown = self.scrolled(widget.rect);
-        let body = panel.body_rect()?;
+        let body = panel.picture_rect()?;
         Some(Rect::new(shown.x0 + body.x0, shown.y0 + body.y0, shown.x0 + body.x1, shown.y0 + body.y1))
     }
 

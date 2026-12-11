@@ -47,7 +47,7 @@ const NO_PROVINCE_OR_ROSTER: &str = "Fleet identities not recorded";
 
 pub static BATTLE_DETAILS: Descriptor = Descriptor {
     name: "naval.battle-details",
-    version: 3,
+    version: 4,
     title: "Naval battle details",
     shape: Shape::Log,
     key: "One occurrence per live naval combat incarnation or standalone naval result per stretch, with dated course, country, fleet-roster and named-ship children",
@@ -61,7 +61,7 @@ pub static BATTLE_DETAILS: Descriptor = Descriptor {
         ColumnSpec::new("province", CellKind::Value, "Recorded sea province id when known"),
         ColumnSpec::new("port_strike", CellKind::Value, "1 when flagged as a port strike, 0 otherwise"),
         ColumnSpec::new("place", CellKind::Text, "Recorded sea zone name (with port-strike prefix when flagged) or partial fallback"),
-        ColumnSpec::new("status", CellKind::Text, "Battle status: Ongoing, Attacker won, Defender won, or Ended"),
+        ColumnSpec::new("status", CellKind::Text, "Battle status: Ongoing, Attacker Won, Defender Won, or Ended"),
         ColumnSpec::new("attackers", CellKind::Text, "Encoded attacker canonical country slots and missing reason"),
         ColumnSpec::new("defenders", CellKind::Text, "Encoded defender canonical country slots and missing reason"),
         ColumnSpec::new("ship_read", CellKind::Value, "First hour at or after battle start where SunkShips was complete; set once, empty until then"),

@@ -180,10 +180,49 @@ pub struct Quad {
     pub exact: Option<Exact>,
     pub anchor: Option<IconAnchor>,
     pub present: Option<Present>,
+    pub zoom: Option<Zoom>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Zoom {
+    pub pivot: [f32; 2],
+    pub scale: f32,
+    pub shift: [f32; 2],
+}
+
+impl Zoom {
+    pub fn rect(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+        let [x, y] = self.point([x, y]);
+        [x, y, w * self.scale, h * self.scale]
+    }
+
+    pub fn point(&self, at: [f32; 2]) -> [f32; 2] {
+        [0, 1].map(|axis| self.pivot[axis] + (at[axis] - self.pivot[axis]) * self.scale + self.shift[axis])
+    }
 }
 
 impl Quad {
     pub fn screen_bounds(&self) -> [f32; 4] {
+        let bounds = self.unzoomed_bounds();
+        self.zoom.map_or(bounds, |zoom| zoom.rect(bounds))
+    }
+
+    pub fn art_bounds(&self) -> Option<[f32; 4]> {
+        let bounds = match &self.exact {
+            Some(exact) => {
+                let [x0, y0, x1, y1] = exact.corners.iter().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |[a, b, c, d], [x, y]| [a.min(*x), b.min(*y), c.max(*x), d.max(*y)]);
+                let [x0, y0, x1, y1] = exact.scissor.map_or([x0, y0, x1, y1], |clip| {
+                    let [c0, c1, c2, c3] = clip.map(|value| value as f32);
+                    [x0.max(c0), y0.max(c1), x1.min(c2), y1.min(c3)]
+                });
+                [x0, y0, x1 - x0, y1 - y0]
+            }
+            None => self.unzoomed_bounds(),
+        };
+        (bounds[2] > 0.0 && bounds[3] > 0.0).then(|| self.zoom.map_or(bounds, |zoom| zoom.rect(bounds)))
+    }
+
+    fn unzoomed_bounds(&self) -> [f32; 4] {
         let Some(rotation) = self.rotation else {
             return self.rect;
         };
@@ -535,6 +574,7 @@ impl Batch {
             exact: None,
             anchor: self.current,
             present: None,
+            zoom: None,
         });
     }
 
@@ -557,6 +597,7 @@ impl Batch {
             exact: None,
             anchor: self.current,
             present: None,
+            zoom: None,
         });
     }
 
@@ -616,6 +657,7 @@ impl Batch {
             exact: None,
             anchor: self.current,
             present: None,
+            zoom: None,
         });
     }
 
@@ -631,6 +673,7 @@ impl Batch {
             exact: None,
             anchor: self.current,
             present: None,
+            zoom: None,
         }));
     }
 }
@@ -1830,10 +1873,20 @@ impl SpritePass {
         }
         for &index in &order[screen..] {
             self.window = owners.get(index).copied().flatten();
+            let placement = batch.quads[index].zoom.map_or_else(
+                || fade::Placement::identity(size),
+                |zoom| fade::Placement {
+                    scale: zoom.scale,
+                    pivot: zoom.pivot.map(|value| value * ui_scale),
+                    shift: zoom.shift.map(|value| value * ui_scale),
+                    size,
+                    out: size,
+                },
+            );
             self.emit(
                 (device, queue, arena),
                 (index, &batch.quads[index]),
-                fade::Placement::identity(size),
+                placement,
                 Target::Frame,
                 ui_scale,
                 (&mut frame, &mut pages),
@@ -3471,6 +3524,7 @@ mod tests {
             shade: 0.0,
             anchor: None,
             present: None,
+            zoom: None,
             exact: Some(Exact {
                 native: None,
                 corners: [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]],
@@ -3697,6 +3751,7 @@ mod tests {
             exact: None,
             anchor: None,
             present,
+            zoom: None,
         }
     }
 

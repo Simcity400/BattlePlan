@@ -36,7 +36,6 @@ pub use app_base::ui_types::FailureDetail;
 pub const SCANNING: &str = crate::missing::BUSY;
 pub const EMPTY_FOLDER: &str = "No Recordings";
 pub const NO_OTHERS: &str = "No Other Recordings";
-pub const NO_MATCH: &str = "No Matching Recordings";
 pub const READ_AGAIN: &str = "Read The Folder Again";
 pub const LIBRARY_UNREADABLE: &str = "Recordings Folder Unreadable";
 pub const HISTORY: &str = "Campaign History";
@@ -54,6 +53,10 @@ pub const USER_FOLDER_NOTICE: &str = "Mod flags and art aren’t drawn.";
 pub const SETTINGS_NOT_SAVED: &str = "Settings Not Saved";
 pub const PAGES_NOT_SAVED: &str = "Pages Not Saved";
 pub const NOTES_NOT_SAVED: &str = "Notes Not Saved";
+pub const SAVING_SETTINGS_AGAIN: &str = "Saving Settings Again";
+pub const SAVING_PAGES_AGAIN: &str = "Saving Pages Again";
+pub const SAVING_NOTES_AGAIN: &str = "Saving Notes Again";
+pub const PAGE_NOT_SAVED: &str = "Not Saved";
 pub const POPOUT_STOPPED: &str = "Pop-Out Map Stopped";
 pub const POPOUT_NOT_MOVED: &str = "Pop-Out Map Not Moved";
 pub const MAP_NOT_FOLLOWING: &str = "Map Not Following Playback";
@@ -633,7 +636,7 @@ impl Chrome {
                 let overlay_shown = crate::overlay::Shown { app, transport: model.bar.transport.as_ref(), timeline: model.timeline.as_ref(), camera: crate::overlay::Shown::camera_of(shown.map), pop_out: false, map_inputs: &shown.map_inputs };
                 overlay.show(&ctx, &kit, &overlay_shown, &mut acts);
             }
-            crate::menu::host::cover(&ctx);
+            crate::menu::host::cover(&ctx, kit.ink(kit.c.scrim_light_band));
             crate::menu::modal::after_frame(&ctx);
         });
         self.model = Some(model);
@@ -799,7 +802,7 @@ impl Chrome {
                 let overlay_shown = crate::overlay::Shown { app: shown.app, transport: transport.as_ref(), timeline: timeline.as_ref(), camera: crate::overlay::Shown::camera_of(shown.map), pop_out: true, map_inputs: &shown.map_inputs };
                 overlay.show(&ctx, &kit, &overlay_shown, &mut acts);
             }
-            crate::menu::host::cover(&ctx);
+            crate::menu::host::cover(&ctx, kit.ink(kit.c.scrim_light_band));
         });
         self.menus = crate::menu::sheets(&self.ctx);
         self.kept = None;
@@ -1212,6 +1215,19 @@ fn focus_inset(ui: &egui::Ui, kit: &Kit, rect: egui::Rect, radius: egui::CornerR
 
 pub use app_base::ui_types::app_name;
 
+pub(crate) fn clear_search_id() -> egui::Id {
+    egui::Id::new("library clear search")
+}
+
+pub fn no_match(search: &str) -> String {
+    format!("No Recordings Match \u{201c}{}\u{201d}", search.trim())
+}
+
+pub fn saved_in(folder: &std::path::Path) -> String {
+    let name = folder.file_name().map_or_else(|| folder.display().to_string(), |name| name.to_string_lossy().into_owned());
+    format!("New recordings are saved in {name}.")
+}
+
 pub(crate) fn shelf_id() -> egui::Id {
     egui::Id::new("library shelf")
 }
@@ -1316,6 +1332,9 @@ pub(crate) fn search_field(ui: &mut egui::Ui, kit: &Kit, rect: egui::Rect, searc
 }
 
 pub(crate) fn search_slot(ui: &mut egui::Ui, kit: &Kit, rect: egui::Rect, app: &App, search: &mut String, acts: &mut Vec<Act>) {
+    if ui.data_mut(|data| data.remove_temp::<bool>(clear_search_id())).unwrap_or(false) {
+        search.clear();
+    }
     let (entered, field) = search_field(ui, kit, rect, search, app.keymap().first(app_state::keys::Action::Search));
     let shelf = ui.data(|data| data.get_temp::<usize>(shelf_id())).unwrap_or(app_state::library::FIRST_SHELF);
     let mut found = find_campaigns(app, search, shelf);
@@ -1480,10 +1499,11 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
     let labels = entry_labels(entries, folder.map(std::path::PathBuf::as_path));
     let matching: Vec<_> = found.library.iter().filter_map(|at| entries.get(*at).zip(labels.get(*at))).collect();
     if !troubled {
-        if entries.is_empty() && library.unread().is_empty() {
-            lines.push(LibLine::Note((if opened { NO_OTHERS } else { EMPTY_FOLDER }).to_owned(), None));
-        } else if found.searching && found.open.is_empty() && matching.is_empty() {
-            lines.push(LibLine::Note(NO_MATCH.to_owned(), None));
+        if found.searching && found.open.is_empty() && matching.is_empty() {
+            lines.push(LibLine::Note(no_match(search), None));
+            lines.push(LibLine::Action(CLEAR_SEARCH.to_owned(), Enter::ClearSearch));
+        } else if entries.is_empty() && library.unread().is_empty() {
+            lines.push(LibLine::Note((if opened { NO_OTHERS } else { EMPTY_FOLDER }).to_owned(), folder.map(|folder| saved_in(folder))));
         }
     }
     let unread = library.unread();
@@ -1525,26 +1545,6 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
         lines.push(LibLine::Action(SHOW_MORE.to_owned(), Enter::More));
     }
     lines
-}
-
-fn updating_chip(updating: Option<&app_base::ui_types::UpdatingRecording>, open: bool) -> Option<crate::frame::UpdatingChip> {
-    let updating = updating.filter(|_| open)?;
-    let title = match updating.progress {
-        Some(progress) => format!("Updating {}%", (f64::from(progress.clamp(0.0, 1.0)) * 100.0).floor()),
-        None => "Updating".to_owned(),
-    };
-    let spoken = if updating.quantity.is_empty() {
-        UPDATING_RECORDING.to_owned()
-    } else {
-        format!("{UPDATING_RECORDING} · {}", updating.quantity)
-    };
-    let hover = match (updating.quantity.is_empty(), updating.hover.as_deref()) {
-        (false, Some(detail)) if !detail.is_empty() => Some(format!("{}\n{detail}", updating.quantity)),
-        (false, _) => Some(updating.quantity.clone()),
-        (true, Some(detail)) if !detail.is_empty() => Some(detail.to_owned()),
-        _ => None,
-    };
-    Some(crate::frame::UpdatingChip { title, spoken, hover, progress: updating.progress })
 }
 
 fn export_chip(app: &App) -> Option<crate::frame::ExportChip> {
@@ -1623,7 +1623,7 @@ fn frame_tools(shown: &Shown<'_>) -> Option<crate::frame::Tools> {
     };
     let camera = ready.map(|camera| (crate::map_controls::MODES.iter().position(|option| option.mode == camera.mode).unwrap_or_default(), camera.mode != app_state::map::CameraMode::Map));
     let full_screen = ready.is_some() && place == Some(MapSurface::Page);
-    Some(crate::frame::Tools { restart, popout, full_screen, camera, overlays: ready.is_some_and(|camera| camera.overlays), export: ready.is_some(), muted: Some(app.settings().value().map.muted), pane_cut: full_screen && shown.map_pane_cut })
+    Some(crate::frame::Tools { restart, popout, full_screen, camera, overlays: ready.is_some_and(|camera| camera.overlays), export: ready.is_some(), muted: Some(app.settings().value().map.muted), pane_cut: shown.map_pane_cut.clone().filter(|_| full_screen) })
 }
 
 fn aircraft_chip(shown: &Shown<'_>) -> Option<crate::frame::AircraftChip> {
@@ -1731,6 +1731,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
             icon: crate::catalogue::page_icon(&page.id),
             label: page.label.clone(),
             count: page.layouts.iter().find(|layout| layout.id == page.current).map_or(0, |layout| layout.placements.len()),
+            unsaved: unsaved_page(app, page),
             current: location == Location::Analytics && document.shown == page.id,
             renaming: renaming == Some(&page.id),
         })
@@ -1782,7 +1783,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         transport,
         page_actions: page_actions(app),
         aircraft: aircraft_chip(shown),
-        updating: updating_chip(shown.updating, !settings_page && open),
+        note: shown.page_note.clone().filter(|_| !settings_page && open),
         exporting: export_chip(app),
         agent: shown.agent.map(str::to_owned),
         tools: frame_tools(shown),
@@ -2140,8 +2141,10 @@ pub(crate) fn notice_lines(app: &App) -> Vec<NoticeLine> {
     if let Some(why) = app.popout().refused() {
         lines.push(NoticeLine::failed(POPOUT_NOT_MOVED, why, retry_popout()));
     }
-    for (title, why, retry) in failed_saves(app) {
-        lines.push(NoticeLine::failed(title, why, Some((TRY_AGAIN, retry))));
+    for save in failed_saves(app) {
+        if let Some(why) = save.why {
+            lines.push(NoticeLine::failed(save.title, why, Some((TRY_AGAIN, save.retry))));
+        }
     }
     lines.sort_by_key(|line| line.tone != Severity::Error);
     lines
@@ -2182,23 +2185,54 @@ pub(crate) fn notices_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
     }
 }
 
-fn failed_write<T>(state: &app_state::document::Save<T>) -> Option<&str> {
-    match state {
-        app_state::document::Save::Failed { why, .. } => Some(why),
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FailedSave<'a> {
+    pub key: &'static str,
+    pub title: &'static str,
+    pub why: Option<&'a str>,
+    pub tries: Option<String>,
+    pub retry: AppEvent,
+}
+
+impl FailedSave<'_> {
+    pub(crate) fn status(&self) -> chrome_controls::status::Status<'_> {
+        match self.why {
+            Some(why) => {
+                let shown = chrome_controls::status::failure(self.title, TRY_AGAIN, why);
+                match &self.tries {
+                    Some(tries) => shown.quantity(tries),
+                    None => shown,
+                }
+            }
+            None => chrome_controls::status::Status { tone: chrome_controls::status::Tone::Busy, title: self.title, quantity: None, action: None, reason: None, details: None },
+        }
+    }
+}
+
+fn failed_save<'a, T: app_state::document::Document>(document: &'a app_state::document::Persisted<T>, (failed, again): (&'static str, &'static str), retry: AppEvent) -> Option<FailedSave<'a>> {
+    let tries = (document.failures() > 1).then(|| format!("{} Tries", document.failures()));
+    match document.state() {
+        app_state::document::Save::Failed { why, .. } => Some(FailedSave { key: failed, title: failed, why: Some(why), tries, retry }),
+        app_state::document::Save::Saving { .. } if document.retrying() => Some(FailedSave { key: failed, title: again, why: None, tries: None, retry }),
         _ => None,
     }
 }
 
-pub(crate) fn failed_saves(app: &App) -> Vec<(&'static str, &str, AppEvent)> {
+pub(crate) fn failed_saves(app: &App) -> Vec<FailedSave<'_>> {
     use app_state::document::SaveEvent::Retry;
     [
-        (SETTINGS_NOT_SAVED, failed_write(app.settings().state()), AppEvent::SettingsWrite(Retry)),
-        (PAGES_NOT_SAVED, failed_write(app.layouts().state()), AppEvent::LayoutsWrite(Retry)),
-        (NOTES_NOT_SAVED, failed_write(app.notes().state()), AppEvent::NotesWrite(Retry)),
+        failed_save(app.settings(), (SETTINGS_NOT_SAVED, SAVING_SETTINGS_AGAIN), AppEvent::SettingsWrite(Retry)),
+        failed_save(app.layouts(), (PAGES_NOT_SAVED, SAVING_PAGES_AGAIN), AppEvent::LayoutsWrite(Retry)),
+        failed_save(app.notes(), (NOTES_NOT_SAVED, SAVING_NOTES_AGAIN), AppEvent::NotesWrite(Retry)),
     ]
     .into_iter()
-    .filter_map(|(title, why, retry)| Some((title, why?, retry)))
+    .flatten()
     .collect()
+}
+
+pub(crate) fn unsaved_page(app: &App, page: &app_state::layout::Page) -> bool {
+    let layouts = app.layouts();
+    layouts.failures() > 0 && layouts.disk().pages.iter().find(|held| held.id == page.id) != Some(page)
 }
 
 pub(crate) fn failed_saves_over(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
@@ -2218,10 +2252,10 @@ pub(crate) fn failed_saves_over(ctx: &egui::Context, kit: &Kit, app: &App, acts:
         .show(ctx, |ui| {
             kit_ui::floating_plate(kit).inner_margin(Kit::margin(c.notice_pad_x, kit.menu.compact_pad)).show(ui, |ui| {
                 ui.set_max_width(c.modal_width);
-                for (title, why, retry) in failed {
-                    let shown = chrome_controls::status::failure(title, TRY_AGAIN, why);
-                    let press = kit_ui::status(ui, kit, egui::Id::new(("failed save", title)), &shown, kit_ui::StatusLayout::Inline, kit_ui::Disclosure::Host);
-                    acts.extend(kit_ui::status_act(press, &shown, || Some(Act::app(retry))));
+                for save in &failed {
+                    let shown = save.status();
+                    let press = kit_ui::status(ui, kit, egui::Id::new(("failed save", save.key)), &shown, kit_ui::StatusLayout::Inline, kit_ui::Disclosure::Host);
+                    acts.extend(kit_ui::status_act(press, &shown, || Some(Act::app(save.retry.clone()))));
                 }
             });
         });
@@ -2405,7 +2439,7 @@ fn detail_modal(ctx: &egui::Context, kit: &Kit, (detail, wrap): (&FailureDetail,
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use app_state::library::LibraryEvent;
     use app_state::playback::PlaybackEvent;
@@ -2447,7 +2481,8 @@ mod tests {
             map: None,
             map_refused: None,
             map_loading: None,
-            map_pane_cut: false,
+            page_note: None,
+            map_pane_cut: None,
             pin_calendar: None,
             updating: None,
             map_tile: None,
@@ -2486,7 +2521,7 @@ mod tests {
         }
     }
 
-    fn listed_app(open: &[&str], library: &[&str]) -> App {
+    pub(crate) fn listed_app(open: &[&str], library: &[&str]) -> App {
         use app_state::library::{Entry, LibraryEffect};
         use app_state::session::{CampaignEffect, Recording, RecordingId};
         let mut settings = app_state::settings::Settings::default();
@@ -2777,7 +2812,7 @@ mod tests {
 
         drive.search.push_str("zz");
         let none = drive.settle(&shown);
-        assert!(has(&none, NO_MATCH), "nothing found says so: {none:?}");
+        assert!(has(&none, &no_match("zz")), "nothing found says so: {none:?}");
         drive.run(&shown, vec![key(egui::Key::Escape)]);
         assert!(drive.search.is_empty(), "Escape clears a filled search");
 
@@ -2948,6 +2983,111 @@ mod tests {
     }
 
     #[test]
+    fn a_page_whose_save_failed_is_marked_until_a_retry_lands_and_each_retry_shows_while_it_runs_and_counts_when_it_fails() {
+        use app_state::document::{SaveEffect, SaveEvent};
+        let mut app = listed_app(&["alpha"], &["alpha"]);
+        assert!(app.step(AppEvent::Go(Location::Analytics)).applied());
+        let written = |effects: &[app_state::app::AppEffect]| effects.iter().find_map(|effect| match effect {
+            app_state::app::AppEffect::Layouts(SaveEffect::Write { token, .. }) => Some(*token),
+            _ => None,
+        }).expect("the pages are written");
+        app.step(AppEvent::Pages(PagesEvent::Edit));
+        app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
+        let first = written(&app.step(AppEvent::Pages(PagesEvent::Done)).effects());
+        let edited = app.pages().document().pages.iter().find(|page| page.id == app.pages().document().shown).expect("the shown page").label.clone();
+        let marked = |nodes: &[Node]| nodes.iter().any(|(label, description, ..)| *label == edited && description.as_deref().is_some_and(|text| text.contains(PAGE_NOT_SAVED)));
+        app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(first, "The drive is full.".into())));
+        let mut drive = Drive::new((1400.0, 900.0));
+        let failed = { shown_for!(&app, shown); drive.settle(&shown) };
+        assert!(has(&failed, PAGES_NOT_SAVED) && has(&failed, TRY_AGAIN), "the failure shows by name with Try Again");
+        assert!(marked(&failed), "the edited page says it is not saved");
+        let retry = { shown_for!(&app, shown); let again = centre_of(&failed, TRY_AGAIN).expect("Try Again"); drive.click(&shown, again) };
+        assert!(retry.contains(&Act::app(AppEvent::LayoutsWrite(SaveEvent::Retry))), "Try Again writes the pages again");
+        let second = written(&app.step(AppEvent::LayoutsWrite(SaveEvent::Retry)).effects());
+        let retrying = { shown_for!(&app, shown); drive.settle(&shown) };
+        assert!(has(&retrying, SAVING_PAGES_AGAIN) && !has(&retrying, TRY_AGAIN), "a retry in flight says so in the same place");
+        assert!(marked(&retrying), "and the page stays marked until the write lands");
+        app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(second, "The drive is full.".into())));
+        let again = { shown_for!(&app, shown); drive.settle(&shown) };
+        assert!(has(&again, PAGES_NOT_SAVED) && again.iter().any(|(label, ..)| label.contains("2 Tries")), "a retry that fails counts its tries: {again:?}");
+        let third = written(&app.step(AppEvent::LayoutsWrite(SaveEvent::Retry)).effects());
+        app.step(AppEvent::LayoutsWrite(SaveEvent::Written(third)));
+        let saved = { shown_for!(&app, shown); drive.settle(&shown) };
+        assert!(!has(&saved, PAGES_NOT_SAVED) && !has(&saved, SAVING_PAGES_AGAIN) && !marked(&saved), "a write that lands clears the line and the mark");
+    }
+
+    #[test]
+    fn a_search_that_finds_nothing_names_itself_and_offers_to_clear_it_and_an_empty_folder_says_where_recordings_go() {
+        let empty = listed_app(&[], &[]);
+        shown_for!(&empty, shown);
+        let mut drive = Drive::new((1200.0, 900.0));
+        let nothing = drive.settle(&shown);
+        let note = nothing.iter().find(|(label, ..)| label == EMPTY_FOLDER).expect("an empty folder says so");
+        assert_eq!(note.1.as_deref(), Some(saved_in(std::path::Path::new("/recordings")).as_str()), "and where recordings will appear");
+        let app = listed_app(&["charlie"], &[]);
+        shown_for!(&app, shown);
+        let mut drive = Drive::new((1200.0, 900.0));
+        assert!(has(&drive.settle(&shown), NO_OTHERS));
+        drive.search.push_str("zzz");
+        let none = drive.settle(&shown);
+        assert!(has(&none, &no_match("zzz")) && !has(&none, EMPTY_FOLDER) && !has(&none, NO_OTHERS), "a search that finds nothing names itself, never the folder: {none:?}");
+        let clear = none.iter().filter(|(label, ..)| label == CLEAR_SEARCH).filter_map(|(.., at, _)| *at).max_by(|a, b| a.y.total_cmp(&b.y)).expect("the note offers Clear Search");
+        drive.click(&shown, clear);
+        drive.settle(&shown);
+        assert!(drive.search.is_empty(), "and Clear Search empties it");
+        assert!(has(&drive.settle(&shown), &shown_campaign("charlie")), "bringing the list back");
+    }
+
+    #[test]
+    fn the_first_tab_after_a_page_opens_reaches_its_first_widget_and_the_page_list_is_one_stop_walked_with_arrows() {
+        use crate::frame::{Ctl, input::{id_of, widget_stop_id}};
+        let mut app = listed_app(&["alpha"], &["alpha"]);
+        assert!(app.step(AppEvent::Go(Location::Analytics)).applied());
+        let placements: Vec<_> = app.pages().placements().iter().take(2).map(|placement| placement.id).collect();
+        let spot = |placement, x: f32| crate::arrange::Spot { placement, title: format!("Widget {}", placement.0), rect: egui::Rect::from_min_size(egui::pos2(x, 220.0), egui::vec2(380.0, 260.0)), controls: Default::default(), table: None, drilled: None, held: Vec::new() };
+        let spots = [spot(placements[0], 320.0), spot(placements[1], 720.0)];
+        let (unavailable, refused) = (BTreeMap::new(), crate::settings_page::DraftRefused::default());
+        let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
+        let shown = Shown { spots: &spots, ..empty_shown(&app, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods }) };
+        let mut drive = Drive::new((1400.0, 900.0));
+        drive.settle(&shown);
+        let tabs = |drive: &mut Drive| drive.run(&shown, vec![key(egui::Key::Tab)]).0;
+        let focused = |drive: &Drive| drive.ctx.memory(|memory| memory.focused());
+        let mut pressed = 0;
+        let mut into = Vec::new();
+        while pressed < 4 && focused(&drive) != Some(widget_stop_id(placements[0])) {
+            into.extend(tabs(&mut drive));
+            drive.settle(&shown);
+            pressed += 1;
+        }
+        assert_eq!(focused(&drive), Some(widget_stop_id(placements[0])), "within four Tabs from launch the keyboard is on the first widget");
+        assert_eq!(pressed, 1, "the first Tab after the page opens goes straight to it");
+        assert!(into.contains(&Act::KeysInto { into: app_state::input::Surface::Widget(placements[0]), back: false }), "and keys go into that widget: {into:?}");
+        let pages = drive.frame.laid.as_ref().map_or(0, |laid| laid.controls().filter(|(_, ctl, ..)| matches!(ctl, Ctl::Page(_))).count());
+        assert!(pages >= 3, "the test needs several pages: {pages}");
+        drive.ctx.memory_mut(|memory| memory.request_focus(id_of(Ctl::Page(0))));
+        drive.settle(&shown);
+        tabs(&mut drive);
+        drive.settle(&shown);
+        let after = focused(&drive);
+        assert!((0..pages).all(|at| after != Some(id_of(Ctl::Page(at)))), "Tab leaves the page list in one press: {after:?}");
+        drive.ctx.memory_mut(|memory| memory.request_focus(id_of(Ctl::Page(0))));
+        drive.settle(&shown);
+        drive.run(&shown, vec![key(egui::Key::ArrowDown)]);
+        drive.settle(&shown);
+        assert_eq!(focused(&drive), Some(id_of(Ctl::Page(1))), "ArrowDown walks to the next page");
+        drive.run(&shown, vec![key(egui::Key::End)]);
+        drive.settle(&shown);
+        assert_eq!(focused(&drive), Some(id_of(Ctl::Page(pages - 1))), "End to the last");
+        let ctrl_f6 = egui::Event::Key { key: egui::Key::F6, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::CTRL };
+        drive.run(&shown, vec![ctrl_f6]);
+        drive.settle(&shown);
+        let bar = drive.frame.laid.as_ref().map(|laid| crate::frame::input::egui_rect(laid.bar)).expect("the bar");
+        let at = focused(&drive).and_then(|id| drive.ctx.read_response(id)).map(|response| response.rect.center());
+        assert!(at.is_some_and(|at| bar.contains(at)), "Ctrl+F6 moves from the sidebar to the title bar: {at:?}");
+    }
+
+    #[test]
     fn history_labels_are_title_case() {
         let branch = |id, main, fork| Branch { id, extent: playback_clock::Extent { first: 0, last: 10_000 }, gaps: Vec::new(), fork, joins: Vec::new(), main };
         let hour = widget_core::date::first_hour_of_month(1939, 4).expect("an hour") + 13 * 24;
@@ -3106,7 +3246,7 @@ fn popout_bar(ctx: &egui::Context, kit: &Kit, shown: &PopOutShown<'_>, screen: e
             if button(m, "monitor", crate::icons::Icon::Monitor, crate::map::NEXT_MONITOR) {
                 acts.push(Act::app(AppEvent::PopOut(PopOutEvent::NextMonitor)));
             }
-            if m.icon_button_cued(egui::Id::new(("pop-out bar", "full")), crate::icons::Icon::Expand, crate::frame::input::FULL_SCREEN, shown.pane_cut.then_some(crate::map::PANE_CUT)).clicked() {
+            if m.icon_button_cued(egui::Id::new(("pop-out bar", "full")), crate::icons::Icon::Expand, crate::frame::input::FULL_SCREEN, shown.pane_cut.as_deref()).clicked() {
                 acts.push(Act::Window(WindowAsk::FullScreen(true)));
             }
             if button(m, "back", crate::icons::Icon::External, crate::map::BRING_BACK) {

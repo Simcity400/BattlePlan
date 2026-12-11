@@ -53,7 +53,7 @@ pub const TOGGLES: [&str; 6] = [
 ];
 
 impl Toggles {
-    fn get(&self, name: &str) -> Option<bool> {
+    pub fn get(&self, name: &str) -> Option<bool> {
         match name {
             "day_night_toggle" => self.day_night,
             "player_counters_toggle" => self.player_counters,
@@ -1386,6 +1386,7 @@ mod tests {
             exact: None,
             anchor: None,
             present: None,
+            zoom: None,
         });
         drawn
     }

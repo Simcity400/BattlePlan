@@ -1184,6 +1184,7 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
         expand_key: None,
         expand_note: None,
         counted: None,
+        campaign: None,
         root: Vec::new(),
         drill: Vec::new(),
     };
@@ -1835,13 +1836,21 @@ fn updating_analytics_shows_progress_and_retries_stale_widgets_without_reopen() 
         page.deliver(Delivery { request, found: Found::NotUpToDate("stale form".into()) });
     }
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
-    assert_eq!(*page.panel(0).body(), Body::UpdatingAnalytics { progress: None, reason: "Updating analytics".into() });
+    assert_eq!(*page.panel(0).body(), Body::UpdatingAnalytics { progress: None, reason: "Updating analytics".into(), quiet: false });
+    assert_eq!(page.panel(0).frame().time, Some(TimeChip::Live { playing: false }));
+    assert!(page.panel(0).frame().busy);
 
-    page.set_analytics_updating(Some((Some("12 / 100 Hours".into()), "Updating analytics".into())));
-    assert_eq!(*page.panel(0).body(), Body::UpdatingAnalytics { progress: Some("12 / 100 Hours".into()), reason: "Updating analytics".into() });
+    page.set_analytics_updating(Some((Some("12 Of 100 Hours".into()), "Updating analytics".into())));
+    assert_eq!(*page.panel(0).body(), Body::UpdatingAnalytics { progress: Some("12 Of 100 Hours".into()), reason: "Updating analytics".into(), quiet: false });
+
+    page.quiet(0, true);
+    assert_eq!(*page.panel(0).body(), Body::UpdatingAnalytics { progress: Some("12 Of 100 Hours".into()), reason: "Updating analytics".into(), quiet: true });
+    page.quiet(0, false);
+    assert_eq!(*page.panel(0).body(), Body::UpdatingAnalytics { progress: Some("12 Of 100 Hours".into()), reason: "Updating analytics".into(), quiet: false });
 
     page.set_analytics_updating(None);
     assert_eq!(*page.panel(0).body(), Body::NotUpToDate { reason: "stale form".into() });
+    assert!(!page.panel(0).frame().busy);
     assert!(page.requests(&paused).is_empty());
 
     assert!(page.retry_not_up_to_date());

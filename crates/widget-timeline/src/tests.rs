@@ -283,7 +283,7 @@ fn hours_read_in_part_are_no_gap_and_say_so_with_their_reason() {
     assert!(p.cache[0].speech.contains(widget_core::missing::READ_IN_PART) && p.cache[0].speech.contains(why) && !p.cache[0].speech.contains(widget_core::missing::RECORDING_GAP), "{}", p.cache[0].speech);
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::READ_IN_PART && matches!(&r.value, TipValue::Text(said) if said.ends_with(why))), "{:?}", tip.rows);
-    let keys: Vec<String> = crate::layout::legend_entries(&m, &crate::layout::series_of(&m, &kit.tokens), &kit.cx()).into_iter().filter(|e| e.hatched).map(|e| e.label).collect();
+    let keys: Vec<String> = crate::layout::legend_entries(&m, &crate::layout::series_of(&m, &kit.tokens), &[], &kit.cx()).into_iter().filter(|e| e.hatched).map(|e| e.label).collect();
     assert_eq!(keys, [widget_core::missing::READ_IN_PART], "the key names what the hatching is");
 }
 
@@ -848,9 +848,9 @@ fn a_name_inside_a_span_takes_the_ink_that_reads_on_its_fill_in_both_themes() {
                         Mark::Text { ink, .. } => {
                             let f = fill.expect("a name inside a span follows the span");
                             let ground = widget_core::ctx::mix(cx.ink(scene_style::ColourRole::GlassPanelFlat), Color::rgba(f.r(), f.g(), f.b(), u8::MAX), f32::from(f.a()) / f32::from(u8::MAX));
-                            let reads = |c: Color| scene_style::contrast_ratio(srgb(c), srgb(ground));
-                            let wanted = if reads(light) >= scene_style::mark_floor() || reads(light) >= reads(dark) { light } else { dark };
-                            assert_eq!(*ink, wanted, "{mode:?}: lane {} takes light ink where it clears the mark floor on {ground:?}, else the ink that reads more", p.key.as_str());
+                            let reads = |c: Color| scene_style::contrast_ratio(srgb(widget_core::ctx::over(c, ground)), srgb(ground));
+                            let wanted = if reads(light) >= scene_style::text_floor() || reads(light) >= reads(dark) { light } else { dark };
+                            assert_eq!(*ink, wanted, "{mode:?}: lane {} takes light ink where it reads as text on {ground:?}, else the ink that reads more", p.key.as_str());
                             checked += 1;
                         }
                         _ => {}
@@ -2042,4 +2042,62 @@ fn no_two_keyed_colours_one_timeline_draws_look_alike_and_each_run_is_drawn_in_i
     }
     let inks: Vec<Color> = d.layout.placed.iter().flat_map(|p| p.runs.iter().chain(&p.live)).filter_map(|m| if let Mark::Rect { ink, .. } = m { Some(ink.with_alpha(1.0)) } else { None }).collect();
     assert!(keyed.iter().all(|(_, c)| inks.contains(&c.with_alpha(1.0))), "each run is drawn in its key's colour: {keyed:?} {inks:?}");
+}
+
+#[test]
+fn lane_names_and_pair_names_each_show_every_country_whole_or_every_flag_alone() {
+    let kit = Kit::new();
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.lane("a", text("Civil war in Arvenia")).flag(flag("ARV")).pair(text("Arvenia"), Some(flag("ARW")));
+    b.lane("b", text("Civil war in the Grand Duchy of the Western Marches")).flag(flag("GDW")).pair(text("Grand Duchy of the Western Marches"), Some(flag("GDX")));
+    for k in ["a", "b"] {
+        b.run(k, "r", FIRST + 10 * DAY, Some(FIRST + 100 * DAY)).label(text("War"));
+    }
+    let m = b.build().unwrap().into_model();
+    let names = ["Civil war in Arvenia", "Civil war in the Grand Duchy of the Western Marches"];
+    let pairs = ["Arvenia", "Grand Duchy of the Western Marches"];
+    let (mut bare, mut pairs_bare) = (0, 0);
+    let cx = kit.cx();
+    for w in [1400.0, 900.0, 640.0, 480.0, 360.0] {
+        let d = draw_with(&kit, &cx, &m, None, &TimelineState::default(), Rect::new(0.0, 0.0, w, 200.0));
+        let said = |k: &str| -> Vec<String> {
+            d.layout.placed(&RowKey::from(k)).unwrap().head.iter().filter_map(|mk| match mk {
+                Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+                _ => None,
+            }).filter(|t| t.chars().any(char::is_alphabetic)).collect()
+        };
+        let (a, b) = (said("a"), said("b"));
+        let named = |s: &[String]| s.iter().any(|t| names.contains(&t.as_str()));
+        let paired = |s: &[String]| s.iter().any(|t| pairs.contains(&t.as_str()));
+        assert_eq!(named(&a), named(&b), "at {w} px one lane is named and another shows its flag alone: {a:?} {b:?}");
+        assert_eq!(paired(&a), paired(&b), "at {w} px one pair is named and another shows its flag alone: {a:?} {b:?}");
+        assert!(a.iter().chain(&b).all(|t| names.contains(&t.as_str()) || pairs.contains(&t.as_str())), "at {w} px a name beside a flag is whole: {a:?} {b:?}");
+        bare += usize::from(!named(&a));
+        pairs_bare += usize::from(named(&a) && !paired(&a));
+    }
+    assert!(bare + pairs_bare > 0, "some width is too narrow for the long names, so the short one's flag stands alone too");
+}
+
+#[test]
+fn two_sides_the_game_paints_alike_are_told_apart_by_stripes_on_the_later_ones_runs_and_key() {
+    let kit = Kit::new();
+    let red = |rgb: u32| Paint::Recorded(scene_marks::Color::hex(rgb));
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.legend(text("Arvenia"), Some(red(0xc0_2020)));
+    b.legend(text("Belmont"), Some(red(0xc4_2424)));
+    b.legend(text("Cordia"), Some(red(0x20_60c0)));
+    for (lane, paint) in [("a", red(0xc0_2020)), ("b", red(0xc4_2424)), ("c", red(0x20_60c0))] {
+        b.lane(lane, text("Sky over Marrowfen"));
+        b.run(lane, "r", FIRST + 10 * DAY, Some(FIRST + 200 * DAY)).label(text("Held")).paint(paint);
+    }
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 900.0, 300.0);
+    let striped = |k: &str| d.layout.placed(&RowKey::from(k)).unwrap().runs.iter().any(|mk| matches!(mk, Mark::Stripes { .. }));
+    assert!(!striped("a"), "the first of two look-alike sides keeps its plain fill");
+    assert!(striped("b"), "the later one is striped, so the two read apart without colour");
+    assert!(!striped("c"), "a side whose colour stands apart stays plain");
+    let keys = crate::layout::legend_entries(&m, &d.layout.series, &d.layout.alike, &kit.cx());
+    let pattern = |label: &str| keys.iter().find(|e| e.label == label).map(|e| e.pattern);
+    assert_eq!((pattern("Arvenia"), pattern("Belmont"), pattern("Cordia")), (Some(widget_core::paint::Pattern::Solid), Some(widget_core::paint::Pattern::Hatched), Some(widget_core::paint::Pattern::Solid)), "the key shows the stripes beside the later side's name");
 }

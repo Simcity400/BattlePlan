@@ -504,13 +504,15 @@ fn a_months_spending_carries_across_an_adjacent_load() {
     let jan = month_index(0);
     let key = |part| part_key(0, part);
     let running = dataset_fixtures::series(&campaign, Registration::Stream(&DATASET), &instance("dockyards"));
-    assert_eq!(running.at(19, key(NEW)), Held::Value(20_000), "the recorder counts again from zero after the load, and the month so far is carried on");
-    assert_eq!(running.at(19, key(REFIT)), Held::Value(5_000), "a part only the earlier run spent on keeps its spending");
-    assert_eq!(running.at(19, key(REPAIR)), Held::Value(200_000), "repairs sum every hour of the month on both sides of the load");
+    let first_hour = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(10));
+    assert_eq!(running.at(19, key(NEW)), Held::AtLeast(20_000, Arc::from(first_hour.as_str())), "the month so far is carried on, and a run that starts the hour after its parent's last misses the update its first read follows");
+    assert_eq!(running.at(19, key(REFIT)), Held::AtLeast(5_000, Arc::from(first_hour.as_str())), "a part only the earlier run spent on keeps its spending, as the same lower bound");
+    assert_eq!(running.at(19, key(REPAIR)), Held::Value(200_000), "repairs, summed from the rate the run reads again, miss nothing");
     let states = dataset_fixtures::states(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance("dockyards"));
-    assert_eq!(ic(&states[&19], &format!("s0/m{jan}/")), Some(0), "the whole month is recorded across an adjacent load: {:?}", amount(&states[&19], &format!("s0/m{jan}/")));
-    assert_eq!(ic(&states[&19], &format!("s0/m{jan}/new")), Some(20_000));
-    assert_eq!(ic(&states[&19], &format!("s0/m{jan}/refit")), Some(5_000));
+    let lower = |units: i64| Some(widget_data::Value::partial(widget_data::Fixed::from_i64(units, 5).unwrap(), dataset::rows::reason(&first_hour), widget_data::Bound::AtLeast));
+    assert_eq!(amount(&states[&19], &format!("s0/m{jan}/")), lower(0), "the whole month is at least what was counted across the load, naming the hour it missed");
+    assert_eq!(amount(&states[&19], &format!("s0/m{jan}/new")), lower(20_000));
+    assert_eq!(amount(&states[&19], &format!("s0/m{jan}/refit")), lower(5_000));
 }
 
 fn loaded_at_the_parents_last_hour() -> Campaign {
@@ -539,9 +541,10 @@ fn a_months_spending_handed_the_parents_reading_of_the_load_hour_counts_it_and_i
     assert_eq!(taken.get(&key(NEW)), Some(&Held::Value(20_000)), "handed the parent's reading of the hour of the load, the month counts every hour an unbroken run would");
     assert_eq!(taken.get(&key(REPAIR)), Some(&Held::Value(200_000)), "and the run does not add again the repairs the parent summed in that hour");
     let before = running(8);
-    assert_eq!(before.get(&key(NEW)), Some(&Held::Value(19_000)), "handed the hour before, the spending the parent counted in the hour of the load is lost");
+    let load_hour = format!("Anything in the hour of the load on {}, or done while the game was paused there, was not recorded", widget_data::date::format_day(9));
+    assert_eq!(before.get(&key(NEW)), Some(&Held::AtLeast(19_000, Arc::from(load_hour.as_str()))), "handed the hour before, the run misses the spending the parent counted in the hour of the load, so the month is a lower bound naming that load");
     assert_eq!(before.get(&key(REPAIR)), Some(&Held::Value(200_000)), "while repairs, summed from the rate the run reads again, count that hour once");
     let totals = |handed: i32| dataset_fixtures::across_a_load(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance("dockyards"), (0, 0), (1, 9, 19), handed).state.expect("a table");
     assert_eq!(ic(&totals(9), &format!("s0/m{jan}/new")), Some(20_000), "the month totals count it as the months do");
-    assert_eq!(ic(&totals(8), &format!("s0/m{jan}/new")), Some(19_000));
+    assert_eq!(amount(&totals(8), &format!("s0/m{jan}/new")), Some(widget_data::Value::partial(widget_data::Fixed::from_i64(19_000, 5).unwrap(), dataset::rows::reason(&load_hour), widget_data::Bound::AtLeast)));
 }

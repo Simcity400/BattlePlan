@@ -550,6 +550,10 @@ impl Page {
         &*self.widgets[widget]
     }
 
+    pub fn quiet(&mut self, widget: usize, quiet: bool) {
+        self.widgets[widget].quiet(quiet);
+    }
+
     pub fn probe(&mut self, widget: usize, probe: &Ctx<'_>, live: &Ctx<'_>) -> Option<Vec<scene_marks::Painted>> {
         Some(self.widgets.get_mut(widget)?.probe(probe, live))
     }

@@ -262,7 +262,7 @@ fn token_key(token: &Token) -> String {
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<(LeaderTraits, Vec<content_reader_parser::Diagnostic>)> {
     let cached = layers.retained_product("leader-traits-v1", 1, &[], |layers| {
-        content_reader_layers::disk_cache::cached_content(layers, "combat", "leader_traits", 1, || {
+        layers.cached_content("combat", "leader_traits", 1, |layers| {
             let mut warnings = Vec::new();
             let mut result = LeaderTraits::default();
             let names = layers.key_names()?;

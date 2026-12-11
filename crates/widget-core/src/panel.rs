@@ -363,6 +363,7 @@ pub struct Panel<F: Family> {
     part: (Option<std::sync::Arc<str>>, Option<std::sync::Arc<str>>),
     counted: Option<frame::Scope>,
     placed: frame::FootPlaced,
+    foot_height: f32,
     scroll_due: Option<f32>,
 }
 
@@ -424,6 +425,7 @@ impl<F: Family> Panel<F> {
             part: (None, None),
             counted: None,
             placed: frame::FootPlaced::default(),
+            foot_height: 0.0,
             scroll_due: None,
         }
     }
@@ -753,6 +755,7 @@ impl<F: Family> Panel<F> {
             let body_cx = bodied(self.zoomed.as_ref(), self.zoom, self.factor(), cx);
             self.foot = match (&self.model, shows) {
                 (Some(model), true) => parted(F::foot(model, &self.state, &body_cx), &self.part, self.counted.as_ref()),
+                (None, _) if self.body == Body::Picture => frame::Foot { scope: self.counted.clone(), ..frame::Foot::default() },
                 _ => frame::Foot::default(),
             };
             let share = self.foot.share.clone().or_else(|| self.drillable().and_then(|d| d.share.as_deref().map(str::to_owned)));
@@ -760,6 +763,7 @@ impl<F: Family> Panel<F> {
             (full, frame::foot_height(&content, cx))
         };
         let foot_h = measured.min(full.height());
+        self.foot_height = foot_h;
         let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
         let laid = self.fitted(shows, body, cx);
         let body_cx = bodied(self.zoomed.as_ref(), self.zoom, self.factor(), cx);
@@ -968,6 +972,10 @@ impl<F: Family> Panel<F> {
 
     pub fn due(&self) -> Option<f32> {
         self.pose.due().into_iter().chain(self.scroll_due).reduce(f32::min)
+    }
+
+    pub fn waited_long(&self) -> bool {
+        self.said
     }
 
     pub fn hour(&self) -> Option<i32> {
@@ -1427,6 +1435,10 @@ impl<F: Family> Panel<F> {
 
     pub fn body_rect(&self) -> Option<Rect> {
         self.frame_layout.as_ref().map(|l| l.body)
+    }
+
+    pub fn picture_rect(&self) -> Option<Rect> {
+        self.body_rect().map(|body| Rect::new(body.x0, body.y0, body.x1, body.y1 - self.foot_height))
     }
 }
 

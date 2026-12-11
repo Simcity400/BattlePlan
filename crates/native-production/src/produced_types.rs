@@ -40,7 +40,7 @@ pub static TYPES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[REFITS],
-    missing: "The hour is refused, naming the table, while ProducedValues is not complete; a type's units are not recorded with the recorded reason when some country's total of it is not recorded, in this run or one before a load; names come from the token's spelling in LexicalTokens, kept across loads, and the recording's localisation, the token's own spelling where the localisation has no entry. The recorder counts ProducedValues from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's, at least when the join missed hours",
+    missing: "The hour is refused, naming the table, while ProducedValues is not complete; a type's units are not recorded with the recorded reason when some country's total of it is not recorded, in this run or one before a load; names come from the token's spelling in LexicalTokens, kept across loads, and the recording's localisation, the token's own spelling where the localisation has no entry. The recorder counts ProducedValues from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's, at least, naming the hours, when the join missed hours or the run's first hour",
 };
 
 const FIELDS: [&str; 6] = ["units", "units_reason", "units_without_refits", "units_without_refits_reason", "ic", "ic_reason"];
