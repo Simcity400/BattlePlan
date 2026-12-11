@@ -100,7 +100,7 @@ fn sampled_text_width(model: &TableModel, column: usize, rows: impl ExactSizeIte
         let w = match model.rows.cell(i, column) {
             TableCell::Text(tv, note) => {
                 let main = tv.text().map(Text::as_str).map_or(0.0, |s| cx.text.width(s, &name));
-                let sub = note.as_ref().map_or(0.0, |s| st.bar_gap + cx.text.width(s.as_str(), &cx.ty(st.note_font)));
+                let sub = note.as_ref().map_or(0.0, |s| cx.text.width(&format!(" \u{b7} {}", s.as_str()), &cx.ty(st.note_font)));
                 main + sub
             }
             TableCell::Who(w) => {
@@ -742,13 +742,9 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
         }
     }
     if spare > 0.0 && !sized.is_empty() {
-        let weight = |c: usize, w: f32| if grows(c) { w } else { 0.0 };
+        let weight = |c: usize, w: f32| if grows(c) && !model.look(c).kind.text_like() { w } else { 0.0 };
         let sum: f32 = sized.iter().map(|&(c, w)| weight(c, w)).sum();
-        if sum <= 0.0 {
-            if let Some(last) = sized.last_mut() {
-                last.1 += spare.min(st.grow_max_width);
-            }
-        } else {
+        if sum > 0.0 {
             let mut given = 0.0;
             let mut last = None;
             let mut capped = false;

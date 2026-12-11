@@ -345,7 +345,7 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
     let wide = draw(&kit, &m, None, &TableState::default(), body(room, 200.0));
     assert!(wide.layout.fit.hidden.is_empty());
     let total: f32 = wide.layout.fit.rank_w + wide.layout.fit.cols.iter().map(|c| c.width).sum::<f32>();
-    assert!((total - room).abs() < 1e-3, "spare width is given out: {total} of {room}");
+    assert!(total <= room + 1e-3, "the columns never take more than the room: {total} of {room}");
     let tip = tooltip(&m, &narrow.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Column 5"), "a hidden column's value stays in the tooltip");
 
@@ -4353,3 +4353,25 @@ fn a_feed_flag_stands_without_its_country_name_so_a_failed_one_carries_its_tag()
     }
 }
 
+
+#[test]
+fn a_sparse_table_sizes_its_columns_to_their_content_and_leaves_the_spare_room_after_them() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let stretch = t.text("stretch", "Stretch").id();
+    let recorded = t.figure("recorded", "Recorded", Format::Integer).id();
+    let playing = t.figure("playing", "Playing", Format::Integer).id();
+    t.row("a").label(stretch, "16 Oct 1940 \u{b7} 06:00").value(recorded, known(912)).value(playing, known(826));
+    let m = t.build().unwrap().into_model();
+    let st = &kit.styles.table;
+    for w in [900.0, 1400.0] {
+        let l = draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout;
+        let col = |c: usize| l.fit.cols.iter().find(|x| x.column == c).unwrap();
+        let name = col(stretch.index());
+        let words = cx.text.width("16 Oct 1940 \u{b7} 06:00", &cx.ty(st.name_font)).max(cx.text.width("Stretch", &cx.ty(st.head_font)));
+        assert!(name.width - name.lead - name.trail <= (words + st.cell_pad_x + st.cell_pad_x).ceil() + 1.0, "at {w} px the stretch column is {} wide for {words} of words, so its figures sit far from it", name.width);
+        let last = col(playing.index());
+        assert!(last.x + last.width < w - 100.0, "at {w} px the spare room sits after the figures, not between them and the name: the group ends at {}", last.x + last.width);
+    }
+}
