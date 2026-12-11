@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 
 from build_state import git_directory, hold_lock, write_json
 
@@ -24,7 +25,7 @@ def settings(root):
     try:
         return json.loads((root / "settings.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"cap": 12, "boat": False}
+        return {"cap": 6, "boat": False}
 
 
 def live(root, prefix):
@@ -48,31 +49,37 @@ def live(root, prefix):
 
 
 @contextmanager
-def admission(root, can_spill):
-    """Yield the open local slot, or None when the overflow can use Boat."""
-    slot = ticket = None
+def admission(root, can_spill, heavy=False):
+    """Yield the open local slot(s), or None when the overflow can use Boat."""
+    slot = heavy_slot = ticket = None
+    wait_prefix = "hwait" if heavy else "wait"
     with ExitStack() as leases:
         while True:
             with gate(root):
                 config = settings(root)
-                waiting = live(root, "wait")
+                waiting = live(root, wait_prefix)
                 active = live(root, "slot")
+                heavy_active = live(root, "heavy") if heavy else []
+                heavy_cap = min(2, max(1, config["cap"] // 2))
                 ahead = len(waiting) if ticket is None else sum(n < ticket for n in waiting)
-                if len(active) < config["cap"] and ahead == 0:
+                if len(active) < config["cap"] and ahead == 0 and (not heavy or len(heavy_active) < heavy_cap):
                     number = max(active, default=0) + 1
                     slot = leases.enter_context(hold_lock(root / f"slot-{number}"))
+                    if heavy:
+                        heavy_number = max(heavy_active, default=0) + 1
+                        heavy_slot = leases.enter_context(hold_lock(root / f"heavy-{heavy_number}"))
                     break
-                if config["boat"] and len(active) + ahead >= config["cap"] and can_spill():
+                if config["boat"] and (len(active) + ahead >= config["cap"] or (heavy and len(heavy_active) + ahead >= heavy_cap)) and can_spill():
                     break
                 if ticket is None:
                     ticket = max(waiting, default=0) + 1
-                    waiter = leases.enter_context(hold_lock(root / f"wait-{ticket}"))
+                    waiter = leases.enter_context(hold_lock(root / f"{wait_prefix}-{ticket}"))
                     print(f"Waiting for a local Cargo slot behind {ahead} queued command(s).",
                           file=sys.stderr, flush=True)
             time.sleep(0.2)
         if ticket is not None:
             waiter.close()
-        yield slot
+        yield (slot, heavy_slot) if heavy_slot is not None else slot
 
 
 def spillable(args, root, portable):
@@ -106,6 +113,20 @@ def spillable(args, root, portable):
 
 
 RELEASE_PROFILES = frozenset({"release", "release-lto"})
+HEAVY_PROFILES = frozenset({"release", "release-lto", "dev-app"})
+
+
+def is_heavy_build(args):
+    """Whether a Cargo command builds an optimized or dev-app binary profile (before `--`)."""
+    flags = args[:args.index("--")] if "--" in args else args
+    for index, arg in enumerate(flags):
+        if arg in {"--release", "-r"}:
+            return True
+        if arg.startswith("--profile=") and arg.split("=", 1)[1] in HEAVY_PROFILES:
+            return True
+        if arg == "--profile" and index + 1 < len(flags) and flags[index + 1] in HEAVY_PROFILES:
+            return True
+    return False
 
 
 def is_release_profile(args):
@@ -135,16 +156,90 @@ def run_local(args, slot):
     if program is None:
         raise FileNotFoundError("cargo is not on PATH")
     env = local_env(args)
+    if slot is None:
+        return subprocess.call([program, *args], env=env)
+    slots = slot if isinstance(slot, tuple) else (slot,)
     if os.name == "nt":
         import msvcrt
-        handle = msvcrt.get_osfhandle(slot.fileno())
-        os.set_handle_inheritable(handle, True)
+        handles = [msvcrt.get_osfhandle(item.fileno()) for item in slots]
+        for handle in handles:
+            os.set_handle_inheritable(handle, True)
         try:
-            startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": [handle]})
+            startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": handles})
             return subprocess.call([program, *args], env=env, startupinfo=startup)
         finally:
-            os.set_handle_inheritable(handle, False)
-    return subprocess.call([program, *args], env=env, pass_fds=(slot.fileno(),))
+            for handle in handles:
+                os.set_handle_inheritable(handle, False)
+    return subprocess.call([program, *args], env=env, pass_fds=tuple(item.fileno() for item in slots))
+
+
+def changed_crates(checkout, base=None):
+    """Workspace package names touched in the working tree (or since `base`, or `HEAD~1` if clean)."""
+    def run_git(*git_args):
+        done = subprocess.run(["git", *git_args], cwd=checkout, capture_output=True, text=True, encoding="utf-8", check=False)
+        return done.stdout if done.returncode == 0 else ""
+
+    def zsplit(text):
+        return [item for item in text.split("\0") if item]
+
+    if base is not None:
+        merge_base = run_git("merge-base", "HEAD", base).strip() or base
+        paths = set(zsplit(run_git("diff", "--name-only", "-z", merge_base)))
+        paths |= set(zsplit(run_git("ls-files", "-o", "--exclude-standard", "-z")))
+    else:
+        paths = set(zsplit(run_git("diff", "--name-only", "-z", "HEAD")))
+        paths |= set(zsplit(run_git("ls-files", "-o", "--exclude-standard", "-z")))
+        if not any(path.startswith("crates/") for path in paths):
+            paths |= set(zsplit(run_git("diff", "--name-only", "-z", "HEAD~1", "HEAD")))
+
+    crates = set()
+    for rel in paths:
+        parts = rel.replace("\\", "/").split("/")
+        if len(parts) < 3 or parts[0] != "crates":
+            continue
+        manifest = checkout / "crates" / parts[1] / "Cargo.toml"
+        if not manifest.is_file():
+            continue
+        name = tomllib.loads(manifest.read_text(encoding="utf-8")).get("package", {}).get("name")
+        if name:
+            crates.add(name)
+    return sorted(crates)
+
+
+def expand_changed_clippy(args, checkout):
+    """Expand `clippy --changed [--base REF]` into `-p <crate> ... --all-targets --no-deps`."""
+    if not args or args[0] != "clippy":
+        return args
+    split = args.index("--") if "--" in args else len(args)
+    flags, tail = args[1:split], args[split:]
+    if "--changed" not in flags:
+        return args
+    base, rest = None, []
+    index = 0
+    while index < len(flags):
+        flag = flags[index]
+        if flag == "--changed":
+            index += 1
+        elif flag.startswith("--base="):
+            base = flag.split("=", 1)[1]
+            index += 1
+        elif flag == "--base" and index + 1 < len(flags):
+            base = flags[index + 1]
+            index += 2
+        else:
+            rest.append(flag)
+            index += 1
+    packages = changed_crates(checkout, base=base)
+    if not packages:
+        return None
+    expanded = ["clippy"]
+    for package in packages:
+        expanded.extend(["-p", package])
+    if "--all-targets" not in rest:
+        rest.append("--all-targets")
+    if "--no-deps" not in rest:
+        rest.append("--no-deps")
+    return [*expanded, *rest, *tail]
 
 
 def main(args):
@@ -168,6 +263,16 @@ def main(args):
         args = args[1:]
     if not args:
         sys.exit("usage: cargo.py [--local | --portable] <cargo arguments> | config")
+    if args[0] == "clippy" and "--changed" in (args[:args.index("--")] if "--" in args else args):
+        expanded = expand_changed_clippy(args, git_directory("--show-toplevel"))
+        if expanded is None:
+            print("No changed crates to check with clippy.", file=sys.stderr, flush=True)
+            return 0
+        args = expanded
+
+    heavy = is_heavy_build(args)
+    if not heavy and not settings(root).get("boat", False):
+        return run_local(args, None)
 
     @cache
     def can_spill():
@@ -176,7 +281,7 @@ def main(args):
         checkout = git_directory("--show-toplevel")
         return Path.cwd().resolve() == checkout.resolve() and spillable(args, checkout, portable)
 
-    with admission(root, can_spill) as slot:
+    with admission(root, can_spill, heavy=heavy) as slot:
         if slot is not None:
             return run_local(args, slot)
     command = [sys.executable, str(Path(__file__).with_name("boat.py")), *args]
