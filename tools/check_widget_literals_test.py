@@ -207,5 +207,29 @@ class Controls(unittest.TestCase):
             (source / "view.rs").write_text("pub fn row() {}\n", encoding="utf-8")
             self.assertEqual(run()[0], 0)
 
+    def test_a_bindable_key_or_the_installed_speeds_in_code_fail_outside_the_keymap_and_tests(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            registry(root)
+            source = root / "crates" / "app-details" / "src"
+            source.mkdir(parents=True)
+            (source / "keys.rs").write_text("pub fn shortcut(key: Key) -> bool { key == Key::F5 }\n"
+                                            "#[cfg(test)]\nmod tests { const HELD: Key = Key::F9; }\n", encoding="utf-8")
+            (source / "speed.rs").write_text("pub fn rate(loader: &Loader) -> f32 { loader.defines().speed }\n", encoding="utf-8")
+            homes = root / "crates" / "app-state" / "src"
+            homes.mkdir(parents=True)
+            (homes / "keys.rs").write_text("pub const REFRESH: Key = Key::F5;\n", encoding="utf-8")
+            run = lambda *args: Ratchet.run_in(self, root, *args)
+            code, out = run()
+            self.assertEqual(code, 1)
+            self.assertIn("crates/app-details/src/keys.rs:1: Key::F5: a bindable key written as code", out)
+            self.assertNotIn("Key::F9", out)
+            self.assertNotIn("crates/app-state/src/keys.rs", out)
+            self.assertIn("crates/app-details/src/speed.rs:1: loader.defines(): the playback rate reads the installed game's defines", out)
+            (source / "keys.rs").write_text("pub fn region(key: Key) -> bool { key == Key::F6 }\n", encoding="utf-8")
+            (source / "speed.rs").write_text("pub fn rate() {}\n", encoding="utf-8")
+            self.assertEqual(run()[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
