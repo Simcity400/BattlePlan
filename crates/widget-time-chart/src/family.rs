@@ -92,7 +92,7 @@ impl Family for TimeChart {
     }
 
     fn stops(_: &TimeChartModel, layout: &ChartLayout) -> Vec<(ChartTarget, Rect)> {
-        layout.legend.as_ref().map(|(_, _, hits)| hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_) | ChartTarget::LegendMore | ChartTarget::Unread)).cloned().collect()).unwrap_or_default()
+        layout.readout.as_ref().map(|r| (ChartTarget::Readout, r.rect)).into_iter().chain(layout.legend.as_ref().map(|(_, _, hits)| hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_) | ChartTarget::LegendMore | ChartTarget::Unread)).cloned().collect::<Vec<_>>()).unwrap_or_default()).collect()
     }
 
     fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget, posed: Option<Rect>) -> Option<Tooltip> {
@@ -114,7 +114,7 @@ impl Family for TimeChart {
     }
 
     fn empty(_: &TimeChartModel, layout: &ChartLayout) -> bool {
-        layout.panels.is_none() && layout.months.is_none() && layout.lines.is_empty() && layout.gaps.is_empty()
+        layout.readout.is_none() && layout.panels.is_none() && layout.months.is_none() && layout.lines.is_empty() && layout.gaps.is_empty()
     }
 
     fn root_of(_: Option<&Self::Model>, state: &ChartState) -> Vec<String> {
@@ -267,6 +267,7 @@ fn drawn(l: &ChartLayout, t: &ChartTarget) -> bool {
         ChartTarget::Marker(k) => l.markers.iter().any(|m| &m.key == k),
         ChartTarget::MarkerGap(k) => l.marker_gaps.iter().any(|g| &g.key == k),
         ChartTarget::Gap(k) => l.gaps.iter().any(|g| &g.key == k),
+        ChartTarget::Readout => l.readout.is_some(),
     }
 }
 
@@ -395,6 +396,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
             let pressed = s.drag.take().and_then(|d| d.pin);
             match over.as_ref().map(|h| &h.target) {
                 Some(ChartTarget::LegendMore) => s.legend_open = !s.legend_open,
+                Some(ChartTarget::Readout) => intents.push(Intent::Control(widget_core::frame::FrameControl::Expand)),
                 Some(ChartTarget::Legend(k)) => {
                     let entries = l.legend.as_ref().map(|(_, e, _)| e.as_slice()).or_else(|| l.panels.as_ref().map(|p| p.entries.as_slice())).unwrap_or_default();
                     intents.extend(widget_core::legend_toggle::intent(&model.spec().hidden, &widget_core::legend_toggle::ids(entries), k.as_str()));
@@ -782,6 +784,7 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             Some(Tooltip::new(said.name.drawn, Some(said.at), rows, l.plot).art(model.art(k).cloned()))
         }
         ChartTarget::LegendMore => l.legend.as_ref().and_then(|(rect, entries, _)| widget_core::paint::more_tip(entries, *rect)),
+        ChartTarget::Readout => None,
         ChartTarget::Unread => {
             let m = l.months.as_ref()?;
             let anchor = l.legend.as_ref().and_then(|(_, _, hits)| hits.iter().find(|(t, _)| t == target).map(|(_, r)| *r)).unwrap_or(l.plot);

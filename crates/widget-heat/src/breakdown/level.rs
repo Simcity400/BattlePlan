@@ -16,7 +16,8 @@ pub struct Rules {
     pub closes: f32,
     pub small: usize,
     pub open_parts: usize,
-    pub shades: usize,
+    pub other: scene_style::Srgb8,
+    pub every: bool,
 }
 
 impl Rules {
@@ -28,13 +29,25 @@ impl Rules {
             closes: st.closes_ratio,
             small: st.small_level_count as usize,
             open_parts: st.open_parts_count as usize,
-            shades: st.shade_ratios.len(),
+            other: tokens.colour(st.other_mark).srgb,
+            every: false,
         }
     }
 
     fn top(self) -> usize {
-        self.colours.min(self.named)
+        if self.every { usize::MAX } else { self.colours.min(self.named) }
     }
+}
+
+pub fn shades(base: Colour, rules: Rules, tokens: &scene_style::Tokens) -> Vec<scene_marks::Color> {
+    let srgb = |c: scene_marks::Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
+    let from = match base {
+        Colour::Recorded(c) => srgb(Paint::Recorded(c).resolve(tokens)),
+        Colour::Slot(s) => srgb(Paint::Series(s).resolve(tokens)),
+        Colour::Other => rules.other,
+        Colour::Hatch => return Vec::new(),
+    };
+    tokens.marks.steps(from).into_iter().map(|c| scene_marks::Color::rgba(c.r, c.g, c.b, u8::MAX)).collect()
 }
 
 pub const OTHER: &str = "Other";
@@ -184,7 +197,7 @@ fn crowded(t: &Table, rows: &[usize], rules: Rules) -> bool {
 }
 
 fn by_size(t: &Table, rows: &[usize], rules: Rules) -> bool {
-    rows.len() > rules.top() + 1 || crowded(t, rows, rules) || rows.iter().any(|&i| is_country(t, i))
+    rows.len() > rules.top().saturating_add(1) || crowded(t, rows, rules) || rows.iter().any(|&i| is_country(t, i))
 }
 
 pub fn ranked(t: &Table, rows: &[usize], by_size: bool) -> Vec<usize> {
@@ -217,7 +230,7 @@ pub fn members(t: &Table, rows: &[usize], from: usize) -> Vec<usize> {
 
 pub fn split(t: &Table, rows: &[usize], keep: usize, by_size: bool) -> Split {
     let parts = rows.iter().filter(|&&i| kind_of(t, i) == Kind::Part).count();
-    let cut = parts > keep + 1;
+    let cut = parts > keep.saturating_add(1);
     let ordered = ranked(t, rows, by_size || parts > keep);
     let (plain, rest): (Vec<usize>, Vec<usize>) = ordered.into_iter().partition(|&i| kind_of(t, i) == Kind::Part);
     if !cut {
@@ -450,7 +463,7 @@ fn unaccounted(whole: &Value, parts: &[Value], base: Option<f64>, parent: Option
     })
 }
 
-fn own_parts(m: &BreakdownModel, tree: &Tree, of: &Shown, level_base: Option<f64>, cut: &Split, held: Option<&Held>, rules: Rules) -> Vec<Shown> {
+fn own_parts(m: &BreakdownModel, tree: &Tree, of: &Shown, level_base: Option<f64>, cut: &Split, held: Option<&Held>, steps: usize) -> Vec<Shown> {
     let t = &m.rows;
     let Some(i) = of.row else { return Vec::new() };
     if tree.kids[i].is_empty() {
@@ -464,7 +477,7 @@ fn own_parts(m: &BreakdownModel, tree: &Tree, of: &Shown, level_base: Option<f64
         let mut s = row_shown(m, tree, k, base, colour);
         s.within = share(amount(&s.value), parent);
         if held.is_none() {
-            match u8::try_from(n).ok().filter(|_| n < rules.shades) {
+            match u8::try_from(n).ok().filter(|_| n < steps) {
                 Some(step) => s.shade = Some(Shade { base: of.colour, step }),
                 None => s.colour = Colour::Other,
             }
@@ -550,14 +563,15 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
         let snapshot = p.clone();
         match &open_cut {
             Some(c) if dominant == Some(i) => {
-                p.own = own_parts(m, tree, &snapshot, base, c, Some(&held), rules);
+                p.own = own_parts(m, tree, &snapshot, base, c, Some(&held), 0);
                 p.open = true;
                 p.listed = true;
                 opened.push(t.rows()[i].key.clone());
             }
             _ => {
                 let kids = &tree.kids[i];
-                p.own = own_parts(m, tree, &snapshot, base, &split(t, kids, rules.shades, by_size(t, kids, rules)), None, rules);
+                let steps = if kids.is_empty() { 0 } else { shades(snapshot.colour, rules, room.tokens).len() };
+                p.own = own_parts(m, tree, &snapshot, base, &split(t, kids, steps, by_size(t, kids, rules)), None, steps);
                 p.listed = room.small && level_parts <= rules.small && !p.own.is_empty();
             }
         }

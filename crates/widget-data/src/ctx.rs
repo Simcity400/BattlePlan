@@ -108,12 +108,26 @@ impl<'a> Ctx<'a> {
         fits.checked_sub(1).and_then(|n| cut(ends[n])).or_else(|| first_end(text).filter(|&end| ends.first().is_none_or(|&e| end < e)).and_then(cut))
     }
 
-    pub fn fit_beside(&self, text: &str, role: TypeRole, max_width: f32, flag: bool) -> Option<ShapedText> {
-        if flag { self.fit_entire(text, role, max_width) } else { self.fit_words(text, role, max_width) }
+    pub fn flag_set<'t>(&self, flagged: impl IntoIterator<Item = (&'t str, f32)>, role: TypeRole) -> FlagSet {
+        let style = self.ty(role);
+        FlagSet::all(flagged.into_iter().all(|(name, room)| name.is_empty() || self.text.width(name, &style) <= room))
     }
 
-    pub fn fit_name(&self, text: &str, role: TypeRole, max_width: f32, flag: bool) -> ShapedText {
-        self.fit_beside(text, role, max_width, flag).unwrap_or_else(|| self.text.shape("", &self.ty(role), Some(0.0)))
+    pub fn flag_set_wrapped<'t>(&self, flagged: impl IntoIterator<Item = (&'t str, f32)>, role: TypeRole, most: usize) -> FlagSet {
+        let style = self.ty(role);
+        FlagSet::all(flagged.into_iter().all(|(name, room)| name.is_empty() || self.text.width(name, &style) <= room || !self.wrap_beside(name, role, room, most, true, FlagSet::Named).is_empty()))
+    }
+
+    pub fn fit_beside(&self, text: &str, role: TypeRole, max_width: f32, flag: bool, set: FlagSet) -> Option<ShapedText> {
+        match (flag, set) {
+            (false, _) => self.fit_words(text, role, max_width),
+            (true, FlagSet::Named) => self.fit_entire(text, role, max_width),
+            (true, FlagSet::Bare) => None,
+        }
+    }
+
+    pub fn fit_name(&self, text: &str, role: TypeRole, max_width: f32, flag: bool, set: FlagSet) -> ShapedText {
+        self.fit_beside(text, role, max_width, flag, set).unwrap_or_else(|| self.text.shape("", &self.ty(role), Some(0.0)))
     }
 
     pub fn fit_whole(&self, text: &str, role: TypeRole, max_width: f32) -> ShapedText {
@@ -231,9 +245,12 @@ impl<'a> Ctx<'a> {
         if out.len() <= 1 { Vec::new() } else { out }
     }
 
-    pub fn wrap_beside(&self, text: &str, role: TypeRole, width: f32, most: usize, flag: bool) -> Vec<ShapedText> {
+    pub fn wrap_beside(&self, text: &str, role: TypeRole, width: f32, most: usize, flag: bool, set: FlagSet) -> Vec<ShapedText> {
         if !flag {
             return self.wrap_within(text, role, width, most);
+        }
+        if set == FlagSet::Bare {
+            return Vec::new();
         }
         let lines = self.wrap_lines(text, role, width, most);
         let out: Option<Vec<ShapedText>> = lines.iter().map(|l| self.fit_entire(l, role, width)).collect();
@@ -260,6 +277,23 @@ impl<'a> Ctx<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FlagSet {
+    #[default]
+    Named,
+    Bare,
+}
+
+impl FlagSet {
+    pub fn all(whole: bool) -> Self {
+        if whole { FlagSet::Named } else { FlagSet::Bare }
+    }
+
+    pub fn named(self) -> bool {
+        self == FlagSet::Named
+    }
+}
+
 pub fn baseline(top: f32, height: f32, text: &ShapedText) -> f32 {
     (f32::midpoint(top, top + height) + f32::midpoint(text.ascent, -text.descent)).round()
 }
@@ -277,9 +311,14 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
     Color::rgba(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()), ch(a.a(), b.a()))
 }
 
+pub fn over(top: Color, under: Color) -> Color {
+    mix(Color::rgba(under.r(), under.g(), under.b(), u8::MAX), Color::rgba(top.r(), top.g(), top.b(), u8::MAX), f32::from(top.a()) / f32::from(u8::MAX))
+}
+
 pub fn readable_on(fill: Color, light: Color, dark: Color) -> Color {
     let srgb = |c: Color| scene_style::Srgb8 { r: c.r(), g: c.g(), b: c.b() };
     let f = srgb(fill);
-    let on_light = scene_style::contrast_ratio(srgb(light), f);
-    if on_light >= scene_style::mark_floor() || on_light >= scene_style::contrast_ratio(srgb(dark), f) { light } else { dark }
+    let seen = |ink: Color| scene_style::contrast_ratio(srgb(over(ink, fill)), f);
+    let on_light = seen(light);
+    if on_light >= scene_style::text_floor() || on_light >= seen(dark) { light } else { dark }
 }

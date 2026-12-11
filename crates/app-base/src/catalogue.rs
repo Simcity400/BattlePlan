@@ -10,8 +10,10 @@ const LEAST_ROWS: u16 = 7;
 const CARD_LEAST_ROWS: u16 = 5;
 const MAP_LEAST_ROWS: u16 = 8;
 
+const ONE_READING: &[&str] = &["national-focus", "general-career"];
+
 fn least_rows(view: &views::View) -> u16 {
-    if view.family == views::Family::Card { CARD_LEAST_ROWS } else { LEAST_ROWS }
+    if view.family == views::Family::Card && ONE_READING.contains(&view.kind) { CARD_LEAST_ROWS } else { LEAST_ROWS }
 }
 
 fn option(spec: &views::OptionSpec) -> OptionEntry {
@@ -244,7 +246,7 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("decryption", &["ciphers", "matrix"]),
     ("division-equipment", &["equipment", "template"]),
     ("dockyard-spending", &["parts", "ring", "mosaic", "months"]),
-    ("eapm", &["graph", "table", "players"]),
+    ("eapm", &["table", "graph", "players"]),
     ("equipment-losses", &["parts", "ring", "mosaic"]),
     ("equipment-produced", &["race", "lines", "mix", "table"]),
     ("equipment-stockpile", &["bars", "time"]),
@@ -750,11 +752,13 @@ mod tests {
         let least = |kind: &str, view: &str| built.views.iter().find(|e| &*e.view.kind == kind && &*e.view.view == view).map(|e| e.least_rows);
         assert_eq!((least("division-log", "default"), least("scoreboard", "default"), least("factories", "lines"), least("factories", "race")), (Some(7), Some(7), Some(7), Some(7)), "a log, a table, a chart and a race show three rows or a readable plot at their least height");
         assert_eq!(least("national-focus", "default"), Some(5), "a card holds its one reading in five rows");
+        assert_eq!((least("national-spirits", "default"), least("war-goals", "default"), least("faction-upgrades", "default"), least("special-projects", "live")), (Some(7), Some(7), Some(7), Some(7)), "a card that lists its readings shows three of them at its least, as any other list does");
         for page in &built.pages {
             for (view, cell) in &page.views {
                 assert!(cell.w == Share::new(1, 3) && [0, 1, 2].map(|k| Share::new(k, 3)).contains(&cell.x), "{view:?} on {:?} sits a third wide: {cell:?}", page.id);
             }
         }
+        assert_eq!(super::kin("eapm").first().map(|v| v.view), Some("table"), "eAPM opens on the table, which answers who plays fastest; the graph's hourly rates of every country are a second view");
     }
 
     #[test]

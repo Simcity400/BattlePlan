@@ -328,7 +328,7 @@ fn month_marks(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, cx: &Ct
         }
     }
     if let Some((rect, entries, placed)) = &l.legend {
-        out.group(Key::of(("tc", "g", "legend")), l.stamps.legend, |out| legend_entries(out, *rect, entries, placed, cx));
+        out.group(Key::of(("tc", "g", "legend")), l.stamps.legend, |out| legend_entries(out, *rect, entries, placed, l.placed, cx));
     }
     month_semantics(model, l, m, out);
 }
@@ -401,6 +401,18 @@ fn tlabel_key(hour: i32) -> Key {
     Key::of(("tc", "tlabel", hour))
 }
 
+fn readout(r: &crate::layout::Readout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    let st = &cx.styles.time_chart;
+    let k = Key::of(("tc", "readout"));
+    let y = baseline(r.rect.y0, r.rect.height(), &r.figure);
+    out.area(ChartTarget::Readout, r.rect);
+    out.group(Key::of(("tc", "g", "readout")), r.stamp, |out| {
+        out.b.text(k.child("figure"), Point::new(r.rect.x0.round(), y), &r.figure, cx.ink(st.value_ink));
+        out.b.text(k.child("said"), Point::new((r.rect.x0 + r.figure.width + st.end_label_offset).round(), y), &r.said, cx.ink(st.tick_ink));
+    });
+    out.node(Node::new(k.child("button"), Role::Button, r.rect).name(widget_core::frame::EXPAND.to_owned()).value(r.spoken.clone(), r.spoken.clone()));
+}
+
 pub(crate) fn says_nothing(l: &ChartLayout) -> bool {
     l.panels.is_none() && l.lines.is_empty() && l.gaps.is_empty()
 }
@@ -409,6 +421,10 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
     out.clock(model.hour());
     if let Some(p) = &l.panels {
         crate::panels::marks(model, l, p, cx, out);
+        return;
+    }
+    if let Some(r) = &l.readout {
+        readout(r, cx, out);
         return;
     }
     if says_nothing(l) {
@@ -547,7 +563,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         }
     }
     if let Some((rect, entries, placed)) = &l.legend {
-        out.group(Key::of(("tc", "g", "legend")), stamps.legend, |out| legend_entries(out, *rect, entries, placed, cx));
+        out.group(Key::of(("tc", "g", "legend")), stamps.legend, |out| legend_entries(out, *rect, entries, placed, l.placed, cx));
     }
     if let Some(h) = &l.hover {
         out.b.set_clip(slots.clip);
@@ -780,13 +796,20 @@ fn label_marks(e: &EndLabel, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     out.b.text(k.child("value"), Point::new(x.round(), baseline(row.0, row.1, &e.value)), &e.value, e.value_ink);
 }
 
-fn legend_entries(out: &mut Out<ChartTarget>, rect: Rect, entries: &[LegendEntry], placed: &[(ChartTarget, Rect)], cx: &Ctx<'_>) {
+fn legend_entries(out: &mut Out<ChartTarget>, rect: Rect, entries: &[LegendEntry], placed: &[(ChartTarget, Rect)], at: widget_core::legend_at::LegendAt, cx: &Ctx<'_>) {
     let key = Key::of(("tc", "legend"));
     let reach = Reach::EXACT.at_least(cx.styles.legend.row_height);
     for (i, ((target, r), entry)) in placed.iter().zip(entries).enumerate() {
         out.owned(target.clone(), reach, |out| legend(out, key.child(i), Rect::new(r.x0, r.y0, rect.x1, r.y1), std::slice::from_ref(entry), None, cx));
         if let Some(id) = &entry.id {
             out.node(widget_core::legend_toggle::node(key.child(("toggle", &**id)), *r, &widget_core::legend_toggle::spoken(entry), entry.hidden));
+        }
+    }
+    let said = &entries[placed.len().min(entries.len())..];
+    if !said.is_empty() {
+        let at = widget_core::paint::legend_places(entries, rect, None, at, cx);
+        for (i, (entry, r)) in said.iter().zip(&at[placed.len().min(at.len())..]).enumerate() {
+            legend(out, key.child(("said", i)), Rect::new(r.x0, r.y0, rect.x1, r.y1), std::slice::from_ref(entry), None, cx);
         }
     }
 }

@@ -12,6 +12,10 @@ pub struct Paints {
     layers: Dealt<String>,
 }
 
+fn srgb(c: scene_marks::Color) -> scene_style::Srgb8 {
+    scene_style::Srgb8::new(c.r(), c.g(), c.b())
+}
+
 impl Paints {
     pub fn of(model: &TimeChartModel, tokens: &scene_style::Tokens) -> Self {
         let paired = |k: &RowKey| model.spec().form == Form::Lines && matches!(model.role(k), Role::Comparison | Role::Ceiling);
@@ -22,9 +26,12 @@ impl Paints {
             let dealt = SeriesColours::new(tokens).deal(here.iter().map(|(k, p, _)| (k.clone(), *p)));
             let none_held = here.iter().all(|(k, p, _)| dealt.paint(k, *p).is_none());
             waiting = later;
+            let mut kept: Vec<scene_style::Srgb8> = Vec::new();
             for (k, p, _) in here {
                 match dealt.paint(&k, p) {
+                    Some(drawn @ Paint::Recorded(_)) if kept.iter().any(|&c| !scene_style::series_apart(c, srgb(drawn.resolve(tokens)))) => waiting.push((k, p, stroke.saturating_add(1))),
                     Some(drawn) => {
+                        kept.push(srgb(drawn.resolve(tokens)));
                         lines.insert(k, (drawn, stroke));
                     }
                     None if none_held => {

@@ -479,7 +479,7 @@ fn bar_only(row: &mut MeterRow) {
 }
 
 fn columns(name: f32, figure: f32, height: f32) -> Columns {
-    Columns { media: (0.0, 0.0), pair: 0.0, name, figure, note: 0.0, height, sub: false, short: false }
+    Columns { media: (0.0, 0.0), pair: 0.0, name, figure, note: 0.0, height, sub: false, short: false, names: widget_core::ctx::FlagSet::Named, chip_names: widget_core::ctx::FlagSet::Named }
 }
 
 pub(crate) fn partial_reserve(f: &Formatted, cx: &Ctx<'_>) -> f32 {
@@ -611,7 +611,7 @@ fn tile(i: &mut ItemFacts<'_>, geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow 
     }
     let title = text_of(i.title, "Name");
     let room = slot.x1 - x - st.tile_gap;
-    let whole = !i.flag.is_some_and(Art::is_flag) || cx.fit_entire(&title.drawn, st.list_font, room).is_some();
+    let whole = !i.flag.is_some_and(Art::is_flag) || cx.fit_beside(&title.drawn, st.list_font, room, true, geo.tile_names).is_some();
     if !marked && whole {
         let _ = pen.words((x, room, mid), &title, (st.list_font, cx.ink(st.sub_ink)), Field::Title, false);
     }
@@ -794,12 +794,9 @@ fn list(l: &ListFacts<'_>, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
     DrawnRow { marks: pen.marks, spoken: Spoken { name: l.label(), printed: String::new(), spoken: l.speech() }, unshown: Vec::new() }
 }
 
-fn meter_row(r: &mut MeterRowFacts<'_>, later: Option<&crate::meter::Facts<'_>>, meter_spec: &crate::meter::MeterSpec, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
+pub fn meter_columns(m: &crate::meter::Facts<'_>, meter_spec: &crate::meter::MeterSpec, geo: &Geo, height: f32, cx: &Ctx<'_>) -> Columns {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new() };
-    gutter(&mut pen, r.gutter, geo, f32::midpoint(height, 0.0));
     let (x0, x1) = geo.span;
-    let m = &r.meter;
     let presence = Presence { media: m.picture.is_some() || m.pair_picture.is_some(), pair: m.pair.is_some(), sub: false, note: m.note.is_some() };
     let own = Columns::fit(presence, 0.0, geo.meter_room, meter_spec, cx);
     let fits = if own.media.1 > height { height / own.media.1 } else { 1.0 };
@@ -808,8 +805,14 @@ fn meter_row(r: &mut MeterRowFacts<'_>, later: Option<&crate::meter::Facts<'_>>,
     let beside = |w: f32, gap: f32| if w > 0.0 { w + gap } else { 0.0 };
     let room = (x1 - x0) - beside(media.0, ms.media_gap) - beside(own.pair, ms.media_gap) - beside(own.note, ms.note_gap) - ms.name_gap - ms.figure_gap - geo.meter_figure - ms.track_min;
     let name = st.meter_name.min(((x1 - x0) * st.meter_name_ratio).round()).min(room).max(0.0);
-    let columns = Columns { media, pair: own.pair, note: own.note, ..columns(name, geo.meter_figure, height) };
-    let row = place(&mut r.meter, later, (x0, x1), &columns, meter_spec, cx);
+    Columns { media, pair: own.pair, note: own.note, names: geo.meter_names, ..columns(name, geo.meter_figure, height) }
+}
+
+fn meter_row(r: &mut MeterRowFacts<'_>, later: Option<&crate::meter::Facts<'_>>, meter_spec: &crate::meter::MeterSpec, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
+    let mut pen = Pen { cx, marks: Vec::new() };
+    gutter(&mut pen, r.gutter, geo, f32::midpoint(height, 0.0));
+    let columns = meter_columns(&r.meter, meter_spec, geo, height, cx);
+    let row = place(&mut r.meter, later, geo.span, &columns, meter_spec, cx);
     let printed = row.spoken.printed.clone();
     let unshown = row.unshown.iter().map(|a| (crate::facts::picture_label(), a.clone())).collect();
     pen.marks.push(Mark::Meter(row));
