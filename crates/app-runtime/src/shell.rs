@@ -2334,11 +2334,7 @@ impl Shell {
             },
             pointer: self.routing.pointer,
             announcement: self.announcement.as_deref(),
-            map_access: self.map.access().filter(|_| match self.app.map_place() {
-                Some(MapSurface::Page) => true,
-                Some(MapSurface::Widget(tile)) => matches!(self.app.input().focus(), Surface::Map(2)) || self.app.input().focus() == Surface::Widget(tile),
-                _ => false,
-            }).map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
+            map_access: self.map.access().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))).map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
             map_ring: self.map_ring(self.pixels_per_point),
             details: &windows,
             recording: self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| app_base::chrome_host::RecordingMeta {
