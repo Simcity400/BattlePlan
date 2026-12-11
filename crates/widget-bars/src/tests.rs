@@ -3328,3 +3328,22 @@ fn a_mix_and_a_race_draw_no_two_series_alike_and_each_part_in_its_legend_colour(
         assert!(rows[n + 1..].iter().all(|b| apart(*a, *b)), "two rows of one race are drawn alike: {rows:?}");
     }
 }
+
+#[test]
+fn an_opponent_flag_whose_name_has_no_room_carries_its_tag_when_its_picture_fails() {
+    let kit = Kit::new();
+    let tagged = |name: &str, w: f32| {
+        let mut b = BarsBuilder::opponents(1, "Kills", Format::Integer);
+        b.pair_row("r", Some((who("Ours", 1), known(4))), Some(("O", who(name, 2).art(Art::missing("SOV", widget_core::flag::NOT_RECORDED)), known(6))));
+        let m = b.build().unwrap();
+        let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, w, 200.0));
+        let p = d.layout.placed(&RowKey::from("r")).unwrap();
+        let plain = |mk: &&Mark| matches!(mk, Mark::Band { .. } | Mark::Focus { .. } | Mark::Rule { .. } | Mark::Art { .. } | Mark::Text { axis: None, .. });
+        let at = p.marks[p.head..].iter().position(|mk| matches!(mk, Mark::Art { .. })).expect("the opponent's flag is drawn");
+        let n = p.head + p.marks[p.head..p.head + at].iter().filter(plain).count() + 1;
+        let named = p.marks[p.head..].iter().any(|mk| matches!(mk, Mark::Text { text, .. } if glyph_string(text) == name));
+        (named, d.scene.painted_bounds(scene_marks::Key::of(("bars", "r", "art", u32::try_from(n).unwrap())).child("tag")).is_some())
+    };
+    assert_eq!(tagged("Rival", 640.0), (true, false), "an opponent named beside its flag keeps the plain hatch");
+    assert_eq!(tagged("Unpronounceablerepublicofthenorthernmarches", 320.0), (false, true), "an opponent whose name has no room leaves its flag alone, so the failed picture carries the tag");
+}

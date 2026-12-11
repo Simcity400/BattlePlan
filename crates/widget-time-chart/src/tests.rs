@@ -3576,3 +3576,15 @@ fn no_two_lines_or_layers_one_chart_draws_look_alike_and_each_hover_swatch_is_it
         assert!(layers[n + 1..].iter().all(|(_, cb)| apart(*ca, *cb)), "{a} looks like another layer: {layers:?}");
     }
 }
+
+#[test]
+fn an_event_marker_flag_stands_alone_on_the_axis_so_a_failed_one_carries_its_tag() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 24 * 60, "Tension", Format::Integer);
+    b.line("A", who("A", 0)).readings([(H1936, known(1)), (H1936 + 24 * 60, known(5))]);
+    b.marker("war", H1936 + 24 * 30, "War declared").art(Art::missing("GER", widget_core::flag::NOT_RECORDED));
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
+    assert!(d.layout.markers.iter().any(|m| m.icon.is_some()), "the marker draws its picture: {:?}", d.layout.markers);
+    let tag = scene_marks::Key::of(("tc", "marker-icon", "war")).child("art").child("tag");
+    assert!(d.scene.painted_bounds(tag).is_some(), "a marker's flag has no name beside it, so its failed picture carries the tag");
+}

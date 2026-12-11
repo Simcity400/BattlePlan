@@ -4010,3 +4010,22 @@ fn a_categorys_dot_is_its_slots_colour_and_no_two_rows_show_colours_alike() {
         assert!(drawn[n + 1..].iter().all(|&b| kit.tokens.series.apart(a, b)), "two rows of one table show colours alike: {drawn:?}");
     }
 }
+
+#[test]
+fn a_feed_flag_stands_without_its_country_name_so_a_failed_one_carries_its_tag() {
+    let kit = Kit::new();
+    let failed = |tag: &str| Who::named(tag).art(Art::missing(tag, widget_core::flag::NOT_RECORDED));
+    for look in [widget_models::table::Feed::Day, widget_models::table::Feed::Cards] {
+        let mut t = TableBuilder::log(10, None);
+        t.feed(look);
+        let title = t.who(widget_models::table::feed::TITLE, "Event").id();
+        let actor = t.who(widget_models::table::feed::ACTOR, "Country").id();
+        let targets = t.flags(widget_models::table::feed::TARGETS, "Countries").id();
+        let kind = t.text(widget_models::table::feed::KIND, "Kind").id();
+        t.row("war").hour(5).who(title, Who::named("War Declared")).who(actor, failed("GER")).flags(targets, vec![failed("POL")]).label(kind, "War Declared");
+        let m = t.build().unwrap().into_model();
+        let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
+        let flags: Vec<bool> = d.layout.placed.iter().flat_map(|p| &p.marks).filter_map(|(_, mk)| if let crate::layout::Mark::Art { art, alone, .. } = mk { (art.short.as_ref() != "War Declared").then_some(*alone) } else { None }).collect();
+        assert!(!flags.is_empty() && flags.iter().all(|a| *a), "{look:?}: a feed's flags stand without their country's name, so each failed one carries its tag: {flags:?}");
+    }
+}

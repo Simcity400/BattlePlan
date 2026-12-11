@@ -334,7 +334,7 @@ pub enum Mark {
     Outline { axis: usize, rect: Tween<Rect>, colour: Color, width: f32, radius: f32, corners: Corners },
     Tick { axis: usize, x: Tween<f32>, y0: f32, y1: f32, width: f32, colour: Color },
     Text { axis: Option<usize>, origin: Tween<Point>, text: ShapedText, ink: Color },
-    Art { rect: Rect, art: Art },
+    Art { rect: Rect, art: Art, alone: bool },
     Rule { rect: Rect, role: ColourRole },
     Shown { field: Field, shown: Shown },
     Own(Option<BarTarget>),
@@ -2032,7 +2032,7 @@ fn place(
             if let Some(a) = cell(t, i, cols.art).art() {
                 let (aw, ah) = if spec.form == Form::Net { (st.net_art_size, st.net_art_size) } else { (st.flag_w, st.flag_h) };
                 let fr = Rect::from_size(g.media_x, (mid - f32::midpoint(ah, 0.0)).round(), aw, ah);
-                r.marks.push(Mark::Art { rect: fr, art: a.clone() });
+                r.marks.push(Mark::Art { rect: fr, art: a.clone(), alone: g.name_w <= 0.0 });
                 art_unshown = widget_core::art::unshown(a, cx);
                 if art_unshown.is_some() {
                     r.shows_as(Field::Art, Shown::Missing);
@@ -2435,14 +2435,16 @@ fn place(
                     r.text(None, Tween::from(x0.round()), text, if of.look == Look::Zero { muted } else { ink }, (x0, x0 + w));
                     r.shows(Field::Theirs, of.look);
                 }
-                if let Some(n) = &oname {
-                    if let Some(shaped) = cx.fit_words(&n.drawn, st.name_font, g.right_name_w) {
-                        r.plain(g.right_name_x + g.right_name_w - shaped.width, shaped, if n.look.is_missing() { muted } else { ink });
-                    }
+                let mut named = false;
+                if let Some(n) = &oname
+                    && let Some(shaped) = cx.fit_words(&n.drawn, st.name_font, g.right_name_w)
+                {
+                    r.plain(g.right_name_x + g.right_name_w - shaped.width, shaped, if n.look.is_missing() { muted } else { ink });
+                    named = true;
                 }
                 if let Some(a) = cell(t, i, cols.opp_art).art() {
                     let fr = Rect::from_size(g.right - g.media_w, (mid - f32::midpoint(st.flag_h, 0.0)).round(), st.flag_w, st.flag_h);
-                    r.marks.push(Mark::Art { rect: fr, art: a.clone() });
+                    r.marks.push(Mark::Art { rect: fr, art: a.clone(), alone: !named });
                     if facts.opp_art.is_some() {
                         r.shows_as(Field::OpponentArt, Shown::Missing);
                     }

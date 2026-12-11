@@ -1313,3 +1313,24 @@ fn a_meter_section_folds_its_rows_from_a_key_and_the_fold_is_saved_and_restored(
     assert!(folded.layout.extent < open.layout.extent, "and the widget closes up");
     assert_eq!(MeterState::default().with_saved(&state.saved()).folded, state.folded, "the saved fold restores the same sections");
 }
+
+#[test]
+fn a_pair_flag_with_no_name_beside_it_carries_its_tag_when_its_picture_fails() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let failed = |tag: &str, name: &str| Who::named(name).art(Art::missing(tag, widget_core::flag::NOT_RECORDED));
+    let mut b = MeterBuilder::new(1, "Within Level", Format::Integer);
+    b.pair("GER>SLO", failed("GER", "German Reich"), failed("SLO", "Slovakia"), known(40), known(100));
+    let m = b.build().unwrap().into_model();
+    let cols = Cols::of(&m.rows);
+    let mut f = compose(&m.rows, &cols, &m.spec.0, 0);
+    let columns = Columns::fit(Presence::of(&m), figure_width(&f, &cx), 400.0, &m.spec.0, &cx);
+    let row = place(&mut f, None, (0.0, 400.0), &columns, &m.spec.0, &cx);
+    let mut out: Out<()> = Out::new();
+    let key = scene_marks::Key::of("pair meter");
+    crate::meter::row::draw(&mut out, key, &row, None, &cx);
+    let mut scene = Scene::new();
+    scene.reconcile(out.finish().0, Fades::NONE);
+    let tagged: Vec<bool> = row.marks.iter().enumerate().filter(|(_, mk)| matches!(mk, crate::meter::row::Mark::Art { .. })).map(|(n, _)| scene.painted_bounds(key.child(n).child("tag")).is_some()).collect();
+    assert_eq!(tagged, [true, false], "the overlord's flag stands without its name and carries its tag; the subject's sits beside its name and stays a plain hatch");
+}
