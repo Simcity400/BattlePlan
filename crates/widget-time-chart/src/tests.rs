@@ -1511,6 +1511,14 @@ fn a_series_read_only_at_isolated_hours_keeps_its_end_label_with_its_reading_not
     assert_eq!(tip.title, "Trucks", "the hover names the series");
     let ftr = d.layout.labels.iter().find(|e| e.key.as_str() == "FTR").expect("a series with nothing listed at the hour still ends in its label");
     assert!((ftr.anchor.from - 40.0).abs() < 0.5, "at its last drawn mark: {}", ftr.anchor.from);
+    let mut crowded = TimeChartBuilder::lines(H1936, play, "Autonomy", Format::Integer);
+    for i in 0..12 {
+        crowded.line(&format!("GONE{i:02}"), who(&format!("Ended {i}"), 3)).readings([(H1936 + 10, known(50)), (H1936 + 11, Value::NotApplicable(reason("No longer a subject")))]);
+    }
+    crowded.line("LIVE", who("Live Subject", 4)).readings([(H1936, known(90)), (play, known(90))]);
+    let crowded = crowded.build().unwrap().into_model();
+    let small = draw(&kit, &crowded, None, &ChartState::default(), 500.0, 200.0);
+    assert!(small.layout.labels.iter().any(|e| e.key.as_str() == "LIVE"), "when labels must give way, a series read at the hour keeps its label before ones with nothing to say: {:?}", small.layout.labels.iter().map(|e| e.key.as_str()).collect::<Vec<_>>());
 }
 
 #[test]

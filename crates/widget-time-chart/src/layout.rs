@@ -914,7 +914,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let first = |e: &EndLabel| [spec.followed.as_ref(), state.focus.as_ref(), state.line.as_ref()].contains(&Some(&e.key));
         let size = |e: &EndLabel| if spec.form == Form::Lines { 0.0 } else { valued(e.reading.clone(), Scale::Linear).map_or(0.0, |(_, v)| v.abs()) };
         let mut order: Vec<usize> = (0..labels.len()).collect();
-        order.sort_by(|&a, &b| first(&labels[b]).cmp(&first(&labels[a])).then(size(&labels[b]).total_cmp(&size(&labels[a]))));
+        let read = |e: &EndLabel| valued(e.reading.clone(), Scale::Linear).is_some();
+        order.sort_by(|&a, &b| first(&labels[b]).cmp(&first(&labels[a])).then(read(&labels[b]).cmp(&read(&labels[a]))).then(size(&labels[b]).total_cmp(&size(&labels[a]))));
         let mut keep = vec![false; labels.len()];
         for &i in order.iter().take(room) {
             keep[i] = true;
