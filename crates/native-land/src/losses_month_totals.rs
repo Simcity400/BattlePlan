@@ -42,7 +42,7 @@ pub const STACK: ParamSpec = ParamSpec {
 
 pub static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
     name: "land.losses-month-totals",
-    version: 3,
+    version: 4,
     title: "Army manpower losses of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month the log holds nothing for, for each slot held in it",
@@ -829,9 +829,11 @@ impl Fold for MonthTotals {
     fn hour(&mut self, at: &Hour<'_>) {
         let held = at.holders();
         let (links, orders, groups, manpower) = (at.input(2), at.input(3), at.input(4), at.input(5));
-        for input in [&links, &orders, &groups, &manpower] {
+        let checked = [&links, &orders, &groups, &manpower];
+        let moved = checked.iter().any(|input| input.moved);
+        for input in checked {
             if !input.complete() {
-                if !self.refused || input.moved {
+                if !self.refused || moved {
                     self.refuse(&input.refusal());
                 }
                 return;

@@ -1299,6 +1299,29 @@ fn a_chain_withheld_for_its_fold_s_fault_reads_as_today_s_fold_faulting() {
 }
 
 #[test]
+fn monthly_equipment_losses_continue_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_503823564708616642() {
+    use dataset::testing::Coverage::{NotRecorded, Truncated, Unavailable};
+    let mut hours = recorded_hours(13);
+    let at = |ops: Vec<Op>, odd: &[(usize, dataset::testing::Coverage)]| {
+        let mut hour = HourPlan::recorded(ops);
+        for &(source, coverage) in odd {
+            hour.coverage[source] = coverage;
+        }
+        hour
+    };
+    hours[5] = at(vec![Op::SubjectRenew { overlord: 0, subject: 0, back: 32 }, Op::SubjectRenew { overlord: 2, subject: 4, back: 35 }], &[]);
+    hours[6] = at(vec![], &[(1, Truncated), (4, Unavailable), (5, Truncated)]);
+    hours[7] = at(vec![Op::SubjectEnds { overlord: 1, subject: 0, after: None }], &[(0, Truncated)]);
+    hours[8] = at(vec![Op::Mix { slot: 0, token: 1, battalions: Some(2) }, Op::SubjectEnds { overlord: 0, subject: 3, after: Some(5) }], &[(2, Unavailable), (4, NotRecorded)]);
+    hours[9] = at(vec![], &[(2, Unavailable), (3, Unavailable), (4, Unavailable), (6, Truncated)]);
+    hours[10] = at(vec![Op::TwinFactories { slot: 2, military: Some(12) }], &[(0, NotRecorded), (4, Truncated), (5, Truncated)]);
+    hours[11] = at(vec![Op::Mix { slot: 3, token: 1, battalions: Some(3) }, Op::TwinFactories { slot: 4, military: Some(14) }], &[(4, NotRecorded), (5, Unavailable)]);
+    hours[12] = at(vec![Op::Handover { slot: 2, military: 5 }, Op::Handover { slot: 3, military: 6 }], &[(2, Unavailable), (4, Truncated)]);
+    let plan = Plan { start: 8, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours }] };
+    stopped_and_loaded(&plan, 503_823_564_708_616_642, 11).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
 fn bombing_damage_continues_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_960366955423656003() {
     let mut hours = recorded_hours(10);
     hours[7].coverage[6] = dataset::testing::Coverage::Truncated;
