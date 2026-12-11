@@ -648,7 +648,7 @@ fn power_spending_after_a_load_at_the_parents_last_hour_says_it_may_miss_what_wa
     assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))), "the recorder hands the run the parent's state of the hour before the join");
     let mut next = (reg.open)(&instance, &campaign.facts);
     next.import(&records).expect("the new run's fold takes the hand-over");
-    next.joined(dataset::fold::Seam { last: 4, first: 4 });
+    next.joined(dataset::fold::Seam { last: 4, first: 4, handed: 3 });
     let mut cursor = campaign.recording.cursor(1, reg.inputs);
     for hour in 4..=9 {
         next.hour(&cursor.at(hour, hour == 4));
@@ -656,7 +656,66 @@ fn power_spending_after_a_load_at_the_parents_last_hour_says_it_may_miss_what_wa
     }
     let paused = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", widget_data::date::format_day(4));
     assert!(
-        matches!(cell(next.shown(), "KRR#0", VALUE), Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str() == paused),
+        matches!(cell(next.shown(), "KRR#0", VALUE), Cell::Value(Value::Partial { value, reason, bound: Bound::AtLeast }) if *value == Fixed::from_i64(800_000, 5).unwrap() && reason.as_str() == paused),
+        "spending in the hour of the load, or done while the game sat paused there, is not in the recording, so the total is at least what was counted and says so with the load's date: {:?}",
+        cell(next.shown(), "KRR#0", VALUE)
+    );
+}
+
+#[test]
+fn power_spending_handed_the_parents_reading_of_the_load_hour_counts_it_and_may_miss_only_the_pause() {
+    let recording = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |s, run, ordinal| {
+        snapshot(s, TableId::TagNames, &[tag_name(0, "KRR")]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, 100)]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }]);
+        snapshot(s, TableId::PowerItems, &[PowerItemRow { item_key: b"synth_dec_bridge".to_vec(), ..item(0, 1, PowerCurrency::Political, PowerCause::Decision) }]);
+        let first = ordinal == 0;
+        snapshot(s, TableId::PowerSpendCoverage, &[if first { cov(0, false, false, PowerSpendCoverageRow::BACKLOG) } else { cov(0, true, true, PowerSpendCoverageRow::KNOWN) }]);
+        let hour = i32::try_from(run * 4 + ordinal).unwrap();
+        if run == 1 && first {
+            s.unavailable_unwritten(&[TableId::PowerSpendPayments, TableId::PowerSpendDays, TableId::PowerSpendGains], b"politics observation restarted").unwrap();
+            return;
+        }
+        let paid = (!first).then(|| PowerSpendPaymentRow {
+            holder: 0,
+            hour,
+            currency: PowerCurrency::Political as u8,
+            entry: 0,
+            ordinal: 1,
+            known: Recorded::Value(100_000),
+            payments: 1,
+            unknown: 0,
+            uncovered: 0,
+            latest_hour: Some(hour),
+            latest_sequence: Some(u64::from(run * 10 + ordinal)),
+            latest_ordinal: Some(0),
+        });
+        snapshot(s, TableId::PowerSpendPayments, &paid.into_iter().collect::<Vec<_>>());
+        snapshot(s, TableId::PowerSpendDays, &Vec::<PowerSpendDayRow>::new());
+        snapshot(s, TableId::PowerSpendGains, &Vec::<PowerSpendGainRow>::new());
+    });
+    let campaign = Campaign { facts: facts(), recording, stretches: vec![(0, 0, 4), (1, 4, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() };
+    let instance = POWER_SPENDING.instance(POWER_SPENDING.params([("currency", "political")]).unwrap());
+    let reg = &native_politics::power_spending::DATASET;
+    let mut fold = (reg.open)(&instance, &campaign.facts);
+    let mut cursor = campaign.recording.cursor(0, reg.inputs);
+    for hour in 0..=4 {
+        fold.hour(&cursor.at(hour, hour == 0));
+        fold.take(&mut Vec::new());
+    }
+    let mut records = Vec::new();
+    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))), "the recorder hands the run the parent's reading of the hour of the load");
+    let mut next = (reg.open)(&instance, &campaign.facts);
+    next.import(&records).expect("the new run's fold takes the hand-over");
+    next.joined(dataset::fold::Seam { last: 4, first: 4, handed: 4 });
+    let mut cursor = campaign.recording.cursor(1, reg.inputs);
+    for hour in 4..=9 {
+        next.hour(&cursor.at(hour, hour == 4));
+        next.take(&mut Vec::new());
+    }
+    let paused = format!("May miss anything done while the game was paused at the load on {}", widget_data::date::format_day(4));
+    assert!(
+        matches!(cell(next.shown(), "KRR#0", VALUE), Cell::Value(Value::Partial { value, reason, bound: Bound::AtLeast }) if *value == Fixed::from_i64(900_000, 5).unwrap() && reason.as_str() == paused),
         "spending in the hour of the load, or done while the game sat paused there, is not in the recording, so the total is at least what was counted and says so with the load's date: {:?}",
         cell(next.shown(), "KRR#0", VALUE)
     );
@@ -828,10 +887,11 @@ fn political_power_spending_table_view_shows_categories_children_share_last_summ
     let h3_model = program(&with(Some("KRR")), &by_hour[&3], &Population::default(), &Beside::NONE, 3).unwrap();
     let h3_dec = h3_model.rows().position(&RowKey::from("decisions")).unwrap();
     assert!(
-        matches!(h3_model.rows().cell(h3_dec, share_col).value(), Some(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::new(333, 1).unwrap() && reason.as_str().contains("costs were not recorded")),
-        "beside a whole that is a lower bound, a category's share is of the spending counted, as the breakdown beside it shows, and says why: {:?}",
+        matches!(h3_model.rows().cell(h3_dec, share_col).value(), Some(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::new(333, 1).unwrap() && reason.as_str() == "A share of the spending counted, not of all spending"),
+        "beside a whole that is a lower bound, a category's share is of the spending counted, as the breakdown beside it shows, and says only that: {:?}",
         h3_model.rows().cell(h3_dec, share_col).value()
     );
+    assert_eq!(h3_model.spec().warnings.iter().map(|why| why.as_ref()).collect::<Vec<&str>>(), ["Some payment costs were not recorded"], "the why is the whole's, said once by the table, not again by every share");
     let _ = (PART, PARENT, LOST_AT_CAP);
 }
 

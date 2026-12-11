@@ -168,9 +168,12 @@ pub enum Handed {
 }
 
 pub fn parent_records(file: &RecordingFile, dir: &RunDir, join: &Join, name: &str, reach: Option<u32>) -> Result<(Handed, Hour), String> {
+    parent_records_at(file, dir, name, reach, (join.hour - 1).min(dir.through))
+}
+
+pub fn parent_records_at(file: &RecordingFile, dir: &RunDir, name: &str, reach: Option<u32>, hour: Hour) -> Result<(Handed, Hour), String> {
     let form = file.root().forms.iter().position(|decl| decl.name == name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
     let table = dir.tables.iter().position(|held| held.spec.table == TableId::Carry(FormId(form as u16))).ok_or_else(|| format!("the earlier session holds no carried state of {name}"))?;
-    let hour = (join.hour - 1).min(dir.through);
     if dir.tables[table].standings.at(hour) != Some(Standing::Complete) {
         return Err(format!("the earlier session's {name} was not the branch's own at the join, so it cannot be carried on"));
     }

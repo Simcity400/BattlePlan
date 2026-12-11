@@ -224,7 +224,11 @@ fn bombing_after_a_load_at_the_parents_last_hour_says_it_may_miss_what_was_done_
         if run == 1 && ordinal == 0 {
             synthetic.unavailable_unwritten(&[TableId::BuildingBombingDamage], b"event ledger first/branch/recovery interval is partial").unwrap();
         } else {
-            let rows = if run == 0 && ordinal == 1 { vec![event(1, 1, Some(MNN_ID), KRR_ID, 42, 9, BuildingBombingDamageCause::AirMission, 25_000_000)] } else { Vec::new() };
+            let rows = match (run, ordinal) {
+                (0, 1) => vec![event(1, 1, Some(MNN_ID), KRR_ID, 42, 9, BuildingBombingDamageCause::AirMission, 25_000_000)],
+                (0, 2) => vec![event(2, 2, Some(MNN_ID), KRR_ID, 42, 9, BuildingBombingDamageCause::AirMission, 5_000_000)],
+                _ => Vec::new(),
+            };
             snapshot(synthetic, TableId::BuildingBombingDamage, &rows);
         }
     });
@@ -245,13 +249,59 @@ fn bombing_after_a_load_at_the_parents_last_hour_says_it_may_miss_what_was_done_
     assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))));
     let mut next = (reg.open)(&instance, &campaign.facts);
     next.import(&records).expect("the new run's fold takes the hand-over");
-    next.joined(dataset::fold::Seam { last: 2, first: 2 });
+    next.joined(dataset::fold::Seam { last: 2, first: 2, handed: 1 });
     fed(&mut next, 1, 2..=4);
     let paused = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", format_day(2));
     assert_eq!(
         cell(next.shown(), "KRR#0", parts::VALUE),
         &Cell::Value(Value::partial(Fixed::new(25_000_000, 7).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)),
-        "the run took up its parent at the hour it loaded, so the damage is at least what was read and the bound names the pause at that load"
+        "handed the parent's state of the hour before, the run does not count the damage the parent read in the hour of the load, and the bound names that hour and the pause there"
+    );
+}
+
+#[test]
+fn bombing_handed_the_parents_reading_of_the_load_hour_counts_it_and_may_miss_only_the_pause() {
+    let recorded = dataset::testing::recording_runs(&[(0, 3), (2, 3)], |synthetic, run, ordinal| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID), holder("MNN", 1, 1, MNN_ID)]);
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: KRR_ID, canonical_slot: 0 }, CountryLinkRow { id: MNN_ID, canonical_slot: 1 }]);
+        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 9, literal: b"zq_airstrip".to_vec() }]);
+        snapshot(synthetic, TableId::States, &[StateRow { id: 42, custom_name: b"Northvale".to_vec(), ..Default::default() }]);
+        if run == 1 && ordinal == 0 {
+            synthetic.unavailable_unwritten(&[TableId::BuildingBombingDamage], b"event ledger first/branch/recovery interval is partial").unwrap();
+        } else {
+            let rows = match (run, ordinal) {
+                (0, 1) => vec![event(1, 1, Some(MNN_ID), KRR_ID, 42, 9, BuildingBombingDamageCause::AirMission, 25_000_000)],
+                (0, 2) => vec![event(2, 2, Some(MNN_ID), KRR_ID, 42, 9, BuildingBombingDamageCause::AirMission, 5_000_000)],
+                _ => Vec::new(),
+            };
+            snapshot(synthetic, TableId::BuildingBombingDamage, &rows);
+        }
+    });
+    let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 2), (1, 2, 4)], span: Span::new(0, 4).unwrap(), witnessed: BTreeMap::new() };
+    let instance = BOMBING.instance(BOMBING.defaults());
+    let reg = &bombing::DATASET;
+    let fed = |fold: &mut Box<dyn dataset::Fold>, run: u32, hours: std::ops::RangeInclusive<i32>| {
+        let mut cursor = campaign.recording.cursor(run, reg.inputs);
+        let first = *hours.start();
+        for hour in hours {
+            fold.hour(&cursor.at(hour, hour == first));
+            fold.take(&mut Vec::new());
+        }
+    };
+    let mut fold = (reg.open)(&instance, &campaign.facts);
+    fed(&mut fold, 0, 0..=2);
+    let mut records = Vec::new();
+    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))));
+    let mut next = (reg.open)(&instance, &campaign.facts);
+    next.import(&records).expect("the new run's fold takes the hand-over");
+    next.joined(dataset::fold::Seam { last: 2, first: 2, handed: 2 });
+    fed(&mut next, 1, 2..=4);
+    let paused = format!("May miss anything done while the game was paused at the load on {}", format_day(2));
+    assert_eq!(
+        cell(next.shown(), "KRR#0", parts::VALUE),
+        &Cell::Value(Value::partial(Fixed::new(30_000_000, 7).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)),
+        "handed the parent's reading of the hour of the load, the run counts its damage, and the bound names only the pause"
     );
 }
 
