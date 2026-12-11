@@ -1820,3 +1820,32 @@ fn show_batch_matches_sequential_show_and_quiets_hidden_sources() {
     assert_eq!(reqs.len(), 2 + sides);
     assert_eq!(reqs, sequential.frame(&c1).requests);
 }
+
+#[test]
+fn updating_analytics_shows_progress_and_retries_stale_widgets_without_reopen() {
+    crate::install();
+    widget_frame::install();
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+
+    page.set_analytics_updating(Some((None, "Updating analytics".into())));
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::NotUpToDate("stale form".into()) });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(*page.panel(0).body(), Body::UpdatingAnalytics { progress: None, reason: "Updating analytics".into() });
+
+    page.set_analytics_updating(Some((Some("12 / 100 Hours".into()), "Updating analytics".into())));
+    assert_eq!(*page.panel(0).body(), Body::UpdatingAnalytics { progress: Some("12 / 100 Hours".into()), reason: "Updating analytics".into() });
+
+    page.set_analytics_updating(None);
+    assert_eq!(*page.panel(0).body(), Body::NotUpToDate { reason: "stale form".into() });
+    assert!(page.requests(&paused).is_empty());
+
+    assert!(page.retry_not_up_to_date());
+    assert!(!exact_everywhere(&mut page, &paused).is_empty());
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(*page.panel(0).body(), Body::Picture);
+}

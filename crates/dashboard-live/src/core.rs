@@ -842,6 +842,25 @@ impl Engine {
         cleared
     }
 
+    pub fn retry_not_up_to_date(&mut self, source: SourceId) -> bool {
+        let at = self.index(source).unwrap_or_else(|| panic!("source {source} is not live"));
+        let source = &mut self.sources[at];
+        let mut cleared = false;
+        for a in source.answers.iter_mut() {
+            if matches!(a.answer, Answer::NotUpToDate(_)) {
+                a.answer = Answer::Retried;
+                cleared = true;
+            }
+        }
+        if cleared {
+            source.asked.clear();
+            source.stale.clear();
+            source.read = None;
+            self.publish();
+        }
+        cleared
+    }
+
     pub fn deliver(&mut self, delivery: Delivery) -> Delivered {
         let Delivery { request, found } = delivery;
         let generation = self.generation;

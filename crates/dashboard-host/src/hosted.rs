@@ -355,6 +355,8 @@ pub struct Widget<P: Projection> {
     pending: bool,
     waited: bool,
     options: Options,
+    analytics_updating: Option<(Option<String>, String)>,
+    not_up_to_date_reason: Option<String>,
 }
 
 pub(crate) fn subject(view: &View) -> Subject {
@@ -516,7 +518,19 @@ where
             jobs: Vec::new(),
             pending: false,
             waited: false,
+            analytics_updating: None,
+            not_up_to_date_reason: None,
         })
+    }
+
+    fn shown_body(&self, body: Body) -> Body {
+        match body {
+            Body::NotUpToDate { reason } => match &self.analytics_updating {
+                Some((progress, updating_reason)) => Body::UpdatingAnalytics { progress: progress.clone(), reason: updating_reason.clone() },
+                None => Body::NotUpToDate { reason },
+            },
+            other => other,
+        }
     }
 
     fn projected(&mut self, ns: u64, content: &Content, hour: i32) {
@@ -995,6 +1009,17 @@ where
         self.sync_drill();
     }
 
+    fn set_analytics_updating(&mut self, updating: Option<(Option<String>, String)>) {
+        if self.analytics_updating == updating {
+            return;
+        }
+        self.analytics_updating = updating;
+        if let Some(reason) = self.not_up_to_date_reason.clone() {
+            let body = self.shown_body(Body::NotUpToDate { reason });
+            self.panel.set_body(body);
+        }
+    }
+
     fn set_presentation(&mut self, presentation: Presentation) {
         if self.presentation != presentation {
             self.controls.present(&mut self.panel, &self.presentation, &presentation);
@@ -1219,6 +1244,11 @@ where
         let loading_label = matches!(chip, TimeChip::Reading { spinner: true, .. }).then(|| chip.label());
         self.panel.set_subject(Subject { loading_label, ..self.panel.subject().clone() });
         let retimed = std::mem::take(&mut self.retimed);
+        self.not_up_to_date_reason = match &body {
+            Body::NotUpToDate { reason } => Some(reason.clone()),
+            _ => None,
+        };
+        let body = self.shown_body(body);
         if !retimed || self.panel.body() != &body || self.panel.frame() != &frame {
             self.work.applied += 1;
         }

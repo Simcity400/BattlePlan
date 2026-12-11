@@ -1740,9 +1740,15 @@ fn a_dataset_this_recording_cannot_give_is_refused_plainly_never_as_a_failure_to
         let found = crate::live::refusal_found(refusal.clone()).unwrap_or_else(|| panic!("{refusal:?} reaches the widget"));
         let mut engine = crate::core::Engine::new();
         let source = engine.source(instance.clone(), None);
-        let request = engine.frame(&crate::cadence::Clock { position: 100.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 }).requests.remove(0);
+        let clock = crate::cadence::Clock { position: 100.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+        let request = engine.frame(&clock).requests.remove(0);
         assert!(engine.deliver(crate::core::Delivery { request, found }).accepted());
         assert_eq!(engine.decide(source, false).body, face, "analytics this version has not prepared are the app's own state, and a read that fails keeps its internal message behind Details");
+        let retried = engine.retry_not_up_to_date(source);
+        assert_eq!(retried, matches!(face, widget_core::Body::NotUpToDate { .. }), "retry_not_up_to_date clears only NotUpToDate answers");
+        if retried {
+            assert!(!engine.frame(&clock).requests.is_empty(), "cleared NotUpToDate source re-asks on the next frame");
+        }
     }
 }
 
