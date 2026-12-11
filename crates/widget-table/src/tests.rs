@@ -3073,6 +3073,23 @@ fn a_kept_table_refits_its_columns_to_the_rows_it_draws_after_a_reorder() {
 }
 
 #[test]
+fn a_kept_row_redraws_when_the_rows_around_it_deal_its_series_colour_again() {
+    let spec = KSpec{rows: vec![KRow { id:0,a:Value::known(Fixed::new(1534, 0).unwrap()),b:Value::NotApplicable(reason("No navy")),t:Value::Zero,name:"QL Rv ".into(),parent:None,group:Some(0),total:false,reveal:None,open:true,hour:Some(997),alias:0,pane:1,bar:None},KRow { id:1,a:Value::partial(Fixed::new(544, 0).unwrap(), reason("2 days unread"), Bound::AtLeast),b:Value::Zero,t:Value::known(Fixed::new(3975111, 0).unwrap()),name:"Ae bp".into(),parent:None,group:Some(0),total:false,reveal:None,open:true,hour:None,alias:2,pane:0,bar:None},KRow { id:2,a:Value::Pending(reason("Reading")),b:Value::NotRecorded(reason("Not recorded here")),t:Value::NotRecorded(reason("Not recorded here")),name:"".into(),parent:None,group:None,total:false,reveal:None,open:false,hour:None,alias:2,pane:0,bar:Some(93)},KRow { id:3,a:Value::Zero,b:Value::Pending(reason("Reading")),t:Value::known(Fixed::new(-3172506, 0).unwrap()),name:"Mk".into(),parent:None,group:None,total:false,reveal:None,open:true,hour:None,alias:0,pane:1,bar:None},KRow { id:4,a:Value::known(Fixed::new(852234, 0).unwrap()),b:Value::partial(Fixed::new(48, 0).unwrap(), reason("2 days unread"), Bound::AtLeast),t:Value::known(Fixed::new(4831046, 0).unwrap()),name:" UMkbErc H ".into(),parent:None,group:Some(0),total:false,reveal:None,open:false,hour:Some(999),alias:2,pane:0,bar:None},KRow { id:5,a:Value::known(Fixed::new(-167905, 0).unwrap()),b:Value::known(Fixed::new(2492093, 0).unwrap()),t:Value::Zero,name:"L".into(),parent:None,group:Some(2),total:false,reveal:None,open:false,hour:None,alias:0,pane:0,bar:None},KRow { id:6,a:Value::known(Fixed::new(4802735, 0).unwrap()),b:Value::known(Fixed::new(1514809, 0).unwrap()),t:Value::known(Fixed::new(-2888395, 0).unwrap()),name:"L".into(),parent:None,group:None,total:true,reveal:None,open:true,hour:None,alias:2,pane:1,bar:None},KRow { id:7,a:Value::NotRecorded(reason("Not recorded here")),b:Value::Pending(reason("Reading")),t:Value::Pending(reason("Reading")),name:"Y".into(),parent:None,group:Some(0),total:false,reveal:None,open:false,hour:Some(1004),alias:0,pane:0,bar:None},KRow { id:8,a:Value::known(Fixed::new(-2897295, 0).unwrap()),b:Value::Pending(reason("Reading")),t:Value::NotRecorded(reason("Not recorded here")),name:"ro boh".into(),parent:None,group:None,total:false,reveal:None,open:false,hour:Some(1019),alias:0,pane:1,bar:None},KRow { id:9,a:Value::NotApplicable(reason("No navy")),b:Value::NotRecorded(reason("Not recorded here")),t:Value::NotApplicable(reason("No navy")),name:"EA  Urr".into(),parent:None,group:Some(0),total:false,reveal:None,open:true,hour:Some(1029),alias:0,pane:1,bar:None}],hour:1000,gaps:vec![],sorted:Some(true),grouped:false,ranks:2,top:None,shape:5,paned:false,followed:Some(15),track_b:false,cols: vec!['a','b','t']};
+    let changes = vec![(KStep::Repane(7620394650296442511),vec![]),(KStep::Cells(vec![(14813099472188926526,Value::known(Fixed::new(931271, 0).unwrap())),(11623309434492659946,Value::known(Fixed::new(4907592, 0).unwrap())),(10909802960351409371,Value::Zero)]),vec![KPoke::Click(0.57357234,0.038483936)]),(KStep::Grow,vec![KPoke::Move(0.47815675,0.46146244)]),(KStep::Remove(11697893730090305784),vec![KPoke::Wheel(94.397934,83.55243)]),(KStep::Repane(13497449590381001141),vec![]),(KStep::Open(1894385491903200993),vec![KPoke::Key(8)]),(KStep::HourCells(7,10094088586409081227,Value::known(Fixed::new(4096109, 0).unwrap())),vec![]),(KStep::Shrink,vec![KPoke::Wheel(-1000000.0,1000000.0)]),(KStep::Hour(29),vec![])];
+    kept_case(spec, &changes, true, (607.02264, 464.66095), 16514947177382116531).unwrap();
+}
+
+#[test]
+fn a_free_wheel_on_a_log_lands_exactly_where_it_was_sent() {
+    let spec = KSpec {
+        rows: vec![KRow { id: 0, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: Some(0), total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None }],
+        hour: 1000, gaps: vec![], sorted: None, grouped: true, ranks: 0, top: None, shape: 0, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't'],
+    };
+    let changes = vec![(KStep::Flip, vec![]), (KStep::Repane(0), vec![KPoke::Wheel(0.0, 3.325_694_8)])];
+    kept_case(spec, &changes, false, (280.0, 120.0), 0).unwrap();
+}
+
+#[test]
 fn an_unchanged_step_after_a_wheel_past_the_end_rebuilds_nothing() {
     let spec = KSpec { rows: vec![], hour: 1000, gaps: vec![], sorted: None, grouped: false, ranks: 0, top: None, shape: 4, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't'] };
     let changes = vec![

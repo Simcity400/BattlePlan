@@ -177,7 +177,7 @@ pub struct TableState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Anchor {
     pub key: RowKey,
-    pub offset: f32,
+    pub top: f32,
     pub scroll: f32,
     pub newest: Option<i32>,
 }
@@ -302,6 +302,7 @@ pub struct RowCx {
     pub cell_focus: Option<usize>,
     pub show_date: bool,
     pub rule: bool,
+    pub series: Option<Option<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -930,7 +931,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let at = state.list.scroll.at();
     let held = spec.log.and(state.anchor.as_ref()).filter(|a| a.scroll == at && at > 0.0).and_then(|a| {
         let line = order.position(&LineId::Row(a.key.clone()))?;
-        panes.iter().find_map(|p| p.local(line).map(|i| p.geo.top(i))).map(|top| top + a.offset)
+        panes.iter().find_map(|p| p.local(line).map(|i| p.geo.top(i))).map(|top| at + (top - a.top))
     });
     let (scroll, whole) = {
         let track = widget_core::Track::new(extent, viewport, |y| ruler_band(&panes, extent, y));
@@ -1630,6 +1631,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         cell_focus,
         show_date,
         rule,
+        series: g.series.get(key),
     }
 }
 
