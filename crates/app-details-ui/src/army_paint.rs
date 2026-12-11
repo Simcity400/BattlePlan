@@ -1,3 +1,4 @@
+use widget_core::Resolve;
 use std::sync::Arc;
 
 use app_details::details::army::{CLOSE_NAME, FOLLOW_LABEL, FOLLOW_NAME, Held, Hit, Laid, Loaded, Mode, SCOPE_NAME, TRY_AGAIN, format_share, format_value, key, share_fraction, window_title};
@@ -8,7 +9,7 @@ use scene_marks::{ClipId, Color, Key, Point, Rect, RectStyle, SceneBuilder, Text
 use scene_style::{ColourRole, FamilyStyles, SpaceRole, Tokens, TypeRole};
 use widget_data::Format;
 use widget_data::art::ArtAtlas;
-use widget_data::ctx::baseline;
+use widget_core::ctx::baseline;
 use widget_data::date::format_date_time;
 
 use crate::parts::half;

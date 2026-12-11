@@ -55,13 +55,13 @@ pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused:
     let close = Rect::new(w - header, 0.0, w, header);
     let title_style = tokens.type_scale.get(TypeRole::BodyStrong);
     let shaped = text.shape(title, &title_style, Some((close.x0 - pad - pad).max(0.0)));
-    b.text(key(Part::Title), Point::new(pad, widget_data::ctx::baseline(0.0, header, &shaped)), &shaped, ink(ColourRole::TextPrimary));
+    b.text(key(Part::Title), Point::new(pad, widget_core::ctx::baseline(0.0, header, &shaped)), &shaped, ink(ColourRole::TextPrimary));
     if focused == Some(Part::Close) {
         b.rect(Key::of("detail close focus"), close, &RectStyle::fill(ink(ColourRole::FillControlHover)));
         chrome_controls::scene::ring(&mut b, &chrome_controls::scene::Paint { c, tokens, scale: 1.0, opacity: 1.0 }, Key::of("detail close focus"), close, 0.0, true);
     }
     let cross = text.shape("×", &title_style, None);
-    b.text(key(Part::Close), Point::new(close.x0 + f32::midpoint(close.width() - cross.width, 0.0), widget_data::ctx::baseline(0.0, header, &cross)), &cross, ink(ColourRole::TextSecondary));
+    b.text(key(Part::Close), Point::new(close.x0 + f32::midpoint(close.width() - cross.width, 0.0), widget_core::ctx::baseline(0.0, header, &cross)), &cross, ink(ColourRole::TextSecondary));
     let mut nodes = vec![
         Node { key: key(Part::Title), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: title.to_owned(), value: dated(facts), bounds: Rect::new(0.0, 0.0, close.x0, header) },
         Node { key: key(Part::Close), parent: None, role: egui::accesskit::Role::Button, actionable: true, name: CLOSE.to_owned(), value: None, bounds: close },
@@ -71,7 +71,7 @@ pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused:
     if let Some(date) = dated(facts) {
         let style = tokens.type_scale.get(TypeRole::Label);
         let shaped = text.shape(&date, &style, Some(w - pad - pad));
-        b.text(Key::of("detail date"), Point::new(pad, widget_data::ctx::baseline(top, c.detail_row_height, &shaped)), &shaped, ink(ColourRole::TextSecondary));
+        b.text(Key::of("detail date"), Point::new(pad, widget_core::ctx::baseline(top, c.detail_row_height, &shaped)), &shaped, ink(ColourRole::TextSecondary));
         top += c.detail_row_height;
     }
     let body = Rect::new(0.0, top, w, (h - pad).max(top));
@@ -95,16 +95,16 @@ pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused:
             let strong = if row.strong { &title_style } else { &label_style };
             if wrapped.is_empty() {
                 let shaped_value = text.shape(&value, &value_style, None);
-                b.text(Key::of(("detail value", at)), Point::new(w - pad - shaped_value.width, widget_data::ctx::baseline(y, first, &shaped_value)), &shaped_value, value_ink);
+                b.text(Key::of(("detail value", at)), Point::new(w - pad - shaped_value.width, widget_core::ctx::baseline(y, first, &shaped_value)), &shaped_value, value_ink);
                 let label = text.shape(&row.label, strong, Some((w - pad - pad - pad - shaped_value.width - left).max(0.0)));
-                b.text(key(Part::Row(at)), Point::new(left, widget_data::ctx::baseline(y, first, &label)), &label, ink(ColourRole::TextPrimary));
+                b.text(key(Part::Row(at)), Point::new(left, widget_core::ctx::baseline(y, first, &label)), &label, ink(ColourRole::TextPrimary));
             } else {
                 let label = text.shape(&row.label, strong, Some((w - left - pad).max(0.0)));
-                b.text(key(Part::Row(at)), Point::new(left, widget_data::ctx::baseline(y, first, &label)), &label, ink(ColourRole::TextSecondary));
+                b.text(key(Part::Row(at)), Point::new(left, widget_core::ctx::baseline(y, first, &label)), &label, ink(ColourRole::TextSecondary));
                 for (n, words) in wrapped.iter().enumerate() {
                     let top = y + first * (n + 1) as f32;
                     let shaped = text.shape(words, strong, Some((w - left - pad).max(0.0)));
-                    b.text(Key::of(("detail value", at, n)), Point::new(left, widget_data::ctx::baseline(top, first, &shaped)), &shaped, value_ink);
+                    b.text(Key::of(("detail value", at, n)), Point::new(left, widget_core::ctx::baseline(top, first, &shaped)), &shaped, value_ink);
                 }
             }
             if focused == Some(Part::Row(at)) {

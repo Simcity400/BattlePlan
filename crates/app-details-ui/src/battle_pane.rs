@@ -127,7 +127,7 @@ impl Pen<'_, '_> {
         let x = x - align.of(shaped.width);
         if self.visible(top, top + height) {
             let colour = self.ink(ink);
-            self.b.text(key, Point::new(x, widget_data::ctx::baseline(top, height, &shaped)), &shaped, colour);
+            self.b.text(key, Point::new(x, widget_core::ctx::baseline(top, height, &shaped)), &shaped, colour);
         }
         shaped.width
     }

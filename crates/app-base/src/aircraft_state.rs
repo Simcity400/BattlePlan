@@ -13,6 +13,8 @@ use replay::campaign::recorded::Recorded;
 
 use crate::ui_types::{AircraftAction as Action, AircraftView as View};
 
+pub const FIRST_FLAGS: u32 = 24;
+
 pub const NO_GAME_FOLDERS: &str = "Choose the game and user folders in Settings to list aircraft from your current game installation.";
 const CANCELLED: &str = "Aircraft catalogue cancelled";
 
@@ -259,7 +261,7 @@ impl AircraftPicker {
         let Ok(page) = index.page(&CatalogueQuery {
             query: self.query.clone(),
             first: 0,
-            count: scene_style::FamilyStyles::at(scene_style::Scale::ONE).chrome.aircraft_initial_flag_rows_count,
+            count: FIRST_FLAGS,
             origin: self.origin.clone(),
         }) else {
             return Vec::new();

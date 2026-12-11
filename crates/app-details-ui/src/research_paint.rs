@@ -102,7 +102,7 @@ impl<'a> Composer<'a> {
         let k = self.next_key("res sec");
         if self.visible(y0, y1) {
             let shaped = self.text.shape(heading, &style, Some(self.width));
-            self.b.text(k, Point::new(self.left, widget_data::ctx::baseline(y0, h, &shaped)), &shaped, self.ink(ColourRole::TextSecondary));
+            self.b.text(k, Point::new(self.left, widget_core::ctx::baseline(y0, h, &shaped)), &shaped, self.ink(ColourRole::TextSecondary));
         }
         self.nodes.push(Node {
             key: k,
@@ -128,7 +128,7 @@ impl<'a> Composer<'a> {
             if !line.is_empty() && self.visible(y0, y1) {
                 let shaped = self.text.shape(line, &style, Some(max_w));
                 let k = self.next_key("res line");
-                self.b.text(k, Point::new(self.left + indent_px, widget_data::ctx::baseline(y0, style.line_height, &shaped)), &shaped, colour);
+                self.b.text(k, Point::new(self.left + indent_px, widget_core::ctx::baseline(y0, style.line_height, &shaped)), &shaped, colour);
             }
             self.y = y1;
         }
@@ -174,7 +174,7 @@ impl<'a> Composer<'a> {
             for line in &lines {
                 let shaped = self.text.shape(line, &style, Some(inner_w));
                 let lk = self.next_key("res miss line");
-                self.b.text(lk, Point::new(self.left + pad, widget_data::ctx::baseline(ly, style.line_height, &shaped)), &shaped, miss_ink);
+                self.b.text(lk, Point::new(self.left + pad, widget_core::ctx::baseline(ly, style.line_height, &shaped)), &shaped, miss_ink);
                 ly += style.line_height;
             }
         }
@@ -203,9 +203,9 @@ impl<'a> Composer<'a> {
         let k = self.next_key("res kv");
         if self.visible(y0, y1) {
             let label_shaped = self.text.shape(label, &label_style, Some(label_w));
-            self.b.text(k, Point::new(self.left + indent_px, widget_data::ctx::baseline(y0, row_h, &label_shaped)), &label_shaped, self.ink(ColourRole::TextSecondary));
+            self.b.text(k, Point::new(self.left + indent_px, widget_core::ctx::baseline(y0, row_h, &label_shaped)), &label_shaped, self.ink(ColourRole::TextSecondary));
             let vk = self.next_key("res kv val");
-            self.b.text(vk, Point::new(self.left + self.width - val_shaped.width, widget_data::ctx::baseline(y0, row_h, &val_shaped)), &val_shaped, value_colour);
+            self.b.text(vk, Point::new(self.left + self.width - val_shaped.width, widget_core::ctx::baseline(y0, row_h, &val_shaped)), &val_shaped, value_colour);
         }
         let mut total_y1 = y1;
         if let Some(note_text) = note {
@@ -218,7 +218,7 @@ impl<'a> Composer<'a> {
                 if self.visible(ny, ny1) {
                     let shaped = self.text.shape(line, &note_style, Some(note_w));
                     let nk = self.next_key("res kv note");
-                    self.b.text(nk, Point::new(self.left + indent_px, widget_data::ctx::baseline(ny, note_style.line_height, &shaped)), &shaped, quiet);
+                    self.b.text(nk, Point::new(self.left + indent_px, widget_core::ctx::baseline(ny, note_style.line_height, &shaped)), &shaped, quiet);
                 }
                 ny = ny1;
             }
@@ -324,7 +324,7 @@ impl<'a> Composer<'a> {
                 let pk = self.next_key("res art ph");
                 self.b.text(
                     pk,
-                    Point::new(art_rect.x0 + half(tile - shaped.width).max(0.0), widget_data::ctx::baseline(art_rect.y0, tile, &shaped)),
+                    Point::new(art_rect.x0 + half(tile - shaped.width).max(0.0), widget_core::ctx::baseline(art_rect.y0, tile, &shaped)),
                     &shaped,
                     self.ink(ColourRole::TextSecondary),
                 );
@@ -339,7 +339,7 @@ impl<'a> Composer<'a> {
             if self.visible(ty, ty1) {
                 let shaped = self.text.shape(line, &title_style, Some(text_w));
                 let lk = self.next_key("res hero tl");
-                self.b.text(lk, Point::new(text_left, widget_data::ctx::baseline(ty, title_style.line_height, &shaped)), &shaped, self.ink(ColourRole::TextPrimary));
+                self.b.text(lk, Point::new(text_left, widget_core::ctx::baseline(ty, title_style.line_height, &shaped)), &shaped, self.ink(ColourRole::TextPrimary));
             }
             ty = ty1;
         }
@@ -359,7 +359,7 @@ impl<'a> Composer<'a> {
                 if self.visible(ty, ty1) {
                     let shaped = self.text.shape(&line, &sub_style, Some(text_w));
                     let lk = self.next_key("res hero sub");
-                    self.b.text(lk, Point::new(text_left, widget_data::ctx::baseline(ty, sub_style.line_height, &shaped)), &shaped, self.ink(ColourRole::TextSecondary));
+                    self.b.text(lk, Point::new(text_left, widget_core::ctx::baseline(ty, sub_style.line_height, &shaped)), &shaped, self.ink(ColourRole::TextSecondary));
                 }
                 ty = ty1;
             }
@@ -370,7 +370,7 @@ impl<'a> Composer<'a> {
                 if self.visible(ty, ty1) {
                     let shaped = self.text.shape(&line, &sub_style, Some(text_w));
                     let lk = self.next_key("res hero meta");
-                    self.b.text(lk, Point::new(text_left, widget_data::ctx::baseline(ty, sub_style.line_height, &shaped)), &shaped, self.ink(ColourRole::TextTertiary));
+                    self.b.text(lk, Point::new(text_left, widget_core::ctx::baseline(ty, sub_style.line_height, &shaped)), &shaped, self.ink(ColourRole::TextTertiary));
                 }
                 ty = ty1;
             }
@@ -381,7 +381,7 @@ impl<'a> Composer<'a> {
             if self.visible(ty, ty1) {
                 let shaped = self.text.shape(ARTWORK_NOTE, &note_style, Some(text_w));
                 let nk = self.next_key("res hero artnote");
-                self.b.text(nk, Point::new(text_left, widget_data::ctx::baseline(ty, note_style.line_height, &shaped)), &shaped, self.ink(ColourRole::TextTertiary));
+                self.b.text(nk, Point::new(text_left, widget_core::ctx::baseline(ty, note_style.line_height, &shaped)), &shaped, self.ink(ColourRole::TextTertiary));
             }
             ty = ty1;
         }
@@ -742,7 +742,7 @@ pub fn lay(held: &Held, scroll: f32, size: (f32, f32), ppp: f32, tokens: &Tokens
     let shaped_title = text.shape(&held.title, &title_style, Some(title_room));
     b.text(
         key(Hit::Title),
-        Point::new(pad, widget_data::ctx::baseline(0.0, header, &shaped_title)),
+        Point::new(pad, widget_core::ctx::baseline(0.0, header, &shaped_title)),
         &shaped_title,
         ink(ColourRole::TextPrimary),
     );
@@ -756,7 +756,7 @@ pub fn lay(held: &Held, scroll: f32, size: (f32, f32), ppp: f32, tokens: &Tokens
     let cross = text.shape("×", &title_style, None);
     b.text(
         key(Hit::Close),
-        Point::new(close.x0 + half(close.width() - cross.width), widget_data::ctx::baseline(0.0, header, &cross)),
+        Point::new(close.x0 + half(close.width() - cross.width), widget_core::ctx::baseline(0.0, header, &cross)),
         &cross,
         ink(ColourRole::TextSecondary),
     );

@@ -56,7 +56,7 @@ pub fn button(b: &mut SceneBuilder, look: &Look<'_>, button: &Button<'_>) -> (No
     let style = look.tokens.type_scale.get(role);
     let shaped = look.text.shape(button.label, &style, Some(button.rect.width()));
     let x = button.rect.x0 + f32::midpoint(button.rect.width() - shaped.width, 0.0).max(0.0);
-    b.text(button.key, Point::new(x, widget_data::ctx::baseline(button.rect.y0, button.rect.height(), &shaped)), &shaped, ink);
+    b.text(button.key, Point::new(x, widget_core::ctx::baseline(button.rect.y0, button.rect.height(), &shaped)), &shaped, ink);
     let role = match button.face {
         Face::Choice { .. } => egui::accesskit::Role::Tab,
         Face::Option { .. } => egui::accesskit::Role::RadioButton,

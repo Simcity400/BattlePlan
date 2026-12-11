@@ -37,7 +37,7 @@ fn draw_chip(
     let shaped = text.shape(label, &font, Some((rect.width() - chrome.tab_pad_x).max(0.0)));
     let text_ink = ink(if selected { ColourRole::TextPrimary } else { ColourRole::TextSecondary });
     let x = rect.x0 + half(rect.width() - shaped.width);
-    b.text(key(hit), Point::new(x, widget_data::ctx::baseline(rect.y0, rect.height(), &shaped)), &shaped, text_ink);
+    b.text(key(hit), Point::new(x, widget_core::ctx::baseline(rect.y0, rect.height(), &shaped)), &shaped, text_ink);
     hits.push((rect, hit));
     focus_order.push(hit);
     nodes.push(Node {
@@ -68,14 +68,14 @@ pub fn lay(held: &Paint<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, chrome
     let close = Rect::new(w - header, 0.0, w, header);
     let title_style = tokens.type_scale.get(TypeRole::BodyStrong);
     let shaped_title = text.shape(&title, &title_style, Some((close.x0 - pad - pad).max(0.0)));
-    b.text(key(Hit::Title), Point::new(pad, widget_data::ctx::baseline(0.0, header, &shaped_title)), &shaped_title, ink(ColourRole::TextPrimary));
+    b.text(key(Hit::Title), Point::new(pad, widget_core::ctx::baseline(0.0, header, &shaped_title)), &shaped_title, ink(ColourRole::TextPrimary));
 
     if held.focus == Some(Hit::Close) {
         b.rect(Key::of("prod close focus"), close, &RectStyle::fill(ink(ColourRole::FillControlHover)));
         chrome_controls::scene::ring(&mut b, &chrome_controls::scene::Paint { c: chrome, tokens, scale: 1.0, opacity: 1.0 }, Key::of("prod close focus"), close, 0.0, true);
     }
     let cross = text.shape("×", &title_style, None);
-    b.text(key(Hit::Close), Point::new(close.x0 + half(close.width() - cross.width), widget_data::ctx::baseline(0.0, header, &cross)), &cross, ink(ColourRole::TextSecondary));
+    b.text(key(Hit::Close), Point::new(close.x0 + half(close.width() - cross.width), widget_core::ctx::baseline(0.0, header, &cross)), &cross, ink(ColourRole::TextSecondary));
 
     let date_text = widget_data::date::format_date_time(held.hour);
     let mut hits = vec![(close, Hit::Close), (Rect::new(0.0, 0.0, close.x0, header), Hit::Title)];
@@ -105,7 +105,7 @@ pub fn lay(held: &Paint<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, chrome
         },
     };
     let shaped_meta = text.shape(&meta_line, &label_style, Some((w - pad - pad).max(0.0)));
-    b.text(Key::of("prod meta"), Point::new(pad, widget_data::ctx::baseline(top, meta_h, &shaped_meta)), &shaped_meta, ink(ColourRole::TextSecondary));
+    b.text(Key::of("prod meta"), Point::new(pad, widget_core::ctx::baseline(top, meta_h, &shaped_meta)), &shaped_meta, ink(ColourRole::TextSecondary));
     top += meta_h + gap;
 
     let tab_font = tokens.type_scale.get(chrome.tab_font);
@@ -216,7 +216,7 @@ fn lay_message(b: &mut SceneBuilder, body: Rect, scroll: f32, message: &str, ton
     for (idx, line) in lines.iter().enumerate() {
         let shaped = text.shape(line, &style, Some((body.width() - pad - pad).max(0.0)));
         if y + line_h > body.y0 && y < body.y1 {
-            b.text(Key::of(("prod msg", idx)), Point::new(pad, widget_data::ctx::baseline(y, line_h, &shaped)), &shaped, ink(tone));
+            b.text(Key::of(("prod msg", idx)), Point::new(pad, widget_core::ctx::baseline(y, line_h, &shaped)), &shaped, ink(tone));
         }
         y += line_h;
     }
@@ -276,7 +276,7 @@ fn lay_produced_body(
             let mut ly = y + half(gap);
             for (idx, line) in lines.iter().enumerate() {
                 let shaped = text.shape(line, &quiet_style, Some((w - pad - pad).max(0.0)));
-                b.text(Key::of(("prod partial", idx)), Point::new(pad, widget_data::ctx::baseline(ly, chrome.tab_height, &shaped)), &shaped, ink(ColourRole::TextWarning));
+                b.text(Key::of(("prod partial", idx)), Point::new(pad, widget_core::ctx::baseline(ly, chrome.tab_height, &shaped)), &shaped, ink(ColourRole::TextWarning));
                 ly += chrome.tab_height;
             }
         }
@@ -292,9 +292,9 @@ fn lay_produced_body(
     if y + total_h > body.y0 && y < body.y1 {
         let shaped_val = text.shape(&total_text, &fig_style, None);
         let val_ink = ink(if total_missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary });
-        b.text(Key::of("prod total val"), Point::new(w - pad - shaped_val.width, widget_data::ctx::baseline(y, row_h, &shaped_val)), &shaped_val, val_ink);
+        b.text(Key::of("prod total val"), Point::new(w - pad - shaped_val.width, widget_core::ctx::baseline(y, row_h, &shaped_val)), &shaped_val, val_ink);
         let shaped_lbl = text.shape("Total", &strong_style, Some((w - pad - pad - pad - shaped_val.width).max(0.0)));
-        b.text(Key::of("prod total lbl"), Point::new(pad, widget_data::ctx::baseline(y, row_h, &shaped_lbl)), &shaped_lbl, ink(ColourRole::TextPrimary));
+        b.text(Key::of("prod total lbl"), Point::new(pad, widget_core::ctx::baseline(y, row_h, &shaped_lbl)), &shaped_lbl, ink(ColourRole::TextPrimary));
         b.rect(Key::of("prod total div"), Rect::new(pad, y + total_h - chrome.control_stroke.max(1.0), w - pad, y + total_h), &RectStyle::fill(ink(ColourRole::Hairline)));
     }
     nodes.push(Node {
@@ -312,7 +312,7 @@ fn lay_produced_body(
         let empty = format!("Nothing delivered at {date_text}.");
         let shaped = text.shape(&empty, &body_style, Some((w - pad - pad).max(0.0)));
         if y + row_h > body.y0 && y < body.y1 {
-            b.text(Key::of("prod empty"), Point::new(pad, widget_data::ctx::baseline(y + gap, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
+            b.text(Key::of("prod empty"), Point::new(pad, widget_core::ctx::baseline(y + gap, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
         }
         nodes.push(Node {
             key: Key::of("prod empty node"),
@@ -345,10 +345,10 @@ fn lay_produced_body(
         if rect.y1 > body.y0 && rect.y0 < body.y1 {
             let shaped_val = text.shape(&val_text, &fig_style, None);
             let val_ink = ink(if val_missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary });
-            b.text(Key::of(("prod row val", idx)), Point::new(w - pad - shaped_val.width, widget_data::ctx::baseline(y, row_h, &shaped_val)), &shaped_val, val_ink);
+            b.text(Key::of(("prod row val", idx)), Point::new(w - pad - shaped_val.width, widget_core::ctx::baseline(y, row_h, &shaped_val)), &shaped_val, val_ink);
             let lbl_ink = ink(if model.name.is_none() { ColourRole::TextTertiary } else { ColourRole::TextPrimary });
             let shaped_lbl = text.shape(&full_label, &body_style, Some((w - pad - pad - pad - shaped_val.width).max(0.0)));
-            b.text(key(Hit::Row(idx)), Point::new(pad, widget_data::ctx::baseline(y, row_h, &shaped_lbl)), &shaped_lbl, lbl_ink);
+            b.text(key(Hit::Row(idx)), Point::new(pad, widget_core::ctx::baseline(y, row_h, &shaped_lbl)), &shaped_lbl, lbl_ink);
             if focused == Some(Hit::Row(idx)) {
                 chrome_controls::scene::ring(b, &chrome_controls::scene::Paint { c: chrome, tokens, scale: 1.0, opacity: 1.0 }, Key::of(("prod row focus", idx)), rect, tokens.focus_ring.row_radius, true);
             }
@@ -407,9 +407,9 @@ fn lay_line_body(
             if y + row_h > body.y0 && y < body.y1 {
                 let shaped_val = text.shape(&total_text, &fig_style, None);
                 let val_ink = ink(if total_missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary });
-                b.text(Key::of("line total val"), Point::new(w - pad - shaped_val.width, widget_data::ctx::baseline(y, row_h, &shaped_val)), &shaped_val, val_ink);
+                b.text(Key::of("line total val"), Point::new(w - pad - shaped_val.width, widget_core::ctx::baseline(y, row_h, &shaped_val)), &shaped_val, val_ink);
                 let shaped_lbl = text.shape(&group.label, &strong_style, Some((w - pad - pad - pad - shaped_val.width).max(0.0)));
-                b.text(Key::of("line total lbl"), Point::new(pad, widget_data::ctx::baseline(y, row_h, &shaped_lbl)), &shaped_lbl, ink(ColourRole::TextPrimary));
+                b.text(Key::of("line total lbl"), Point::new(pad, widget_core::ctx::baseline(y, row_h, &shaped_lbl)), &shaped_lbl, ink(ColourRole::TextPrimary));
                 b.rect(Key::of("line total div"), Rect::new(pad, y + row_h - chrome.control_stroke.max(1.0), w - pad, y + row_h), &RectStyle::fill(ink(ColourRole::Hairline)));
             }
             nodes.push(Node {
@@ -434,10 +434,10 @@ fn lay_line_body(
                 if rect.y1 > body.y0 && rect.y0 < body.y1 {
                     let shaped_val = text.shape(&val_text, &fig_style, None);
                     let val_ink = ink(if is_other { ColourRole::TextSecondary } else { ColourRole::TextPrimary });
-                    b.text(Key::of(("line part val", idx)), Point::new(w - pad - shaped_val.width, widget_data::ctx::baseline(y, row_h, &shaped_val)), &shaped_val, val_ink);
+                    b.text(Key::of(("line part val", idx)), Point::new(w - pad - shaped_val.width, widget_core::ctx::baseline(y, row_h, &shaped_val)), &shaped_val, val_ink);
                     let lbl_ink = ink(if is_other { ColourRole::TextSecondary } else { ColourRole::TextPrimary });
                     let shaped_lbl = text.shape(label, &body_style, Some((w - pad - pad - pad - shaped_val.width).max(0.0)));
-                    b.text(key(Hit::Row(idx)), Point::new(pad, widget_data::ctx::baseline(y, row_h, &shaped_lbl)), &shaped_lbl, lbl_ink);
+                    b.text(key(Hit::Row(idx)), Point::new(pad, widget_core::ctx::baseline(y, row_h, &shaped_lbl)), &shaped_lbl, lbl_ink);
                     if focused == Some(Hit::Row(idx)) {
                         chrome_controls::scene::ring(b, &chrome_controls::scene::Paint { c: chrome, tokens, scale: 1.0, opacity: 1.0 }, Key::of(("line part focus", idx)), rect, tokens.focus_ring.row_radius, true);
                     }
@@ -467,7 +467,7 @@ fn lay_line_body(
                 for (li, line) in note_lines.iter().enumerate() {
                     if y + chrome.tab_height > body.y0 && y < body.y1 {
                         let shaped = text.shape(line, &quiet_style, Some((w - pad - pad).max(0.0)));
-                        b.text(Key::of(("line note", li)), Point::new(pad, widget_data::ctx::baseline(y, chrome.tab_height, &shaped)), &shaped, ink(ColourRole::TextSecondary));
+                        b.text(Key::of(("line note", li)), Point::new(pad, widget_core::ctx::baseline(y, chrome.tab_height, &shaped)), &shaped, ink(ColourRole::TextSecondary));
                     }
                     y += chrome.tab_height;
                 }
@@ -477,9 +477,9 @@ fn lay_line_body(
             let factor_title = FACTORS.iter().find(|(id, _, _)| *id == reply.selected).map_or(reply.selected.as_str(), |(_, full, _)| *full);
             if y + row_h > body.y0 && y < body.y1 {
                 let shaped_val = text.shape(DASH, &fig_style, None);
-                b.text(Key::of("line miss val"), Point::new(w - pad - shaped_val.width, widget_data::ctx::baseline(y, row_h, &shaped_val)), &shaped_val, ink(ColourRole::Missing));
+                b.text(Key::of("line miss val"), Point::new(w - pad - shaped_val.width, widget_core::ctx::baseline(y, row_h, &shaped_val)), &shaped_val, ink(ColourRole::Missing));
                 let shaped_lbl = text.shape(factor_title, &strong_style, Some((w - pad - pad - pad - shaped_val.width).max(0.0)));
-                b.text(Key::of("line miss lbl"), Point::new(pad, widget_data::ctx::baseline(y, row_h, &shaped_lbl)), &shaped_lbl, ink(ColourRole::TextPrimary));
+                b.text(Key::of("line miss lbl"), Point::new(pad, widget_core::ctx::baseline(y, row_h, &shaped_lbl)), &shaped_lbl, ink(ColourRole::TextPrimary));
             }
             nodes.push(Node {
                 key: Key::of("line missing"),

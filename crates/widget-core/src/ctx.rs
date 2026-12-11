@@ -1,6 +1,6 @@
 use scene_marks::{Color, Part, Pill, PlacedGlyph, ShapedText, TextMeasure, holds_unrecorded, parts};
 
-use crate::art::{ArtAtlas, NoArt};
+use widget_data::art::{ArtAtlas, NoArt};
 use scene_style::{ColourRole, FamilyStyles, RadiusRole, SpaceRole, StrokeRole, Tokens, TypeFamily, TypeRole, TypeStyle};
 
 #[derive(Clone, Copy)]

@@ -30,7 +30,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     let follow = Rect::new(close.x0 - pad - chrome.game_follow_width, half(pad), close.x0 - pad, header - half(pad));
     let title_room = (follow.x0 - twice(pad)).max(0.0);
     let shaped = text.shape(title, &title_style, Some(title_room));
-    b.text(key(Hit::Title), Point::new(pad, widget_data::ctx::baseline(0.0, header, &shaped)), &shaped, ink(ColourRole::TextPrimary));
+    b.text(key(Hit::Title), Point::new(pad, widget_core::ctx::baseline(0.0, header, &shaped)), &shaped, ink(ColourRole::TextPrimary));
     let dated = held.shown_hour().map(hour_text);
     nodes.push(access::Node { key: key(Hit::Title), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: title.to_owned(), value: dated, bounds: Rect::new(0.0, 0.0, title_room, header) });
     hits.push((Rect::new(0.0, 0.0, follow.x0, header), Hit::Title));
@@ -51,7 +51,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     let note = held.note().map(str::to_owned);
     if let (Some(note), None) = (&note, shown) {
         let shaped = text.shape(note, &body_style, Some((body.width() - twice(pad)).max(0.0)));
-        b.text(key(Hit::Body).child("note"), Point::new(body.x0 + half(body.width() - shaped.width), widget_data::ctx::baseline(body.y0, body.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
+        b.text(key(Hit::Body).child("note"), Point::new(body.x0 + half(body.width() - shaped.width), widget_core::ctx::baseline(body.y0, body.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
     }
     hits.push((body, Hit::Body));
     nodes.push(access::Node { key: key(Hit::Body), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: WINDOW.to_owned(), value: note.filter(|_| shown.is_none()), bounds: body });
@@ -65,7 +65,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
             let rect = place(placeholder.rect);
             f.rect(Key::of(("game placeholder", at)), rect, &RectStyle::fill(ink(chrome.placeholder_band)).stroke(chrome.control_stroke, ink(chrome.quiet_ink)));
             let shaped = text.shape(&placeholder.label, &label_style, Some(rect.width().max(0.0)));
-            f.text(Key::of(("game placeholder label", at)), Point::new(rect.x0, widget_data::ctx::baseline(rect.y0, rect.height(), &shaped)), &shaped, ink(chrome.quiet_ink));
+            f.text(Key::of(("game placeholder label", at)), Point::new(rect.x0, widget_core::ctx::baseline(rect.y0, rect.height(), &shaped)), &shaped, ink(chrome.quiet_ink));
         }
         for (at, region) in shown.composition.regions.iter().enumerate() {
             if control(region).is_none() {
@@ -103,7 +103,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
         (None, None) => hour_text(held.hour()),
     };
     let shaped = text.shape(&line, &label_style, Some((w - twice(pad)).max(0.0)));
-    b.text(key(Hit::Notes), Point::new(pad, widget_data::ctx::baseline(notes_line.y0, notes_line.height(), &shaped)), &shaped, ink(if tip.is_some() { ColourRole::TextPrimary } else { ColourRole::TextTertiary }));
+    b.text(key(Hit::Notes), Point::new(pad, widget_core::ctx::baseline(notes_line.y0, notes_line.height(), &shaped)), &shaped, ink(if tip.is_some() { ColourRole::TextPrimary } else { ColourRole::TextTertiary }));
     nodes.push(access::Node { key: key(Hit::Notes), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: line, value: None, bounds: notes_line });
     hits.push((notes_line, Hit::Notes));
     (b.finish(), f.finish(), Laid { hits, nodes, controls, body: laid_body })

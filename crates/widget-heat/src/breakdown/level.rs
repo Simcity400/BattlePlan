@@ -1,3 +1,4 @@
+use widget_core::Resolve;
 use std::collections::HashMap;
 
 use scene_style::BreakdownStyle;

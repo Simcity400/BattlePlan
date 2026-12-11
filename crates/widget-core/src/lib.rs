@@ -1,6 +1,6 @@
 pub mod art;
 pub mod date_axis;
-pub use widget_data::ctx;
+pub mod ctx;
 pub mod family;
 pub mod flag;
 pub mod fit;
@@ -11,6 +11,7 @@ pub mod list;
 pub mod natural;
 pub mod out;
 pub mod paint;
+pub use paint::Resolve;
 pub mod panel;
 pub mod pose;
 pub mod project;

@@ -27,7 +27,7 @@ fn draw_retry_button(
     let lbl = text.shape(TRY_AGAIN, strong_style, None);
     b.text(
         Key::of("naval details retry"),
-        Point::new(btn.x0 + half(btn.width() - lbl.width), widget_data::ctx::baseline(btn.y0, btn.height(), &lbl)),
+        Point::new(btn.x0 + half(btn.width() - lbl.width), widget_core::ctx::baseline(btn.y0, btn.height(), &lbl)),
         &lbl,
         ink(ColourRole::TextPrimary),
     );
@@ -74,7 +74,7 @@ pub fn lay(
             let shaped = text.shape(READING_SINKING, &body_style, Some(inner_w));
             b.text(
                 Key::of("sinking loading"),
-                Point::new(body.x0 + half(body.width() - shaped.width), widget_data::ctx::baseline(body.y0, body.height(), &shaped)),
+                Point::new(body.x0 + half(body.width() - shaped.width), widget_core::ctx::baseline(body.y0, body.height(), &shaped)),
                 &shaped,
                 ink(ColourRole::TextSecondary),
             );
@@ -111,7 +111,7 @@ pub fn lay(
         let head = text.shape(BATTLE_NOT_AVAILABLE, &strong_style, Some((inner_w - pad - pad).max(0.0)));
         b.text(
             Key::of("sinking unlinked title"),
-            Point::new(inner_x + pad, widget_data::ctx::baseline(y + pad, row_h, &head)),
+            Point::new(inner_x + pad, widget_core::ctx::baseline(y + pad, row_h, &head)),
             &head,
             ink(ColourRole::TextPrimary),
         );
@@ -119,7 +119,7 @@ pub fn lay(
             let why_shaped = text.shape(reason, &body_style, Some((inner_w - pad - pad).max(0.0)));
             b.text(
                 Key::of("sinking unlinked reason"),
-                Point::new(inner_x + pad, widget_data::ctx::baseline(y + pad + row_h, row_h, &why_shaped)),
+                Point::new(inner_x + pad, widget_core::ctx::baseline(y + pad + row_h, row_h, &why_shaped)),
                 &why_shaped,
                 ink(ColourRole::TextSecondary),
             );
@@ -146,7 +146,7 @@ pub fn lay(
         if y + row_h > body.y0 && y < body.y1 {
             b.text(
                 Key::of("sinking facts head"),
-                Point::new(inner_x, widget_data::ctx::baseline(y, row_h, &head)),
+                Point::new(inner_x, widget_core::ctx::baseline(y, row_h, &head)),
                 &head,
                 ink(ColourRole::TextPrimary),
             );
@@ -191,7 +191,7 @@ pub fn lay(
                 let lbl = text.shape(label, &label_style, None);
                 b.text(
                     Key::of(("sinking fact lbl", idx)),
-                    Point::new(r.x0 + pad, widget_data::ctx::baseline(r.y0, row_h, &lbl)),
+                    Point::new(r.x0 + pad, widget_core::ctx::baseline(r.y0, row_h, &lbl)),
                     &lbl,
                     ink(ColourRole::TextSecondary),
                 );
@@ -199,7 +199,7 @@ pub fn lay(
                 let vs = text.shape(&val, &body_style, Some((r.x1 - vx - pad).max(0.0)));
                 b.text(
                     Key::of(("sinking fact val", idx)),
-                    Point::new(vx, widget_data::ctx::baseline(r.y0, row_h, &vs)),
+                    Point::new(vx, widget_core::ctx::baseline(r.y0, row_h, &vs)),
                     &vs,
                     ink(if missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary }),
                 );

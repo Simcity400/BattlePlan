@@ -73,6 +73,7 @@ NON_VISUAL = {
     "crates/widget-data/src/model/series/mod.rs": "the series reading: its value range, scale and wire encoding",
     "crates/widget-data/src/format.rs": "number and text formatting rules: digits, rounding, separators, suffixes",
     "crates/widget-data/src/value.rs": "value semantics: known, partial, missing and their comparisons",
+    "crates/widget-models/src/bars/parts.rs": "how many parts a bar keeps before the rest fold into Other: a rule of the model's figures, which the painter follows",
 }
 
 KIT = {

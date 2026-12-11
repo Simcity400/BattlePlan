@@ -1,6 +1,5 @@
 pub mod art;
 pub mod body;
-pub mod ctx;
 pub mod date;
 pub mod drill;
 pub mod fact;
@@ -34,7 +33,6 @@ pub use scene_style::ColourRole;
 pub use series::{Dealt, SeriesColours};
 pub use tooltip::{TipRow, TipValue, Tone, Tooltip};
 pub use value::{Bound, Direction, Reason, Text, TextValue, Value, ValueKind};
-pub use ctx::Ctx;
 pub use family::{DetailSubject, Endpoint, Intent, Open};
 pub use frame::{CountryChip, Exported, FrameContent, FrameControl, StaticTime, TimeChip, ViewDrawn, ViewSwitch};
 pub use icons::Icon;

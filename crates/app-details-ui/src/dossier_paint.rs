@@ -14,7 +14,7 @@ use scene_marks::{ClipId, Color, Key, Point, Rect, RectStyle, SceneBuilder, Text
 use scene_style::{ColourRole, FamilyStyles, SpaceRole, Tokens, TypeRole};
 use widget_core::icons::{self, Icon};
 use widget_data::art::ArtAtlas;
-use widget_data::ctx::baseline;
+use widget_core::ctx::baseline;
 use widget_data::date::{format_date_time, format_day};
 
 use crate::parts::{Kit, Pointer, half, twice};

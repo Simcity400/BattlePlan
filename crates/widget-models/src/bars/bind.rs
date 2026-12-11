@@ -427,7 +427,7 @@ fn without_hidden(bind: &Bind, table: &Table) -> Result<Option<Table>, BindError
 }
 
 fn folded(table: &Table, columns: &[usize]) -> Vec<usize> {
-    let kept = usize::try_from(scene_style::FamilyStyles::at(scene_style::Scale::ONE).bars.part_count).unwrap_or(usize::MAX);
+    let kept = super::parts::SHOWN;
     if columns.len() <= kept + 1 {
         return Vec::new();
     }

@@ -1,3 +1,4 @@
+use widget_core::Resolve;
 use std::borrow::Cow;
 use std::hash::Hash;
 use std::sync::Arc;

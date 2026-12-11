@@ -297,7 +297,7 @@ fn a_hidden_part_leaves_each_bar_and_its_total_and_the_bars_rank_by_what_is_left
     let mix = project(&Bind { hidden, ..Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))) }, &army(), 0).unwrap();
     assert_eq!(value_at(&mix, "FRA", col::WHOLE).measured(), Some(Fixed::integer(80)), "a share bar's whole is what is left");
 
-    let kept = i64::from(scene_style::FamilyStyles::at(scene_style::Scale::ONE).bars.part_count);
+    let kept = i64::try_from(widget_models::bars::parts::SHOWN).unwrap();
     let many: Vec<i64> = (0..kept + 2).map(|i| (kept + 2 - i) * 10).collect();
     let mut columns = vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")];
     columns.extend((0..many.len()).map(|i| Column::new(format!("part:p{i}").as_str(), format!("P{i}").as_str())));

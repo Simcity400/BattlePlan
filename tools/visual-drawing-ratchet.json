@@ -2,9 +2,6 @@
   "crates/app-base/src/access.rs": {
     "egui::Ui": 8
   },
-  "crates/app-base/src/aircraft_state.rs": {
-    "FamilyStyles::at": 1
-  },
   "crates/app-base/src/shield_flag.rs": {
     "egui::Painter": 1
   },
@@ -90,18 +87,5 @@
     ".rect_filled(": 3,
     ".rect_stroke(": 1,
     "egui::Ui": 1
-  },
-  "crates/widget-data/src/ctx.rs": {
-    "tokens.colour": 1,
-    "tokens.radius": 1,
-    "tokens.space": 1,
-    "tokens.stroke": 1,
-    "tokens.type_scale": 1
-  },
-  "crates/widget-data/src/model/cell.rs": {
-    "tokens.colour": 2
-  },
-  "crates/widget-models/src/bars/bind.rs": {
-    "FamilyStyles::at": 1
   }
 }

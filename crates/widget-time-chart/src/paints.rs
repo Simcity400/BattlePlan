@@ -1,3 +1,4 @@
+use widget_core::Resolve;
 use std::collections::BTreeMap;
 
 use widget_core::model::{Paint, RowKey};
