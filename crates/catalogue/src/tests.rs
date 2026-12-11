@@ -32,7 +32,7 @@ static UNLISTED: View = View {
     family: Family::Table,
     reads: &[],
     options: &[],
-    program: Program::Table(|_, _, _, _, _| Err("an unlisted view draws nothing".to_owned())),
+    program: Program::Table(|_, _, _, _, _| Err(views::not_built("an unlisted view draws nothing"))),
     choose: None,
 };
 
@@ -52,7 +52,7 @@ static TWO: View = View {
     family: Family::Table,
     reads: &[views::Read { dataset: &dataset::catalogue::ARMY, params: &[] }, views::Read { dataset: &dataset::catalogue::FACTORIES, params: &[] }],
     options: &[],
-    program: Program::Table(|_, _, _, _, _| Err("a view of two reads draws nothing".to_owned())),
+    program: Program::Table(|_, _, _, _, _| Err(views::not_built("a view of two reads draws nothing"))),
     choose: None,
 };
 
