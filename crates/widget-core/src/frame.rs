@@ -42,6 +42,19 @@ pub struct FootPlaced {
     pub collapsed: Option<u8>,
 }
 
+pub fn dropped(content: &FrameContent, l: &FrameLayout) -> Option<Scope> {
+    let says = |control: FrameControl| l.measure.iter().chain(&l.controls).find(|p| p.control == control).is_some_and(|p| matches!(&p.look, Look::Chip { text: Some(_), .. } | Look::Chip { date: Some(_), .. }));
+    let measure = content.measure.as_deref().filter(|m| !m.is_empty() && !says(FrameControl::Measure)).map(str::to_owned);
+    let when = match content.time.map(widget_data::frame::TimeChip::unwrapped) {
+        Some(widget_data::frame::TimeChip::Pinned { hour: Some(hour) }) => Some(format!("{} {}", widget_data::frame::PINNED, widget_data::date::format_day(hour))),
+        Some(widget_data::frame::TimeChip::Range { span: Some((from, to)) }) => Some(format!("{} \u{2013} {}", widget_data::date::format_day(from), widget_data::date::format_day(to))),
+        _ => None,
+    }
+    .filter(|_| !says(FrameControl::Time));
+    let said: Vec<String> = measure.into_iter().chain(when).collect();
+    (!said.is_empty()).then(|| Scope { text: said.join(" \u{b7} "), note: None })
+}
+
 pub fn foot_height(content: &FootContent<'_>, cx: &Ctx<'_>) -> f32 {
     let f = &cx.styles.frame;
     match content.rows() {
@@ -389,6 +402,22 @@ pub fn ring<T: Hash + Clone>(l: &FrameLayout, stop: KeyStop, at: Option<Rect>, c
 #[cfg(test)]
 mod tests {
     use super::{Crumb, fitted};
+
+    #[test]
+    fn a_setting_or_a_pinned_date_the_header_has_folded_is_said_in_the_foot() {
+        use super::{FrameContent, FrameControl, FrameLayout, Look, Placed, Scope, dropped};
+        use widget_data::frame::TimeChip;
+        let hour = widget_data::date::engine_hour(widget_data::date::GameDate { year: 1941, month: 1, day: 1, hour: 1 }).unwrap();
+        let content = FrameContent { title: "Military Factory Spending".into(), measure: Some("Air".into()), time: Some(TimeChip::Pinned { hour: Some(hour) }), ..FrameContent::default() };
+        let rect = scene_marks::Rect::new(0.0, 0.0, 10.0, 10.0);
+        let chip = |control, text: bool| Placed { control, rect, hit: rect, look: Look::Chip { text: text.then(|| scene_marks::ShapedText::default()), flag: None, chevron: true, mark: None, glyph: None, date: None }, name: String::new(), label: None };
+        let laid = |measure: bool, time: bool| FrameLayout { width: 300.0, height: 200.0, stage: 0, body: rect, grip: None, icon: None, back: None, title: None, measure: Some(chip(FrameControl::Measure, measure)), summary: None, controls: vec![chip(FrameControl::Time, time)], folded: Vec::new() };
+        assert_eq!(dropped(&content, &laid(true, true)), None, "a header that shows both says them itself");
+        assert_eq!(dropped(&content, &laid(false, true)), Some(Scope { text: "Air".into(), note: None }), "a measure folded to its icon is said in the foot");
+        assert_eq!(dropped(&content, &laid(false, false)), Some(Scope { text: "Air \u{b7} Pinned 1 Jan 1941".into(), note: None }), "and so is a pinned date folded to its icon");
+        let live = FrameContent { time: Some(TimeChip::Live { playing: false }), measure: None, ..content };
+        assert_eq!(dropped(&live, &laid(false, false)), None, "a live widget follows the playhead, so its folded chip says nothing new");
+    }
 
     #[test]
     fn a_narrow_path_keeps_the_current_level_and_collapses_the_middle_ancestors_into_one_control() {

@@ -210,6 +210,16 @@ pub fn tipped(look: &TableLook, tips: &[&str], options: &Options, state: &State,
     built(look, Adds::Tipped(tips), options, state, population, beside, hour)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Said<'a> {
+    pub basis: &'a str,
+    pub labels: &'a [(&'a str, &'a str)],
+}
+
+pub fn said(look: &TableLook, said: Said<'_>, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
+    built(look, Adds::Said(said), options, state, population, beside, hour)
+}
+
 fn tip(t: &Table, row: usize, column: usize, absent: &Reason) -> Option<TipLine> {
     let spec = &t.columns()[column];
     Some(match t.cell(row, column) {
@@ -224,6 +234,7 @@ enum Adds<'a> {
     Plain,
     Linked(&'a Link),
     Tipped(&'a [&'a str]),
+    Said(Said<'a>),
 }
 
 fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
@@ -231,6 +242,14 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
         Adds::Plain => (None, &[]),
         Adds::Linked(link) => (Some(link), &[]),
         Adds::Tipped(tips) => (None, tips),
+        Adds::Said(_) => (None, &[]),
+    };
+    let said = match adds {
+        Adds::Said(said) => Some(said),
+        _ => None,
+    };
+    let label_of = |spec: &widget_data::model::Column| -> std::sync::Arc<str> {
+        said.and_then(|s| s.labels.iter().find(|(key, _)| *key == &*spec.key)).map_or_else(|| std::sync::Arc::clone(&spec.label), |(_, label)| std::sync::Arc::from(*label))
     };
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| look.missing.to_owned());
@@ -260,7 +279,7 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
             Shown::Figure(key_column) => {
                 let c = column(key_column).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, spec.format.clone()).bars().absent(absent.clone()), (key, identity), look, &spec.key)));
+                columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &label_of(spec), spec.format.clone()).bars().absent(absent.clone()), (key, identity), look, &spec.key)));
             }
             Shown::Percent { key: key_column, decimals } => {
                 let c = column(key_column).map_err(crate::not_recorded)?;
@@ -411,6 +430,9 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
     }
     if let Some((one, many)) = look.noun {
         b.noun(one, many);
+    }
+    if let Some(said) = said {
+        b.foot_unit(said.basis);
     }
     b.build().map_err(crate::not_built)
 }
