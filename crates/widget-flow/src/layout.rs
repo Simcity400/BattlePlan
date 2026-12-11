@@ -378,6 +378,7 @@ struct Label<'a> {
     muted: bool,
     strong: bool,
     named: bool,
+    counted: Option<usize>,
 }
 
 fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f32, l: &Label<'_>) {
@@ -405,7 +406,11 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
     };
     let name_room = if l.named { room_beside(&figure) } else { 0.0 };
     let name_ink = if l.muted { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
-    let name = cx.fit_name(&l.name.drawn, if l.strong { st.name_strong_font } else { st.name_font }, name_room, l.art.is_some_and(widget_core::Art::is_flag));
+    let font = if l.strong { st.name_strong_font } else { st.name_font };
+    let name = match l.counted {
+        Some(n) => cx.fit_entire(&l.name.drawn, font, name_room).or_else(|| cx.fit_entire(&format!("+{n}"), font, name_room)).unwrap_or_else(|| cx.fit_name("", font, 0.0, false)),
+        None => cx.fit_name(&l.name.drawn, font, name_room, l.art.is_some_and(widget_core::Art::is_flag)),
+    };
     let fig_ink = ink_of(&l.figure, cx.ink(st.figure_ink), cx);
     let name_ink = ink_of(&l.name, name_ink, cx);
     let flag_y = (f32::midpoint(row.0, row.0 + row.1) - f32::midpoint(st.flag_h, 0.0)).round();
@@ -571,7 +576,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
             x,
             row,
             c.columns.label_room(e.side),
-            &Label { name: name.clone(), figure: printed.clone(), amount, art, muted: muted || name.look.is_missing(), strong, named: c.columns.named || matches!(e.end, End::Others(_)) },
+            &Label { name: name.clone(), figure: printed.clone(), amount, art, muted: muted || name.look.is_missing(), strong, named: c.columns.named || matches!(e.end, End::Others(_)), counted: matches!(e.end, End::Others(_)).then_some(e.members.len()) },
         );
     }
     pen.marks.push(Mark::Follow(None));

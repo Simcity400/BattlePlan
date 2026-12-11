@@ -434,7 +434,7 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
         _ => {
             let chosen = chosen_widgets(&inputs.placements, &job.framed.layout.widgets, config.shape);
             let width = (size[0] as f32 / reflow).floor().max(1.0);
-            let arrangement = app_state::layout::arranged(&chosen, width as u32, inputs.grid);
+            let arrangement = app_state::layout::arranged(&chosen, width as u32, inputs.grid, |placement| inputs.catalogue.least_rows(&placement.view));
             let fits = config.shape.widget_limit().is_some() || config.framing == Framing::FullPage;
             let scale = if fits && arrangement.height * reflow > room { room / arrangement.height } else { reflow };
             let left = (size[0] as f32 - width * scale).max(0.0) / 2.0;

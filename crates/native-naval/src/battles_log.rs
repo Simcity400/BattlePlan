@@ -39,8 +39,8 @@ pub fn battle_key(occurrence: &Occurrence) -> Option<NavalBattleKey> {
 pub const KEY_COUNTRY: &str = "country";
 pub const FIXED5: u8 = 5;
 pub const STATUS_ONGOING: &str = "Ongoing";
-pub const STATUS_ATTACKER_WON: &str = "Attacker won";
-pub const STATUS_DEFENDER_WON: &str = "Defender won";
+pub const STATUS_ATTACKER_WON: &str = "Attacker Won";
+pub const STATUS_DEFENDER_WON: &str = "Defender Won";
 pub const STATUS_ENDED: &str = "Ended";
 
 pub const LIVE_LOSSES_BOUND: &str = "Observed losses so far: a lower bound until the battle result is recorded";
@@ -54,7 +54,7 @@ const SUNK_FLAG: i64 = 0x20;
 
 pub static BATTLES_LOG: Descriptor = Descriptor {
     name: "naval.battles-log",
-    version: 3,
+    version: 4,
     title: "Naval battles",
     shape: Shape::Log,
     key: "One occurrence for every live naval combat incarnation or standalone naval battle result witnessed in the stretch, amended as losses and the final result arrive",
@@ -73,7 +73,7 @@ pub static BATTLES_LOG: Descriptor = Descriptor {
         ColumnSpec::new("defender_convoys_sunk", CellKind::Value, "Defender convoys sunk (lower bound while ongoing)").label("Defender Convoys Sunk"),
         ColumnSpec::new("attacker_ic", CellKind::Value, "Attacker IC lost from recorded sunk ship variants (fixed5, lower bound while ongoing)").label("Attacker IC Lost").decimals(FIXED5),
         ColumnSpec::new("defender_ic", CellKind::Value, "Defender IC lost from recorded sunk ship variants (fixed5, lower bound while ongoing)").label("Defender IC Lost").decimals(FIXED5),
-        ColumnSpec::new("result", CellKind::Text, "Battle status: Ongoing, Attacker won, Defender won, or Ended (winner not recorded)").label("Result"),
+        ColumnSpec::new("result", CellKind::Text, "Battle status: Ongoing, Attacker Won, Defender Won, or Ended (winner not recorded)").label("Result"),
         ColumnSpec::new(KEY_COUNTRY, CellKind::Value, "Every participating country's canonical holder slot known when the battle was born: the column a view filters on").indexed(),
         ColumnSpec::new("battle_key", CellKind::Text, "Canonical naval battle key identifying the recorded combat incarnation or standalone result (combat:<combat>:<first_hour> or result:<result_id>)"),
     ],

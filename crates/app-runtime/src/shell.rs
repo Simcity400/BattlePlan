@@ -466,7 +466,7 @@ fn prewarm_analytics(
     let logical_w = (prewarm.size[0] as f32 / ppp - prewarm.sidebar_width).max(320.0);
     let logical_h = (prewarm.size[1] as f32 / ppp - 48.0).max(240.0);
     let grid_w = crate::arrange::grid_width(logical_w, prewarm.grid) as u32;
-    let arrangement = app_state::layout::arranged(&prewarm.placements, grid_w, prewarm.grid);
+    let arrangement = app_state::layout::arranged(&prewarm.placements, grid_w, prewarm.grid, |placement| prewarm.catalogue.least_rows(&placement.view));
     let inset = crate::arrange::inset(prewarm.grid);
     let area = scene_marks::Rect::new(0.0, 0.0, logical_w * ppp, (logical_h + 240.0) * ppp);
     let (gx, gy) = (inset * ppp, inset * ppp);

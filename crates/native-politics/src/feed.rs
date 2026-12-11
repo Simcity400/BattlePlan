@@ -79,7 +79,7 @@ const NO_COUNTRY: &str = "This country was not recorded at this hour";
 const PROJECTS_TABLE: u32 = TableId::Projects.index() as u32;
 const HISTORY_TABLE: u32 = TableId::ProjectHistory.index() as u32;
 
-const FEED_FIELDS: [&str; 32] = [
+const FEED_FIELDS: [&str; 33] = [
     "hour",
     "read_hour",
     "kind",
@@ -110,6 +110,7 @@ const FEED_FIELDS: [&str; 32] = [
     "refusals",
     "failure",
     "presentation",
+    "window",
     "scopes",
     "numeric_target",
 ];
@@ -178,7 +179,7 @@ const INPUTS: [Input; 18] = [
 
 pub static FEED_LOG: Descriptor = Descriptor {
     name: "politics.feed",
-    version: 6,
+    version: 7,
     title: "Event feed",
     shape: Shape::Log,
     key: "One occurrence for every dated event the recording holds or derives of the kinds the feed lists: native war, peace, annexation, release, state and guarantee events, country or news events fired, options chosen, decisions, event windows, nuclear strikes, war starts, capitulations, inferred peace (amended when a late native peace arrives), faction joins and departures, subject relations and finished special projects; its child rows are the event's recorded details",
@@ -490,7 +491,7 @@ impl Context<'_> {
         }
         let (names, definitions) = (self.names, self.definitions);
         let (list, fired) = match key.list() {
-            [NameKey::Code(words::EVENT | words::DECISION | words::OPTION | words::DESCRIPTION | words::CATEGORY), _, fired] => (&key.list()[..2], occurrence::fired_ref(fired)?),
+            [NameKey::Code(words::EVENT | words::DECISION | words::OPTION | words::DESCRIPTION | words::CATEGORY), _, fired] | [NameKey::Code(words::DESCRIPTION), _, fired, _] => (&key.list()[..2], occurrence::fired_ref(fired)?),
             other => (other, None),
         };
         let naming = Naming::fired(names, self.scripted, fired);
@@ -526,7 +527,9 @@ impl Context<'_> {
                 _ => return None,
             },
             [NameKey::Code(words::DESCRIPTION), NameKey::Spelling(token)] => {
-                (feed_logs::resolve_event_description(definitions, naming, token).unwrap_or_else(|| TextValue::NotApplicable(reason(NO_DESCRIPTION))), Cell::Empty)
+                let window = key.list().get(3).unwrap_or(&feed_logs::WINDOW_UNSEEN);
+                let description = feed_logs::resolve_event_description(definitions, naming, token).unwrap_or_else(|| TextValue::NotApplicable(reason(NO_DESCRIPTION)));
+                (feed_logs::described(definitions, Some(token), description, window), Cell::Empty)
             }
             [NameKey::Code(words::NOT_OFFERED), NameKey::Spelling(token), NameKey::Id(ordinal), NameKey::Id(count)] => {
                 (feed_logs::resolve_event_option_at(definitions, naming, token, *ordinal, *count)?, Cell::Empty)
@@ -925,6 +928,7 @@ struct FeedFields {
     refusals: usize,
     failure: usize,
     presentation: usize,
+    window: usize,
     scopes: usize,
     numeric_target: usize,
 }
@@ -963,6 +967,7 @@ impl FeedFields {
             refusals: f("refusals"),
             failure: f("failure"),
             presentation: f("presentation"),
+            window: f("window"),
             scopes: f("scopes"),
             numeric_target: f("numeric_target"),
         }
@@ -1564,6 +1569,7 @@ impl Feed {
         parties_in: &In<'_>,
         history: &In<'_>,
         history_cache: &mut Option<Result<DecodedHistory, &'static str>>,
+        presented: &HashMap<u32, EventPresentation>,
     ) -> Occurrence {
         let f = &self.feed;
         let n = |column: usize| events.number(column, at);
@@ -1633,7 +1639,9 @@ impl Feed {
         } else {
             let fired = occurrence::event_key(date, occurrence::scopes(events, f.scopes, at).as_deref(), &self.holding);
             if let Some(token) = &token {
-                details.push(Detail::named(date, "Description", code(words::DESCRIPTION, [spelling(token), fired.clone()])));
+                let shown = n(f.instance).and_then(|instance| u32::try_from(instance).ok()).and_then(|instance| presented.get(&instance)).and_then(|shown| feed_logs::window_shown(shown, Some(token)));
+                let window = shown.unwrap_or_else(|| feed_logs::window_decided(n(f.window).and_then(|verdict| u32::try_from(verdict).ok())));
+                details.push(Detail::named(date, "Description", code(words::DESCRIPTION, [spelling(token), fired.clone(), window])));
             }
             let receiver = if target == Party::Nobody { actor } else { target };
             (code(words::EVENT, [optional(token.as_deref()), fired]), [receiver, Party::Nobody])
@@ -1851,6 +1859,14 @@ impl Feed {
             fresh.push((at, key, kind, read));
         }
         let mut history_cache = None;
+        let mut presented = HashMap::new();
+        for &(at, _, kind, _) in &fresh {
+            if kind == FeedEventRow::WINDOW_PRESENTED
+                && let Some(Ok(Some(shown))) = events.opaque::<Option<EventPresentation>>(self.feed.presentation, at)
+            {
+                presented.entry(shown.instance).or_insert(shown);
+            }
+        }
         for (at, key, kind, read) in fresh {
             let f = &self.feed;
             let date = events.number(f.hour, at).and_then(|hour| i32::try_from(hour).ok()).map_or(at_hour, |hour| hour.min(at_hour));
@@ -1873,7 +1889,7 @@ impl Feed {
                     occurrence
                 }
                 FeedEventRow::CEASED_TO_EXIST | FeedEventRow::GUARANTEE_GRANTED => self.derived(events, at, kind, read, at_hour),
-                code::SCRIPT_EVENT..=code::DECISION_COMPLETED => self.scripted(events, at, key, kind, date, read, appearance, parties_in, history, &mut history_cache),
+                code::SCRIPT_EVENT..=code::DECISION_COMPLETED => self.scripted(events, at, key, kind, date, read, appearance, parties_in, history, &mut history_cache, &presented),
                 FeedEventRow::WINDOW_PRESENTED => self.window(events, at, date),
                 _ => continue,
             };

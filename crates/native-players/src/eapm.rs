@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dataset::State;
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::series::{self, HOLDERS, LABELS, Lines, Look};
-use views::table::{Shown, TableLook, table};
+use views::table::{Shown, TableLook};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Slice, Stepping, View};
 use widget_data::model::Valid;
 use widget_data::{Direction, Format};
@@ -31,8 +31,30 @@ fn look(options: &Options) -> &'static Look {
     if included(options) { &LOOK_PAUSED } else { &LOOK }
 }
 
+pub const LAST_MINUTE: &str = "Rate Over The Last Minute Of Play";
+pub const EACH_HOUR: &str = "Each Game Hour's Own Rate";
+pub const SINCE_START: &str = "Since The Stretch Began";
+
+fn statistic(options: &Options) -> &'static str {
+    look(options).measure
+}
+
+pub fn graph_basis(options: &Options) -> String {
+    let basis = if options.choice(TIME.name) == "game" { EACH_HOUR } else { LAST_MINUTE };
+    format!("{} \u{b7} {basis}", statistic(options))
+}
+
+pub fn table_basis(options: &Options) -> String {
+    format!("{} {SINCE_START}", statistic(options))
+}
+
 fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
-    Lines::of(options, beside).unit(EAPM.unit.unwrap_or_default())
+    Lines::of(options, beside).unit(&graph_basis(options))
+}
+
+fn said<'a>(options: &Options, basis: &'a str) -> views::table::Said<'a> {
+    const PAUSED_LABELS: &[(&str, &str)] = &[(EAPM.key, "APM")];
+    views::table::Said { basis, labels: if included(options) { PAUSED_LABELS } else { &[] } }
 }
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
@@ -138,7 +160,8 @@ fn rates(options: &Options, state: &State, population: &Population, beside: &Bes
         return Err(views::not_recorded(why));
     }
     let named = series::label_state(&Arc::new(state.clone()), beside);
-    table(if included(options) { &TABLE_LOOK_PAUSED } else { &TABLE_LOOK }, options, &named, population, beside, hour)
+    let basis = table_basis(options);
+    views::table::said(if included(options) { &TABLE_LOOK_PAUSED } else { &TABLE_LOOK }, said(options, &basis), options, &named, population, beside, hour)
 }
 
 pub static TABLE: View = View {
@@ -176,7 +199,8 @@ fn players(options: &Options, state: &State, population: &Population, beside: &B
         return Err(views::not_recorded(why));
     }
     let named = series::label_state(&Arc::new(state.clone()), beside);
-    table(if included(options) { &PLAYER_LOOK_PAUSED } else { &PLAYER_LOOK }, options, &named, population, beside, hour)
+    let basis = table_basis(options);
+    views::table::said(if included(options) { &PLAYER_LOOK_PAUSED } else { &PLAYER_LOOK }, said(options, &basis), options, &named, population, beside, hour)
 }
 
 pub static PLAYERS: View = View {

@@ -54,6 +54,21 @@ pub fn relation_title_key(token: u32, spelling: &str) -> Result<&'static str, St
     Ok(key)
 }
 
+pub fn pact_kind_words(token: u32) -> Option<&'static str> {
+    Some(match canonical_pact_kind(token)? {
+        NON_AGGRESSION_PACT => "Non-Aggression Pact",
+        GUARANTEE => "Guarantee",
+        MILITARY_ACCESS => "Military Access",
+        DOCKING_RIGHTS => "Docking Rights",
+        AIR_BASE_ACCESS => "Air Base Access",
+        EMBARGO => "Embargo",
+        NAVAL_BLOCKADE => "Naval Blockade",
+        ATTACHE => "Attaché",
+        LICENCE_PRODUCTION_ACCESS => "Licence Production Access",
+        _ => return None,
+    })
+}
+
 pub fn is_elsewhere_pact(token: u32) -> bool {
     matches!(token, LEND_LEASE | MARKET_ACCESS_RIGHTS | EQUIPMENT_PURCHASE | IMPROVE_RELATIONS)
 }

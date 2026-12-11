@@ -875,18 +875,39 @@ pub fn scripted(text: &str, view: View, offline: bool) -> Result<(String, Option
     }
 }
 
+pub const UNRECORDED_NAME: &str = "\u{2039}name\u{203a}";
+pub const UNRECORDED_ADJECTIVE: &str = "\u{2039}adjective\u{203a}";
+pub const UNRECORDED_VALUE: &str = "\u{2039}value\u{203a}";
+pub const UNRECORDED_TEXT: &str = "\u{2039}text\u{203a}";
+
+pub fn unrecorded_part(expression: &str) -> &'static str {
+    let inner = expression.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    if inner.starts_with('?') {
+        UNRECORDED_VALUE
+    } else if inner.contains("getadjective") {
+        UNRECORDED_ADJECTIVE
+    } else if ["getname", "getleader", "getrulingparty", "getpartyname", "getfactionname"].iter().any(|word| inner.contains(word)) {
+        UNRECORDED_NAME
+    } else {
+        UNRECORDED_TEXT
+    }
+}
+
 pub fn elide_scripted(text: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
+    let mut said = false;
     while let Some(open) = rest.find('[') {
         let close = rest[open..].find(']')?;
         out.push_str(&rest[..open]);
-        out.push('\u{2026}');
+        said |= rest[..open].chars().any(char::is_alphanumeric);
+        out.push_str(unrecorded_part(&rest[open..open + close + 1]));
         rest = &rest[open + close + 1..];
     }
     out.push_str(rest);
+    let said = said || rest.chars().any(char::is_alphanumeric);
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    out.chars().any(char::is_alphanumeric).then_some(out)
+    said.then_some(out)
 }
 
 pub fn localised(localisation: &Localisation, key: &str, view: View) -> Result<String, String> {
@@ -1683,6 +1704,16 @@ fn decode_memo(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_expression_the_recording_cannot_evaluate_is_a_token_naming_what_is_missing_never_the_ellipsis_of_a_cut() {
+        assert_eq!(super::elide_scripted("Eliminate [ROOT.GetAdjective] Guerrillas").as_deref(), Some("Eliminate \u{2039}adjective\u{203a} Guerrillas"));
+        assert_eq!(super::elide_scripted("[From.GetNameDef] Sends an Envoy").as_deref(), Some("\u{2039}name\u{203a} Sends an Envoy"));
+        assert_eq!(super::elide_scripted("Raise [?zq_levy|0] men").as_deref(), Some("Raise \u{2039}value\u{203a} men"));
+        assert_eq!(super::elide_scripted("[Root.GetZqMotto] Day").as_deref(), Some("\u{2039}text\u{203a} Day"), "an expression of no known kind says text");
+        assert!(super::elide_scripted("Eliminate [ROOT.GetAdjective] Guerrillas").is_some_and(|t| !t.contains('\u{2026}')), "a cut's ellipsis is never used for a part the recording lacks");
+        assert_eq!(super::elide_scripted("[ROOT.GetName]"), None, "a text that is nothing but expressions is no text");
+    }
+
     #[test]
     fn icon_names_split_at_the_first_bar() {
         assert_eq!(

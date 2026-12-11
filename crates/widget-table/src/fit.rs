@@ -21,6 +21,7 @@ pub struct Col {
     pub pinned: bool,
     pub country_who: bool,
     pub names: bool,
+    pub pictures: bool,
     pub set: bool,
     pub compact: bool,
     pub form: Shared,
@@ -51,6 +52,10 @@ pub struct Fit {
 pub(crate) fn country_tag<'m>(model: &'m TableModel, row: usize, who: &crate::model::Who) -> Option<&'m str> {
     let tag = model.rows.info(row).country.as_deref()?;
     who.art.as_ref().is_some_and(|art| &*art.short == tag).then_some(tag)
+}
+
+fn pictured(model: &TableModel, column: usize, placed: &[usize]) -> bool {
+    model.look(column).kind == Kind::Who && placed.iter().any(|&i| matches!(model.rows.cell(i, column), TableCell::Who(w) if w.art.as_ref().is_some_and(|a| !a.is_flag())))
 }
 
 fn who_art(model: &TableModel, st: &TableStyle) -> f32 {
@@ -127,16 +132,23 @@ fn dates_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
 }
 
 fn first_word(name: &str) -> (&str, bool) {
-    let words = |end: usize| name[..end].trim_end_matches(|c: char| !c.is_alphanumeric());
-    name.char_indices().filter(|(_, c)| c.is_whitespace()).map(|(i, _)| words(i)).find(|w| !w.is_empty()).map_or((name, false), |w| (w, true))
+    widget_core::ctx::word_ends(name).first().map_or((name, false), |&end| (&name[..end], true))
+}
+
+fn plain_word(name: &str) -> (&str, bool) {
+    widget_core::ctx::first_end(name).map_or((name, false), |end| (&name[..end], true))
 }
 
 fn least_name_width(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
+    least_name(model, column, placed, first_word, cx)
+}
+
+fn least_name(model: &TableModel, column: usize, placed: &[usize], word: fn(&str) -> (&str, bool), cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let name = |i: usize| match model.rows.cell(i, column) {
-        TableCell::Text(tv, _) => tv.text().map(|t| first_word(t.as_str())),
-        TableCell::Who(w) => w.name.text().map(|t| first_word(t.as_str())),
-        TableCell::Status(s) => s.word.text().map(|t| first_word(t.as_str())),
+        TableCell::Text(tv, _) => tv.text().map(|t| word(t.as_str())),
+        TableCell::Who(w) => w.name.text().map(|t| word(t.as_str())),
+        TableCell::Status(s) => s.word.text().map(|t| word(t.as_str())),
         _ => None,
     };
     let mut lengths: Vec<(usize, usize)> = placed.iter().filter_map(|&i| name(i).map(|(w, cut)| (i, w.len() + usize::from(cut)))).filter(|&(_, n)| n > 0).collect();
@@ -625,13 +637,14 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
     hidden.splice(0..0, idle);
     let mut sized: Vec<(usize, f32)> = shown;
     let mut flags_only = Vec::new();
+    let mut bare = Vec::new();
     if model.spec().narrow == NarrowMode::Hide {
         let names_least: Vec<Option<f32>> = sized
             .iter()
             .map(|&(c, _)| {
                 let named = names(c) || model.look(c).kind != Kind::Who;
                 let name = if named { least_name_width(model, c, placed, cx) + lane(c) } else { 0.0 };
-                shrinks(c).then_some(st.slim_width.max(name))
+                shrinks(c).then_some(st.slim_width.max(name).max(least_head(model, c, sorted, cx)))
             })
             .collect();
         let over = total(&sized) - width;
@@ -658,6 +671,18 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
             hidden.push(sized.remove(at).0);
         }
         let country = crate::choices::country_column(model);
+        if total(&sized) > width {
+            let lead = who_art(model, st) + st.flag_gap;
+            for (c, w) in sized.iter_mut().filter(|(c, _)| Some(*c) != country && set(*c).is_none() && pictured(model, *c, placed)) {
+                *w = (*w - lead).max(st.slim_width.max(least_head(model, *c, sorted, cx)).min(*w)).ceil();
+                bare.push(*c);
+            }
+        }
+        if total(&sized) > width {
+            let over = total(&sized) - width;
+            let numbered: Vec<Option<f32>> = sized.iter().map(|&(c, _)| (shrinks(c) && names(c) && Some(c) != country).then(|| st.slim_width.max(least_name(model, c, placed, plain_word, cx) + lane(c)).max(least_head(model, c, sorted, cx)))).collect();
+            squeezed |= give_way(&mut sized, &numbered, over);
+        }
         if total(&sized) > width {
             for (c, w) in &mut sized {
                 if Some(*c) == country && names(*c) && set(*c).is_none() {
@@ -763,7 +788,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
         }
         let country_who = shown_who == Some(c);
         let form = if look.kind == Kind::Figure { fitted_form(model, c, placed, (width - lead - trail - st.cell_pad_x - st.cell_pad_x).max(0.0), compacted.contains(&c), sorted == Some(c), cx) } else { column_form(model, c, compacted.contains(&c)) };
-        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, names: names(c) && !flags_only.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || form.compacted(), form });
+        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, names: names(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || form.compacted(), form });
         x += width;
     }
     Fit { cols, rank_w, rank_folded: ranked > 0.0 && rank_w == 0.0, markers, content: x, pinned_w, hidden, folded, squeezed, terse: false, natural, room: width }

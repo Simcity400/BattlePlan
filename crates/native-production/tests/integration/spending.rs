@@ -544,7 +544,7 @@ fn spending_construction_and_repairs_carry_their_totals_across_a_load() {
     let carried = loaded_campaign(false);
     let military = scope(&carried, "military");
     assert_eq!(value(&military[&5], "KRR#0/land/t7/v1001"), &ic(600_000), "before the load the run's own total");
-    let first_hour = format!("May miss anything in an hour read only in part on {}", widget_data::date::format_day(6));
+    let first_hour = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(6));
     let lower = |units: i64, why: &str| Value::partial(Fixed::from_i64(units, 5).unwrap(), dataset::rows::reason(why), Bound::AtLeast);
     assert_eq!(value(&military[&9], "KRR#0/land/t7/v1001"), &lower(640_000, &first_hour), "the branch's total so far is carried on, and a run that starts the hour after its parent's last misses the update its first read follows");
     assert_eq!(value(&military[&9], "KRR#0"), &lower(640_000, &first_hour));
@@ -560,7 +560,7 @@ fn spending_construction_and_repairs_carry_their_totals_across_a_load() {
     assert_eq!((value(&repaired[&5], "KRR#0"), value(&repaired[&9], "KRR#0")), (&ic(60_000), &ic(100_000)), "repairs sum every hour of the branch, across the load");
 
     let missed = loaded_campaign(true);
-    let late = format!("May miss anything in an hour not recorded on {}; {first_hour}", widget_data::date::format_day(5));
+    let late = format!("An hour on {} was not recorded, so anything in it is not counted. {first_hour}", widget_data::date::format_day(5));
     let whole = value(&scope(&missed, "military")[&9], "KRR#0").clone();
     assert_eq!(whole, lower(540_000, &late), "hours missed at the load make the carried total a lower bound naming them, and the parent's last hour, read whole before the gap, is not one of them");
     let built = value(&states(&missed, &construction::DATASET, &[])[&9], "KRR#0").clone();
@@ -851,7 +851,7 @@ fn spending_and_construction_handed_the_parents_reading_of_the_load_hour_count_i
         let instance = descriptor.instance(descriptor.params(params.iter().copied()).unwrap());
         let at = |handed: i32| dataset_fixtures::across_a_load(&campaign, Registration::Chain(dataset), &instance, (0, 0), (1, 4, 9), handed).state.expect("a table");
         assert_eq!(value(&at(4), key), &ic(1_000_000), "{}: handed the parent's reading of the hour of the load, the branch counts every hour an unbroken run would", descriptor.name);
-        let load_hour = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", widget_data::date::format_day(4));
+        let load_hour = format!("Anything in the hour of the load on {}, or done while the game was paused there, was not recorded", widget_data::date::format_day(4));
         assert_eq!(
             value(&at(3), key),
             &Value::partial(Fixed::from_i64(900_000, 5).unwrap(), dataset::rows::reason(&load_hour), Bound::AtLeast),

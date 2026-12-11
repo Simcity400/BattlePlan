@@ -6,7 +6,7 @@ use crate::ctx::{Ctx, baseline};
 use crate::icons::Icon;
 use crate::out::Out;
 
-pub use widget_data::frame::{BACK_TO, Drill, Foot, InView, SHOWN, Scope, TOTAL, Total, count_words, counted_scope, part_not_recorded, said_scope};
+pub use widget_data::frame::{BACK_TO, Drill, Foot, InView, NOT_RECORDED_KEY, SHOWN, Scope, TOTAL, Total, count_words, counted_scope, not_recorded, part_not_recorded, part_reasons, said_scope};
 
 pub const MORE_PATH: &str = "\u{2026}";
 const SEPARATOR: &str = " \u{203a} ";
@@ -19,17 +19,18 @@ pub struct FootContent<'a> {
     pub scope: Option<&'a Scope>,
     pub total: Option<&'a Total>,
     pub part: Option<&'a str>,
+    pub dash: Option<&'a str>,
 }
 
 impl FootContent<'_> {
     fn rows(&self) -> usize {
-        let left = self.scope.is_some() || self.part.is_some();
+        let left = self.scope.is_some() || self.part.is_some() || self.dash.is_some();
         let last = self.path.is_some() || left || self.total.is_some();
         usize::from(last) + usize::from(self.path.is_some() && left)
     }
 
     pub fn left(&self) -> Option<Scope> {
-        said_scope(self.scope, self.part, self.total)
+        said_scope(self.scope, self.dash, self.part, self.total)
     }
 }
 
@@ -39,6 +40,19 @@ pub struct FootPlaced {
     pub total: Option<Rect>,
     pub scope: Option<Rect>,
     pub collapsed: Option<u8>,
+}
+
+pub fn dropped(content: &FrameContent, l: &FrameLayout) -> Option<Scope> {
+    let says = |control: FrameControl| l.measure.iter().chain(&l.controls).find(|p| p.control == control).is_some_and(|p| matches!(&p.look, Look::Chip { text: Some(_), .. } | Look::Chip { date: Some(_), .. }));
+    let measure = content.measure.as_deref().filter(|m| !m.is_empty() && !says(FrameControl::Measure)).map(str::to_owned);
+    let when = match content.time.map(widget_data::frame::TimeChip::unwrapped) {
+        Some(widget_data::frame::TimeChip::Pinned { hour: Some(hour) }) => Some(format!("{} {}", widget_data::frame::PINNED, widget_data::date::format_day(hour))),
+        Some(widget_data::frame::TimeChip::Range { span: Some((from, to)) }) => Some(format!("{} \u{2013} {}", widget_data::date::format_day(from), widget_data::date::format_day(to))),
+        _ => None,
+    }
+    .filter(|_| !says(FrameControl::Time));
+    let said: Vec<String> = measure.into_iter().chain(when).collect();
+    (!said.is_empty()).then(|| Scope { text: said.join(" \u{b7} "), note: None })
 }
 
 pub fn foot_height(content: &FootContent<'_>, cx: &Ctx<'_>) -> f32 {
@@ -87,15 +101,27 @@ fn scoped<T: Hash + Clone>(out: &mut Out<T>, scope: &Scope, rect: Rect, cx: &Ctx
     let f = &cx.styles.frame;
     let room = rect.width().max(0.0);
     let full = cx.fit_label(&scope.text, f.foot_font, room);
-    let marked = full.truncated.then(|| widget_data::frame::unsaid_part(&scope.text)).flatten();
-    let (t, dot) = match marked {
-        Some(own) => (cx.fit_label(own, f.foot_font, (room - f.foot_dot_size - f.foot_word_gap).max(0.0)), room >= f.foot_dot_size),
-        None => (full, false),
+    let keyed = widget_data::frame::keyed(&scope.text);
+    let marked = full.truncated && (keyed.dash || keyed.part);
+    let dot = marked && keyed.part && room >= f.foot_dot_size;
+    let dot_w = if dot { f.foot_dot_size + f.foot_word_gap } else { 0.0 };
+    let key = (marked && keyed.dash).then(|| cx.fit_label(NOT_RECORDED_KEY, f.foot_font, (room - dot_w).max(0.0))).filter(|k| !k.truncated && k.width > 0.0);
+    let key_w = key.as_ref().map_or(0.0, |k| k.width);
+    let t = if marked {
+        let gap = if key.is_some() { f.foot_word_gap } else { 0.0 };
+        cx.fit_label(keyed.own, f.foot_font, (room - dot_w - key_w - gap).max(0.0))
+    } else {
+        full
     };
-    if t.width <= 0.0 && !dot {
+    if t.width <= 0.0 && !dot && key.is_none() {
         return None;
     }
     let mut end = rect.x0 + t.width;
+    if let Some(k) = key {
+        let x = if t.width > 0.0 { end + f.foot_word_gap } else { rect.x0 };
+        out.b.text(Key::of(("frame", "scope", "key")), Point::new(x.round(), baseline(rect.y0, rect.height(), &k)), &k, cx.ink(f.foot_ink));
+        end = x + k.width;
+    }
     if dot {
         let x = if t.width > 0.0 { end + f.foot_word_gap } else { rect.x0 };
         warning_dot(out, Key::of(("frame", "scope", "dot")), x, rect, f, cx);
@@ -376,6 +402,22 @@ pub fn ring<T: Hash + Clone>(l: &FrameLayout, stop: KeyStop, at: Option<Rect>, c
 #[cfg(test)]
 mod tests {
     use super::{Crumb, fitted};
+
+    #[test]
+    fn a_setting_or_a_pinned_date_the_header_has_folded_is_said_in_the_foot() {
+        use super::{FrameContent, FrameControl, FrameLayout, Look, Placed, Scope, dropped};
+        use widget_data::frame::TimeChip;
+        let hour = widget_data::date::engine_hour(widget_data::date::GameDate { year: 1941, month: 1, day: 1, hour: 1 }).unwrap();
+        let content = FrameContent { title: "Military Factory Spending".into(), measure: Some("Air".into()), time: Some(TimeChip::Pinned { hour: Some(hour) }), ..FrameContent::default() };
+        let rect = scene_marks::Rect::new(0.0, 0.0, 10.0, 10.0);
+        let chip = |control, text: bool| Placed { control, rect, hit: rect, look: Look::Chip { text: text.then(|| scene_marks::ShapedText::default()), flag: None, chevron: true, mark: None, glyph: None, date: None }, name: String::new(), label: None };
+        let laid = |measure: bool, time: bool| FrameLayout { width: 300.0, height: 200.0, stage: 0, body: rect, grip: None, icon: None, back: None, title: None, measure: Some(chip(FrameControl::Measure, measure)), summary: None, controls: vec![chip(FrameControl::Time, time)], folded: Vec::new() };
+        assert_eq!(dropped(&content, &laid(true, true)), None, "a header that shows both says them itself");
+        assert_eq!(dropped(&content, &laid(false, true)), Some(Scope { text: "Air".into(), note: None }), "a measure folded to its icon is said in the foot");
+        assert_eq!(dropped(&content, &laid(false, false)), Some(Scope { text: "Air \u{b7} Pinned 1 Jan 1941".into(), note: None }), "and so is a pinned date folded to its icon");
+        let live = FrameContent { time: Some(TimeChip::Live { playing: false }), measure: None, ..content };
+        assert_eq!(dropped(&live, &laid(false, false)), None, "a live widget follows the playhead, so its folded chip says nothing new");
+    }
 
     #[test]
     fn a_narrow_path_keeps_the_current_level_and_collapses_the_middle_ancestors_into_one_control() {

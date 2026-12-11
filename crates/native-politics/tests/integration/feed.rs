@@ -114,6 +114,21 @@ impl DefinitionSource for Content {
                 hidden: false,
             })),
             "synth_hidden_tick" => Ok(Some(definitions::Event { title_key: Ok(None), description_key: Ok(None), picture: Ok(None), option_keys: vec![Ok(None)], hidden: true })),
+            "synth_omen" => Ok(Some(definitions::Event {
+                title_key: Ok(Some("synth_omen.t".to_owned())),
+                description_key: Err("events/synth.txt:1 event synth_omen has different description candidates; exact selection needs historical triggers and an unrecorded high-resolution seed".to_owned()),
+                picture: Ok(None),
+                option_keys: vec![Ok(Some("synth_omen.a".to_owned()))],
+                hidden: false,
+            })),
+            "synth_quiet" => Ok(Some(definitions::Event { title_key: Ok(Some("synth_quiet.t".to_owned())), description_key: Ok(None), picture: Ok(None), option_keys: vec![Ok(None)], hidden: false })),
+            "synth_tally" => Ok(Some(definitions::Event {
+                title_key: Ok(Some("synth_tally.t".to_owned())),
+                description_key: Ok(Some("synth_tally.d".to_owned())),
+                picture: Ok(None),
+                option_keys: vec![Ok(None)],
+                hidden: false,
+            })),
             _ => Ok(None),
         }
     }
@@ -138,6 +153,10 @@ fn names() -> Names {
     names.insert("synth_news_tide.d", "The sea rises along Glass Coast.");
     names.insert("synth_news_tide.a", "Brace the dikes");
     names.insert("synth_news_tide.b", "Evacuate the shore");
+    names.insert("synth_omen.t", "The Omen");
+    names.insert("synth_quiet.t", "A Quiet Day");
+    names.insert("synth_tally.t", "The Tally");
+    names.insert("synth_tally.d", "[?synth_count] ships were lost.");
     names
 }
 
@@ -965,6 +984,92 @@ fn a_country_event_whose_title_the_content_cannot_word_takes_the_title_its_windo
         .collect();
     assert!(titles.iter().any(|t| t.contains("Front of Steel")), "the event the game wrote from a scripted name reads as its window showed it: {titles:?}");
     assert_eq!(titles.iter().filter(|t| t.contains("synth_film")).count(), 1, "another country's event, with no window of its own, keeps its key: {titles:?}");
+}
+
+#[test]
+fn a_description_the_game_picks_by_triggers_reads_as_the_window_it_showed_or_never_written() {
+    use native_politics::feed_logs::{NO_DESCRIPTION, NOT_WRITTEN};
+    use replay_data::event_feed_rows::WindowVerdict;
+    let rec = recording(1, |s, ord| {
+        let h = i32::try_from(ord).unwrap();
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"ZAR".to_vec() }, TagNameRow { number: 2, tag: b"VOS".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("ZAR", 0, 0, ZAR), holder("VOS", 2, 2, VOS)]);
+        snapshot::<LexicalTokenRow>(s, TableId::LexicalTokens, &[]);
+        snapshot::<NuclearStrikeRow>(s, TableId::NuclearStrikes, &[]);
+        empty_derived!(s);
+        snapshot::<CountryAppearanceRow>(s, TableId::CountryAppearance, &[]);
+        snapshot::<PoliticalPartyRow>(s, TableId::PoliticalParties, &[]);
+        let fired = |sequence: u64, actor: u32, name: &str, verdict: Option<WindowVerdict>, instance: u32| FeedEventRow {
+            window: verdict.map_or(Recorded::NotRecorded, |verdict| Recorded::Value(Some(u32::from(verdict.code())))),
+            instance: Some(instance),
+            ..token(native(sequence, h, feed::code::SCRIPT_EVENT, actor, NONE), name)
+        };
+        let events = if ord == 1 {
+            vec![
+                fired(1, 2, "synth_omen", Some(WindowVerdict::AiControlled), 40),
+                fired(2, 0, "synth_omen", Some(WindowVerdict::Requested), 41),
+                FeedEventRow { window: Recorded::Value(Some(u32::from(WindowVerdict::AiControlled.code()))), instance: Some(42), ..token(native(3, h, feed::code::NEWS_EVENT, 2, NONE), "synth_news_tide") },
+                fired(4, 2, "synth_omen", None, 43),
+                fired(5, 0, "synth_omen", Some(WindowVerdict::ExistingInstance), 46),
+                fired(6, 2, "synth_quiet", Some(WindowVerdict::AiControlled), 44),
+                fired(7, 2, "synth_tally", Some(WindowVerdict::AiControlled), 45),
+                FeedEventRow {
+                    generation: FeedEventRow::DERIVED,
+                    instance: Some(41),
+                    presentation: Recorded::Value(Some(EventPresentation {
+                        instance: 41,
+                        actor: 0,
+                        shown: Some(true),
+                        native_hour: Some(h),
+                        token: Recorded::Value(b"synth_omen".to_vec()),
+                        title: Recorded::Value(b"The Omen".to_vec()),
+                        description: Recorded::Value(b"The omen is read aloud in the Zarovian court.".to_vec()),
+                        picture: Recorded::Value(None),
+                        option_count: 1,
+                        options: Recorded::Value(Vec::new()),
+                        ..EventPresentation::default()
+                    })),
+                    ..native(9, h, FeedEventRow::WINDOW_PRESENTED, 0, NONE)
+                },
+            ]
+        } else {
+            Vec::new()
+        };
+        snapshot::<EventFeedHistoryRow>(s, TableId::EventFeedHistory, &[]);
+        snapshot(s, TableId::FeedEvents, &events);
+    });
+    let camp = Campaign {
+        recording: rec,
+        stretches: vec![(0, 0, 2)],
+        span: Span::new(0, 2).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    };
+    let mut baked = dataset_fixtures::log(&camp, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
+    let page = baked.page(1, all());
+    let described = |id: u64| {
+        let occurrence = &page.rows.iter().find(|row| row.occurrence.id == id).unwrap_or_else(|| panic!("no occurrence {id}")).occurrence;
+        detail(occurrence, "Description")[column::EVENT].clone()
+    };
+    let ai = described(0);
+    assert!(matches!(&ai, Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == NOT_WRITTEN), "a country the game runs never had this text written: {ai:?}");
+    assert_eq!(words(&described(1)).as_deref(), Some("The omen is read aloud in the Zarovian court."), "the player's window gives the text the game picked");
+    assert_eq!(words(&described(2)).as_deref(), Some("The sea rises along Glass Coast."), "a plain description reads as before, shown or not");
+    assert!(matches!(described(3), Cell::Text(TextValue::NotRecorded(_))), "without the firing's window decision the text stays not recorded");
+    assert!(!matches!(described(4), Cell::Text(TextValue::NotApplicable(_))), "a firing whose window the player already has is not a text the game never wrote");
+    assert!(matches!(&described(5), Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == NO_DESCRIPTION), "an event with no description in its files says so, as before");
+    let tally = described(6);
+    assert!(!matches!(tally, Cell::Text(TextValue::NotApplicable(_))) && tally.text().and_then(TextValue::text).is_some(), "a single description whose text needs a variable keeps its own reading, never Not Written: {tally:?}");
+
+    let options = DEFAULT.options(std::iter::empty()).unwrap();
+    let model = (*feed_table(&options, &page, &Beside::NONE, 1).unwrap()).clone();
+    let opened = |key: &str| {
+        let at = model.rows().position(&RowKey::from(key)).unwrap_or_else(|| panic!("no row {key}"));
+        EventShown::of(&model.rows().info(at).detail.clone().expect("a country event opens as the game's window").subject).expect("the window's subject reads back")
+    };
+    assert_eq!(opened("1-0").description, Ok(NOT_WRITTEN.to_owned()), "the event window says why there is no text, never as a missing reading");
+    assert_eq!(opened("1-1").description, Ok("The omen is read aloud in the Zarovian court.".to_owned()));
+    assert_eq!(opened("1-5").description, Ok(NO_DESCRIPTION.to_owned()));
 }
 
 #[test]

@@ -554,6 +554,14 @@ fn small_nodes_fold_into_others_which_says_how_many_and_stays_reachable() {
     assert_eq!(kept + folded, 40, "every sender is either shown or folded");
     let first: Vec<_> = d.layout.plan.entries.iter().take(3).map(|e| e.end.id()).collect();
     assert_eq!(first, vec!["C0000", "C0001", "C0002"], "the largest first, by the product's rule");
+    for w in (200..=440).step_by(20).map(|w| w as f32) {
+        let d = draw(&kit, &m, w, 360.0);
+        let Some(entry) = d.layout.plan.entries.iter().find(|e| e.end == End::Others(Side::Left)) else { continue };
+        let n = entry.members.len();
+        let said: Vec<String> = placed(&d.layout, &others).marks.iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect();
+        assert!(said.iter().any(|t| *t == format!("{n} other partners") || *t == format!("+{n}")), "at {w} px Others says how many whole, or its count alone: {said:?}");
+        assert!(!said.iter().any(|t| t.ends_with('\u{2026}')), "at {w} px Others is never cut after its count: {said:?}");
+    }
     let mut topped = many(40, None);
     topped.spec.0.top = Some(10);
     for (w, h) in [(640.0, 220.0), (640.0, 320.0), (846.0, 360.0)] {
