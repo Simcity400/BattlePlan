@@ -259,7 +259,7 @@
   "foldRowCount": 2,
   "foldTipCount": 12,
   "unitMaxRatio": 0.3,
-  "font": "type-label",
+  "font": "type-key",
   "ink": "text-secondary",
   "hiddenInk": "text-tertiary",
   "sideWidth": 132,
@@ -380,7 +380,7 @@
   "paneGutter": 28,
   "paneTitleHeight": 26,
   "glyphSize": 14,
-  "rankFont": "type-micro",
+  "rankFont": "type-rank",
   "rankInk": {
    "role": "text-tertiary",
    "on": [
@@ -742,7 +742,7 @@
   "colour": "entity",
   "nameFont": "type-body",
   "valueFont": "type-data",
-  "rankFont": "type-micro",
+  "rankFont": "type-rank",
   "rankInk": {
    "role": "text-tertiary",
    "on": [
@@ -1043,7 +1043,7 @@
   "tilePad": 5,
   "tileLineGap": 1,
   "tileNameFont": "type-label-strong",
-  "tileValueFont": "type-label",
+  "tileValueFont": "type-key",
   "groupFont": "type-label-strong",
   "legendBottom": 6,
   "detailGap": 10,
@@ -1148,7 +1148,7 @@
   "cellFontMinHeight": 20,
   "hoverMarkOpacity": 1,
   "nameFont": "type-ui",
-  "headFont": "type-label",
+  "headFont": "type-key",
   "cellFont": "type-label-strong",
   "cellCompactFont": "type-micro",
   "marginFont": "type-data",
@@ -1595,10 +1595,10 @@
   "ribbonHoverOpacity": 0.9,
   "othersOpacity": 0.45,
   "ribbonCurvature": 0.5,
-  "nameFont": "type-label",
+  "nameFont": "type-key",
   "nameStrongFont": "type-label-strong",
   "tinyTopCount": 5,
-  "figureFont": "type-label",
+  "figureFont": "type-key",
   "headerFont": "type-label",
   "nameInk": {
    "role": "text-primary",

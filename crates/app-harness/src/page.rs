@@ -673,7 +673,7 @@ impl Widget {
             let slot = b.slot(Key::of(("row", e)), Transform::translate(0.0, y));
             b.set_slot(slot);
             let ry = rows_top;
-            let rk = c.shape(&(rank + 1).to_string(), TypeRole::Micro, None);
+            let rk = c.shape(&(rank + 1).to_string(), TypeRole::Rank, None);
             b.text(Key::of(("rank", e)), Point::new((body.x0 + c.s.ranked_row.rank_width - rk.width).round(), baseline(ry, row_h, &rk)), &rk, c.ink(ColourRole::TextTertiary));
             let fy = (ry + (row_h - st.flag_h) * 0.5).round();
             let fx = body.x0 + c.s.ranked_row.rank_width + st.flag_gap;
