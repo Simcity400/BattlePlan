@@ -520,18 +520,17 @@ pub fn list_rows<'a>(c: &'a Cx<'_, '_>) -> Vec<RowSpec<'a>> {
     out
 }
 
-pub fn art_of(c: &Cx<'_, '_>, s: &Shown) -> Option<(Art, bool)> {
-    art_of_row(c.model, s)
+pub fn flag_of(c: &Cx<'_, '_>, s: &Shown) -> Option<Art> {
+    art_of_row(c.model, s).filter(|_| s.row.is_some_and(|i| level::is_country(&c.model.rows, i)))
 }
 
-pub fn art_of_row(model: &BreakdownModel, s: &Shown) -> Option<(Art, bool)> {
+pub fn art_of_row(model: &BreakdownModel, s: &Shown) -> Option<Art> {
     let i = s.row?;
     let t = &model.rows;
-    let art = t.column(col::ART).and_then(|k| match t.cell(i, k) {
+    t.column(col::ART).and_then(|k| match t.cell(i, k) {
         widget_core::model::Cell::Art(a) => Some(a.clone()),
         _ => None,
-    })?;
-    Some((art, level::is_country(t, i)))
+    })
 }
 
 pub fn wide_floor(cx: &Ctx<'_>) -> f32 {
@@ -555,7 +554,7 @@ pub fn list_natural(c: &Cx<'_, '_>, cols: &Columns) -> (f32, f32) {
         .iter()
         .map(|s| {
             let indent = if s.sub { st.sub_indent } else { 0.0 };
-            let art = art_of(c, s.shown).map_or(0.0, |(_, country)| if country { st.flag_w } else { st.art_w } + st.art_gap);
+            let art = flag_of(c, s.shown).map_or(0.0, |_| st.flag_w + st.art_gap);
             let partial = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::partial_name).is_some();
             let dot = if partial { st.dot_size + st.dot_gap } else { 0.0 };
             let font = if s.bold { st.open_name_font } else { st.name_font };
@@ -616,12 +615,6 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
             marks.push(Mark::Fill { key: key("swatch", p), rect: sr, colour: colour_of(s.shown, cx), radius: st.swatch_radius, corners: Corners::ROUND });
         }
         x = sr.x1 + st.swatch_gap;
-        if let Some((art, country)) = art_of(c, s.shown) {
-            let (w, ah) = if country { (st.flag_w, st.flag_h) } else { (st.art_w, st.art_h) };
-            let ar = Rect::from_size(x.round(), (f32::midpoint(h, 0.0) - f32::midpoint(ah, 0.0)).round(), w, ah);
-            marks.push(Mark::Art { key: key("art", p), rect: ar, art, radius: if country { widget_core::art::flag_radius(c.cx) } else { 0.0 } });
-            x = ar.x1 + st.art_gap;
-        }
         let amount = &amounts[n];
         let missing = s.shown.missing();
         let value_font = if s.sub { st.sub_value_font } else { st.value_font };
@@ -655,10 +648,15 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
                 figures.push(text_mark(key("units", p), ux, 0.0, h, t, ink.tertiary));
             }
         }
-        let name_room = (right_edge - st.value_gap - x).max(0.0);
         let partial = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::partial_name).is_some();
         let dot_room = if partial { st.dot_size + st.dot_gap } else { 0.0 };
         let font = if s.bold { st.open_name_font } else { st.name_font };
+        if let Some(art) = flag_of(c, s.shown) {
+            let ar = Rect::from_size(x.round(), (f32::midpoint(h, 0.0) - f32::midpoint(st.flag_h, 0.0)).round(), st.flag_w, st.flag_h);
+            marks.push(Mark::Art { key: key("art", p), rect: ar, art, radius: widget_core::art::flag_radius(c.cx) });
+            x = ar.x1 + st.art_gap;
+        }
+        let name_room = (right_edge - st.value_gap - x).max(0.0);
         let t = cx.fit_label(&s.shown.name, font, (name_room - dot_room).max(0.0));
         let unnamed = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::unnamed).is_some();
         let name_ink = if unnamed { ink.tertiary } else if s.sub { ink.secondary } else { ink.primary };
