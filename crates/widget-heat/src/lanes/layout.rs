@@ -442,11 +442,10 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let value_font = cx.ty(TypeRole::Data);
     let value_w = if tiny { 0.0 } else { readouts.iter().map(|r| cx.text.width(&r.text, &value_font)).fold(0.0f32, f32::max).ceil() };
     let flags = model.lanes.column(col::ART).is_some_and(|a| model.lanes.rows().iter().any(|r| r.cells[a].art().is_some()));
+    let grown = |standard: f32| widget_core::fit::Spare::beside(plot_area.width(), standard + value_w + st.pad + st.pad, st.plot_min).grow(standard, Some(wanted_name(model, flags, cx)), plot_area.width());
     let name_w = match size {
-        Size::Wide => {
-            widget_core::fit::Spare::beside(plot_area.width(), st.name_width + value_w + st.pad + st.pad, cx.styles.frame.plot_keep_width).grow(st.name_width, Some(wanted_name(model, flags, cx)), plot_area.width())
-        }
-        Size::Medium => st.name_width_compact,
+        Size::Wide => grown(st.name_width),
+        Size::Medium => grown(st.name_width_compact),
         Size::Compressed | Size::Tiny => 0.0,
     };
     let (name_x1, plot_x0, plot_x1, value) = if stacked {
