@@ -291,6 +291,18 @@ fn in_range(name: impl FnOnce() -> String, c: Colour) -> Result<(), ThemeError> 
     Err(ThemeError::AlphaOutOfRange { colour: name(), alpha: c.alpha })
 }
 
+pub(crate) fn fill_inks(inks: [Colour; 2], floor: f64) -> Result<f64, ThemeError> {
+    if let Some(ink) = inks.iter().find(|ink| ink.alpha < 1.0) {
+        return Err(ThemeError::FillInkTranslucent { alpha: ink.alpha });
+    }
+    let [a, b] = inks.map(|ink| luminance_encoded(ink.srgb.encoded()) + 0.05);
+    let worst = (a.max(b) / a.min(b)).sqrt();
+    if worst < floor {
+        return Err(ThemeError::FillInksBelowGate { ratio: worst as f32, min: floor as f32 });
+    }
+    Ok(worst)
+}
+
 pub(crate) fn fill_contrast(panel: &Panel, floor: f64, fill: Colour) -> Result<f32, ThemeError> {
     in_range(|| "the fill".to_owned(), fill)?;
     let ratio = PanelSurfaces::over(panel)?.all().worst(fill);
@@ -399,6 +411,7 @@ pub(crate) struct Gate<'a> {
     pub series: &'a [Colour],
     pub palette: PaletteRules,
     pub pending: Vec<(&'static str, f64)>,
+    pub fill_inks: [Colour; 2],
 }
 
 impl<'a> Gate<'a> {
@@ -429,6 +442,7 @@ impl<'a> Gate<'a> {
             series,
             palette: design.palette(mode),
             pending: design.pending.to_vec(),
+            fill_inks: [ColourRole::FillInkLight, ColourRole::FillInkDark].map(|role| colours.get(role)),
         }
     }
 }
@@ -455,6 +469,7 @@ pub(crate) fn check(gate: &Gate) -> Result<GateReport, ThemeError> {
         pending.push(PendingFigure { name, worst: w as f32, min: floor as f32 });
         Ok(true)
     };
+    fill_inks(gate.fill_inks, gate.text_floor)?;
     let mut text = Vec::with_capacity(gate.text.len());
     for ink in &gate.text {
         let [w, unsaturated, calm] = measure(&grounds, ink);

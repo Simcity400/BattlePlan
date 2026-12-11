@@ -1063,6 +1063,14 @@ where
         self.panel.held_options()
     }
 
+    fn drawn_view(&self) -> Option<widget_core::ViewDrawn> {
+        self.panel.drawn_view().cloned()
+    }
+
+    fn set_offering(&mut self, offering: bool) {
+        self.panel.set_offering(offering);
+    }
+
     fn moved(&self) -> Option<&str> {
         self.panel.belongs_to()
     }

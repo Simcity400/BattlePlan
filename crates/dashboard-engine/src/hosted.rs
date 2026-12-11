@@ -135,6 +135,14 @@ pub trait Hosted: Send {
 
     fn held(&self) -> Vec<widget_core::HeldOption>;
 
+    fn drawn_view(&self) -> Option<widget_core::ViewDrawn> {
+        None
+    }
+
+    fn set_offering(&mut self, offering: bool) {
+        let _ = offering;
+    }
+
     fn moved(&self) -> Option<&str>;
 
     fn drilling(&self) -> widget_core::Drilling;

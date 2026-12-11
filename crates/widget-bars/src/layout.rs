@@ -138,6 +138,7 @@ pub struct Cols {
     pub head: Vec<usize>,
     pub series: Dealt<Arc<str>>,
     pub rows: Dealt<RowKey>,
+    pub alike: Vec<Arc<str>>,
 }
 
 impl Cols {
@@ -176,6 +177,7 @@ impl Cols {
             other_paint: None,
             series: Dealt::default(),
             rows: Dealt::default(),
+            alike: Vec::new(),
             head: [col::RANK, col::ART, col::NAME, col::SECTION, col::COUNTRY].iter().filter_map(|k| c(k)).collect(),
         }
     }
@@ -225,6 +227,18 @@ impl Cols {
             self.other.sort_unstable();
             self.other_paint = Some(other);
         }
+        let mut kept: Vec<scene_style::Srgb8> = Vec::new();
+        self.alike.clear();
+        for &c in self.parts.iter().filter(|&&c| !hatched.contains(&column(c).key)) {
+            let Some(paint) = self.part_paint(t, c) else { continue };
+            let drawn = paint.resolve(tokens);
+            let drawn = scene_style::Srgb8::new(drawn.r(), drawn.g(), drawn.b());
+            if matches!(paint, Paint::Recorded(_)) && kept.iter().any(|&k| !scene_style::series_apart(k, drawn)) {
+                self.alike.push(column(c).key.clone());
+            } else {
+                kept.push(drawn);
+            }
+        }
         let row = |i: usize| t.rows()[i].key.clone();
         let opp = |i: usize| cell(t, i, self.opp).key().cloned();
         let own = (0..t.len()).filter_map(|i| cell(t, i, self.paint).paint().map(|p| (row(i), p)));
@@ -246,6 +260,7 @@ impl Cols {
         let mut cols = Cols::of(to);
         cols.series = self.series.clone();
         cols.rows = self.rows.clone();
+        cols.alike.clone_from(&self.alike);
         if self.other.is_empty() {
             return cols;
         }
@@ -1124,7 +1139,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             .iter()
             .map(|&c| {
                 let column = &t.columns()[c];
-                LegendEntry { pattern: if spec.hatched.contains(&column.key) { Pattern::Hatched } else { Pattern::Solid }, ..LegendEntry::new(column.label.to_string(), cols.part_paint(t, c).map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens))) }.toggles(column.key.clone(), &spec.hidden).sized(Some(part_total(t, shown, c)))
+                LegendEntry { pattern: if spec.hatched.contains(&column.key) { Pattern::Hatched } else if cols.alike.contains(&column.key) { Pattern::Striped } else { Pattern::Solid }, ..LegendEntry::new(column.label.to_string(), cols.part_paint(t, c).map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens))) }.toggles(column.key.clone(), &spec.hidden).sized(Some(part_total(t, shown, c)))
             })
             .chain(other)
             .collect()
@@ -2390,19 +2405,34 @@ fn place(
                         false => r.marks.push(Mark::Bar { axis: 0, rect, colour: pc, corners, radius, sign: Sign::Any }),
                     }
                     let (x0, x1) = (s.from.0 as f32, s.from.1 as f32);
-                    if let Some(share) = &p.share {
-                        let px = a.px(x1) - a.px(x0) - st.segment_gap;
-                        let st_ = share.text();
-                        if spec.segment_labels && px >= st.segment_label_min {
-                            let label_ink = readable_on(pc, light_ink, dark_ink);
-                            let shaped = cx.shape(&st_.drawn, st.segment_label_font, None);
-                            if shaped.width <= px - st.segment_label_pad - st.segment_label_pad {
-                                let w = shaped.width;
-                                let middle = Tween::new(f64::midpoint(s.from.0, s.from.1) as f32, f64::midpoint(s.to.0, s.to.1) as f32);
-                                let shifted = widget_core::ctx::shifted(shaped, -f32::midpoint(w, 0.0));
-                                let x0 = f32::midpoint(a.px(x0), a.px(x1)) - f32::midpoint(w, 0.0);
-                                r.text(Some(0), middle, shifted, label_ink, (x0, x0 + w));
+                    let px = a.px(x1) - a.px(x0) - st.segment_gap;
+                    let label = p.share.as_ref().filter(|_| spec.segment_labels && px >= st.segment_label_min).and_then(|share| {
+                        let shaped = cx.shape(&share.text().drawn, st.segment_label_font, None);
+                        (shaped.width <= px - st.segment_label_pad - st.segment_label_pad).then_some(shaped)
+                    });
+                    let middle = Tween::new(f64::midpoint(s.from.0, s.from.1) as f32, f64::midpoint(s.to.0, s.to.1) as f32);
+                    if cols.alike.contains(&p.key) {
+                        let stripes = |rect: Tween<Rect>| Mark::Hatched { axis: 0, rect, hatch: widget_core::paint::stripes(cx, radius) };
+                        match &label {
+                            Some(shaped) => {
+                                let per_px = if a.px(x1) > a.px(x0) { (x1 - x0) / (a.px(x1) - a.px(x0)) } else { 0.0 };
+                                let half = (f32::midpoint(shaped.width, 0.0) + st.segment_label_pad) * per_px;
+                                let left = |r: Rect, m: f32| Rect::new(r.x0, r.y0, (m - half).clamp(r.x0, r.x1), r.y1);
+                                let right = |r: Rect, m: f32| Rect::new((m + half).clamp(r.x0, r.x1), r.y0, r.x1, r.y1);
+                                r.marks.push(stripes(Tween::new(left(rect.from, middle.from), left(rect.to, middle.to))));
+                                r.marks.push(stripes(Tween::new(right(rect.from, middle.from), right(rect.to, middle.to))));
                             }
+                            None => r.marks.push(stripes(rect)),
+                        }
+                    }
+                    if let Some(share) = &p.share {
+                        let st_ = share.text();
+                        if let Some(shaped) = label {
+                            let label_ink = readable_on(pc, light_ink, dark_ink);
+                            let w = shaped.width;
+                            let shifted = widget_core::ctx::shifted(shaped, -f32::midpoint(w, 0.0));
+                            let x0 = f32::midpoint(a.px(x0), a.px(x1)) - f32::midpoint(w, 0.0);
+                            r.text(Some(0), middle, shifted, label_ink, (x0, x0 + w));
                         }
                         r.shows(Field::Share(p.key.clone()), st_.look);
                     }

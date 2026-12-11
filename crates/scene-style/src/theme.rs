@@ -129,6 +129,8 @@ pub enum ThemeError {
     MarkBelowGate { slot: usize, ratio: f32, min: f32 },
     MarkRoleBelowGate { name: &'static str, ratio: f32, min: f32 },
     FillBelowGate { ratio: f32, min: f32 },
+    FillInkTranslucent { alpha: f32 },
+    FillInksBelowGate { ratio: f32, min: f32 },
     PendingBelowRecord { name: &'static str, ratio: f32, at: f32, min: f32 },
     CanvasTranslucent { alpha: f32 },
     AlphaOutOfRange { colour: String, alpha: f32 },
@@ -167,6 +169,12 @@ impl fmt::Display for ThemeError {
             }
             Self::FillBelowGate { ratio, min } => {
                 write!(f, "the fill is {ratio:.2}:1 at its worst on glass, below {min}:1 for a mark")
+            }
+            Self::FillInkTranslucent { alpha } => {
+                write!(f, "a label ink on a data fill has alpha {alpha}; both are opaque, so the better of them is known on every fill")
+            }
+            Self::FillInksBelowGate { ratio, min } => {
+                write!(f, "on the fill where the two label inks read alike, the better is {ratio:.2}:1, below {min}:1 for text")
             }
             Self::CanvasTranslucent { alpha } => {
                 write!(f, "the backdrop canvas has alpha {alpha}; the panel is measured over an opaque canvas")

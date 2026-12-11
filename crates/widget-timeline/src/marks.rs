@@ -54,7 +54,7 @@ fn paint(out: &mut Out<TimelineTarget>, at: Key, m: &Mark, cx: &Ctx<'_>) {
     match m {
         Mark::Rect { rect, radius, ink } => out.b.rect(at, *rect, &RectStyle::fill(*ink).radius(*radius)),
         Mark::Hatch { rect, radius } => out.b.hatch(at, *rect, &hatch(cx, *radius)),
-        Mark::Stripes { rect, radius, ink } => out.b.hatch(at, *rect, &widget_core::paint::hatch_in(cx, *ink, *radius)),
+        Mark::Stripes { rect, radius } => out.b.hatch(at, *rect, &widget_core::paint::stripes(cx, *radius)),
         Mark::Line { ends, width, ink } => out.b.line(at, *ends, *width, *ink),
         Mark::Text { origin, text, ink } => out.b.text(at, *origin, text, *ink),
         Mark::Art { rect, art: a, radius, alone: false } => art(out, at, *rect, a, *radius, cx),

@@ -48,7 +48,7 @@ pub struct TimelineState {
 pub enum Mark {
     Rect { rect: Tween<Rect>, radius: f32, ink: Color },
     Hatch { rect: Tween<Rect>, radius: f32 },
-    Stripes { rect: Tween<Rect>, radius: f32, ink: Color },
+    Stripes { rect: Tween<Rect>, radius: f32 },
     Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
     Text { origin: Tween<Point>, text: ShapedText, ink: Color },
     Art { rect: Rect, art: widget_core::Art, radius: f32, alone: bool },
@@ -666,7 +666,7 @@ pub fn legend_entries(model: &TimelineModel, series: &Dealt<u8>, alike: &[Paint]
     for e in &spec.legend {
         let colour = ink_of(drawn(series, e.paint), cx);
         let striped = drawn(series, e.paint).is_some_and(|p| alike.contains(&p));
-        let pattern = if striped { widget_core::paint::Pattern::Hatched } else { widget_core::paint::Pattern::Solid };
+        let pattern = if striped { widget_core::paint::Pattern::Striped } else { widget_core::paint::Pattern::Solid };
         out.push(LegendEntry { pattern, ..LegendEntry::new(said(&e.label, facts::LABEL).drawn, colour).toggles(e.id(), &spec.hidden) });
     }
     out
@@ -1520,6 +1520,18 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     let half_tick = (tick_hours * f64::from(f32::midpoint(0.0, 1.0))) as f32;
     let in_gap = first.since == Since::By || (!it.open && last.until == Until::Unseen);
     let run = |f: &RunFacts<'_>| Mark::Own(Some(TimelineTarget::Run(lane.key.clone(), f.key.clone())));
+    let label_in = match place {
+        Place::Inside { room, from } => last.label_said().map(|said| {
+            let lead = if from == it.start { gap_edges(c, it).0 } else { 0.0 };
+            let lead = if art { lead + bar_art(st) } else { lead };
+            let text = shifted(cx.shape(&said.drawn, st.inside_font, Some(room.max(0.0))), lead + st.run_label_gap);
+            let per_px = (1.0 / crate::window::hours_px(c.window, c.geo.plot)) as f32;
+            let lx = c.data(from);
+            let clear = (lx + lead * per_px, lx + (lead + st.run_label_gap + text.width + st.run_label_gap) * per_px);
+            (said, lx, text, clear)
+        }),
+        _ => None,
+    };
     let band = match it.shape {
         Shape::Event => {
             let band = (mid - f32::midpoint(0.0, st.event_size), mid + f32::midpoint(0.0, st.event_size));
@@ -1544,7 +1556,13 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
             out.push(run(last));
             out.push(Mark::Rect { rect: Tween::new(Rect::new(x0, y0, xe0, y1), Rect::new(x0, y0, xe1, y1)), radius, ink });
             if drawn(c.series, first.paint).is_some_and(|p| c.alike.contains(&p)) {
-                out.push(Mark::Stripes { rect: Tween::new(Rect::new(x0, y0, xe0, y1), Rect::new(x0, y0, xe1, y1)), radius, ink: cx.ink(scene_style::ColourRole::GlassPanelFlat) });
+                let (a, b) = label_in.as_ref().map_or((xe0.max(xe1), xe0.max(xe1)), |(.., clear)| *clear);
+                if a > x0 {
+                    out.push(Mark::Stripes { rect: Tween::new(Rect::new(x0, y0, a.min(xe0), y1), Rect::new(x0, y0, a.min(xe1), y1)), radius });
+                }
+                if xe0.max(xe1) > b {
+                    out.push(Mark::Stripes { rect: Tween::new(Rect::new(b, y0, xe0.max(b), y1), Rect::new(b, y0, xe1.max(b), y1)), radius });
+                }
             }
             let edge = (f64::from(cx.styles.table.partial_tab_w) * scale.grain) as f32;
             if first.since == Since::By {
@@ -1558,16 +1576,9 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
             (y0, y1)
         }
     };
-    if let Place::Inside { room, from } = place
-        && let Some(said) = last.label_said()
-    {
-        let lead = if from == it.start { gap_edges(c, it).0 } else { 0.0 };
-        let lead = if art { lead + bar_art(st) } else { lead };
-        let lx = c.data(from);
-        let text = cx.shape(&said.drawn, st.inside_font, Some(room.max(0.0)));
+    if let Some((said, lx, shown, _)) = label_in {
         let ground = mix(cx.ink(scene_style::ColourRole::GlassPanelFlat), Color::rgba(ink.r(), ink.g(), ink.b(), u8::MAX), f32::from(ink.a()) / f32::from(u8::MAX));
         let on = widget_core::ctx::readable_on(ground, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
-        let shown = shifted(text, lead + st.run_label_gap);
         let y = baseline(0.0, h, &shown);
         out.push(Mark::Text { origin: Tween::from(Point::new(lx, y)), text: shown, ink: on });
         let id = last.id;

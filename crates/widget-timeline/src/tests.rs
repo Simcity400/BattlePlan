@@ -2098,9 +2098,18 @@ fn two_sides_the_game_paints_alike_are_told_apart_by_stripes_on_the_later_ones_r
     assert!(!striped("a"), "the first of two look-alike sides keeps its plain fill");
     assert!(striped("b"), "the later one is striped, so the two read apart without colour");
     assert!(!striped("c"), "a side whose colour stands apart stays plain");
+    let per_px = 1.0 / crate::window::hours_px(d.layout.window, d.layout.geo.plot) as f32;
+    let runs = &d.layout.placed(&RowKey::from("b")).unwrap().runs;
+    let label = runs.iter().find_map(|mk| match mk {
+        Mark::Text { origin, text, .. } if text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>() == "Held" => Some((origin.from.x + text.glyphs[0].x as f32 * per_px, origin.from.x + (text.glyphs[0].x as f32 + text.width) * per_px)),
+        _ => None,
+    }).expect("the later side's run carries its label inside");
+    let stripes: Vec<Rect> = runs.iter().filter_map(|mk| if let Mark::Stripes { rect, .. } = mk { Some(rect.from) } else { None }).collect();
+    assert!(stripes.iter().all(|r| r.x1 <= label.0 || r.x0 >= label.1), "the stripes stop clear of the label's box, so the label reads on the plain fill: {stripes:?} against {label:?}");
+    assert!(stripes.iter().any(|r| r.x0 >= label.1), "and stripe the rest of the run");
     let keys = crate::layout::legend_entries(&m, &d.layout.series, &d.layout.alike, &kit.cx());
     let pattern = |label: &str| keys.iter().find(|e| e.label == label).map(|e| e.pattern);
-    assert_eq!((pattern("Arvenia"), pattern("Belmont"), pattern("Cordia")), (Some(widget_core::paint::Pattern::Solid), Some(widget_core::paint::Pattern::Hatched), Some(widget_core::paint::Pattern::Solid)), "the key shows the stripes beside the later side's name");
+    assert_eq!((pattern("Arvenia"), pattern("Belmont"), pattern("Cordia")), (Some(widget_core::paint::Pattern::Solid), Some(widget_core::paint::Pattern::Striped), Some(widget_core::paint::Pattern::Solid)), "the key shows the stripes beside the later side's name");
 }
 
 #[test]

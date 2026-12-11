@@ -3044,7 +3044,7 @@ pub(crate) mod tests {
         let mut app = listed_app(&["alpha"], &["alpha"]);
         assert!(app.step(AppEvent::Go(Location::Analytics)).applied());
         let placements: Vec<_> = app.pages().placements().iter().take(2).map(|placement| placement.id).collect();
-        let spot = |placement, x: f32| crate::arrange::Spot { placement, title: format!("Widget {}", placement.0), rect: egui::Rect::from_min_size(egui::pos2(x, 220.0), egui::vec2(380.0, 260.0)), controls: Default::default(), table: None, drilled: None, held: Vec::new() };
+        let spot = |placement, x: f32| crate::arrange::Spot { placement, title: format!("Widget {}", placement.0), rect: egui::Rect::from_min_size(egui::pos2(x, 220.0), egui::vec2(380.0, 260.0)), controls: Default::default(), table: None, drilled: None, held: Vec::new(), drawn_view: None };
         let spots = [spot(placements[0], 320.0), spot(placements[1], 720.0)];
         let (unavailable, refused) = (BTreeMap::new(), crate::settings_page::DraftRefused::default());
         let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());

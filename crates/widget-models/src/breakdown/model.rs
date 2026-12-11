@@ -15,6 +15,16 @@ pub enum Form {
 
 pub const FORMS: &[Form] = &[Form::Parts, Form::Ring, Form::Mosaic];
 
+impl Form {
+    pub const fn view(self) -> &'static str {
+        match self {
+            Form::Parts => "parts",
+            Form::Ring => "ring",
+            Form::Mosaic => "mosaic",
+        }
+    }
+}
+
 pub const PATH: char = '\u{1f}';
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
