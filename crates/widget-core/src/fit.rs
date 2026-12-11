@@ -52,6 +52,25 @@ pub fn sample_widest_with<T>(
     widest
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spare(f32);
+
+impl Spare {
+    pub fn beside(width: f32, standard: f32, keep: f32) -> Self {
+        Spare((width - standard - keep).max(0.0))
+    }
+
+    pub fn shared(self, columns: usize) -> Self {
+        Spare(self.0 / columns.max(1) as f32)
+    }
+
+    pub fn grow(&mut self, standard: f32, wanted: Option<f32>, cap: f32) -> f32 {
+        let more = wanted.map_or(0.0, |w| (w.ceil() - standard).max(0.0)).min((cap - standard).max(0.0)).min(self.0);
+        self.0 -= more;
+        standard + more
+    }
+}
+
 pub fn allocate(available: f32, slots: &[Slot]) -> Vec<f32> {
     if slots.is_empty() {
         return Vec::new();

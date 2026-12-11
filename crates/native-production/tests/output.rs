@@ -565,7 +565,7 @@ fn each_country_s_factory_ic_is_the_sum_of_the_types_each_kind_of_factory_builds
         out.set(produced::key_of(0, 44), Reading::Value(1_000 * i64::from(h)));
     });
     let older = slice(&mut older, 0, 3);
-    assert_eq!((stepping.project)(&view.options(Vec::new()).unwrap(), &older, &beside, 3).err(), Some(views::Blocked::from(produced_view::TOTALS_UNKEPT)), "a series written before it kept factory totals says they are not recorded, never that no country produced");
+    assert_eq!((stepping.project)(&view.options(Vec::new()).unwrap(), &older, &beside, 3).err(), Some(views::not_recorded(produced_view::TOTALS_UNKEPT)), "a series written before it kept factory totals says they are not recorded, never that no country produced");
 }
 
 #[test]

@@ -218,11 +218,11 @@ fn lower_bounds(table: &Table, col: usize, picks: &[Pick]) -> usize {
 
 pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let table = &state.table;
     let col = |key: &str| table.column(key).ok_or_else(|| format!("the dataset holds no column {key:?}"));
-    let (l, r, rank) = (col(spec.left_col)?, col(spec.right_col)?, col(spec.rank_col)?);
+    let (l, r, rank) = (col(spec.left_col).map_err(views::not_recorded)?, col(spec.right_col).map_err(views::not_recorded)?, col(spec.rank_col).map_err(views::not_recorded)?);
     let (name, paint, art) = (table.column(NAME.key), table.column(PAINT.key), table.column(ART.key));
 
     let chosen = choose(options, table, spec.no_row);

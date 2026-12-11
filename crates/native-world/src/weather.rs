@@ -333,9 +333,9 @@ fn home(options: &Options, beside: &Beside<'_>) -> Result<Vec<lanes::Seen>, view
     let Some(tag) = options.country(COUNTRY.name) else { return Err(views::common::choose_country()) };
     let state = match beside.of(&TERRITORY_REGIONS) {
         Some(Side::Read(state)) if state.missing.is_none() => state,
-        Some(Side::Read(state)) => return Err(state.missing.as_deref().unwrap_or_default().to_owned().into()),
-        Some(Side::Without(why)) => return Err(why.to_string().into()),
-        None => return Err(NO_TERRITORY.to_owned().into()),
+        Some(Side::Read(state)) => return Err(views::not_recorded(state.missing.as_deref().unwrap_or_default().to_owned())),
+        Some(Side::Without(why)) => return Err(views::not_recorded(why)),
+        None => return Err(views::not_recorded(NO_TERRITORY)),
     };
     let held = format!("{tag}#");
     let value = state.table.column(dataset::parts::VALUE);

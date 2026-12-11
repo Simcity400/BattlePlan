@@ -228,7 +228,7 @@ impl<F: Family> Measure<F> {
                 };
             }
         };
-        let full = frame::layout(&self.frame, self.size.0, self.size.1, true, cx).body;
+        let full = frame::layout_in(&self.frame, self.size, true, fit_rules(cx).column(self.size.0, self.natural), cx).body;
         let mut zoomed = self.zoomed.clone();
         at(&mut zoomed, self.fit);
         let part = F::part_not_recorded(model);
@@ -305,6 +305,7 @@ impl<T> Presses<T> {
 struct FrameInputs {
     content: FrameContent,
     size: (f32, f32),
+    column: Option<f32>,
     shows: bool,
     hover: Option<FrameControl>,
     keyed: Option<KeyStop>,
@@ -726,12 +727,13 @@ impl<F: Family> Panel<F> {
         let held = self.held(cx);
         let (full, measured) = {
             let presented = backed(presented(&self.frame, self.steady, self.playing, held), self.drill());
+            let column = fit_rules(cx).column(self.size.0, self.natural);
             let unchanged = self.frame_inputs.as_ref().is_some_and(|f| {
-                f.content == *presented && f.size == self.size && f.shows == shows && f.hover == self.hover && f.keyed == self.keyed && f.lit == self.lit() && f.reduced == self.reduced
+                f.content == *presented && f.size == self.size && f.column == column && f.shows == shows && f.hover == self.hover && f.keyed == self.keyed && f.lit == self.lit() && f.reduced == self.reduced
             });
             if !unchanged || self.frame_layout.is_none() {
-                self.frame_layout = Some(frame::layout(&presented, self.size.0, self.size.1, shows, cx));
-                self.frame_inputs = Some(FrameInputs { content: presented.clone().into_owned(), size: self.size, shows, hover: self.hover, keyed: self.keyed, lit: self.lit(), reduced: self.reduced });
+                self.frame_layout = Some(frame::layout_in(&presented, self.size, shows, column, cx));
+                self.frame_inputs = Some(FrameInputs { content: presented.clone().into_owned(), size: self.size, column, shows, hover: self.hover, keyed: self.keyed, lit: self.lit(), reduced: self.reduced });
                 self.frame_stamp = Stamp::fresh();
             }
             let fl = self.frame_layout.as_ref().expect("frame layout");
@@ -817,7 +819,7 @@ impl<F: Family> Panel<F> {
             self.out.forget();
             self.out.begin();
             self.frame_layout = Some(frame::layout(&self.frame, self.size.0, self.size.1, false, cx));
-            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, shows: false, hover: self.hover, keyed: self.keyed, lit: self.lit(), reduced: self.reduced });
+            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, column: None, shows: false, hover: self.hover, keyed: self.keyed, lit: self.lit(), reduced: self.reduced });
             self.frame_stamp = Stamp::fresh();
             let fl = self.frame_layout.as_ref().expect("frame layout");
             let (content, hover, lit, reduced) = (&self.frame, self.hover, self.lit(), self.reduced);
@@ -839,6 +841,11 @@ impl<F: Family> Panel<F> {
         if targets > live + live {
             let live: std::collections::HashSet<Key> = self.scene.hit_keys().collect();
             self.out.retain_targets(|k| live.contains(k));
+        }
+        let column = fit_rules(cx).column(self.size.0, self.natural);
+        if self.fault.is_none() && self.frame_inputs.as_ref().is_some_and(|f| f.column != column) {
+            self.dirty = true;
+            return self.rebuild(cx, fades);
         }
         true
     }
@@ -1122,6 +1129,11 @@ impl<F: Family> Panel<F> {
             return Some(Tooltip::new(note.to_string(), None, Vec::new(), rect));
         }
         let (model, layout) = self.shown()?;
+        if let Some(KeyStop::Body(at)) = self.keyed
+            && let Some((target, rect)) = F::stops(model, layout).into_iter().nth(usize::from(at))
+        {
+            return F::tooltip(model, layout, &target, Some(rect)).map(|tip| Tooltip { pinned: F::pinned(&self.state, &target), ..tip });
+        }
         let target = F::pointed(model, &self.state, layout)?;
         let tip = F::tooltip(model, layout, &target, self.posed(&target))?;
         Some(Tooltip { pinned: F::pinned(&self.state, &target), ..tip })

@@ -54,12 +54,12 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
         Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
     };
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let t = &state.table;
     let (owner, kind, at) = (t.column(FACTION.key), t.column(POOL.key), t.column(AMOUNT.key));
     if let Some(why) = status_refusal(state, RESEARCH_STATUS_KEY, at) {
-        return Err(why.into());
+        return Err(views::not_recorded(why));
     }
     let header_key = research_key(&faction.key);
     let mut header_val: Option<Value> = None;
@@ -81,12 +81,12 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
     let base_val = match header_val {
         None => {
             if let Some(why) = status_refusal(state, UNLOCKS_STATUS_KEY, at) {
-                return Err(why.into());
+                return Err(views::not_recorded(why));
             }
-            return Err(NO_RESEARCH_POOL.to_owned().into());
+            return Err(views::not_recorded(NO_RESEARCH_POOL));
         }
-        Some(Value::NotApplicable(why)) => return Err(why.as_str().to_owned().into()),
-        Some(Value::NotRecorded(why)) if members.is_empty() && why.as_str() == NO_RESEARCH_ROW => return Err(why.as_str().to_owned().into()),
+        Some(Value::NotApplicable(why)) => return Err(views::not_recorded(why.as_str().to_owned())),
+        Some(Value::NotRecorded(why)) if members.is_empty() && why.as_str() == NO_RESEARCH_ROW => return Err(views::not_recorded(why.as_str().to_owned())),
         Some(v) => v,
     };
     let mut b = BarsBuilder::race(hour, "Scientist base", Format::Number(NumberFormat::new(2)));
@@ -115,12 +115,12 @@ fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_
         Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
     };
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let t = &state.table;
     let (owner, kind, at) = (t.column(FACTION.key), t.column(POOL.key), t.column(AMOUNT.key));
     if let Some(why) = status_refusal(state, DOCTRINE_STATUS_KEY, at) {
-        return Err(why.into());
+        return Err(views::not_recorded(why));
     }
     let mut doctrines: Vec<(&str, Who)> = Vec::new();
     for row in 0..t.len() {
@@ -269,7 +269,7 @@ mod tests {
         assert_eq!(r10.rows.cell(m0, r_name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("W00"));
         assert_eq!(r10.rows.cell(m1, r_name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("W01"));
         assert_eq!(r10.rows.cell(m0, ro_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Sharing"));
-        assert_eq!(run(&RESEARCH_VIEW, 10, "W02").unwrap_err(), views::Blocked::from(RESEARCH_LOCKED), "locked research pool says so");
+        assert_eq!(run(&RESEARCH_VIEW, 10, "W02").unwrap_err(), views::not_recorded(RESEARCH_LOCKED), "locked research pool says so");
         assert!(run(&RESEARCH_VIEW, 21, "W00").unwrap_err().to_string().contains("research"), "unread FactionResearch refuses research view");
 
         let d10 = run(&DOCTRINE_VIEW, 10, "W00").unwrap();

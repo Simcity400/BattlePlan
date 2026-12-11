@@ -24,7 +24,7 @@ def settings(root):
     try:
         return json.loads((root / "settings.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"cap": 3, "boat": False}
+        return {"cap": 12, "boat": False}
 
 
 def live(root, prefix):
@@ -105,21 +105,46 @@ def spillable(args, root, portable):
     return True
 
 
+RELEASE_PROFILES = frozenset({"release", "release-lto"})
+
+
+def is_release_profile(args):
+    """Whether a Cargo command targets a release profile rather than dev or dev-app."""
+    flags = args[:args.index("--")] if "--" in args else args
+    for index, arg in enumerate(flags):
+        if arg in {"--release", "-r"}:
+            return True
+        if arg.startswith("--profile=") and arg.split("=", 1)[1] in RELEASE_PROFILES:
+            return True
+        if arg == "--profile" and index + 1 < len(flags) and flags[index + 1] in RELEASE_PROFILES:
+            return True
+    return False
+
+
+def local_env(args, environ=None):
+    """Lower mbx scheduler priority on release builds so dev checks and tests keep a fast lane."""
+    base = os.environ if environ is None else environ
+    if not is_release_profile(args) or "MBX_SCHED_PRIORITY" in base:
+        return None
+    return {**base, "MBX_SCHED_PRIORITY": "low"}
+
+
 def run_local(args, slot):
     """Cargo inherits the slot so it still counts if the scheduling process is terminated."""
     program = shutil.which("cargo")
     if program is None:
         raise FileNotFoundError("cargo is not on PATH")
+    env = local_env(args)
     if os.name == "nt":
         import msvcrt
         handle = msvcrt.get_osfhandle(slot.fileno())
         os.set_handle_inheritable(handle, True)
         try:
             startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": [handle]})
-            return subprocess.call([program, *args], startupinfo=startup)
+            return subprocess.call([program, *args], env=env, startupinfo=startup)
         finally:
             os.set_handle_inheritable(handle, False)
-    return subprocess.call([program, *args], pass_fds=(slot.fileno(),))
+    return subprocess.call([program, *args], env=env, pass_fds=(slot.fileno(),))
 
 
 def main(args):

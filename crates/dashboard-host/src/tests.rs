@@ -990,11 +990,11 @@ fn counted(_: &views::Options, state: &State, _: &dataset::rows::Population, _: 
     PROJECTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut b = widget_table::TableBuilder::new(hour);
     let value = b.figure("value", "Battalions", widget_core::Format::Integer).id();
-    let total = state.table.column("battalions").ok_or("no totals")?;
+    let total = state.table.column("battalions").ok_or("no totals").map_err(views::not_recorded)?;
     for (i, row) in state.table.rows().iter().enumerate() {
-        b.row(row.key.as_str()).value(value, state.table.cell(i, total).value().cloned().ok_or("no value")?);
+        b.row(row.key.as_str()).value(value, state.table.cell(i, total).value().cloned().ok_or("no value").map_err(views::not_recorded)?);
     }
-    b.build().map_err(|e| e.to_string()).map_err(Into::into)
+    b.build().map_err(|e| e.to_string()).map_err(views::not_recorded)
 }
 
 static COUNTED: views::View = views::View {

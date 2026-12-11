@@ -36,6 +36,10 @@ pub fn targets<T: Hash + Clone>(out: &mut Out<T>, key: Key, entries: &[LegendEnt
     }
 }
 
+pub fn stops<T>(entries: &[LegendEntry], places: &[Rect], target: impl Fn(Arc<str>) -> T) -> Vec<(T, Rect)> {
+    entries.iter().zip(places).filter_map(|(e, rect)| e.id.clone().map(|id| (target(id), *rect))).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

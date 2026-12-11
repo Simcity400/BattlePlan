@@ -193,6 +193,10 @@ impl Family for HeatLanes {
         out
     }
 
+    fn stops(_: &LanesModel, layout: &LanesLayout) -> Vec<(LaneTarget, Rect)> {
+        layout.legend_marks.hits.iter().map(|(rect, id, _)| (LaneTarget::Legend(id.clone()), *rect)).collect()
+    }
+
     fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget, _: Option<Rect>) -> Option<Tooltip> {
         tooltip(model, layout, target)
     }

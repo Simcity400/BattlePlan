@@ -138,16 +138,16 @@ fn chosen(options: &Options, beside: &Beside<'_>) -> Result<(Labels, usize), vie
         return Err(views::common::choose_country());
     };
     match beside.of(&dataset::holders::HOLDERS) {
-        None => return Err(NO_HOLDERS.to_owned().into()),
-        Some(Side::Without(why)) => return Err(why.to_string().into()),
+        None => return Err(views::not_recorded(NO_HOLDERS)),
+        Some(Side::Without(why)) => return Err(views::not_recorded(why)),
         Some(Side::Read(holders)) => {
             if let Some(why) = &holders.missing {
-                return Err(why.to_string().into());
+                return Err(views::not_recorded(why));
             }
         }
     }
     let labels = Labels::of(beside);
-    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
     let country = match tenancy.countries(tag) {
         [] => return Err(views::common::country_absent()),
         [one] => *one,
@@ -280,13 +280,13 @@ fn merged(mut gaps: Vec<Gap>, first: i32) -> Vec<Gap> {
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, shown: Shown) -> Result<Valid<TimelineModel>, views::Blocked> {
     if !matches!(slice.window.base, Base::History { .. }) {
-        return Err(NOT_HISTORY.to_owned().into());
+        return Err(views::not_recorded(NOT_HISTORY));
     }
     let (labels, country) = chosen(options, beside)?;
     let tag = options.country(COUNTRY.name).unwrap_or_default();
     let first = slice.window.first;
     let hour = hour.min(slice.through).max(first);
-    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
     let stints = tenancy.stints(country, first, hour);
     let (runs, gaps) = replay(slice, hour);
     let names = Names::of(beside);
@@ -307,7 +307,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, sho
             let count = spirit_lanes(&mut b, &names, tag, held, show_ended, options.toggle(ICONS.name));
             if count == 0 {
                 let sentence = if had_any { NO_ACTIVE_SPIRITS } else { NO_SPIRITS };
-                b.empty(Text::new(sentence).map_err(|e| e.to_string())?);
+                b.empty(Text::new(sentence).map_err(|e| e.to_string()).map_err(views::not_recorded)?);
             }
         }
         Shown::Slotted => {
@@ -317,7 +317,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, sho
                 count += slot_lanes(&mut b, &names, tag, (picks.state, &key, name), &held, dark_now, options.toggle(ICONS.name));
             }
             if count == 0 {
-                b.empty(Text::new(NO_IDEAS).map_err(|e| e.to_string())?);
+                b.empty(Text::new(NO_IDEAS).map_err(|e| e.to_string()).map_err(views::not_recorded)?);
             }
         }
     }
@@ -362,6 +362,8 @@ fn spirit_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, held: Vec
         }
         lanes.entry(h.idea).or_default().push(h);
     }
+    let ended = |idea: &u32| lanes[idea].last().is_some_and(|h| h.end.is_some());
+    order.sort_by_key(ended);
     let mut shown = 0;
     for idea in order {
         let runs = &lanes[&idea];
@@ -511,7 +513,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
     let target = hour.min(slice.through).max(first);
     let base = model.hour;
     let (labels, country) = chosen(options, beside)?;
-    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
     let slots: BTreeSet<u32> = tenancy.stints(country, first, target).into_iter().filter_map(|(slot, ..)| u32::try_from(slot).ok()).collect();
     let open_gap = model.spec.0.gaps.last().is_some_and(|g| g.last.is_none());
     let quiet = target >= base
