@@ -20,7 +20,7 @@ use crate::casualty_totals::LAST_HOUR;
 
 pub const NOT_READ: &str = "This country's casualties were not read at this hour";
 pub const UNHELD: &str = "This country was not held at this hour.";
-pub const NONE_YET: &str = "No casualties between these countries yet.";
+pub const NONE_YET: &str = "No country has taken war casualties from another yet";
 pub const OUTSIDE_SELECTION: &str = "Outside selected group";
 pub const NO_COUNTRY: &str = "Choose a country to see its casualties with each opponent";
 pub const NO_OPPONENT: &str = "No Casualties Yet";
@@ -236,7 +236,9 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
     };
     if chosen_tags.is_empty() {
         if everyone.is_empty() {
-            return Err(NONE_YET.to_owned());
+            let mut b = MatrixBuilder::new(hour, scale());
+            b.empty_because(NO_OPPONENT, NONE_YET);
+            return b.build().map_err(|e| e.to_string());
         }
         let (kept, empty) = topped(everyone.iter().copied().collect(), &read.owners, (&dealt_totals, &taken_totals), options.count(TOP.name));
         shown.extend(kept);
