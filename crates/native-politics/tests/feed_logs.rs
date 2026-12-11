@@ -451,7 +451,8 @@ fn marked(sequence: u64, hour: i32, change: EventFeedScriptChange) -> EventFeedE
     EventFeedEvent { generation: LOADED, script: Some(EventFeedScript { change: Some(change), ..EventFeedScript::default() }), ..pending(sequence, hour, EventFeedSource::ScriptState, 0, None) }
 }
 
-fn across_a_load() -> Campaign {
+fn across_a_load(first_read_whole: bool) -> Campaign {
+    let sampled = if first_read_whole { 8 } else { 9 };
     let rec = dataset::testing::recording_runs(&[(0, 8), (8, 8)], |s, run, ord| {
         let h = i32::try_from(ord).unwrap() + if run == 0 { 0 } else { 8 };
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
@@ -461,7 +462,7 @@ fn across_a_load() -> Campaign {
             (0, 1) => (vec![FeedEventRow { instance: Some(FLOOD), ..edge(1, h, feed_logs::SCRIPT_EVENT, KRR, MNN, "synth_event_flood") }], vec![registered(1, h, 1, FLOOD, FLOOD_DUE, (0, 0))], b""),
             (0, 2) => (vec![FeedEventRow { instance: Some(COMET), ..edge(2, h, feed_logs::NEWS_EVENT, 0, KRR, "synth_news_comet") }], vec![registered(2, h, 1, COMET, 30, (0, 0))], b""),
             (0, 3) => (vec![FeedEventRow { instance: Some(ROCKFALL), ..edge(3, h, feed_logs::SCRIPT_EVENT, MNN, KRR, "synth_event_flood") }], vec![registered(3, h, 1, ROCKFALL, 11, (0, 0))], b""),
-            (1, 8) => (
+            (1, h) if h == sampled => (
                 Vec::new(),
                 vec![
                     marked(1, h, EventFeedScriptChange::PendingBaseline),
@@ -480,7 +481,12 @@ fn across_a_load() -> Campaign {
             _ => (Vec::new(), Vec::new(), b""),
         };
         let generation = if run == 0 { 1 } else { LOADED };
-        snapshot(s, TableId::EventFeedHistory, &[EventFeedHistoryRow { generation, script_tokens: tokens.to_vec(), ..history_pack(h, events) }]);
+        let (coverage, script_refusals) = match (run, h) {
+            (1, 8) if !first_read_whole => (EventFeedCoverage::Unavailable, 1),
+            (1, h) if h == sampled && !first_read_whole => (EventFeedCoverage::Partial, 0),
+            _ => (EventFeedCoverage::Complete, 0),
+        };
+        snapshot(s, TableId::EventFeedHistory, &[EventFeedHistoryRow { generation, coverage, script_refusals, script_tokens: tokens.to_vec(), ..history_pack(h, events) }]);
         snapshot(s, TableId::FeedEvents, &feed);
     });
     Campaign {
@@ -494,23 +500,31 @@ fn across_a_load() -> Campaign {
 
 #[test]
 fn an_event_awaiting_at_a_load_is_answered_or_expires_in_the_session_that_loaded_the_game_holding_it() {
-    let campaign = across_a_load();
-    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&CHOICES_DATASET), &CHOICES.instance(CHOICES.defaults()));
-    let born = |page: &Page, hour: i32| page.rows.iter().find(|row| row.occurrence.born == hour).map(|row| row.occurrence.clone()).unwrap();
-    let held = baked.page(9, all());
-    assert_eq!(why(&born(&held, 1).cells[choice::OPTION]).as_deref(), Some(feed_logs::AWAITING), "the loaded game holds the same pending event, so it still awaits a choice");
-    assert!(
-        matches!(&born(&held, 2).cells[choice::OPTION], Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == format!("Answered or expired while the game was paused on {}", widget_data::date::format_day(8))),
-        "the loaded game no longer holds it, and the recording did not see how it ended: {:?}", born(&held, 2).cells[choice::OPTION]
-    );
-    let chosen = baked.page(10, all());
-    assert_eq!(chosen.total, 3, "the choice made after the load continues the event's own occurrence");
-    let flood = born(&chosen, 1);
-    assert_eq!(words(&flood.cells[choice::OPTION]).as_deref(), Some("Build levees"));
-    assert_eq!(flood.cells[choice::RESOLVED], Cell::Int(10));
-    let expired = born(&baked.page(12, all()), 3);
-    assert!(matches!(&expired.cells[choice::OPTION], Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == feed_logs::EXPIRED), "{:?}", expired.cells[choice::OPTION]);
-    assert_eq!(expired.cells[choice::RESOLVED], Cell::Int(12));
+    for first_read_whole in [true, false] {
+        let campaign = across_a_load(first_read_whole);
+        let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&CHOICES_DATASET), &CHOICES.instance(CHOICES.defaults()));
+        let born = |page: &Page, hour: i32| page.rows.iter().find(|row| row.occurrence.born == hour).map(|row| row.occurrence.clone()).unwrap();
+        let held = baked.page(9, all());
+        assert_eq!(why(&born(&held, 1).cells[choice::OPTION]).as_deref(), Some(feed_logs::AWAITING), "the loaded game holds the same pending event, so it still awaits a choice, first read whole: {first_read_whole}");
+        let gone = if first_read_whole {
+            format!("Answered or expired while the game was paused on {}", widget_data::date::format_day(8))
+        } else {
+            format!("Feed events were not recorded in full from {}", widget_data::date::format_date_time(8))
+        };
+        assert!(
+            matches!(&born(&held, 2).cells[choice::OPTION], Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == gone),
+            "the loaded game no longer holds it, and the recording did not see how it ended: {:?}", born(&held, 2).cells[choice::OPTION]
+        );
+        let chosen = baked.page(10, all());
+        assert_eq!(chosen.total, 3, "the choice made after the load continues the event's own occurrence");
+        let flood = born(&chosen, 1);
+        assert_eq!(words(&flood.cells[choice::OPTION]).as_deref(), Some("Build levees"));
+        assert_eq!(flood.cells[choice::RESOLVED], Cell::Int(10));
+        assert_eq!(flood.children.iter().map(|child| words(&child.cells[choice::NAME])).collect::<Vec<_>>(), [Some("Country event fired".to_owned()), Some(feed_logs::CHOSEN.to_owned())], "with the row the earlier session wrote when it fired");
+        let expired = born(&baked.page(12, all()), 3);
+        assert!(matches!(&expired.cells[choice::OPTION], Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == feed_logs::EXPIRED), "{:?}", expired.cells[choice::OPTION]);
+        assert_eq!(expired.cells[choice::RESOLVED], Cell::Int(12));
+    }
 }
 
 const ENVOY_TITLE: &str = "[From.GetNameDef] Sends an Envoy";

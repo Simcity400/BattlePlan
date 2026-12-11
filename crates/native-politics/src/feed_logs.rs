@@ -1772,6 +1772,7 @@ impl FeedLog {
         let which = self.which;
         let touched: Vec<u64> = self.occurrences.iter().filter(|(_, o)| o.touched).map(|(&id, _)| id).collect();
         let mut ended_any = false;
+        let held: std::collections::HashSet<u64> = if which == Which::Choices { self.open.iter().map(|(_, &id)| id).collect() } else { std::collections::HashSet::new() };
         for id in touched {
             let Some(occurrence) = self.occurrences.get_mut(&id) else { continue };
             occurrence.touched = false;
@@ -1802,7 +1803,7 @@ impl FeedLog {
             self.keyed.set(&RowKey::new(id.to_string()), named);
             let children = std::mem::take(&mut occurrence.children);
             let born = occurrence.born;
-            let ended = which == Which::Choices && matches!(occurrence.card_status, Some(CardStatus::Completed | CardStatus::TimedOut));
+            let ended = which == Which::Choices && (matches!(occurrence.card_status, Some(CardStatus::Completed | CardStatus::TimedOut)) || (occurrence.card_status == Some(CardStatus::Active) && !held.contains(&id)));
             match occurrence.index.take() {
                 Some(index) => self.out.born(Birth { id, index, cells, children }),
                 None => self.out.amend(Amendment { index: Vec::new(), born, id, cells, children }),
@@ -1862,9 +1863,6 @@ impl FeedLog {
             Ok(pack) => pack.coverage != EventFeedCoverage::Complete || pack.script_refusals != 0,
             Err(_) => true,
         };
-        if let (false, Ok(pack), Some(seam)) = (lost, &pack, self.joined) {
-            self.take_up(seam, self.history.tokens(history), pack);
-        }
         let mut answered = std::collections::HashSet::new();
         for event in pack.iter().flat_map(|pack| &pack.events) {
             let Some(script) = event.script else { continue };
@@ -1908,6 +1906,9 @@ impl FeedLog {
                 }
             }
         }
+        if let (Ok(pack), Some(seam)) = (&pack, self.joined) {
+            self.take_up(seam, self.history.tokens(history), pack);
+        }
     }
 }
 
@@ -1948,9 +1949,16 @@ impl FeedLog {
                     occurrence.unread = None;
                     occurrence.touched = true;
                 }
-            } else if occurrence.unread.is_none() {
-                occurrence.unread = Some(why.clone());
-                occurrence.touched = true;
+            } else {
+                self.open.remove(&(generation, instance));
+                if occurrence.unread.is_none() {
+                    occurrence.unread = Some(why.clone());
+                    occurrence.touched = true;
+                } else if !occurrence.touched {
+                    let born = occurrence.born;
+                    self.occurrences.remove(&id);
+                    self.out.close(born, id);
+                }
             }
         }
     }
@@ -2175,6 +2183,7 @@ mod tests {
         let unanswered = super::Unanswered::Awaiting;
         let mut cells = vec![widget_data::model::Cell::Empty; super::CHOICES.columns.len()];
         cells[super::choice::EXPIRES] = widget_data::model::Cell::Int(due);
+        log.open.insert((0, id), id);
         log.occurrences.insert(
             id,
             super::Occurrence {
