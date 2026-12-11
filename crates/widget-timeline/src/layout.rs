@@ -48,7 +48,7 @@ pub struct TimelineState {
 pub enum Mark {
     Rect { rect: Tween<Rect>, radius: f32, ink: Color },
     Hatch { rect: Tween<Rect>, radius: f32 },
-    Stripes { rect: Tween<Rect>, radius: f32, ink: Color },
+    Stripes { rect: Tween<Rect>, radius: f32 },
     Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
     Text { origin: Tween<Point>, text: ShapedText, ink: Color },
     Art { rect: Rect, art: widget_core::Art, radius: f32, alone: bool },
@@ -666,7 +666,7 @@ pub fn legend_entries(model: &TimelineModel, series: &Dealt<u8>, alike: &[Paint]
     for e in &spec.legend {
         let colour = ink_of(drawn(series, e.paint), cx);
         let striped = drawn(series, e.paint).is_some_and(|p| alike.contains(&p));
-        let pattern = if striped { widget_core::paint::Pattern::Hatched } else { widget_core::paint::Pattern::Solid };
+        let pattern = if striped { widget_core::paint::Pattern::Striped } else { widget_core::paint::Pattern::Solid };
         out.push(LegendEntry { pattern, ..LegendEntry::new(said(&e.label, facts::LABEL).drawn, colour).toggles(e.id(), &spec.hidden) });
     }
     out
@@ -1543,7 +1543,7 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
             out.push(run(last));
             out.push(Mark::Rect { rect: Tween::new(Rect::new(x0, y0, xe0, y1), Rect::new(x0, y0, xe1, y1)), radius, ink });
             if drawn(c.series, first.paint).is_some_and(|p| c.alike.contains(&p)) {
-                out.push(Mark::Stripes { rect: Tween::new(Rect::new(x0, y0, xe0, y1), Rect::new(x0, y0, xe1, y1)), radius, ink: cx.ink(scene_style::ColourRole::GlassPanelFlat) });
+                out.push(Mark::Stripes { rect: Tween::new(Rect::new(x0, y0, xe0, y1), Rect::new(x0, y0, xe1, y1)), radius });
             }
             let edge = (f64::from(cx.styles.table.partial_tab_w) * scale.grain) as f32;
             if first.since == Since::By {

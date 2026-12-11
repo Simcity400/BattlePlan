@@ -1190,6 +1190,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "flow.centreMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "flow.totalMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "flow.ribbonMark", ink: Ink::Role(ColourRole::TextSecondary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
+        Pairing { name: "flow.litEdgeMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "card.partialMark", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "card.chevronInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "card.battleWordInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
@@ -6697,6 +6698,7 @@ pub struct FlowStyle {
     pub centre_mark: ColourRole,
     pub total_mark: ColourRole,
     pub ribbon_mark: ColourRole,
+    pub lit_edge_mark: ColourRole,
 }
 
 impl FlowStyle {
@@ -6743,6 +6745,7 @@ impl FlowStyle {
         centre_mark: ColourRole::TextPrimary,
         total_mark: ColourRole::TextPrimary,
         ribbon_mark: ColourRole::TextSecondary,
+        lit_edge_mark: ColourRole::TextPrimary,
     };
 
     fn at(d: &Self, scale: Scale) -> Self {
@@ -6789,11 +6792,12 @@ impl FlowStyle {
             centre_mark: d.centre_mark,
             total_mark: d.total_mark,
             ribbon_mark: d.ribbon_mark,
+            lit_edge_mark: d.lit_edge_mark,
         }
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("flow", &["labelWidthMin", "labelWidthMax", "nameMinWidth", "ribbonMinSpan", "ribbonCentredMinSpan", "ribbonMinRatio", "ribbonSpanRatio", "nodeBarWidth", "centreBarWidth", "nodeGap", "labelMin", "labelGap", "nodeMaxHeight", "flagW", "flagH", "flagGap", "headerHeight", "bodyGap", "centreLabelHeight", "centreLabelGap", "ribbonMin", "missingRibbonHeight", "totalMarkWidth", "ribbonOpacity", "ribbonHoverOpacity", "othersOpacity", "ribbonCurvature", "nameFont", "nameStrongFont", "tinyTopCount", "figureFont", "headerFont", "nameInk", "mutedInk", "figureInk", "headerInk", "missingInk", "nodeMark", "othersMark", "centreMark", "totalMark", "ribbonMark"])?;
+        let t = r.family("flow", &["labelWidthMin", "labelWidthMax", "nameMinWidth", "ribbonMinSpan", "ribbonCentredMinSpan", "ribbonMinRatio", "ribbonSpanRatio", "nodeBarWidth", "centreBarWidth", "nodeGap", "labelMin", "labelGap", "nodeMaxHeight", "flagW", "flagH", "flagGap", "headerHeight", "bodyGap", "centreLabelHeight", "centreLabelGap", "ribbonMin", "missingRibbonHeight", "totalMarkWidth", "ribbonOpacity", "ribbonHoverOpacity", "othersOpacity", "ribbonCurvature", "nameFont", "nameStrongFont", "tinyTopCount", "figureFont", "headerFont", "nameInk", "mutedInk", "figureInk", "headerInk", "missingInk", "nodeMark", "othersMark", "centreMark", "totalMark", "ribbonMark", "litEdgeMark"])?;
         Ok(Self {
             label_width_min: t.real("labelWidthMin")?,
             label_width_max: t.real("labelWidthMax")?,
@@ -6837,6 +6841,7 @@ impl FlowStyle {
             centre_mark: t.colour("centreMark")?,
             total_mark: t.colour("totalMark")?,
             ribbon_mark: t.colour("ribbonMark")?,
+            lit_edge_mark: t.colour("litEdgeMark")?,
         })
     }
 }

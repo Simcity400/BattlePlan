@@ -2099,5 +2099,5 @@ fn two_sides_the_game_paints_alike_are_told_apart_by_stripes_on_the_later_ones_r
     assert!(!striped("c"), "a side whose colour stands apart stays plain");
     let keys = crate::layout::legend_entries(&m, &d.layout.series, &d.layout.alike, &kit.cx());
     let pattern = |label: &str| keys.iter().find(|e| e.label == label).map(|e| e.pattern);
-    assert_eq!((pattern("Arvenia"), pattern("Belmont"), pattern("Cordia")), (Some(widget_core::paint::Pattern::Solid), Some(widget_core::paint::Pattern::Hatched), Some(widget_core::paint::Pattern::Solid)), "the key shows the stripes beside the later side's name");
+    assert_eq!((pattern("Arvenia"), pattern("Belmont"), pattern("Cordia")), (Some(widget_core::paint::Pattern::Solid), Some(widget_core::paint::Pattern::Striped), Some(widget_core::paint::Pattern::Solid)), "the key shows the stripes beside the later side's name");
 }

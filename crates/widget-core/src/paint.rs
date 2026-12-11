@@ -28,6 +28,10 @@ pub fn hatch(cx: &Ctx<'_>, radius: f32) -> Hatch {
     }
 }
 
+pub fn stripes(cx: &Ctx<'_>, radius: f32) -> Hatch {
+    hatch_in(cx, cx.ink(scene_style::ColourRole::GlassPanelFlat), radius)
+}
+
 pub fn hatch_in(cx: &Ctx<'_>, line: Color, radius: f32) -> Hatch {
     Hatch { pitch: cx.styles.frame.hatch_pitch, width: cx.stroke(StrokeRole::Hatch), radius, line, ground: Color::TRANSPARENT }
 }
@@ -167,6 +171,7 @@ pub enum Pattern {
     #[default]
     Solid,
     Hatched,
+    Striped,
     Outlined,
     Words,
     Stroke,
@@ -365,6 +370,9 @@ pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entrie
                 out.b.hatch(k, sw, &hatch(cx, radius));
             } else if e.pattern == Pattern::Hatched {
                 out.b.hatch(k, sw, &hatch_in(cx, e.colour, radius));
+            } else if e.pattern == Pattern::Striped {
+                out.b.rect(k, sw, &swatch(e.colour, radius, cx));
+                out.b.hatch(k.child("stripes"), sw, &stripes(cx, radius));
             } else if e.pattern == Pattern::Outlined {
                 out.b.rect(k, sw, &outline_in(cx, e.colour, radius));
             } else if let Some(dash) = e.dash.or((e.pattern == Pattern::Stroke).then_some((0.0, 0.0))) {

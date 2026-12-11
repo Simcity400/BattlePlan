@@ -602,7 +602,8 @@
    "sparsePointCount",
    "wheelZoomRatio",
    "minZoomCount",
-   "dimOpacity",
+   "dimOpacity",
+
    "followRestOpacity",
    "readoutPlotMin",
    "readoutFigureFont",
@@ -1272,7 +1273,8 @@
    "othersMark",
    "centreMark",
    "totalMark",
-   "ribbonMark"
+   "ribbonMark",
+   "litEdgeMark"
   ],
   "card": [
    "padX",

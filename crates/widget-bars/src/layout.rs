@@ -138,6 +138,7 @@ pub struct Cols {
     pub head: Vec<usize>,
     pub series: Dealt<Arc<str>>,
     pub rows: Dealt<RowKey>,
+    pub alike: Vec<Arc<str>>,
 }
 
 impl Cols {
@@ -176,6 +177,7 @@ impl Cols {
             other_paint: None,
             series: Dealt::default(),
             rows: Dealt::default(),
+            alike: Vec::new(),
             head: [col::RANK, col::ART, col::NAME, col::SECTION, col::COUNTRY].iter().filter_map(|k| c(k)).collect(),
         }
     }
@@ -225,6 +227,18 @@ impl Cols {
             self.other.sort_unstable();
             self.other_paint = Some(other);
         }
+        let mut kept: Vec<scene_style::Srgb8> = Vec::new();
+        self.alike.clear();
+        for &c in self.parts.iter().filter(|&&c| !hatched.contains(&column(c).key)) {
+            let Some(paint) = self.part_paint(t, c) else { continue };
+            let drawn = paint.resolve(tokens);
+            let drawn = scene_style::Srgb8::new(drawn.r(), drawn.g(), drawn.b());
+            if matches!(paint, Paint::Recorded(_)) && kept.iter().any(|&k| !scene_style::series_apart(k, drawn)) {
+                self.alike.push(column(c).key.clone());
+            } else {
+                kept.push(drawn);
+            }
+        }
         let row = |i: usize| t.rows()[i].key.clone();
         let opp = |i: usize| cell(t, i, self.opp).key().cloned();
         let own = (0..t.len()).filter_map(|i| cell(t, i, self.paint).paint().map(|p| (row(i), p)));
@@ -246,6 +260,7 @@ impl Cols {
         let mut cols = Cols::of(to);
         cols.series = self.series.clone();
         cols.rows = self.rows.clone();
+        cols.alike.clone_from(&self.alike);
         if self.other.is_empty() {
             return cols;
         }
@@ -1124,7 +1139,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             .iter()
             .map(|&c| {
                 let column = &t.columns()[c];
-                LegendEntry { pattern: if spec.hatched.contains(&column.key) { Pattern::Hatched } else { Pattern::Solid }, ..LegendEntry::new(column.label.to_string(), cols.part_paint(t, c).map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens))) }.toggles(column.key.clone(), &spec.hidden).sized(Some(part_total(t, shown, c)))
+                LegendEntry { pattern: if spec.hatched.contains(&column.key) { Pattern::Hatched } else if cols.alike.contains(&column.key) { Pattern::Striped } else { Pattern::Solid }, ..LegendEntry::new(column.label.to_string(), cols.part_paint(t, c).map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens))) }.toggles(column.key.clone(), &spec.hidden).sized(Some(part_total(t, shown, c)))
             })
             .chain(other)
             .collect()
@@ -2388,6 +2403,9 @@ fn place(
                     match spec.hatched.contains(&p.key) {
                         true => r.marks.push(Mark::Hatched { axis: 0, rect, hatch: widget_core::paint::hatch_in(cx, pc, radius) }),
                         false => r.marks.push(Mark::Bar { axis: 0, rect, colour: pc, corners, radius, sign: Sign::Any }),
+                    }
+                    if cols.alike.contains(&p.key) {
+                        r.marks.push(Mark::Hatched { axis: 0, rect, hatch: widget_core::paint::stripes(cx, radius) });
                     }
                     let (x0, x1) = (s.from.0 as f32, s.from.1 as f32);
                     if let Some(share) = &p.share {

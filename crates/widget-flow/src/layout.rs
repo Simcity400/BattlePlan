@@ -6,7 +6,7 @@ use scene_style::RadiusRole;
 use widget_core::art::unshown;
 use widget_core::ctx::{FlagSet, baseline};
 use widget_core::fit::{Priority, Slot, allocate};
-use widget_core::model::RowKey;
+use widget_core::model::{Paint, RowKey};
 use widget_core::series::{Dealt, SeriesColours};
 use widget_core::legend_at::{self, LegendAt};
 use widget_core::paint::{LegendEntry, legend_fit, legend_height};
@@ -83,6 +83,7 @@ pub struct FlowState {
 pub enum Mark {
     Rect { rect: Tween<Rect>, radius: f32, ink: Color },
     Band { x: (f32, f32), edges: Tween<BandEdges>, curvature: f32, ink: Color },
+    Stripes { x: (f32, f32), edges: Tween<BandEdges>, curvature: f32 },
     Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
     Art { rect: Rect, art: Art, radius: f32 },
@@ -477,6 +478,7 @@ struct Ctxs<'a, 'b> {
     cx: &'a Ctx<'b>,
     state: &'a FlowState,
     senders: &'a Dealt<RowKey>,
+    alike: &'a [RowKey],
 }
 
 fn bar_rect(x: f32, w: f32, g: &NodeGeo, h: f32) -> Rect {
@@ -646,6 +648,38 @@ fn senders(model: &FlowModel, cols: &Cols, plan: &Plan, cx: &Ctx<'_>) -> Dealt<R
     SeriesColours::new(cx.tokens).deal(shown.collect::<Vec<_>>())
 }
 
+fn alike(model: &FlowModel, cols: &Cols, plan: &Plan, senders: &Dealt<RowKey>, cx: &Ctx<'_>) -> Vec<RowKey> {
+    let drawn: Vec<(RowKey, Paint)> = match model.spec.0.tint {
+        Tint::Sender => plan
+            .links
+            .iter()
+            .filter_map(|l| match &l.from {
+                End::Node(k) => model.nodes.position(k).and_then(|i| model.nodes.cell(i, cols.paint).paint()).and_then(|p| senders.paint(k, p)).map(|p| (k.clone(), p)),
+                End::Others(_) => None,
+            })
+            .collect(),
+        Tint::Own => cols.parts.iter().filter_map(|&(_, p)| {
+            let r = &model.parts.rows()[p];
+            cols.part_paint(r).map(|paint| (r.key.clone(), paint))
+        }).collect(),
+    };
+    let soft = model.spec.0.tint == Tint::Sender;
+    let (mut kept, mut alike): (Vec<(RowKey, scene_style::Srgb8)>, Vec<RowKey>) = (Vec::new(), Vec::new());
+    for (k, p) in drawn {
+        if kept.iter().any(|(seen, _)| *seen == k) || alike.contains(&k) {
+            continue;
+        }
+        let c = widget_core::paint::softened(p, soft, cx);
+        let c = scene_style::Srgb8::new(c.r(), c.g(), c.b());
+        if matches!(p, Paint::Recorded(_)) && kept.iter().any(|&(_, seen)| !scene_style::series_apart(seen, c)) {
+            alike.push(k);
+        } else {
+            kept.push((k, c));
+        }
+    }
+    alike
+}
+
 fn band_ink(c: &Ctxs<'_, '_>, from: &End) -> Color {
     let cx = c.cx;
     let soft = c.model.spec.0.tint == Tint::Sender;
@@ -714,6 +748,9 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
                     });
                     let ink = stripe_ink(c, &link.from, p.paint.map(|pt| pt.resolve(cx.tokens)), n);
                     pen.marks.push(Mark::Band { x, edges: curve.tween(&part_now, part_then.as_ref()), curvature: k, ink: alpha(ink, opacity) });
+                    if c.model.spec.0.tint == Tint::Own && c.alike.contains(p.key) {
+                        pen.marks.push(Mark::Stripes { x, edges: curve.tween(&part_now, part_then.as_ref()), curvature: k });
+                    }
                 }
                 if f.unattributed() || moving.is_some_and(|(_, (_, _, grows))| *grows) {
                     let rest_now = Ends { a: now.a + off_now, b: now.b + off_now, width: (now.width - off_now).max(0.0) };
@@ -723,6 +760,17 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
                 }
             }
             None => pen.marks.push(Mark::Band { x, edges: curve.tween(&now, then.as_ref()), curvature: k, ink: alpha(band_ink(c, &link.from), opacity) }),
+        }
+        if c.model.spec.0.tint == Tint::Sender && matches!(&link.from, End::Node(from) if c.alike.contains(from)) {
+            pen.marks.push(Mark::Stripes { x, edges: curve.tween(&now, then.as_ref()), curvature: k });
+        }
+        if lens(c.state) == Some(&target) {
+            let edge = cx.stroke(scene_style::StrokeRole::SeriesFocus).min(f32::midpoint(now.width, 0.0)).max(0.0);
+            let ink = cx.ink(st.lit_edge_mark);
+            let along = |ends: &Ends, inner: bool| if inner { Ends { a: ends.a + ends.width - edge, b: ends.b + ends.width - edge, width: edge } } else { Ends { width: edge, ..*ends } };
+            for inner in [false, true] {
+                pen.marks.push(Mark::Band { x, edges: curve.tween(&along(&now, inner), then.as_ref().map(|t| along(t, inner)).as_ref()), curvature: k, ink });
+            }
         }
     }
     let unread = st.missing_ribbon_height;
@@ -780,7 +828,7 @@ fn ends_names(c: &Ctxs<'_, '_>, link: &crate::plan::Link) -> (String, String) {
     (end_name(c.model, c.cols, c.plan, &link.from), end_name(c.model, c.cols, c.plan, &link.to))
 }
 
-fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], cx: &Ctx<'_>) -> Vec<LegendEntry> {
+fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], alike: &[RowKey], cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let shown = |fields: &[&str], s: &[Shown]| nodes.iter().chain(links).any(|p| p.marks.iter().any(|m| matches!(m, Mark::Shown { field, shown } if fields.contains(field) && s.contains(shown))));
     let spec = &model.spec.0;
     let mut entries = Vec::new();
@@ -790,7 +838,8 @@ fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], cx
             let r = &model.parts.rows()[p];
             let label = r.cells[cols.part_name].text().map_or_else(|| r.key.as_str().to_owned(), |t| crate::facts::text_of(t, "Part").drawn);
             let colour = cols.part_paint(r).map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| p.resolve(cx.tokens));
-            entries.push(LegendEntry::new(label, colour).toggles(Arc::from(r.key.as_str()), &spec.hidden).sized(Some(size(c))));
+            let pattern = if alike.contains(&r.key) { widget_core::paint::Pattern::Striped } else { widget_core::paint::Pattern::Solid };
+            entries.push(LegendEntry { pattern, ..LegendEntry::new(label, colour) }.toggles(Arc::from(r.key.as_str()), &spec.hidden).sized(Some(size(c))));
         }
     }
     let ground = cx.ink(cx.styles.missing.hatch_ground);
@@ -1018,12 +1067,13 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
             (g, nc, r)
         });
         let senders = senders(model, &cols, &plan, cx);
-        let c = Ctxs { model, cols: &cols, ix: &ix, plan: &plan, now: &now, geo: &geo, then: next_geo.as_ref().map(|g| (&g.0, &g.2)), columns: &columns, cx, state, senders: &senders };
+        let alike = alike(model, &cols, &plan, &senders, cx);
+        let c = Ctxs { model, cols: &cols, ix: &ix, plan: &plan, now: &now, geo: &geo, then: next_geo.as_ref().map(|g| (&g.0, &g.2)), columns: &columns, cx, state, senders: &senders, alike: &alike };
         let next_pair = next.zip(next_geo.as_ref().map(|g| &g.1));
         let links: Vec<Placed> = (0..plan.links.len()).filter_map(|l| place_link(&c, l, next_pair)).collect();
         let nodes: Vec<Placed> = (0..plan.entries.len()).map(|i| place_node(&c, i)).collect();
         let side_w = cx.styles.legend.side_width;
-        let entries = legend_fit(legend(model, &cols, &nodes, &links, cx), if at == LegendAt::Side { side_w } else { body.width() }, widget_core::paint::Fold { lines, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, None, at, cx);
+        let entries = legend_fit(legend(model, &cols, &nodes, &links, &alike, cx), if at == LegendAt::Side { side_w } else { body.width() }, widget_core::paint::Fold { lines, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, None, at, cx);
         let band = if entries.is_empty() || at == LegendAt::Side { 0.0 } else { legend_height(&entries, body.width(), body.height(), None, cx) };
         let side = if entries.is_empty() || at != LegendAt::Side { 0.0 } else { side_w };
         (plan, geo, columns, links, nodes, entries, (band, side), plot, split.legend)
