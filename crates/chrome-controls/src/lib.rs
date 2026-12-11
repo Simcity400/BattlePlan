@@ -10,6 +10,7 @@ pub mod segmented;
 pub mod status;
 pub mod switch;
 pub mod text;
+pub mod tip;
 pub mod update;
 
 pub use button::{Button, Kind, Lead, Size, badge, button, caption, icon_button, press};

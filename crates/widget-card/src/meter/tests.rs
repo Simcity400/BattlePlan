@@ -482,6 +482,14 @@ fn a_meter_note_shows_whole_then_its_short_form_and_is_never_cut() {
     let fallback = drawn_note(long, Some("13K / 16.2K"));
     assert!(fallback.contains(&"13K / 16.2K".to_owned()) && !fallback.iter().any(|t| t.starts_with("13,023")), "a note too wide shows its short form: {fallback:?}");
     assert!(!drawn_note(long, None).iter().any(|t| t.starts_with("13,023")), "a note too wide with no short form is left to the hover");
+
+    let mut b = MeterBuilder::new(1, "Progress", Format::Integer);
+    let _ = b.meter("wide", Who::named("Greater Italy"), known(80), known(100)).note(text(long)).short_note(text("13.0K / 16.2K"));
+    let _ = b.meter("fits", Who::named("Greater Italy"), known(92), known(100)).note(text("11 / 12")).short_note(text("11/12"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 900.0, 160.0);
+    let notes = |key: &str| placed(&d.layout, key).row.marks.iter().filter_map(|mk| if let crate::meter::row::Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()) } else { None }).filter(|t| t.contains('/')).collect::<Vec<_>>();
+    assert_eq!((notes("wide"), notes("fits")), (vec!["13.0K / 16.2K".to_owned()], vec!["11/12".to_owned()]), "when one row's note takes its short form, every row's does, so the column reads one way");
 }
 
 #[test]
@@ -1312,4 +1320,25 @@ fn a_meter_section_folds_its_rows_from_a_key_and_the_fold_is_saved_and_restored(
     assert_eq!(shown, ["land", "naval", "subs"], "its meters are not drawn, the next section's are");
     assert!(folded.layout.extent < open.layout.extent, "and the widget closes up");
     assert_eq!(MeterState::default().with_saved(&state.saved()).folded, state.folded, "the saved fold restores the same sections");
+}
+
+#[test]
+fn a_pair_flag_with_no_name_beside_it_carries_its_tag_when_its_picture_fails() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let failed = |tag: &str, name: &str| Who::named(name).art(Art::missing(tag, widget_core::flag::NOT_RECORDED));
+    let mut b = MeterBuilder::new(1, "Within Level", Format::Integer);
+    b.pair("GER>SLO", failed("GER", "German Reich"), failed("SLO", "Slovakia"), known(40), known(100));
+    let m = b.build().unwrap().into_model();
+    let cols = Cols::of(&m.rows);
+    let mut f = compose(&m.rows, &cols, &m.spec.0, 0);
+    let columns = Columns::fit(Presence::of(&m), figure_width(&f, &cx), 400.0, &m.spec.0, &cx);
+    let row = place(&mut f, None, (0.0, 400.0), &columns, &m.spec.0, &cx);
+    let mut out: Out<()> = Out::new();
+    let key = scene_marks::Key::of("pair meter");
+    crate::meter::row::draw(&mut out, key, &row, None, &cx);
+    let mut scene = Scene::new();
+    scene.reconcile(out.finish().0, Fades::NONE);
+    let tagged: Vec<bool> = row.marks.iter().enumerate().filter(|(_, mk)| matches!(mk, crate::meter::row::Mark::Art { .. })).map(|(n, _)| scene.painted_bounds(key.child(n).child("tag")).is_some()).collect();
+    assert_eq!(tagged, [true, false], "the overlord's flag stands without its name and carries its tag; the subject's sits beside its name and stays a plain hatch");
 }

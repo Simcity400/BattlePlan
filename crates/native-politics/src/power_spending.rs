@@ -62,7 +62,7 @@ const COLUMNS: [ColumnSpec; 11] = {
 
 pub static POWER_SPENDING: Descriptor = Descriptor {
     name: "politics.power-spending",
-    version: 4,
+    version: 5,
     title: "Power spending",
     shape: Shape::Table,
     key: "A parts table keyed by owner (TAG#slot), category (TAG#slot/category), the kind a category splits into where the recording's content definitions give one (TAG#slot/category/kind: a decision's category, an advisor's idea category) and item (TAG#slot/category/item, or TAG#slot/kind/item under a kind) for cumulative spending since the country's first covered hour in the branch",
@@ -70,7 +70,7 @@ pub static POWER_SPENDING: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[CURRENCY],
-    missing: "The hour is refused, naming why, while who holds each tag or PowerSpendCoverage is not complete; before a country's first covered hour in the branch its whole row is not recorded with the coverage reason; the sums run on across loads and gaps, and after a coverage hole in PowerSpendCoverage, PowerSpendPayments or PowerSpendDays, a gap or hours missed at a load, nothing is summed over the hours not covered and the country's sums are at least what was counted, with that reason; a hole every country shares (a table not complete, a gap or hours missed at a load) is said from the hours the fold could not count from it on, with each cause and its dates, the pause at a load whose run starts at its parent's last hour included, so the words grow with later loads; a run's first hour, whose backlog the recorder does not count, is not a hole; payments with missing costs or items missing from PowerItems carry their named reasons; unlocalised content keys show as partial text with the key and reason; an item the recording's content definitions cannot group stays under its category with why",
+    missing: "The hour is refused, naming why, while who holds each tag or PowerSpendCoverage is not complete; before a country's first covered hour in the branch its whole row is not recorded with the coverage reason; the sums run on across loads and gaps, and after a coverage hole in PowerSpendCoverage, PowerSpendPayments or PowerSpendDays, a gap or hours missed at a load, nothing is summed over the hours not covered and the country's sums are at least what was counted, with that reason; a hole every country shares (a table not complete, a gap or hours missed at a load) is said from the hours the fold could not count from it on, with each cause and its dates, a load whose run starts at its parent's last hour (the pause there alone when the run is handed the parent's reading of that hour, ADR 0904) included, so the words grow with later loads; a run's first hour, whose backlog the recorder does not count, is not a hole; payments with missing costs or items missing from PowerItems carry their named reasons; unlocalised content keys show as partial text with the key and reason; an item the recording's content definitions cannot group stays under its category with why",
 };
 
 const COV_FIELDS: [&str; 4] = ["political", "command", "reason", "input_reason"];
@@ -2148,6 +2148,10 @@ impl Fold for PowerSpending {
         self.miss(None);
         self.ruling_parties.clear();
         self.refuse(why);
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        true
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {

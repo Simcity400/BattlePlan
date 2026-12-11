@@ -74,14 +74,11 @@ impl Facts {
     }
 }
 
-/// Where a carried run takes up its parent's branch: the last hour the parent recorded and the first
-/// hour the new run reads. A load the recorder watched starts its run at the hour it loaded, which
-/// is the parent's last hour; the run reads that hour again and is handed the parent's state of the
-/// hour before. Hours between the two are hours no session read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Seam {
     pub last: i32,
     pub first: i32,
+    pub handed: i32,
 }
 
 impl Seam {
@@ -89,10 +86,12 @@ impl Seam {
         self.first > self.last.saturating_add(1)
     }
 
-    /// The run starts at the very hour its parent last read, so no hourly update ran between the
-    /// two reads.
     pub fn same_hour(self) -> bool {
         self.first == self.last
+    }
+
+    pub fn load_hour_taken_up(self) -> bool {
+        self.same_hour() && self.handed == self.last
     }
 }
 
@@ -169,6 +168,10 @@ pub trait Fold: Send {
 
     fn joined(&mut self, seam: Seam) {
         let _ = seam;
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        false
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -882,6 +885,10 @@ impl<F: Fold> Fold for Lent<F> {
 
     fn joined(&mut self, seam: Seam) {
         self.fold.joined(seam);
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        self.fold.takes_up_load_hour()
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

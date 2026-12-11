@@ -27,7 +27,7 @@ pub struct MonthTable<'a> {
     pub table: &'a Descriptor,
     pub prompt: &'a str,
     pub measure: &'a str,
-    pub unit: Option<&'a str>,
+    pub unit: &'a str,
     pub nothing: &'a str,
     /// What the recording establishes when every month shown was read and the chosen country has nothing in them, said under `nothing`; `{country}` is its recorded name.
     pub none: &'a str,
@@ -166,9 +166,7 @@ pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, besid
     }
     let bands = slice.window.gains(None, hour, |g| series::gaps(read, first, g));
     let mut b = TimeChartBuilder::stacked(origin, hour, spec.measure, spec.format.clone());
-    if let Some(unit) = spec.unit {
-        b.unit(unit);
-    }
+    b.unit(spec.unit);
     crate::chart::Asked::of(options).apply(&mut b);
     if first > origin {
         b.first(first);

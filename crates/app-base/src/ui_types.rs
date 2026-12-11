@@ -180,6 +180,8 @@ pub struct SpotControls {
     pub expand: Option<egui::Rect>,
     pub icon: Option<egui::Rect>,
     pub country_label: Option<String>,
+    pub country_shown: Option<String>,
+    pub view_shown: Option<String>,
     pub time_label: Option<String>,
     pub view_label: Option<String>,
     pub measure_label: Option<String>,

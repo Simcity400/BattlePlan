@@ -5,9 +5,8 @@ use replay_journal::columnar_journal::{Record, Sections, Source, Witness};
 use replay_recording::{capture::{Capture, Stop}, schema::schema, control::ControlRecord};
 use replay_capture_spool::spool;
 use recorder_derive_framework::framework::{Definitions, Facts, Writers};
-use branch_links::{Clocks, Counters, Evidence as Links, Extent, counters, found_link};
+use branch_links::{Clocks, Counters, Evidence as Links, Extent, found_link, run_counters, store_counters};
 use recording_format::{Candidate, CloseRules, Codec, Evidence, FileSink, Join, ReadAt, RecordingFile, RunId, RunStart, Sink, StartReason};
-use replay_data::rows::{ClockRow, TableId};
 use recording_writer::{Cadence, Forms, HourTimings, HourWriter, KeptForms, NoForms, Rebuilt, Settings as HourSettings, records};
 pub use recording_writer::cycle::{Cycles, Outcome as Compaction, Pace, Timing};
 pub use recording_writer::{NOT_CONTINUED, not_continued};
@@ -361,36 +360,6 @@ pub fn save_recording(path: &Path, campaign: &[u8]) -> io::Result<bool> {
     Ok(true)
 }
 
-fn clock_column(name: &str) -> Option<usize> {
-    (0..TableId::Clock.schema().len()).find(|&column| TableId::Clock.field_name(column) == Some(name))
-}
-
-fn clock_row(value: impl Fn(&str) -> Option<i64>) -> ClockRow {
-    let signed = |name: &str| value(name).map(|held| held as i32);
-    ClockRow {
-        debug_current_ref_id: value("debug_current_ref_id").map(|held| held as u32),
-        unit: signed("unit"),
-        order_index: signed("order_index"),
-        front_index: signed("front_index"),
-        theatre_index: signed("theatre_index"),
-        theater_group_index: signed("theater_group_index"),
-        military_deployment_line_index: signed("military_deployment_line_index"),
-        military_deployment_conveyor_index: signed("military_deployment_conveyor_index"),
-        equipment_variant_index: signed("equipment_variant_index"),
-        country_leader_index: signed("country_leader_index"),
-        navy_id: signed("navy_id"),
-        land_combat_id: signed("land_combat_id"),
-        multiplayer_random_count: signed("multiplayer_random_count"),
-        ..ClockRow::default()
-    }
-}
-
-fn store_counters(store: &Store) -> Option<Counters> {
-    let view = store.view(TableId::Clock.index());
-    let slot = view.rows().next()?;
-    Some(counters(&clock_row(|name| view.number(clock_column(name)?, slot))))
-}
-
 struct FileClocks<'a> {
     file: &'a RecordingFile,
     runs: &'a [(RunEntry, Hour)],
@@ -401,19 +370,7 @@ impl FileClocks<'_> {
     fn read(&self, segment: BranchId, hour: Hour) -> Option<Counters> {
         let (entry, _) = self.runs.iter().rev().find(|(entry, through)| entry.branch == segment && entry.first_hour <= hour && hour <= *through)?;
         let dir = self.file.run_dir(entry.run).ok()?;
-        let clock = recording_format::TableId::from(TableId::Clock);
-        let at = dir.tables.iter().position(|held| held.spec.table == clock)?;
-        let spec = &dir.tables[at].spec;
-        let alive = recording_format::scan::column_at(self.file, &dir, at, spec.column(recording_format::Field::Alive)?, hour).ok()??;
-        let ordinal = alive.iter().position(|cell| matches!(cell, recording_format::OwnedCell::Number(_)))?;
-        let value = |name: &str| -> Option<i64> {
-            let column = spec.column(recording_format::Field::Value(u16::try_from(clock_column(name)?).ok()?))?;
-            match recording_format::scan::column_at(self.file, &dir, at, column, hour).ok()??.get(ordinal) {
-                Some(&recording_format::OwnedCell::Number(held)) if held != recording_format::cell::OPTIONAL_NONE => Some(held),
-                _ => None,
-            }
-        };
-        Some(counters(&clock_row(value)))
+        run_counters(self.file, &dir, hour)
     }
 }
 

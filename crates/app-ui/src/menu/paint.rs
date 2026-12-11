@@ -398,5 +398,13 @@ impl Painter<'_> {
                 out.b.set_clip(ClipId::WIDGET);
             }
         }
+        let f = &self.cx.styles.frame;
+        for (k, scrolled) in sheet.laid.scrolls.iter().enumerate() {
+            let rows = Rect::new(scrolled.view.x0, scrolled.view.y0, scrolled.view.x1 - f.rail_gap - f.rail_width, scrolled.view.y1);
+            let Some((track, thumb)) = widget_core::list::rail(rows, (scrolled.offset, scrolled.view.height(), scrolled.content), f) else { continue };
+            let radius = f32::midpoint(f.rail_width, 0.0) * self.s;
+            out.b.rect(Key::of(("menu", n, "rail", k)), at.r(track), &RectStyle::fill(at.ink(f.rail_track)).radius(radius));
+            out.b.rect(Key::of(("menu", n, "rail thumb", k)), at.r(thumb), &RectStyle::fill(at.ink(f.rail_mark)).radius(radius));
+        }
     }
 }

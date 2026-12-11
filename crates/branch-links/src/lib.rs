@@ -1,4 +1,6 @@
-use replay_data::rows::ClockRow;
+use recording_format::{Field, OwnedCell, RecordingFile, RunDir, scan};
+use replay_columnar::store::Store;
+use replay_data::rows::{ClockRow, TableId};
 use replay_data::{BranchId, Hour};
 use replay_frame::branches::{BranchReason, BranchStart};
 
@@ -49,6 +51,56 @@ pub fn counters(clock: &ClockRow) -> Counters {
         signed(clock.land_combat_id),
         signed(clock.multiplayer_random_count),
     ]
+}
+
+fn clock_column(name: &str) -> Option<usize> {
+    (0..TableId::Clock.schema().len()).find(|&column| TableId::Clock.field_name(column) == Some(name))
+}
+
+fn clock_row(value: impl Fn(&str) -> Option<i64>) -> ClockRow {
+    let signed = |name: &str| value(name).map(|held| held as i32);
+    ClockRow {
+        debug_current_ref_id: value("debug_current_ref_id").map(|held| held as u32),
+        unit: signed("unit"),
+        order_index: signed("order_index"),
+        front_index: signed("front_index"),
+        theatre_index: signed("theatre_index"),
+        theater_group_index: signed("theater_group_index"),
+        military_deployment_line_index: signed("military_deployment_line_index"),
+        military_deployment_conveyor_index: signed("military_deployment_conveyor_index"),
+        equipment_variant_index: signed("equipment_variant_index"),
+        country_leader_index: signed("country_leader_index"),
+        navy_id: signed("navy_id"),
+        land_combat_id: signed("land_combat_id"),
+        multiplayer_random_count: signed("multiplayer_random_count"),
+        ..ClockRow::default()
+    }
+}
+
+pub fn store_counters(store: &Store) -> Option<Counters> {
+    let view = store.view(TableId::Clock.index());
+    let slot = view.rows().next()?;
+    Some(counters(&clock_row(|name| view.number(clock_column(name)?, slot))))
+}
+
+pub fn run_counters(file: &RecordingFile, dir: &RunDir, hour: Hour) -> Option<Counters> {
+    let clock = recording_format::TableId::from(TableId::Clock);
+    let at = dir.tables.iter().position(|held| held.spec.table == clock)?;
+    let spec = &dir.tables[at].spec;
+    let alive = scan::column_at(file, dir, at, spec.column(Field::Alive)?, hour).ok()??;
+    let ordinal = alive.iter().position(|cell| matches!(cell, OwnedCell::Number(_)))?;
+    let value = |name: &str| -> Option<i64> {
+        let column = spec.column(Field::Value(u16::try_from(clock_column(name)?).ok()?))?;
+        match scan::column_at(file, dir, at, column, hour).ok()??.get(ordinal) {
+            Some(&OwnedCell::Number(held)) if held != recording_format::cell::OPTIONAL_NONE => Some(held),
+            _ => None,
+        }
+    };
+    Some(counters(&clock_row(value)))
+}
+
+pub fn follows(before: &Counters, seen: &Counters) -> bool {
+    verdict(before, seen) == Verdict::Allows
 }
 
 fn advance(from: u32, to: u32) -> i64 {

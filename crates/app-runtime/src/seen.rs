@@ -67,12 +67,14 @@ fn controls(semantics: &[scene_marks::Node], rect: egui::Rect, title: &str, ppp:
                 } else if node.name == country_name {
                     controls.country = Some(mapped);
                     controls.country_label = node.value.as_ref().map(|v| v.spoken.clone());
+                    controls.country_shown.clone_from(&node.label);
                 } else if let Some(rest) = node.name.strip_prefix(&time_prefix) {
                     controls.time = Some(mapped);
                     controls.time_label = Some(rest.to_owned());
                 } else if let Some(rest) = node.name.strip_prefix(&view_prefix) {
                     controls.view_menu = Some(mapped);
                     controls.view_label = Some(rest.to_owned());
+                    controls.view_shown.clone_from(&node.label);
                 } else if let Some(rest) = node.name.strip_prefix(&measure_prefix) {
                     controls.measure = Some(mapped);
                     controls.measure_label = Some(rest.to_owned());

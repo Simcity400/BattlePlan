@@ -125,9 +125,10 @@ fn share_of(part: &Value, whole: &Value) -> Value {
     };
     let tenths = (pu.saturating_mul(1_000).saturating_add(wu / 2)) / wu;
     let Ok(share) = Fixed::new(tenths, 1) else { return Value::NotRecorded(reason(NO_SHARE_WHOLE)) };
-    match whole.reason().or_else(|| part.reason()) {
-        Some(why) => Value::partial(share, reason(&format!("{SHARE_OF_COUNTED}: {}", why.as_str())), Bound::Partial),
-        None => Value::known(share),
+    if whole.reason().or_else(|| part.reason()).is_some() {
+        Value::partial(share, reason(SHARE_OF_COUNTED), Bound::Partial)
+    } else {
+        Value::known(share)
     }
 }
 

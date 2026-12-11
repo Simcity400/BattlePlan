@@ -19,7 +19,7 @@ const DOCKYARD: MonthTable<'static> = MonthTable {
     table: &MONTH_TOTALS,
     prompt: DOCKYARD_PROMPT,
     measure: "Dockyard IC Spent",
-    unit: Some("IC"),
+    unit: "IC",
     nothing: "No Dockyard Spending",
     none: "{country} spent no dockyard output in these months",
     absent: ABSENT,

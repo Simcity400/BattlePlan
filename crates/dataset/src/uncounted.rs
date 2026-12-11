@@ -9,6 +9,7 @@ use crate::handover::Kept;
 /// Why a ledger's fold could not count an hour, in the terms a player can act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cause {
+    Paused,
     /// The first hour of a run that took up its parent at the very hour the parent last recorded.
     /// The run reads that hour again from the parent's state of the hour before, and its ledgers
     /// hold nothing for it: the collector counts from the first hourly update after the load. So the
@@ -26,6 +27,7 @@ impl Cause {
             Cause::Load => 0,
             Cause::NotRecorded => 1,
             Cause::InPart => 2,
+            Cause::Paused => 3,
         }
     }
 
@@ -34,6 +36,7 @@ impl Cause {
             0 => Ok(Cause::Load),
             1 => Ok(Cause::NotRecorded),
             2 => Ok(Cause::InPart),
+            3 => Ok(Cause::Paused),
             other => Err(CodecError::BadTag(other)),
         }
     }
@@ -100,14 +103,15 @@ fn take_run(r: &mut Reader<'_>) -> Result<Run, CodecError> {
     Ok(Run { cause: Cause::of(r.u8()?)?, hours: u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)? })
 }
 
-fn put_seam(seam: &(i32, i32), w: &mut Writer) {
+fn put_seam(seam: &(i32, i32, i32), w: &mut Writer) {
     w.i64(i64::from(seam.0));
     w.i64(i64::from(seam.1));
+    w.i64(i64::from(seam.2));
 }
 
-fn take_seam(r: &mut Reader<'_>) -> Result<(i32, i32), CodecError> {
+fn take_seam(r: &mut Reader<'_>) -> Result<(i32, i32, i32), CodecError> {
     let hour = |r: &mut Reader<'_>| r.i64().and_then(|hour| i32::try_from(hour).map_err(|_| CodecError::BadNumber));
-    Ok((hour(r)?, hour(r)?))
+    Ok((hour(r)?, hour(r)?, hour(r)?))
 }
 
 /// The hours a ledger's fold could not count in its branch, kept as runs of like hours so a lower
@@ -117,7 +121,7 @@ fn take_seam(r: &mut Reader<'_>) -> Result<(i32, i32), CodecError> {
 #[derive(Default)]
 pub struct Uncounted {
     runs: Kept<i32, Run>,
-    seam: Kept<u8, (i32, i32)>,
+    seam: Kept<u8, (i32, i32, i32)>,
 }
 
 impl Uncounted {
@@ -129,13 +133,17 @@ impl Uncounted {
 
     /// The run about to start takes up its parent at this seam.
     pub fn joined(&mut self, seam: Seam) {
-        self.seam.insert(0, (seam.last, seam.first));
+        self.seam.insert(0, (seam.last, seam.first, seam.handed));
     }
 
     /// The ledger could not be counted at this hour of a run.
     pub fn missed(&mut self, hour: i32) -> bool {
-        let load = self.seam.get(&0).is_some_and(|&(last, first)| Seam { last, first }.same_hour() && first == hour);
-        self.note(hour, if load { Cause::Load } else { Cause::InPart })
+        let cause = match self.seam.get(&0).map(|&(last, first, handed)| Seam { last, first, handed }) {
+            Some(seam) if seam.first == hour && seam.load_hour_taken_up() => Cause::Paused,
+            Some(seam) if seam.first == hour && seam.same_hour() => Cause::Load,
+            _ => Cause::InPart,
+        };
+        self.note(hour, cause)
     }
 
     /// The ledger was read only in part at this hour, whatever the run.
@@ -155,7 +163,7 @@ impl Uncounted {
             if hour < end {
                 return false;
             }
-            if hour == end && run.cause == cause && cause != Cause::Load {
+            if hour == end && run.cause == cause && !matches!(cause, Cause::Load | Cause::Paused) {
                 self.runs.insert(start, Run { hours: run.hours.saturating_add(1), ..run });
                 return true;
             }
@@ -182,7 +190,7 @@ impl Uncounted {
                 continue;
             }
             let first = start.max(from);
-            let count = if run.cause == Cause::Load { 1 } else { u32::try_from(i64::from(end) - i64::from(first) + 1).unwrap_or(u32::MAX) };
+            let count = if matches!(run.cause, Cause::Load | Cause::Paused) { 1 } else { u32::try_from(i64::from(end) - i64::from(first) + 1).unwrap_or(u32::MAX) };
             match said.iter_mut().find(|(cause, ..)| *cause == run.cause) {
                 Some((_, held, low, high)) => {
                     *held = held.saturating_add(count);
@@ -240,10 +248,22 @@ impl Uncounted {
 }
 
 fn sentence(out: &mut String, cause: Cause, count: u32, first: i32, last: i32) {
+    if cause == Cause::Paused {
+        let (from, to) = (format_day(first), format_day(last));
+        let count_text = grouped(i32::try_from(count).unwrap_or(i32::MAX));
+        out.push_str("May miss anything done while the game was paused at ");
+        let _ = match (count, from == to) {
+            (1, _) => write!(out, "the load on {from}"),
+            (_, true) => write!(out, "{count_text} loads on {from}"),
+            (_, false) => write!(out, "{count_text} loads between {from} and {to}"),
+        };
+        return;
+    }
     let (one, many, tail) = match cause {
         Cause::Load => ("the hour of the load", "the hours of", ", or done while the game was paused there"),
         Cause::NotRecorded => ("an hour not recorded", "hours not recorded", ""),
         Cause::InPart => ("an hour read only in part", "hours read only in part", ""),
+        Cause::Paused => ("", "", ""),
     };
     out.push_str("May miss anything in ");
     let (from, to) = (format_day(first), format_day(last));
@@ -273,22 +293,39 @@ mod tests {
     fn a_load_at_the_parents_last_hour_is_said_as_that_hour_and_the_pause_there_with_its_date() {
         let mut uncounted = Uncounted::new();
         let load = at(1939, 4, 14, 4);
-        uncounted.joined(Seam { last: load, first: load });
+        uncounted.joined(Seam { last: load, first: load, handed: load - 1 });
         assert!(uncounted.missed(load));
         assert!(!uncounted.missed(load), "an hour already held is noted once");
         assert_eq!(uncounted.reason().as_deref(), Some("May miss anything in the hour of the load on 14 Apr 1939, or done while the game was paused there"));
         let later = at(1942, 12, 1, 1);
-        uncounted.joined(Seam { last: later, first: later });
+        uncounted.joined(Seam { last: later, first: later, handed: later - 1 });
         assert!(uncounted.missed(later));
         assert_eq!(uncounted.reason().as_deref(), Some("May miss anything in the hours of 2 loads between 14 Apr 1939 and 1 Dec 1942, or done while the game was paused at them"));
         assert_eq!(uncounted.since(load + 1).as_deref(), Some("May miss anything in the hour of the load on 1 Dec 1942, or done while the game was paused there"), "a bound that began after the first load names only what it may miss");
     }
 
     #[test]
+    fn a_load_whose_hour_the_run_took_up_from_its_parent_is_said_as_the_pause_there_alone() {
+        let mut uncounted = Uncounted::new();
+        let load = at(1939, 4, 14, 4);
+        uncounted.joined(Seam { last: load, first: load, handed: load });
+        assert!(uncounted.missed(load));
+        assert_eq!(uncounted.reason().as_deref(), Some("May miss anything done while the game was paused at the load on 14 Apr 1939"));
+        let later = at(1940, 10, 16, 6);
+        uncounted.joined(Seam { last: later, first: later, handed: later - 1 });
+        assert!(uncounted.missed(later));
+        assert_eq!(
+            uncounted.reason().as_deref(),
+            Some("May miss anything done while the game was paused at the load on 14 Apr 1939; May miss anything in the hour of the load on 16 Oct 1940, or done while the game was paused there"),
+            "a load whose hour could not be taken up still names the hour"
+        );
+    }
+
+    #[test]
     fn a_run_that_starts_an_hour_late_or_a_later_hour_read_in_part_is_not_said_as_a_load() {
         let mut uncounted = Uncounted::new();
         let load = at(1940, 1, 3, 3);
-        uncounted.joined(Seam { last: load - 1, first: load });
+        uncounted.joined(Seam { last: load - 1, first: load, handed: load - 1 });
         assert!(uncounted.missed(load));
         assert!(uncounted.missed(load + 1));
         assert_eq!(uncounted.reason().as_deref(), Some("May miss anything in 2 hours read only in part on 3 Jan 1940"));
@@ -303,7 +340,7 @@ mod tests {
     fn uncounted_hours_are_handed_over_whole_and_packed() {
         let mut uncounted = Uncounted::new();
         let load = at(1939, 7, 13, 5);
-        uncounted.joined(Seam { last: load, first: load });
+        uncounted.joined(Seam { last: load, first: load, handed: load - 1 });
         uncounted.missed(load);
         uncounted.gap(load + 10);
         uncounted.settle();

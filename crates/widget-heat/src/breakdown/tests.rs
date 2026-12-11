@@ -61,13 +61,13 @@ fn light() -> Tokens {
 }
 
 fn rules(tokens: &Tokens) -> Rules {
-    Rules::of(&FamilyStyles::at(Scale::ONE).breakdown, &tokens.series)
+    Rules::of(&FamilyStyles::at(Scale::ONE).breakdown, tokens)
 }
 
 fn level_in(m: &BreakdownModel, path: &[Step], opened: &[RowKey], sub_rows: usize) -> level::Level {
     let tokens = light();
     let tree = Tree::of(&m.rows);
-    level::level(m, &tree, path, &Memory { colours: &[], opened }, &Room { sub_rows, small: true, rules: rules(&tokens), ramp: &tokens.series })
+    level::level(m, &tree, path, &Memory { colours: &[], opened }, &Room { sub_rows, small: true, rules: rules(&tokens), tokens: &tokens })
 }
 
 fn level_of(m: &BreakdownModel, path: &[Step], opened: &[RowKey]) -> level::Level {
@@ -176,7 +176,7 @@ fn a_part_appearing_mid_playback_takes_a_colour_no_open_part_is_showing() {
     let before = model(false);
     let tree = Tree::of(&before.rows);
     let tokens = light();
-    let room = Room { sub_rows: 12, small: true, rules: rules(&tokens), ramp: &tokens.series };
+    let room = Room { sub_rows: 12, small: true, rules: rules(&tokens), tokens: &tokens };
     let first = level::level(&before, &tree, &[], &Memory { colours: &[], opened: &[] }, &room);
     let after = model(true);
     let tree = Tree::of(&after.rows);
@@ -465,6 +465,33 @@ fn every_view_draws_the_same_parts_and_a_ring_names_them_beside_the_dial() {
     assert!((bar.x0 - list.x0).abs() <= 1.0 && (bar.x1 - list.x1).abs() <= 1.0, "a parts bar and its list share one width: {bar:?} over {list:?}");
     let body = l.body;
     assert!((f32::midpoint(list.x0, list.x1) - body.centre().x).abs() <= 1.0, "and sit centred in a frame wider than they need: {list:?} in {body:?}");
+}
+
+#[test]
+fn a_ring_label_stays_inside_the_dial_and_over_every_sector() {
+    let kit = Kit::new();
+    let mut checked = 0;
+    for size in [(340.0, 170.0), (380.0, 175.0), (420.0, 190.0), (640.0, 320.0)] {
+        let mut m = (*spending(10, 640, 300, 360)).clone();
+        m.spec.0.form = Form::Ring;
+        m.spec.0.labels = true;
+        let p = panel(&kit, Valid::new(m).unwrap(), size);
+        let l = p.layout().unwrap();
+        let Some(dial) = l.dial else { continue };
+        let (centre, edge) = (dial.centre(), dial.width() / 2.0);
+        let last_sector = l.picture.iter().rposition(|m| matches!(m, crate::breakdown::Mark::Sector { .. })).unwrap_or(0);
+        for (at, m) in l.picture.iter().enumerate() {
+            let crate::breakdown::Mark::Text { key, text, origin, .. } = m else { continue };
+            if ![row("land"), row("air")].iter().any(|p| *key == crate::breakdown::layout::key("arc label", p)) {
+                continue;
+            }
+            checked += 1;
+            assert!(at > last_sector, "at {size:?} a label is drawn over every sector, never under the outer ring");
+            let corners = [(origin.x, origin.y - text.ascent), (origin.x + text.width, origin.y - text.ascent), (origin.x, origin.y + text.descent), (origin.x + text.width, origin.y + text.descent)];
+            assert!(corners.iter().all(|(x, y)| (x - centre.x).hypot(y - centre.y) <= edge + 1.0), "at {size:?} a label stays inside the dial: {corners:?} beyond {edge} of {centre:?}");
+        }
+    }
+    assert!(checked > 0, "some size draws its labels");
 }
 
 #[test]
@@ -769,7 +796,7 @@ fn a_category_takes_the_colour_every_view_gives_its_slot_and_no_two_shown_parts_
     for mode in [Mode::Dark, Mode::Light] {
         let tokens = Tokens::resolve(Theme::built_in(mode), Scale::ONE);
         let tree = Tree::of(&m.rows);
-        let l = level::level(&m, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 12, small: true, rules: rules(&tokens), ramp: &tokens.series });
+        let l = level::level(&m, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 12, small: true, rules: rules(&tokens), tokens: &tokens });
         let colour = |k: &str| l.parts.iter().find(|p| p.piece == row(k)).map(|p| p.colour);
         assert_eq!(colour("daily"), Some(Colour::Slot(7)), "{mode:?}: slot 7 is slot 7's colour, as the table of the same data draws it");
         assert_eq!((colour("decisions"), colour("ideas")), (Some(Colour::Slot(2)), Some(Colour::Slot(0))), "{mode:?}: each keeps its own slot's colour");

@@ -526,7 +526,7 @@ fn air_losses_handed_over_at_a_load_go_on_from_the_bank() {
     assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))));
     let mut next = (reg.open)(&instance, &campaign.facts);
     next.import(&records).expect("the new run's fold takes the hand-over");
-    next.joined(dataset::fold::Seam { last: 4, first: 5 });
+    next.joined(dataset::fold::Seam { last: 4, first: 5, handed: 4 });
     let mut cursor = campaign.recording.cursor(1, reg.inputs);
     for hour in 5..=9 {
         next.hour(&cursor.at(hour, hour == 5));
@@ -541,7 +541,7 @@ fn air_losses_after_a_load_at_the_parents_last_hour_say_they_may_miss_what_was_d
     let recorded = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |synthetic, run, ordinal| {
         snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
         snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID)]);
-        snapshot(synthetic, TableId::AirLossTotals, &[loss_row(0, KRR_ID, 7, 1, 0, 0, (i64::from(ordinal) + 1) * 100_000, 0)]);
+        snapshot(synthetic, TableId::AirLossTotals, &[loss_row(0, KRR_ID, 7, 1, 0, 0, (i64::from(ordinal) + i64::from(run == 0)) * 100_000, 0)]);
         if run == 1 && ordinal == 0 {
             synthetic.unavailable_unwritten(&[TableId::AirLossEvents], b"event ledger first/branch/recovery interval is partial").unwrap();
         } else {
@@ -562,7 +562,7 @@ fn air_losses_after_a_load_at_the_parents_last_hour_say_they_may_miss_what_was_d
     assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))), "the recorder hands the run the parent's state of the hour before the join");
     let mut next = (reg.open)(&instance, &campaign.facts);
     next.import(&records).expect("the new run's fold takes the hand-over");
-    next.joined(dataset::fold::Seam { last: 4, first: 4 });
+    next.joined(dataset::fold::Seam { last: 4, first: 4, handed: 3 });
     let mut cursor = campaign.recording.cursor(1, reg.inputs);
     for hour in 4..=9 {
         next.hour(&cursor.at(hour, hour == 4));
@@ -570,5 +570,42 @@ fn air_losses_after_a_load_at_the_parents_last_hour_say_they_may_miss_what_was_d
         if let Some(series) = next.series() { series.take(&mut Vec::new()); }
     }
     let paused = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", format_day(4));
-    assert_eq!(cell(next.shown(), "KRR#0", TAKEN_COL.key), &Cell::Value(Value::partial(Fixed::new(1_000_000, 5).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)), "the run took up its parent at the hour it loaded, so the hour of the load and what was done while the game sat paused there are not counted, and the bound says so with the load's date");
+    assert_eq!(cell(next.shown(), "KRR#0", TAKEN_COL.key), &Cell::Value(Value::partial(Fixed::new(900_000, 5).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)), "handed the parent's state of the hour before, the run does not count what the parent counted in the hour of the load, and the bound names that hour and the pause there with the load's date");
+}
+
+#[test]
+fn air_losses_handed_the_parents_reading_of_the_load_hour_count_it_and_may_miss_only_the_pause() {
+    let recorded = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |synthetic, run, ordinal| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID)]);
+        snapshot(synthetic, TableId::AirLossTotals, &[loss_row(0, KRR_ID, 7, 1, 0, 0, (i64::from(ordinal) + i64::from(run == 0)) * 100_000, 0)]);
+        if run == 1 && ordinal == 0 {
+            synthetic.unavailable_unwritten(&[TableId::AirLossEvents], b"event ledger first/branch/recovery interval is partial").unwrap();
+        } else {
+            snapshot::<AirLossEventRow>(synthetic, TableId::AirLossEvents, &[]);
+        }
+    });
+    let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 4), (1, 4, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() };
+    let instance = LOSSES.instance(LOSSES.defaults());
+    let reg = &losses::DATASET;
+    let mut fold = (reg.open)(&instance, &campaign.facts);
+    let mut cursor = campaign.recording.cursor(0, reg.inputs);
+    for hour in 0..=4 {
+        fold.hour(&cursor.at(hour, hour == 0));
+        fold.take(&mut Vec::new());
+        if let Some(series) = fold.series() { series.take(&mut Vec::new()); }
+    }
+    let mut records = Vec::new();
+    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))), "the recorder hands the run the parent's reading of the hour of the load");
+    let mut next = (reg.open)(&instance, &campaign.facts);
+    next.import(&records).expect("the new run's fold takes the hand-over");
+    next.joined(dataset::fold::Seam { last: 4, first: 4, handed: 4 });
+    let mut cursor = campaign.recording.cursor(1, reg.inputs);
+    for hour in 4..=9 {
+        next.hour(&cursor.at(hour, hour == 4));
+        next.take(&mut Vec::new());
+        if let Some(series) = next.series() { series.take(&mut Vec::new()); }
+    }
+    let paused = format!("May miss anything done while the game was paused at the load on {}", format_day(4));
+    assert_eq!(cell(next.shown(), "KRR#0", TAKEN_COL.key), &Cell::Value(Value::partial(Fixed::new(1_000_000, 5).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)), "handed the parent's reading of the hour of the load, the run counts what the parent counted there, as an unbroken run would, and the bound names only the pause at the load");
 }

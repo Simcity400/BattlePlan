@@ -13,13 +13,15 @@ use widget_data::{Fixed, Value};
 use crate::losses_month_totals::{ARMY_INPUTS, Armies, Carried, Id, MONTH, Mirror, NAME, PART, Rows, SLOT, WHOLE_MONTH, equipment_type_key, unclassified_key, whole_month_key};
 use crate::template;
 
+pub const ITEMS: &str = "Items";
+
 pub const AMOUNT: ColumnSpec = ColumnSpec::new(
     "amount",
     CellKind::Value,
     "Equipment the part counts in the month in the chosen ledger across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full, at the recorded five decimals; the month in progress reads at the hour; on a row with an empty part, zero for a month the log held with nothing in the ledger or held nothing for at its last hour (so far while the month runs), or not recorded when the month could not be read",
 )
 .label("Equipment")
-.unit("Items")
+.unit(ITEMS)
 .decimals(5);
 
 pub const COLUMNS: [ColumnSpec; 5] = [SLOT, MONTH, PART, NAME, AMOUNT];

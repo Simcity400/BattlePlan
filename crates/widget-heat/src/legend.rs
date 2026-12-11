@@ -1,10 +1,13 @@
 use std::borrow::Cow;
 use std::hash::Hash;
+use std::sync::Arc;
 
 use scene_marks::{Color, Corners, GradientStyle, Hatch, Key, Point, Rect, RectStyle, ShapedText, Tween};
 use scene_style::{ColourRole, RampKind, StrokeRole};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::format::format_compact;
+use widget_core::model::Paint;
+use widget_core::series::{Dealt, SeriesColours};
 use widget_core::missing::{NOT_RECORDED, READ_IN_PART, RECORDING_GAP};
 use widget_core::paint::{hatch, ramp_id, swatch};
 use widget_core::{Fact, Format, Look, Out, Shown, Value};
@@ -65,11 +68,19 @@ pub fn kind_of(ramp: Ramp) -> RampKind {
     }
 }
 
-pub fn category_colour(c: &crate::scale::Category, cx: &Ctx<'_>) -> Option<Color> {
+pub fn categories(all: &[crate::scale::Category], tokens: &scene_style::Tokens) -> Dealt<Arc<str>> {
+    SeriesColours::new(tokens).deal(all.iter().filter(|c| c.ramp_at().is_none()).filter_map(|c| c.paint.map(|p| (c.key.clone(), p))).collect::<Vec<_>>())
+}
+
+pub fn category_paint(c: &crate::scale::Category, series: &Dealt<Arc<str>>) -> Option<Paint> {
+    c.paint.and_then(|p| series.paint(&c.key, p))
+}
+
+pub fn category_colour(c: &crate::scale::Category, series: &Dealt<Arc<str>>, cx: &Ctx<'_>) -> Option<Color> {
     let colour = match (c.ramp_at(), c.paint) {
         (Some((Ramp::Status, t)), _) => status_colour(t, cx),
         (Some((ramp, t)), _) => cx.tokens.ramp(kind_of(ramp)).at(t).into(),
-        (None, Some(p)) => return Some(p.resolve(cx.tokens)),
+        (None, Some(_)) => return Some(category_paint(c, series).map_or_else(|| cx.ink(cx.styles.breakdown.other_mark), |p| p.resolve(cx.tokens))),
         (None, None) => return None,
     };
     let floored = cx.tokens.marks.floored(scene_style::Srgb8::new(colour.r(), colour.g(), colour.b()));

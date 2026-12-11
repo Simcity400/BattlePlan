@@ -26,7 +26,7 @@ pub const COLUMNS: [ColumnSpec; 15] = [COUNTRY, PARENT, categories::FACTORY, cat
 
 pub static REFIT_HISTORY: Descriptor = Descriptor {
     name: "naval.refit-history",
-    version: 1,
+    version: 2,
     title: "Naval refit history",
     shape: Shape::Table,
     key: "TAG#slot/t<archetype token>/v<design refitted to>/r<line handle> for each refit line of the country since the branch began, and that key /v<design refitted from> for each design its ships had on it; the type and design parts match production.spending's keys",
@@ -150,7 +150,7 @@ fn key_text(key: &str) -> Cell {
 
 fn counted_since(hour: i32) -> String {
     match game_model::calendar::game_date(hour) {
-        Some(date) => format!("Counted since {:04}-{:02}-{:02}; earlier refits were not recorded", date.year, date.month, date.day),
+        Some(_) => format!("Counted since {}; earlier refits were not recorded", widget_data::date::format_day(hour)),
         None => format!("Counted since hour {hour}; earlier refits were not recorded"),
     }
 }

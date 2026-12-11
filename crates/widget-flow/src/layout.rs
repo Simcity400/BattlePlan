@@ -7,6 +7,7 @@ use widget_core::art::unshown;
 use widget_core::ctx::baseline;
 use widget_core::fit::{Priority, Slot, allocate};
 use widget_core::model::RowKey;
+use widget_core::series::{Dealt, SeriesColours};
 use widget_core::legend_at::{self, LegendAt};
 use widget_core::paint::{LegendEntry, legend_fit, legend_height};
 use widget_core::stamp::row_stamp;
@@ -453,6 +454,7 @@ struct Ctxs<'a, 'b> {
     columns: &'a Columns,
     cx: &'a Ctx<'b>,
     state: &'a FlowState,
+    senders: &'a Dealt<RowKey>,
 }
 
 fn bar_rect(x: f32, w: f32, g: &NodeGeo, h: f32) -> Rect {
@@ -611,11 +613,22 @@ fn curve(c: &Ctxs<'_, '_>, from: Side, to: Side) -> Curve {
     }
 }
 
+fn senders(model: &FlowModel, cols: &Cols, plan: &Plan, cx: &Ctx<'_>) -> Dealt<RowKey> {
+    if model.spec.0.tint != Tint::Sender {
+        return Dealt::default();
+    }
+    let shown = plan.entries.iter().filter_map(|e| match &e.end {
+        End::Node(k) => model.nodes.position(k).and_then(|i| model.nodes.cell(i, cols.paint).paint()).map(|p| (k.clone(), p)),
+        End::Others(_) => None,
+    });
+    SeriesColours::new(cx.tokens).deal(shown.collect::<Vec<_>>())
+}
+
 fn band_ink(c: &Ctxs<'_, '_>, from: &End) -> Color {
     let cx = c.cx;
     let soft = c.model.spec.0.tint == Tint::Sender;
     match from {
-        End::Node(k) => c.model.nodes.position(k).and_then(|i| c.model.nodes.cell(i, c.cols.paint).paint()).map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| widget_core::paint::softened(p, soft, cx)),
+        End::Node(k) => c.model.nodes.position(k).and_then(|i| c.model.nodes.cell(i, c.cols.paint).paint()).and_then(|p| c.senders.paint(k, p)).map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| widget_core::paint::softened(p, soft, cx)),
         End::Others(_) => cx.ink(cx.styles.flow.ribbon_mark),
     }
 }
@@ -754,7 +767,7 @@ fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], cx
         for &(c, p) in &cols.parts {
             let r = &model.parts.rows()[p];
             let label = r.cells[cols.part_name].text().map_or_else(|| r.key.as_str().to_owned(), |t| crate::facts::text_of(t, "Part").drawn);
-            let colour = r.cells[cols.part_paint].paint().map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| p.resolve(cx.tokens));
+            let colour = cols.part_paint(r).map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| p.resolve(cx.tokens));
             entries.push(LegendEntry::new(label, colour).toggles(Arc::from(r.key.as_str()), &spec.hidden).sized(Some(size(c))));
         }
     }
@@ -945,7 +958,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
     };
     let st = &cx.styles.flow;
     let size = Size::of(body, cx);
-    let cols = Cols::of(model);
+    let cols = Cols::of(model).dealt(model, cx.tokens);
     let ix = Index::of(model, &cols);
     let reads = node_reads(model, &cols, &ix);
     let centred = model.spec.0.form == Form::Centred;
@@ -973,7 +986,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         let sparse = if geo.extent + 1.0 < viewport { geo.extent } else { f32::INFINITY };
         let columns = Columns::of_plan(plot, centred, size.named(), model, &cols, &plan, &now, sparse, cx);
         let next_geo = next.filter(|n| compatible(model, n)).map(|n| {
-            let nc = Cols::of(n);
+            let nc = Cols::of(n).dealt(n, cx.tokens);
             let nix = Index::of(n, &nc);
             let nreads = node_reads(n, &nc, &nix);
             let nplan = fold(n, &nc, &nix, &nreads, slots(viewport, cx), top);
@@ -982,7 +995,8 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
             let (g, r) = aligned(&plan, &geo, &nplan, &ngeo, &nread);
             (g, nc, r)
         });
-        let c = Ctxs { model, cols: &cols, ix: &ix, plan: &plan, now: &now, geo: &geo, then: next_geo.as_ref().map(|g| (&g.0, &g.2)), columns: &columns, cx, state };
+        let senders = senders(model, &cols, &plan, cx);
+        let c = Ctxs { model, cols: &cols, ix: &ix, plan: &plan, now: &now, geo: &geo, then: next_geo.as_ref().map(|g| (&g.0, &g.2)), columns: &columns, cx, state, senders: &senders };
         let next_pair = next.zip(next_geo.as_ref().map(|g| &g.1));
         let links: Vec<Placed> = (0..plan.links.len()).filter_map(|l| place_link(&c, l, next_pair)).collect();
         let nodes: Vec<Placed> = (0..plan.entries.len()).map(|i| place_node(&c, i)).collect();

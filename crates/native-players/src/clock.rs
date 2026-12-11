@@ -76,7 +76,7 @@ struct Stretch {
 impl Stretch {
     fn new(first_hour: i32) -> Self {
         let label = match widget_data::date::clock(first_hour) {
-            Some(d) => format!("{:04}-{:02}-{:02} {:02}:00", d.year, d.month, d.day, d.hour),
+            Some(_) => widget_data::date::format_date_time(first_hour),
             None => format!("Hour {first_hour}"),
         };
         Self {
@@ -469,5 +469,12 @@ mod tests {
         assert_eq!(speed_changes(3, (true, true), true), Cell::Value(Value::partial(Fixed::integer(3), reason(SPEED_IN_PART_REASON), Bound::AtLeast)), "where part of it went without game speed, the changes counted are a lower bound");
         assert_eq!(speed_changes(0, (true, true), true), Cell::Value(Value::partial(Fixed::ZERO, reason(SPEED_IN_PART_REASON), Bound::AtLeast)), "even at zero, never a known zero");
         assert_eq!(speed_changes(0, (true, false), true), Cell::Value(Value::NotRecorded(reason(SPEED_UNRECORDED_REASON))), "with no hour of game speed there is no count");
+    }
+
+    #[test]
+    fn a_stretch_is_named_in_the_apps_date_and_hour_form() {
+        let hour = widget_data::date::HOUR_EPOCH + 24 * (365 * 1940 + 288) + 6;
+        assert_eq!(super::Stretch::new(hour).label.as_str(), widget_data::date::format_date_time(hour));
+        assert!(!super::Stretch::new(hour).label.as_str().contains('-'), "never the ISO form");
     }
 }

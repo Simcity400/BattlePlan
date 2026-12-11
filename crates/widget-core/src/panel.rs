@@ -706,7 +706,7 @@ impl<F: Family> Panel<F> {
         self.fault = None;
         self.resized |= self.built_size.is_some_and(|built| built != self.size);
         self.built_size = Some(self.size);
-        let _within = crate::missing::within(&self.subject.subject);
+        let _within = crate::missing::within(if self.frame.title.is_empty() { &self.subject.subject } else { &self.frame.title });
         if self.env != Some(env) {
             self.env = Some(env);
             self.out.forget();

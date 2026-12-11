@@ -157,6 +157,26 @@ pub fn percent(share: i64) -> String {
     format!("{}%", (share + 500) / 1_000)
 }
 
+pub fn value_labels(min: f64, max: f64, percent: bool, only: Option<f64>) -> Vec<(f32, String)> {
+    let format = if percent { Format::Number(widget_data::NumberFormat::new(0).percent(widget_data::format::Percent::Points)) } else { Format::Integer };
+    let span = max - min;
+    let frac = |v: f64| if span > 0.0 { ((v - min) / span).clamp(0.0, 1.0) as f32 } else { 0.0 };
+    let values: Vec<f64> = only.map_or_else(|| vec![min, min + span / 2.0, max], |v| vec![v]);
+    let ticks: Vec<scene_marks::motion::Decimal> = values.iter().filter_map(|v| Fixed::from_f64(*v).ok()).map(|f| scene_marks::motion::Decimal { units: f.units(), scale: f.scale() }).collect();
+    values.iter().zip(widget_core::paint::tick_labels(&ticks, &format)).filter(|(_, label)| !label.is_empty()).map(|(v, label)| (frac(*v), label)).collect()
+}
+
+pub fn day_labels(start: i32, end: i32) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = Vec::new();
+    for (slot, hour) in [start, i32::midpoint(start, end), end].into_iter().enumerate() {
+        let label = day(hour);
+        if !out.iter().any(|(_, held)| *held == label) {
+            out.push((slot, label));
+        }
+    }
+    out
+}
+
 pub fn day(hour: i32) -> String {
     widget_data::date::format_day(hour)
 }
@@ -223,7 +243,19 @@ pub fn title_words(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::title_words;
+    use super::{day_labels, title_words, value_labels};
+
+    #[test]
+    fn a_chart_axis_never_repeats_a_label_and_one_value_gets_one_label() {
+        let said = |labels: Vec<(f32, String)>| labels.into_iter().map(|(_, l)| l).collect::<Vec<_>>();
+        assert_eq!(said(value_labels(0.0, 1.0, false, None)), ["0", "0.5", "1"], "the middle of a 0 to 1 axis reads 0.5, never a second 1");
+        assert_eq!(said(value_labels(0.0, 2_000.0, false, None)), ["0", "1K", "2K"]);
+        assert_eq!(said(value_labels(0.0, 100.0, true, None)), ["0%", "50%", "100%"]);
+        assert_eq!(value_labels(0.0, 1.0, false, Some(0.0)), [(0.0, "0".to_owned())], "a chart whose values are all one value labels that value once");
+        let start = widget_data::date::HOUR_EPOCH + 24 * 365 * 1937;
+        assert_eq!(day_labels(start, start + 1).len(), 1, "a battle within one day names its day once: {:?}", day_labels(start, start + 1));
+        assert_eq!(day_labels(start, start + 24 * 10).len(), 3);
+    }
 
     #[test]
     fn a_damage_lane_takes_the_game_label_without_its_value_placeholders() {

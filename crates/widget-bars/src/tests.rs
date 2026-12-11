@@ -181,6 +181,7 @@ fn a_butterfly_heads_its_columns_paints_left_orange_and_right_blue_and_prints_va
     let l = &d.layout;
     let t = texts(l, "ETH");
     assert!(t.contains(&"0".to_owned()), "zero prints as 0");
+    assert!(t.contains(&"6,781.5".to_owned()) && texts(l, "ITA").contains(&"1,166.0".to_owned()) && texts(l, "ITA").contains(&"400.0".to_owned()), "every figure of one quantity takes the most decimals any shown row needs: {t:?} {:?}", texts(l, "ITA"));
     let bars = |key: &str| -> Vec<(usize, Corners, scene_marks::Color)> {
         l.placed(&RowKey::from(key)).unwrap().marks.iter().filter_map(|m| if let Mark::Bar { axis, corners, colour, .. } = m { Some((*axis, *corners, *colour)) } else { None }).collect()
     };
@@ -198,9 +199,9 @@ fn a_butterfly_heads_its_columns_paints_left_orange_and_right_blue_and_prints_va
             _ => None,
         })
     };
-    assert!(x_of("ITA", "1,166").is_some_and(|x| x < l.geo.plot_left), "the left value sits outside the left bars: {:?}", texts(l, "ITA"));
-    assert!(x_of("ITA", "400").is_some_and(|x| x > l.geo.plot_right), "the right value sits outside the right bars");
-    assert_eq!(x_of("ITA", "400"), x_of("ETH", "0"), "values sit in a column, not at their bar's end");
+    assert!(x_of("ITA", "1,166.0").is_some_and(|x| x < l.geo.plot_left), "the left value sits outside the left bars: {:?}", texts(l, "ITA"));
+    assert!(x_of("ITA", "400.0").is_some_and(|x| x > l.geo.plot_right), "the right value sits outside the right bars");
+    assert_eq!(x_of("ITA", "400.0"), x_of("ETH", "0"), "values sit in a column, not at their bar's end");
 }
 
 #[test]
@@ -455,6 +456,17 @@ fn share_rows_label_parts_with_their_share_and_drop_the_count_column_when_small(
     assert!(!narrow.layout.geo.show_readout, "the count column drops to the tooltip at minimum size");
     assert_eq!(shown_as(&m, &narrow.layout, "reg:poland", "readout"), None);
     assert_eq!(wide.layout.legend.as_ref().map(|(_, e)| e.len()), Some(2));
+
+    let parts = [PartSpec::new("allies", "Allies", Paint::Series(0)), PartSpec::new("enemies", "Enemies", Paint::Series(1))];
+    let mut b = BarsBuilder::shares(9, "Air superiority score", Format::Integer, &parts);
+    b.readout_header("State");
+    b.share_row("reg:england", who("Southern England", 1), known(100), [(Arc::from("allies"), known(100)), (Arc::from("enemies"), Value::Zero)]).readout(Readout::of(tv("Allies: Air Superiority")));
+    let long = b.build().unwrap();
+    for width in [520.0, 680.0] {
+        let d = draw(&kit, &long, None, &BarsState::default(), canvas(&kit, width, 220.0));
+        let said = texts(&d.layout, "reg:england");
+        assert!(said.contains(&"Allies: Air Superiority".to_owned()), "at {width} px the bar gives up length before the state is cut: {said:?}");
+    }
 }
 
 #[test]
@@ -3288,4 +3300,62 @@ fn a_resized_race_lands_every_row_on_its_new_place_in_the_same_frame_rather_than
     for row in &layout.visible {
         assert_eq!(grown.scene().transform(row.ids.slot), fresh.scene().transform(row.ids.slot), "row {} is where a panel laid out at this size draws it", row.index);
     }
+}
+
+#[test]
+fn a_mix_and_a_race_draw_no_two_series_alike_and_each_part_in_its_legend_colour() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let apart = |a: scene_marks::Color, b: scene_marks::Color| scene_style::series_apart(scene_style::Srgb8::new(a.r(), a.g(), a.b()), scene_style::Srgb8::new(b.r(), b.g(), b.b()));
+    let parts: Vec<PartSpec> = [("cas", "Close Air Support", 0), ("tac", "Tactical Bomber", 0), ("fighter", "Fighter", 2), ("naval", "Naval Bomber", 8)].iter().map(|&(k, l, s)| PartSpec::new(k, l, Paint::Series(s))).collect();
+    let mut b = BarsBuilder::shares(1, "Air wings", Format::Integer, &parts);
+    b.share_row("GER", who("German Reich", 0), known(100), [("cas", 40), ("tac", 30), ("fighter", 20), ("naval", 10)].map(|(k, v)| (Arc::from(k), known(v))));
+    let mix = b.build().unwrap();
+    let l = layout_of(&kit, &mix, None, 640.0, 300.0);
+    let legend = &l.legend.as_ref().expect("a mix keys its parts").1;
+    let colours: Vec<(String, scene_marks::Color)> = legend.iter().map(|e| (e.label.clone(), e.colour)).collect();
+    assert_eq!(colours.len(), 4, "{colours:?}");
+    for (n, (a, ca)) in colours.iter().enumerate() {
+        for (b, cb) in &colours[n + 1..] {
+            assert!(apart(*ca, *cb), "{a} and {b} are drawn alike in one mix");
+        }
+    }
+    let bars: Vec<scene_marks::Color> = l.visible[0].marks.iter().filter_map(|m| if let Mark::Bar { colour, .. } = m { Some(*colour) } else { None }).collect();
+    assert!(colours.iter().all(|(_, c)| bars.contains(c)), "each part's segment is drawn in its legend colour: {bars:?}");
+    let tip = crate::tooltip(&mix, &l, &BarTarget::Row(RowKey::from("GER"))).unwrap();
+    for (label, colour) in &colours {
+        let row = tip.rows.iter().find(|r| r.label == *label).expect("the hover names each part");
+        assert_eq!(row.swatch.map(|p| p.resolve(cx.tokens)), Some(*colour), "{label}'s hover swatch is its legend colour");
+    }
+
+    let mut b = BarsBuilder::race(10, "Factories", Format::Integer);
+    for (k, slot, v) in [("arms", 0, 30), ("dock", 0, 20), ("civ", 2, 10), ("synth", 8, 5)] {
+        b.row(k, who(k, slot), known(v));
+    }
+    let race = b.build().unwrap();
+    let l = layout_of(&kit, &race, None, 640.0, 300.0);
+    let rows: Vec<scene_marks::Color> = l.visible.iter().filter_map(|p| p.marks.iter().find_map(|m| if let Mark::Bar { colour, .. } = m { Some(*colour) } else { None })).collect();
+    assert_eq!(rows.len(), 4);
+    for (n, a) in rows.iter().enumerate() {
+        assert!(rows[n + 1..].iter().all(|b| apart(*a, *b)), "two rows of one race are drawn alike: {rows:?}");
+    }
+}
+
+#[test]
+fn an_opponent_flag_whose_name_has_no_room_carries_its_tag_when_its_picture_fails() {
+    let kit = Kit::new();
+    let tagged = |name: &str, w: f32| {
+        let mut b = BarsBuilder::opponents(1, "Kills", Format::Integer);
+        b.pair_row("r", Some((who("Ours", 1), known(4))), Some(("O", who(name, 2).art(Art::missing("SOV", widget_core::flag::NOT_RECORDED)), known(6))));
+        let m = b.build().unwrap();
+        let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, w, 200.0));
+        let p = d.layout.placed(&RowKey::from("r")).unwrap();
+        let plain = |mk: &&Mark| matches!(mk, Mark::Band { .. } | Mark::Focus { .. } | Mark::Rule { .. } | Mark::Art { .. } | Mark::Text { axis: None, .. });
+        let at = p.marks[p.head..].iter().position(|mk| matches!(mk, Mark::Art { .. })).expect("the opponent's flag is drawn");
+        let n = p.head + p.marks[p.head..p.head + at].iter().filter(plain).count() + 1;
+        let named = p.marks[p.head..].iter().any(|mk| matches!(mk, Mark::Text { text, .. } if glyph_string(text) == name));
+        (named, d.scene.painted_bounds(scene_marks::Key::of(("bars", "r", "art", u32::try_from(n).unwrap())).child("tag")).is_some())
+    };
+    assert_eq!(tagged("Rival", 640.0), (true, false), "an opponent named beside its flag keeps the plain hatch");
+    assert_eq!(tagged("Unpronounceablerepublicofthenorthernmarches", 320.0), (false, true), "an opponent whose name has no room leaves its flag alone, so the failed picture carries the tag");
 }
