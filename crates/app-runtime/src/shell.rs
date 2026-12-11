@@ -2772,6 +2772,7 @@ impl Shell {
             map_pane_cut: matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) && self.map.pane_cut(),
             pin_calendar: self.pin_calendar.as_ref(),
             map_loading: matches!(crate::popout::busy_over(self.app.map_place(), self.map.loading()), Some(MapSurface::Page | MapSurface::Widget(_))).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
+            page_note: self.dashboard.page_note().filter(|_| self.app.page() == app_state::app::Location::Analytics).map(|note| app_base::chrome_host::PageNote { title: note.title.clone(), value: note.value(), progress: note.fraction() }),
             updating: self.app.campaigns().shown_role().and_then(|role| self.opening.get(&role)).and_then(|entry| entry.latest.as_ref()),
             map_tile: match self.app.map_place() {
                 Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),

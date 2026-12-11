@@ -528,6 +528,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     if let Some((geometry, timeline, tl)) = &geometry {
         timeline_loads(ui, kit, timeline, *tl, geometry);
     }
+    page_note(ui, kit, model, &laid);
     for (ctl, response) in &responses {
         if response.hovered() {
             look.hovered = Some(*ctl);
@@ -821,6 +822,22 @@ fn sidebar_over_keys(ui: &mut egui::Ui, model: &Model, laid: &Laid) {
         if let Some(ctl) = target {
             ctx.memory_mut(|memory| memory.request_focus(id_of(ctl)));
         }
+    }
+}
+
+fn page_note(ui: &egui::Ui, kit: &Kit, model: &Model, laid: &Laid) {
+    let (Some(note), Some(placed)) = (&model.bar.note, laid.items.iter().find(|p| p.kind == Kind::Region(super::layout::Region::Note))) else { return };
+    let response = ui.interact(egui_rect(placed.rect), egui::Id::new("frame page note"), egui::Sense::hover());
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(Role::Status);
+        node.set_live(egui::accesskit::Live::Polite);
+        node.set_label(note.title.as_str());
+        if let Some(value) = &note.value {
+            node.set_value(value.as_str());
+        }
+    });
+    if let Some(value) = &note.value {
+        let _ = kit_ui::on_hover_tooltip(response, kit, value, true);
     }
 }
 

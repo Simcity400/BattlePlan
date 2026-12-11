@@ -214,7 +214,7 @@ pub fn speed_parts(label: &str) -> (&str, &str) {
     label.split_once(' ').unwrap_or((label, ""))
 }
 
-pub use app_base::chrome_host::{AircraftChip, Dot};
+pub use app_base::chrome_host::{AircraftChip, Dot, PageNote};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportChip {
@@ -232,6 +232,7 @@ pub struct Bar {
     pub history: Option<String>,
     pub page_actions: PageActions,
     pub aircraft: Option<AircraftChip>,
+    pub note: Option<PageNote>,
     pub exporting: Option<ExportChip>,
     pub agent: Option<String>,
     pub tools: Option<Tools>,

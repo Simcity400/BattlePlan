@@ -129,6 +129,7 @@ fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
         map: map.as_ref(),
         map_refused: None,
         map_loading,
+        page_note: None,
         map_pane_cut: false,
         pin_calendar: None,
         updating: None,

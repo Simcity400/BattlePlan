@@ -94,6 +94,13 @@ pub enum Dot {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct PageNote {
+    pub title: String,
+    pub value: Option<String>,
+    pub progress: Option<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct AircraftChip {
     pub title: String,
     pub spoken: String,
@@ -130,6 +137,7 @@ pub struct Shown<'a> {
     pub map: Option<&'a app_state::map::MapView>,
     pub map_refused: Option<&'a str>,
     pub map_loading: Option<String>,
+    pub page_note: Option<PageNote>,
     pub map_pane_cut: bool,
     pub pin_calendar: Option<&'a crate::ui_types::PinCalendar>,
     pub updating: Option<&'a UpdatingRecording>,

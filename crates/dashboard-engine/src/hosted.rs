@@ -156,6 +156,10 @@ pub trait Hosted: Send {
 
     fn waiting(&self) -> bool;
 
+    fn quiet(&mut self, quiet: bool);
+
+    fn waited_long(&self) -> bool;
+
     fn takes(&self, reading: &Reading) -> bool;
 
     fn apply(&mut self, decision: Decision) -> bool;

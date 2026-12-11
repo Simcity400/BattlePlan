@@ -264,6 +264,8 @@ pub struct Dashboard {
     inputs: Option<Inputs>,
     turn: Turn,
     solo: Option<(PlacementId, f32)>,
+    read: Option<widget_core::page_read::PageRead>,
+    note: Option<widget_core::page_read::PageNote>,
 }
 
 #[derive(Default)]
@@ -977,6 +979,7 @@ impl Dashboard {
         }
         let left = || budget.saturating_sub(platform::meter::precise_thread_ns().saturating_sub(began));
         self.measure(cx);
+        self.hush();
         let mut failed = None;
         let ids: Vec<(Option<usize>, usize, usize, WidgetId)> = self.widgets.iter().enumerate().filter_map(|(shown, widget)| match widget.drawn {
             Drawn::Engine(at) => Some((None, at, shown, widget.id)),
@@ -1059,6 +1062,40 @@ impl Dashboard {
             }
         }
         failed.map_or(Ok(()), |(at, error)| Err(undrawn(&self.widgets[at].title, &error)))
+    }
+
+    fn hush(&mut self) {
+        use widget_core::page_read::{Read, Waiting, awaits};
+        let mut waiting: Vec<(usize, Waiting)> = Vec::new();
+        for (at, widget) in self.widgets.iter().enumerate().filter(|(_, widget)| !is_preview(widget.placement)) {
+            let track = match widget.drawn {
+                Drawn::Engine(_) => 0,
+                Drawn::Part(part, _) => u32::try_from(part).map_or(u32::MAX, |part| part.saturating_add(1)),
+                Drawn::Alone(_) => continue,
+            };
+            let Some(hosted) = self.hosted(at) else { continue };
+            if let Some(hour) = awaits(hosted.body(), hosted.frame().time) {
+                waiting.push((at, Waiting { read: Read { track, hour }, dataset: hosted.source(), long: hosted.waited_long() }));
+            }
+        }
+        let waits: Vec<Waiting> = waiting.iter().map(|(_, wait)| *wait).collect();
+        self.read = widget_core::page_read::PageRead::step(self.read.take(), &waits);
+        self.note = self.read.as_ref().and_then(|read| read.note(&waits));
+        for at in 0..self.widgets.len() {
+            let quiet = self.read.as_ref().is_some_and(|read| waiting.iter().any(|(held, wait)| *held == at && read.quiets(wait.read)));
+            let drawn = match self.widgets[at].drawn {
+                Drawn::Engine(index) => Drawn::Engine(index),
+                Drawn::Part(part, index) => Drawn::Part(part, index),
+                Drawn::Alone(_) => continue,
+            };
+            if let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &drawn) {
+                page.quiet(index, quiet);
+            }
+        }
+    }
+
+    pub fn page_note(&self) -> Option<&widget_core::page_read::PageNote> {
+        self.note.as_ref()
     }
 
     pub fn body(&self, at: usize) -> Option<&Body> {

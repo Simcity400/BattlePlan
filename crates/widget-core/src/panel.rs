@@ -970,6 +970,10 @@ impl<F: Family> Panel<F> {
         self.pose.due().into_iter().chain(self.scroll_due).reduce(f32::min)
     }
 
+    pub fn waited_long(&self) -> bool {
+        self.said
+    }
+
     pub fn hour(&self) -> Option<i32> {
         self.out.picture().hour
     }

@@ -128,6 +128,7 @@ fn run_chrome(
         map: map.as_ref(),
         map_refused: None,
         map_loading: None,
+        page_note: None,
         map_pane_cut: false,
         pin_calendar: None,
         updating: None,

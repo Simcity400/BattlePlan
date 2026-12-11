@@ -91,6 +91,7 @@ pub enum Region {
     BarRow,
     BarLeft,
     BarRight,
+    Note,
     Actions,
     Line,
 }
@@ -640,6 +641,15 @@ impl Builder<'_> {
         if !actions.is_empty() {
             right.push(el(Style { flex_shrink: 0.0, ..row(c.bar_stub_gap) }, Kind::Region(Region::Actions), actions));
         }
+        if let Some(note) = &bar.note {
+            let m = scene_controls::chip::shell(c);
+            let lead = match note.progress {
+                Some(progress) => el(Style { size: sq(c.bar_ring_size, c.bar_ring_size), flex_shrink: 0.0, ..Default::default() }, Kind::Ring(progress), vec![]),
+                None => self.icon(Icon::Clock, slot.glyph, Ink::Quiet),
+            };
+            let style = Style { size: tall(m.height), max_size: Size { width: length(c.bar_chip_max_width), height: auto() }, padding: pad(m.pad_left, m.pad_right, 0.0, 0.0), flex_shrink: 1.0, min_size: Size { width: length(m.height), height: auto() }, ..row(m.gap) };
+            right.push(el(style, Kind::Region(Region::Note), vec![lead, self.fill_text(&note.title, slot.font, Ink::Quiet)]));
+        }
         if let Some(chip) = &bar.exporting {
             let lead = match chip.progress {
                 Some(progress) => el(Style { size: sq(c.bar_ring_size, c.bar_ring_size), flex_shrink: 0.0, ..Default::default() }, Kind::Ring(progress), vec![]),
@@ -1056,6 +1066,7 @@ mod tests {
                 history: Some("Main History".into()),
                 page_actions: if location == Location::Analytics { crate::frame::PageActions::View } else { crate::frame::PageActions::None },
                 aircraft: None,
+                note: None,
                 exporting: None,
                 agent: None,
                 notices: None,
@@ -1450,6 +1461,25 @@ mod tests {
         let export = l.rect_of(Ctl::ExportPage).expect("export");
         assert!(chip.x0 > speed.x1 && chip.x0 >= export.x1, "the chip sits at the right end of the bar, never beside play: {chip:?} {speed:?}");
         assert!(l.items.iter().any(|p| p.kind == Kind::Ring(0.23)), "with a progress ring");
+    }
+
+    #[test]
+    fn a_page_note_says_a_read_in_the_bar_without_moving_the_page_or_taking_a_tab_stop() {
+        let mut m = model(Location::Analytics, 3, 3, false);
+        for width in [1600.0, 900.0] {
+            let quiet = laid(&m, (width, 900.0), &Scroll::default());
+            m.bar.note = Some(crate::frame::PageNote { title: "Reading · 1 Jan 1941".into(), value: Some("2 of 9 datasets read".into()), progress: Some(2.0 / 9.0) });
+            let l = laid(&m, (width, 900.0), &Scroll::default());
+            let note = l.items.iter().find(|p| p.kind == Kind::Region(Region::Note)).expect("the note is in the bar").rect;
+            assert!(note.y0 >= l.bar.y0 && note.y1 <= l.bar.y1, "{width}: the note sits in the bar: {note:?} {:?}", l.bar);
+            assert_eq!(l.main, quiet.main, "{width}: the page under the bar does not move for the note");
+            assert_eq!(l.controls().count(), quiet.controls().count(), "{width}: the note is not a control");
+            assert!(l.items.iter().any(|p| p.kind == Kind::Ring(2.0 / 9.0)), "{width}: datasets read of datasets asked, as a ring");
+            m.bar.note = Some(crate::frame::PageNote { title: "Reading · 1 Jan 1941".into(), value: None, progress: None });
+            let unmeasured = laid(&m, (width, 900.0), &Scroll::default());
+            assert!(!unmeasured.items.iter().any(|p| matches!(p.kind, Kind::Ring(_))), "{width}: a note with no measure draws no made-up ring");
+            m.bar.note = None;
+        }
     }
 
     #[test]
