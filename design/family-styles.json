@@ -312,12 +312,12 @@
   "selectedBand": "row-selected",
   "selectedEdge": 2,
   "behindBarHeight": {
-   "compact": 2,
-   "normal": 2,
-   "comfortable": 2
+   "compact": 18,
+   "normal": 20,
+   "comfortable": 24
   },
-  "behindBarMaxWidth": 64,
-  "behindBarOpacity": 0.55,
+  "behindBarMaxWidth": 120,
+  "behindBarOpacity": 0.16,
   "behindBarRadius": "radius-mark",
   "partialTabW": 4,
   "partialTabH": 10,
@@ -405,7 +405,10 @@
    "on": [
     "panel",
     "hoverBand",
-    "selectedBand"
+    "selectedBand",
+    "behindBarBand",
+    "hoverBand+behindBarBand",
+    "selectedBand+behindBarBand"
    ]
   },
   "secondaryInk": {
@@ -413,7 +416,10 @@
    "on": [
     "panel",
     "hoverBand",
-    "selectedBand"
+    "selectedBand",
+    "behindBarBand",
+    "hoverBand+behindBarBand",
+    "selectedBand+behindBarBand"
    ]
   },
   "tertiaryInk": {
