@@ -1360,27 +1360,59 @@ impl RunWriter {
     }
 }
 
+pub trait SharedShardSink: Sync {
+    fn append_extent(&self, bytes: &[u8]) -> io::Result<u64>;
+}
+
+struct LockedSink<'a, S: Sink + Send>(std::sync::Mutex<&'a mut S>);
+
+impl<S: Sink + Send> SharedShardSink for LockedSink<'_, S> {
+    fn append_extent(&self, bytes: &[u8]) -> io::Result<u64> {
+        let mut guard = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let offset = guard.len();
+        guard.append(bytes)?;
+        Ok(offset)
+    }
+}
+
 pub struct FormShard {
     pub bytes: Vec<u8>,
+    pub placed: bool,
     pub forms: Vec<FormDecl>,
     pub tables: Vec<TableDir>,
 }
 
-pub struct ShardWriter {
-    sink: Vec<u8>,
+enum ShardSink<'a> {
+    Memory(Vec<u8>),
+    Shared(&'a (dyn SharedShardSink + 'a)),
+}
+
+pub struct ShardWriter<'a> {
+    sink: ShardSink<'a>,
     codec: Codec,
     forms: Vec<FormDecl>,
     run: RunWriter,
 }
 
-impl ShardWriter {
-    pub fn new(run_id: RunId, start: RunStart, shared_lexicon: std::sync::Arc<std::sync::Mutex<LexiconWriter>>) -> ShardWriter {
+impl<'a> ShardWriter<'a> {
+    pub fn new(run_id: RunId, start: RunStart, shared_lexicon: std::sync::Arc<std::sync::Mutex<LexiconWriter>>) -> ShardWriter<'a> {
         let mut run = RunWriter::new(run_id, start, CloseRules::LIVE);
         run.lexicon = LexiconWriter::shared_view(shared_lexicon);
-        ShardWriter { sink: Vec::new(), codec: CHOSEN, forms: Vec::new(), run }
+        ShardWriter { sink: ShardSink::Memory(Vec::new()), codec: CHOSEN, forms: Vec::new(), run }
     }
 
-    pub fn with_codec(mut self, codec: Codec) -> ShardWriter {
+    pub fn streaming(
+        run_id: RunId,
+        start: RunStart,
+        shared_lexicon: std::sync::Arc<std::sync::Mutex<LexiconWriter>>,
+        sink: &'a (dyn SharedShardSink + 'a),
+    ) -> ShardWriter<'a> {
+        let mut run = RunWriter::new(run_id, start, CloseRules::LIVE);
+        run.lexicon = LexiconWriter::shared_view(shared_lexicon);
+        ShardWriter { sink: ShardSink::Shared(sink), codec: CHOSEN, forms: Vec::new(), run }
+    }
+
+    pub fn with_codec(mut self, codec: Codec) -> ShardWriter<'a> {
         self.codec = codec;
         self
     }
@@ -1404,7 +1436,20 @@ impl ShardWriter {
                 Pending::Keys { raw, .. } | Pending::Rows { raw, .. } | Pending::Amend { raw, .. } | Pending::Lexicon { raw } => Some(std::mem::take(raw)),
             };
             let extent = match raw {
-                Some(raw) => Some(put(&mut self.sink, codec, raw)?),
+                Some(raw) => {
+                    let raw_length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
+                    let (used, stored) = codec.compress(raw);
+                    let checksum = check(&stored);
+                    let offset = match &mut self.sink {
+                        ShardSink::Memory(buf) => {
+                            let offset = buf.len() as u64;
+                            buf.extend_from_slice(&stored);
+                            offset
+                        }
+                        ShardSink::Shared(shared) => shared.append_extent(&stored)?,
+                    };
+                    Some(Extent { offset, stored: stored.len() as u32, raw: raw_length, codec: used, check: checksum })
+                }
                 None => None,
             };
             self.run.place(item, extent);
@@ -1419,7 +1464,11 @@ impl ShardWriter {
         self.run.take_standings();
         self.run.dir.through = through;
         self.run.dir.extend_open(through);
-        Ok(FormShard { bytes: self.sink, forms: self.forms, tables: self.run.dir.tables })
+        let (bytes, placed) = match self.sink {
+            ShardSink::Memory(bytes) => (bytes, false),
+            ShardSink::Shared(_) => (Vec::new(), true),
+        };
+        Ok(FormShard { bytes, placed, forms: self.forms, tables: self.run.dir.tables })
     }
 }
 
@@ -1866,6 +1915,14 @@ impl<S: Sink> FileWriter<S> {
         self.finish_rebuilt()
     }
 
+    pub fn with_shared_sink<R>(&mut self, f: impl FnOnce(&dyn SharedShardSink) -> R) -> R
+    where
+        S: Send,
+    {
+        let locked = LockedSink(std::sync::Mutex::new(&mut self.sink));
+        f(&locked)
+    }
+
     pub fn append_rebuilt_run(
         &mut self,
         src: &crate::file::RecordingFile,
@@ -2062,8 +2119,13 @@ impl<S: Sink> FileWriter<S> {
 
         let first = src_dir.start.first;
         for shard in shards {
-            let base = self.sink.len();
-            self.sink.append(&shard.bytes)?;
+            let base = if shard.placed {
+                0
+            } else {
+                let base = self.sink.len();
+                self.sink.append(&shard.bytes)?;
+                base
+            };
             let form_map: Vec<FormId> = shard.forms.into_iter().map(|decl| self.form(decl)).collect();
             for mut table in shard.tables {
                 table.spec.table = match table.spec.table {
@@ -2071,7 +2133,9 @@ impl<S: Sink> FileWriter<S> {
                     TableId::Carry(id) => TableId::Carry(form_map[usize::from(id.0)]),
                     TableId::Recorded(id) => TableId::Recorded(id),
                 };
-                shift_table_dir(&mut table, base);
+                if !shard.placed {
+                    shift_table_dir(&mut table, base);
+                }
                 let tidx = tables.len();
                 for (col_idx, col) in table.columns.iter_mut().enumerate() {
                     let mut by_year: std::collections::BTreeMap<u32, Vec<EpochEntry>> = std::collections::BTreeMap::new();
