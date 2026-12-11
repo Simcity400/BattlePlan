@@ -70,11 +70,11 @@ pub fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<Viewer, 
         return Err(views::common::choose_country());
     };
     match beside.of(&dataset::countries::COUNTRIES) {
-        None => return Err(NO_COUNTRIES_READ.to_owned().into()),
-        Some(Side::Without(why)) => return Err(why.to_string().into()),
+        None => return Err(views::not_recorded(NO_COUNTRIES_READ)),
+        Some(Side::Without(why)) => return Err(views::not_recorded(why)),
         Some(Side::Read(countries)) => {
             if let Some(why) = &countries.missing {
-                return Err(why.to_string().into());
+                return Err(views::not_recorded(why));
             }
         }
     }
@@ -82,7 +82,7 @@ pub fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<Viewer, 
     let slots = labels.slots(tag);
     let slot = match slots.as_slice() {
         [] => return Err(views::common::country_absent()),
-        [one] => u32::try_from(*one).map_err(|_| format!("world.countries slot {one} does not fit a country slot"))?,
+        [one] => u32::try_from(*one).map_err(|_| format!("world.countries slot {one} does not fit a country slot")).map_err(views::not_recorded)?,
         [_, _, ..] => return Err(views::common::shared_tag()),
     };
     let (name, paint, _) = labels.who(u64::from(slot));
@@ -149,19 +149,19 @@ fn share_parts(share: &Value) -> (Value, Value, Value) {
 
 pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let viewer = resolve_viewer(options, beside)?;
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("naval.supremacy is missing column {name}"));
-    let viewer_col = col(COL_VIEWER)?;
-    let region_col = col(COL_REGION)?;
-    let name_col = col(COL_NAME)?;
-    let friendly_col = col(COL_FRIENDLY)?;
-    let enemy_col = col(COL_ENEMY)?;
-    let share_col = col(COL_SHARE)?;
-    let own_ships_col = col(COL_OWN_SHIPS)?;
-    let enemy_ships_col = col(COL_ENEMY_SHIPS)?;
-    let control_col = col(COL_CONTROL)?;
+    let viewer_col = col(COL_VIEWER).map_err(views::not_recorded)?;
+    let region_col = col(COL_REGION).map_err(views::not_recorded)?;
+    let name_col = col(COL_NAME).map_err(views::not_recorded)?;
+    let friendly_col = col(COL_FRIENDLY).map_err(views::not_recorded)?;
+    let enemy_col = col(COL_ENEMY).map_err(views::not_recorded)?;
+    let share_col = col(COL_SHARE).map_err(views::not_recorded)?;
+    let own_ships_col = col(COL_OWN_SHIPS).map_err(views::not_recorded)?;
+    let enemy_ships_col = col(COL_ENEMY_SHIPS).map_err(views::not_recorded)?;
+    let control_col = col(COL_CONTROL).map_err(views::not_recorded)?;
 
     let mut own_rows: BTreeMap<u32, usize> = BTreeMap::new();
     let mut every_rows: BTreeMap<u32, usize> = BTreeMap::new();

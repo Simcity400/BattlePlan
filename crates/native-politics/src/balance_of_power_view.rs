@@ -169,13 +169,13 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     if !missing.gaps.is_empty() {
         model = series::chart_with_marked(&look(), axis, &lines, slice, hour, &missing)?;
     }
-    decorate(&mut model, beside, hour)?;
+    decorate(&mut model, beside, hour).map_err(views::not_recorded)?;
     Ok(model)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step(&look(), &Lines::parts(options, beside, &PARTS), slice, model, gains, hour)?;
-    decorate(model, beside, hour).map_err(Into::into)
+    decorate(model, beside, hour).map_err(views::not_recorded)
 }
 
 pub static DEFAULT: View = View {

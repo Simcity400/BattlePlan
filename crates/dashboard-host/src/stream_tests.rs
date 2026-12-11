@@ -145,7 +145,7 @@ fn meter(_: &Options, state: &dataset::State, _: &dataset::rows::Population, _: 
     for (key, value) in battalions(state) {
         b.meter(&key, widget_card::meter::Who::named(&key), value, widget_core::Value::known(widget_core::Fixed::from(100)));
     }
-    b.build().map_err(|e| e.to_string()).map_err(Into::into)
+    b.build().map_err(|e| e.to_string()).map_err(views::not_recorded)
 }
 
 const ARMY_READS: &[Reads] = &[Reads { dataset: &dataset::catalogue::ARMY, params: &[] }];
@@ -156,7 +156,7 @@ fn per_hour(view: &'static str, family: Family, program: Program) -> View {
 
 fn needs_holders(options: &Options, state: &dataset::State, population: &dataset::rows::Population, beside: &views::Beside<'_>, hour: i32) -> Result<Valid<widget_card::meter::MeterModel>, views::Blocked> {
     match beside.of(&dataset::holders::HOLDERS) {
-        Some(views::Side::Without(why)) => Err(why.to_string().into()),
+        Some(views::Side::Without(why)) => Err(views::not_recorded(why)),
         _ => meter(options, state, population, beside, hour),
     }
 }

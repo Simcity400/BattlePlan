@@ -127,12 +127,12 @@ struct PoolSpec {
 
 fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let t = &state.table;
     let (owner, kind, at) = (t.column(FACTION.key), t.column(POOL.key), t.column(spec.figure));
     if let Some(why) = status_refusal(state, spec.status_key, at) {
-        return Err(why.into());
+        return Err(views::not_recorded(why));
     }
     let total = total_key(&faction.key);
     let mut b = BarsBuilder::race(hour, spec.label, spec.format.clone());
@@ -150,12 +150,12 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
         rows.push((key, who(state, row), value(state, row, at)));
     }
     match (spec.wanted, &header) {
-        (MANPOWER_POOL, Some(Value::NotApplicable(why) | Value::NotRecorded(why))) => return Err(why.as_str().to_owned().into()),
+        (MANPOWER_POOL, Some(Value::NotApplicable(why) | Value::NotRecorded(why))) => return Err(views::not_recorded(why.as_str().to_owned())),
         (MANPOWER_POOL, None) => {
             if let Some(why) = status_refusal(state, UNLOCKS_STATUS_KEY, at) {
-                return Err(why.into());
+                return Err(views::not_recorded(why));
             }
-            return Err(NO_POOL.to_owned().into());
+            return Err(views::not_recorded(NO_POOL));
         }
         _ => {}
     }

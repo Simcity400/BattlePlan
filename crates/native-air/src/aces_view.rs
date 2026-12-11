@@ -65,7 +65,7 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, _: 
     ]
     .map(at);
     let (name, art, callsign, country, country_tag, flag, wing, aircraft, since, status, killed, killer) =
-        (name?, art?, callsign?, country?, country_tag?, flag?, wing?, aircraft?, since?, status?, killed?, killer?);
+        (name.map_err(views::not_recorded)?, art.map_err(views::not_recorded)?, callsign.map_err(views::not_recorded)?, country.map_err(views::not_recorded)?, country_tag.map_err(views::not_recorded)?, flag.map_err(views::not_recorded)?, wing.map_err(views::not_recorded)?, aircraft.map_err(views::not_recorded)?, since.map_err(views::not_recorded)?, status.map_err(views::not_recorded)?, killed.map_err(views::not_recorded)?, killer.map_err(views::not_recorded)?);
 
     let mut b = TableBuilder::new(hour);
     let ace_col = b.who("ace", "Ace").pinned().id();
