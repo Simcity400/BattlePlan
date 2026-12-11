@@ -977,7 +977,7 @@ fn a_cell_carries_further_hover_facts_and_an_empty_cell_says_what_it_is() {
     let apart = tip("FRA", "GER").rows;
     assert!(matches!(&apart[..], [r] if r.value == TipValue::NotApplicable(reason("Not at war with each other"))), "a pair the reading does not apply to says so with its reason, never that nothing was recorded: {apart:?}");
     let spoken = |row: &str, column: &str| crate::matrix::facts::cell(&m, m.rows.position(&RowKey::from(row)).unwrap(), column).spoken();
-    assert_eq!((spoken("FRA", "ENG"), spoken("FRA", "GER")), (crate::matrix::facts::NONE_BETWEEN.to_owned(), widget_core::format::NOT_APPLICABLE_SPOKEN.to_owned()), "and speech tells the two apart");
+    assert_eq!((spoken("FRA", "ENG"), spoken("FRA", "GER")), (crate::matrix::facts::NONE_BETWEEN.to_owned(), crate::matrix::facts::NOT_APPLICABLE.to_owned()), "and speech tells the two apart, saying the key's words");
     let own = tip("GER", "GER").rows;
     assert_eq!(own.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), [crate::matrix::facts::OWN]);
     let mut wrong = MatrixBuilder::new(1, Scale::sequential(Format::Integer));

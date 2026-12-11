@@ -22,6 +22,7 @@ pub const TOP_REGIONS: OptionSpec = OptionSpec {
 
 pub const RATIO: OptionSpec = views::chart::RATIO;
 
+const NO_AIR_ACTIVITY: &str = "No Air Activity";
 pub const READS: &[Read] = &[
     Read { dataset: &STATISTICS, params: &[] },
     LABELS,
@@ -146,6 +147,11 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
     let right_header = state.table.columns()[enemy_col].label.as_ref();
     let format = Format::Number(NumberFormat::new(2));
     let mut b = BarsBuilder::butterfly(hour, left_header, right_header, format);
+    let viewer_name = views::series::Labels::of(beside).who(u64::from(viewer.slot)).0.text().map(|name| name.as_str().to_owned());
+    match viewer_name.filter(|_| chosen.is_empty() && population.refused.is_none()) {
+        Some(name) => b.empty_because(NO_AIR_ACTIVITY, &format!("No region has seen air combat involving {name} at this date")),
+        None => b.empty(NO_AIR_ACTIVITY),
+    };
     if options.toggle(RATIO.name) {
         b.ratio(RatioTone::Neutral, views::chart::RATIO_DECIMALS);
     }

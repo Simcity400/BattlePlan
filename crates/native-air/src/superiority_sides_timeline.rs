@@ -17,6 +17,7 @@ use crate::superiority_timeline::{LANE_ORDER, Lane, UNNAMED_REGION, arranged, pa
 use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_chosen};
 
 pub const OPTIONS: &[OptionSpec] = &[SIDES_OPTION, THEATRES_OPTION, PICKED_REGIONS, LANE_ORDER, views::chart::HIDDEN, views::chart::WINDOW, views::chart::LEGEND];
+const NO_AIR_ACTIVITY: &str = "No Air Activity";
 pub const READS: &[ViewRead] = &[
     ViewRead { dataset: &SUPERIORITY_SIDES, params: &[] },
     HOLDERS,
@@ -317,6 +318,11 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let (names, missing_name_why) = region_names(beside, &SUPERIORITY_SIDES);
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), scale());
     b.legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
+    if bands.is_empty() {
+        b.empty_because(NO_AIR_ACTIVITY, "No region has seen air combat between these sides up to this date");
+    } else {
+        b.empty(NO_AIR_ACTIVITY);
+    }
     for category in categories(&shown_sides, beside, hour) {
         b.category(category);
     }

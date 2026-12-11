@@ -53,9 +53,14 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
         &Format::Integer,
     );
     assert_eq!(
-        (not_applicable.look, not_applicable.drawn.as_str()),
-        (Look::NotApplicable, "\u{2014}")
+        (not_applicable.look, not_applicable.drawn.as_str(), not_applicable.reason.as_ref().map(Reason::as_str)),
+        (Look::NotApplicable, "None", Some("Not at war")),
+        "a reading that does not apply says a word in every family, never the dash that means not recorded"
     );
+    let worded = crate::fact::Fact::new("", std::borrow::Cow::Owned(Value::NotApplicable(reason("Shares research, adds no figure"))), &Format::Integer).worded(Some("Sharing"));
+    assert_eq!((worded.text().look, worded.text().drawn.as_str(), worded.text().spoken.as_str()), (Look::NotApplicable, "Sharing", "Sharing"), "and the view's own word where it gives one");
+    let recorded = crate::fact::Fact::new("", std::borrow::Cow::Owned(Value::known(f(3.0))), &Format::Integer).worded(Some("Sharing"));
+    assert_eq!(recorded.text().drawn, "3", "a word never stands in for a figure");
 
     let part = state(
         &Value::partial(f(120.0), reason("Gaps excluded"), Bound::Partial),
@@ -71,7 +76,7 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
 
     assert_eq!(spoken(&Value::Zero, &Format::Integer), "0");
     assert_eq!(spoken(&Value::NotRecorded(reason("No sensor")), &Format::Integer), "Not recorded");
-    assert_eq!(spoken(&Value::NotApplicable(reason("Peacetime")), &Format::Integer), "Not applicable", "an inapplicable reading speaks its own state, never a bare dash or the missing-data words");
+    assert_eq!(spoken(&Value::NotApplicable(reason("Peacetime")), &Format::Integer), "None", "an inapplicable reading speaks its word, never a bare dash or the missing-data words");
     assert_eq!(
         spoken(
             &Value::partial(f(15.0), reason("Gaps"), Bound::Partial),

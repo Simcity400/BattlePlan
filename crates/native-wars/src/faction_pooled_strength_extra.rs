@@ -17,7 +17,7 @@ const DOCTRINES_LABEL: &str = "Shared doctrines";
 const NO_NAME: &str = "The recording holds no name for this entry.";
 const SHARING_NO_VALUE: &str = "Research sharing membership has no numeric bar value";
 const DOCTRINE_NO_VALUE: &str = "Shared doctrines have no numeric bar value";
-const READS: &[Read] = &[Read { dataset: &FACTION_POOLS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &FACTION_POOLS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }, views::series::HOLDERS];
 const OPTIONS: &[OptionSpec] = &[COUNTRY, FACTION_OPTION];
 
 fn known_str(state: &State, row: usize, col: Option<usize>) -> Option<&str> {
@@ -51,7 +51,10 @@ fn who(state: &State, row: usize) -> Who {
 fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return no_pool(hour, "Pooled", &why, None),
+        Followed::Absent(why) => {
+            let (said, why) = crate::faction_goals_table::absent(&why, options, beside);
+            return no_pool(hour, "Pooled", &said, why.as_deref());
+        }
     };
     if let Some(why) = &state.missing {
         return Err(why.to_string());
@@ -112,7 +115,10 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
 fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return no_pool(hour, "Pooled", &why, None),
+        Followed::Absent(why) => {
+            let (said, why) = crate::faction_goals_table::absent(&why, options, beside);
+            return no_pool(hour, "Pooled", &said, why.as_deref());
+        }
     };
     if let Some(why) = &state.missing {
         return Err(why.to_string());

@@ -421,7 +421,18 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
     assert_eq!(model.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), [key("30.0", 0).as_str()], "choosing X03 as viewpoint picks war 30.0");
 
     let bystander = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("X05"))))]).unwrap();
-    assert!(project(&bystander, &hours[&40], &dataset::rows::population(&hours[&40]), &b40, 40).unwrap().spec.0.empty.as_ref().map(|e| e.label()).is_some_and(|e| e.contains("X05")), "a country in no recorded war is said as a fact, naming it");
+    let mut countries = widget_data::model::Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| widget_data::model::Column::new(c.key, c.label)).collect());
+    let named = |text: &str| Cell::Text(TextValue::Known(widget_data::Text::new(text).unwrap()));
+    countries.push(RowKey::from("X05#5"), dataset::countries::COUNTRIES.columns.iter().map(|c| match c.key {
+        "name" => named("Fifth Republic"),
+        "tag" => named("X05"),
+        _ => Cell::Empty,
+    }).collect::<Vec<Cell>>()).unwrap();
+    let with_names = [Side::Read(Arc::new(labels[&40].clone())), Side::Read(Arc::new(dataset::testing::holders_of(&State::new(countries), 0)))];
+    let b40_named = views::Beside::new(view.beside(), &with_names);
+    let said = |beside: &views::Beside<'_>| project(&bystander, &hours[&40], &dataset::rows::population(&hours[&40]), beside, 40).unwrap().spec.0.empty.as_ref().map(|e| (e.label().to_owned(), e.why().map(str::to_owned)));
+    assert_eq!(said(&b40_named), Some((NO_WAR.to_owned(), Some("Fifth Republic is in no war the player's war overview lists, up to this hour".to_owned()))), "a country in no recorded war is said as a fact under a short heading, naming it by its recorded name");
+    assert_eq!(said(&b40), Some((NO_WAR.to_owned(), None)), "and without its recorded name it claims nothing, never showing its tag");
 
     let s20 = side_at(20);
     let b20 = views::Beside::new(view.beside(), &s20);

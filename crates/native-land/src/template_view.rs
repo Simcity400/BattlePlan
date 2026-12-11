@@ -183,7 +183,11 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
     let mut b = TableBuilder::new(hour);
     b.noun("Template", "Templates");
     let who = b.who("template", "Template").pinned().hint("Sorted by the game\u{2019}s roster order").id();
-    let badge = b.mark("priority", "Priority").id();
+    let default_name = rows.iter().find(|&&row| chosen::number(t, row, rank) == Some(DEFAULT_PRIORITY)).and_then(|&row| chosen::text(t, row, priority).text().map(|name| name.as_str().to_owned()));
+    let badge = match &default_name {
+        Some(name) => b.mark("priority", "Priority").inapplicable(name).id(),
+        None => b.mark("priority", "Priority").id(),
+    };
     let stat_cols: Vec<_> = DESIGNER_STATS
         .iter()
         .zip(&designer)

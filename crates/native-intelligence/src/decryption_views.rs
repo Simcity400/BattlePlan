@@ -23,6 +23,7 @@ pub const BROKEN: &str = "Broken";
 pub const UNHELD: &str = "This country was not held at this hour.";
 const NO_SLOT: &str = "This cipher's country was not recorded";
 
+const NO_CIPHER_WORK: &str = "No Cipher Work";
 const READS: &[Read] = &[Read { dataset: &DECRYPTION, params: &[] }, LABELS];
 pub const ROLE: OptionSpec = OptionSpec {
     name: "role",
@@ -233,6 +234,13 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
     }
 
     let mut b = MeterBuilder::new(hour, "Decryption", Format::WholePercent);
+    let why = match chosen {
+        [] => Some("No country is working on another's cipher at this date".to_owned()),
+        tags => labels.names_of(tags).map(|names| format!("No cipher work involves {names} at this date")),
+    };
+    if let Some(why) = why {
+        b.empty_because(NO_CIPHER_WORK, &why);
+    }
     b.max_label("Broken").note_label("Progress").chip_label(BROKEN);
 
     let sections = [

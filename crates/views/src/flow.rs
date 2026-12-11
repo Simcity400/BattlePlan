@@ -152,7 +152,18 @@ pub struct FlowLook {
     pub tint: Tint,
     pub drill: Option<&'static str>,
     pub legend: bool,
+    pub none: &'static str,
 }
+
+fn nothing_flows(look: &FlowLook, chosen: &Chosen) -> String {
+    if chosen.countries.is_empty() && chosen.follow.is_none() {
+        look.none.to_owned()
+    } else {
+        NOTHING_BETWEEN_CHOSEN.to_owned()
+    }
+}
+
+const NOTHING_BETWEEN_CHOSEN: &str = "Nothing flows to or from the chosen countries at this date";
 
 pub fn parts_of(state: &State, prefix: &str) -> Vec<usize> {
     let t = &state.table;
@@ -239,6 +250,9 @@ pub fn project(look: &FlowLook, chosen: &Chosen, mut flows: Flows, beside: &crat
         None => b.headers(heads.left, heads.right).verbs(heads.out, heads.into),
     };
     b.unit(unit).tint(look.tint).hidden(chosen.hidden.clone()).legend(chosen.legend, look.legend);
+    if pairs.is_empty() && flows.unlinked.is_empty() {
+        b.none_because(widget_models::flow::NOTHING_FLOWS, &nothing_flows(look, chosen));
+    }
     if let (Some(top), None) = (chosen.top, drilled) {
         b.top(top);
     }

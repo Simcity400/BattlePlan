@@ -223,14 +223,18 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
 
     let mut b = TimelineBuilder::new(hour, first);
     if episodes.is_empty() {
-        let empty = if filter_countries.is_some() && matched_total == 0 {
-            "No Civil Wars For These Countries"
+        let (empty, why) = if filter_countries.is_some() && matched_total == 0 {
+            ("No Civil Wars For These Countries", countries.names_of(selected).map(|names| format!("No civil war has broken out in {names}")))
         } else if matched_total > 0 {
-            "No Ongoing Civil Wars"
+            ("No Ongoing Civil Wars", Some("Every civil war the recording holds has ended".to_owned()))
         } else {
-            "No Civil Wars Yet"
+            ("No Civil Wars Yet", Some("No civil war has broken out".to_owned()))
         };
-        b.empty(Text::new(empty).expect("a fixed sentence"));
+        let label = Text::new(empty).expect("a fixed sentence");
+        match why.filter(|_| gaps.is_empty()) {
+            Some(why) => b.empty_because(label, &why),
+            None => b.empty(label),
+        };
     }
     for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
         b.gap(g.first.max(first), g.last, g.kind, g.reason);

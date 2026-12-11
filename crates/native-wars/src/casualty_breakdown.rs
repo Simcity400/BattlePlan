@@ -1221,7 +1221,7 @@ pub const MEASURE: OptionSpec = OptionSpec {
 
 pub const SPLIT_BY: OptionSpec = OptionSpec { name: "splitBy", label: "Split By", kind: OptionKind::Choice { choices: &[("war", "War"), ("enemy", "Enemy")], default: "war" } };
 
-const VIEW_READS: &[Read] = &[Read { dataset: &CASUALTY_BREAKDOWN, params: &[] }, Read { dataset: &crate::casualty_pairs::CASUALTY_PAIRS, params: &[] }];
+const VIEW_READS: &[Read] = &[Read { dataset: &CASUALTY_BREAKDOWN, params: &[] }, Read { dataset: &crate::casualty_pairs::CASUALTY_PAIRS, params: &[] }, views::series::HOLDERS];
 
 pub const TITLE: &str = "Casualties Breakdown";
 pub const RECORDED_BY_ENEMY_ONLY: &str = "Recorded By Enemy Only";
@@ -1433,7 +1433,7 @@ fn enemies_name(children: &[(String, TextValue, Value)], unnamed: &str) -> TextV
     }
 }
 
-pub(crate) const NO_CASUALTIES: &str = "No war casualties by this date.";
+pub(crate) const NO_CASUALTIES: &str = "No War Casualties";
 
 pub fn war_year(key: &str) -> Option<String> {
     let id = key.strip_prefix(OWN_PREFIX).unwrap_or(key);
@@ -1664,12 +1664,16 @@ pub fn casualties(form: Form, options: &Options, state: &State, beside: &Beside<
     let dealt = options.choice(MEASURE.name) == "dealt";
     let by_enemy_split = dealt || options.choice(SPLIT_BY.name) == "enemy";
     let pairs = Pairs::of(beside, tag);
-    let parts = if by_enemy_split {
+    let mut parts = if by_enemy_split {
         let whole = (!dealt).then(|| by_war(tag, state, &pairs).ok().map(|p| p.whole)).flatten().filter(|w| w.measured().is_some());
         by_enemy(dealt, whole, &pairs)?
     } else {
         by_war(tag, state, &pairs)?
     };
+    if parts.empty.as_deref() == Some(NO_CASUALTIES) {
+        let verb = if dealt { "dealt" } else { "taken" };
+        parts.why = views::series::Labels::of(beside).tag_name(tag).map(|name| format!("{name} has {verb} no war casualties up to this date"));
+    }
     let look = if dealt { Look::country(TITLE, "Dealt", CHOOSE, CHOOSE).unit(CASUALTIES) } else { Look::country(TITLE, "Taken", CHOOSE, CHOOSE).unit(CASUALTIES) };
     let basis = format!("{tag}:{}", options.choice(MEASURE.name));
     let hierarchy = if by_enemy_split { "enemy" } else { "war" };

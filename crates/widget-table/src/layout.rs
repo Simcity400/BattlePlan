@@ -1679,7 +1679,7 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
         }
     }
     if r.unranked {
-        let text = cx.shape(widget_core::format::NOT_APPLICABLE_LABEL, st.rank_font, None);
+        let text = cx.shape(widget_core::missing::DASH, st.rank_font, None);
         let x = x0 + crate::fit::rank_right(cx) - text.width;
         p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.rank_ink) }));
         p.marks.push((ROW, Mark::Shown { field: Field::Rank, shown: Shown::Withheld }));

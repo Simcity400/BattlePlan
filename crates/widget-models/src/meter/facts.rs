@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use widget_data::format::{FormatOptions, NOT_APPLICABLE_LABEL, format_share_value, format_text};
+use widget_data::format::{FormatOptions, format_share_value, format_text};
 use widget_data::model::{Cell, Table};
 use widget_data::tooltip::{TipRow, TipValue};
 use widget_data::value::{Bound, Reason};
@@ -263,7 +263,7 @@ impl Facts<'_> {
             return Printed { drawn: v.drawn.clone(), spoken: v.spoken.clone(), shown };
         }
         let m = self.max.text();
-        let max_drawn = if m.look.is_missing() { NOT_APPLICABLE_LABEL.to_owned() } else { m.drawn.clone() };
+        let max_drawn = m.drawn.clone();
         let spoken = if m.look.is_missing() { v.spoken.clone() } else { format!("{} of {}", v.spoken, m.spoken) };
         Printed { drawn: format!("{} / {max_drawn}", v.drawn), spoken, shown }
     }

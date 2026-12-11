@@ -474,7 +474,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             let declared = declared_parts(table, &columns, &bind.hatched);
             let split = matches!(bind.measure, Measure::RaceParts { .. });
             let mut b = if split { BarsBuilder::race_with_parts(hour, &label, format, &declared) } else { BarsBuilder::race(hour, &label, format) };
-            b.empty(&format!("No {} at this date.", label.to_lowercase()));
+            b.empty_because(&format!("No {label}"), &format!("No country has any {} at this date", label.to_lowercase()));
             if split && columns.is_empty() {
                 b.unsplit(population.breakdown.as_ref().map_or(NO_PARTS, Reason::as_str));
             }

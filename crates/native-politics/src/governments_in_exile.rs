@@ -10,7 +10,7 @@ use widget_models::table::{Figure, Kind, TableBuilder, TableModel, TipLine, Who}
 use crate::exiles::EXILES;
 
 const OPTIONS: &[OptionSpec] = &[COUNTRIES];
-const READS: &[Read] = &[Read { dataset: &EXILES, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &EXILES, params: &[] }, views::series::HOLDERS];
 const ABSENT: &str = "The recording holds no exile reading for this country at this hour.";
 const MISSING: &str = "Governments in exile were not recorded";
 const EMPTY: &str = "No Governments In Exile";
@@ -53,7 +53,7 @@ fn last_read(read: &Value, hour: i32) -> Vec<TipLine> {
     Text::new(format_day(at)).map(|day| vec![TipLine::text("Resources last read", TextValue::Known(day))]).unwrap_or_default()
 }
 
-fn exiles_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn exiles_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let (host, host_art, host_tag) = (column("host")?, t.column("host-art"), t.column("host-tag"));
@@ -98,7 +98,12 @@ fn exiles_table(options: &Options, state: &State, population: &Population, _: &B
         shown += 1;
     }
     if shown == 0 {
-        b.empty(EMPTY, None);
+        let why = match chosen {
+            [] => Some("No country has a government in exile at this date".to_owned()),
+            tags => views::series::Labels::of(beside).names_of(tags).map(|names| format!("No government in exile belongs to or is hosted by {names} at this date")),
+        }
+        .filter(|_| withheld(population).is_none());
+        b.empty(EMPTY, why.as_deref());
     }
     b.build().map_err(|e| e.to_string())
 }

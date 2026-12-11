@@ -306,10 +306,16 @@ fn until(unseen: bool) -> Until {
     if unseen { Until::Unseen } else { Until::Seen }
 }
 
-fn empty(b: &mut TimelineBuilder, dark: bool) {
-    let sentence = if dark { "Wars are not recorded at this hour." } else { "No wars yet." };
-    b.empty(Text::new(sentence).expect("a fixed sentence"));
+fn empty(b: &mut TimelineBuilder, dark: bool, whole: bool) {
+    let label = |text: &str| Text::new(text).expect("a fixed label");
+    match (dark, whole) {
+        (true, _) => b.empty_because(label(widget_data::body::STATE_NOT_RECORDED), "Wars are not recorded at this hour"),
+        (false, true) => b.empty_because(label(NO_WARS), "No war has broken out up to this hour"),
+        (false, false) => b.empty(label(NO_WARS)),
+    };
 }
+
+const NO_WARS: &str = "No Wars Yet";
 
 fn chosen_keys(options: &Options, countries: &Labels) -> Vec<String> {
     match (options.country(views::common::COUNTRY.name), countries.tenancy()) {
@@ -336,7 +342,7 @@ fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32
         b.trailing(hours);
     }
     if wars.is_empty() {
-        empty(&mut b, dark);
+        empty(&mut b, dark, gaps.is_empty());
     }
     if by_side && !wars.is_empty() {
         b.legend(sentence("Attacker".to_owned()), Some(ATTACKER_PAINT));
@@ -449,7 +455,7 @@ fn project_countries(options: &Options, slice: &Slice, beside: &Beside<'_>, hour
         b.trailing(hours);
     }
     if lanes.is_empty() {
-        empty(&mut b, dark);
+        empty(&mut b, dark, gaps.is_empty());
     }
     for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
         b.gap(g.first.max(first), g.last, g.kind, g.reason);

@@ -16,7 +16,7 @@ pub const CHOOSE: &str = "Choose a country to see its faction's rules";
 const NO_NAME: &str = "The recording holds no name for this entry";
 const NO_SINCE: &str = "When this rule or upgrade began was not recorded";
 pub const LEAD: &str = "__faction";
-const READS: &[Read] = &[Read { dataset: &FACTION_RULES, params: &[] }, Read { dataset: &FACTIONS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &FACTION_RULES, params: &[] }, Read { dataset: &FACTIONS, params: &[] }, views::series::HOLDERS];
 const OPTIONS: &[OptionSpec] = &[COUNTRY, FACTION_OPTION];
 
 fn text_cell(cell: &Cell, fallback: &str) -> TextValue {
@@ -61,7 +61,10 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         views::Followed::Row(faction) => faction,
         views::Followed::Absent(why) => {
             let mut b = CardBuilder::new(hour, "Since", Format::Integer);
-            b.empty(&why);
+            match crate::faction_goals_table::absent(&why, options, beside) {
+                (said, Some(why)) => b.empty_because(&said, &why),
+                (said, None) => b.empty(&said),
+            };
             return b.build().map_err(|e| e.to_string());
         }
     };

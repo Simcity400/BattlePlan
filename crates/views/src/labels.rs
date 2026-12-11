@@ -363,6 +363,15 @@ impl Labels {
         self.who(slot).0.text().map(|name| name.as_str().to_owned())
     }
 
+    pub fn names_of(&self, tags: &[std::sync::Arc<str>]) -> Option<String> {
+        let names = tags.iter().map(|tag| self.tag_name(tag)).collect::<Option<Vec<String>>>()?;
+        Some(match names.as_slice() {
+            [] => return None,
+            [one] => one.clone(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        })
+    }
+
     pub fn slots(&self, tag: &str) -> Vec<u64> {
         if let Some(tenancy) = self.tenancy() {
             let mut slots: Vec<u64> = tenancy.countries(tag).iter().flat_map(|&c| tenancy.stints.iter().filter(move |s| s.country == c && s.last.is_none()).map(|s| s.slot)).collect();

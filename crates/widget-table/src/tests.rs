@@ -616,11 +616,14 @@ fn a_reading_that_does_not_apply_says_its_columns_word_and_a_column_holding_noth
     let cooldown = t.figure("cooldown", "Cooldown", Format::Integer).id();
     let stats = t.figure("soft", "Soft Attack", Format::Integer).id();
     let width = t.figure("width", "Width", Format::Integer).id();
+    let logo = t.mark("logo", "Company").id();
+    let rank = t.mark("rank", "Priority").inapplicable("Default").id();
     t.row("all").who(name, Who::named("Every Deal")).value(terms, Value::NotApplicable(reason("A group has no terms"))).value(cooldown, Value::NotApplicable(reason("A group has no cooldown"))).value(stats, Value::NotApplicable(reason("A group has no stats"))).value(width, Value::NotApplicable(reason("A group has no width"))).branch();
     for (key, deal, term) in [("a", "White Peace", Value::NotApplicable(reason("A white peace has no terms"))), ("b", "Conference", known(3))] {
-        t.row(key).who(name, Who::named(deal)).value(terms, term).value(cooldown, Value::NotApplicable(reason("Not on cooldown"))).value(stats, Value::NotRecorded(reason(unheld))).value(width, known(5)).parent("all");
+        let r = t.row(key).who(name, Who::named(deal)).value(terms, term).value(cooldown, Value::NotApplicable(reason("Not on cooldown"))).value(stats, Value::NotRecorded(reason(unheld))).value(width, known(5)).blank(rank).parent("all");
+        if key == "a" { r.mark(logo, MarkCell::Art(Art::new("logo:a", "A"))) } else { r.blank(logo) };
     }
-    t.row("a1").who(name, Who::named("Ceded State")).value(terms, known(1)).value(cooldown, Value::NotApplicable(reason("Not on cooldown"))).value(stats, Value::NotRecorded(reason(unheld))).value(width, known(2)).parent("a");
+    t.row("a1").who(name, Who::named("Ceded State")).value(terms, known(1)).value(cooldown, Value::NotApplicable(reason("Not on cooldown"))).value(stats, Value::NotRecorded(reason(unheld))).value(width, known(2)).blank(logo).blank(rank).parent("a");
     let m = t.build().unwrap().into_model();
     let state = TableState { open: std::sync::Arc::new([(RowKey::from("all"), true)].into_iter().collect()), ..TableState::default() };
     let d = draw(&kit, &m, None, &state, body(700.0, 300.0));
@@ -631,6 +634,9 @@ fn a_reading_that_does_not_apply_says_its_columns_word_and_a_column_holding_noth
     assert!(d.layout.placed.iter().flat_map(texts).all(|t| t != "\u{2014}"), "and no cell draws the dash of a reading not recorded");
     let tip = tooltip(&m, &d.layout, &TableTarget::Cell(RowKey::from("a"), std::sync::Arc::from("terms"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Terms" && matches!(&r.value, TipValue::NotApplicable(why) if why.as_str() == "A white peace has no terms")), "its hover keeps the reason: {tip:?}");
+    let conference = d.layout.placed(&RowKey::from("b")).unwrap();
+    assert_eq!(cell_of(conference, column("Company")).spoken, "None", "a mark column's cell with no mark says its word, never a blank");
+    assert_eq!(cell_of(conference, column("Priority")).spoken, "Default", "and a mark column that names its word says it, and is not hidden though no row has a mark");
     let group = d.layout.placed(&RowKey::from("all")).unwrap();
     assert!(texts(group).iter().all(|t| t != "No Terms" && t != "\u{2014}"), "a group heading draws no cell that does not apply to it: {:?}", texts(group));
     let laid: Vec<usize> = d.layout.fit.cols.iter().map(|c| c.column).collect();

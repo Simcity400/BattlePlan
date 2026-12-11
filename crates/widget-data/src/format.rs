@@ -5,10 +5,10 @@ use crate::fixed::{Fixed, Ratio};
 use crate::missing::{BUSY, DASH, NOT_RECORDED};
 use crate::value::{Reason, TextValue, Value};
 
-pub const NOT_APPLICABLE_LABEL: &str = DASH;
+pub const NOT_APPLICABLE_LABEL: &str = "None";
 pub const LOADING_LABEL: &str = "Loading…";
 pub const PENDING_SPOKEN: &str = "Loading";
-pub const NOT_APPLICABLE_SPOKEN: &str = "Not applicable";
+pub const NOT_APPLICABLE_SPOKEN: &str = NOT_APPLICABLE_LABEL;
 /// How a lower bound's figure is said in its hover card (ADR 1397).
 pub const AT_LEAST: &str = "At least";
 pub const MINUS: char = '\u{2212}';
@@ -822,7 +822,7 @@ fn not_recorded(reason: &Reason, options: &FormatOptions<'_>) -> Formatted {
 }
 
 fn not_applicable(reason: &Reason) -> Formatted {
-    missing(Look::NotApplicable, DASH, NOT_APPLICABLE_SPOKEN, reason)
+    missing(Look::NotApplicable, NOT_APPLICABLE_LABEL, NOT_APPLICABLE_SPOKEN, reason)
 }
 
 fn pending(reason: &Reason) -> Formatted {

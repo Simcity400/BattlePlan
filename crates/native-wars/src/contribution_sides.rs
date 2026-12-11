@@ -76,7 +76,7 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
         views::Followed::Row(war) => war,
         views::Followed::Absent(why) => {
             let mut b = TableBuilder::new(hour);
-            b.empty(&why, None);
+            b.empty(crate::war_choice::NO_WAR, Some(why.as_str()).filter(|w| !w.is_empty()));
             return b.build().map_err(|e| e.to_string());
         }
     };

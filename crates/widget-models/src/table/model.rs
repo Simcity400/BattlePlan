@@ -1075,8 +1075,11 @@ impl TableModel {
         (0..self.rows.len()).filter(|&row| !self.rows.info(row).total && !self.heading(row)).map(move |row| self.rows.cell(row, column))
     }
 
-    /// Nothing in the column applies to any row it lists, so the table hides it and counts it with the columns hidden for room.
     pub fn idle(&self, column: usize) -> bool {
+        let look = self.look(column);
+        if look.kind == Kind::Mark && look.inapplicable.is_some() {
+            return false;
+        }
         let mut readings = self.readings(column).peekable();
         readings.peek().is_some() && readings.all(|cell| !cell.applies())
     }

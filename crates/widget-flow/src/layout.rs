@@ -357,7 +357,7 @@ impl Pen<'_, '_> {
 }
 
 pub fn figure_text(f: &Formatted) -> String {
-    if f.look.is_missing() { widget_core::format::NOT_APPLICABLE_LABEL.to_owned() } else { f.drawn.clone() }
+    f.drawn.clone()
 }
 
 fn ink_of(f: &Formatted, normal: Color, cx: &Ctx<'_>) -> Color {

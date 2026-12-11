@@ -17,7 +17,7 @@ const NO_NAME: &str = "The recording holds no name for this entry.";
 pub const NO_MANPOWER: &str = "No Manpower Contributions";
 pub const NO_RESOURCES: &str = "This faction pools no resources yet";
 pub const NO_POOL: &str = "The faction's manpower pool was not recorded at this hour, nor whether it was unlocked";
-const READS: &[Read] = &[Read { dataset: &FACTION_POOLS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &FACTION_POOLS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }, views::series::HOLDERS];
 const OPTIONS: &[OptionSpec] = &[COUNTRY, FACTION_OPTION];
 
 pub struct ChosenFaction {
@@ -197,7 +197,10 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
 fn manpower(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return no_pool(hour, "Pooled", &why, None),
+        Followed::Absent(why) => {
+            let (said, why) = crate::faction_goals_table::absent(&why, options, beside);
+            return no_pool(hour, "Pooled", &said, why.as_deref());
+        }
     };
     let spec = PoolSpec { wanted: MANPOWER_POOL, status_key: MANPOWER_STATUS_KEY, figure: MANPOWER.key, label: MANPOWER.label, format: Format::Integer, empty: NO_MANPOWER };
     pool(state, &faction, &spec, hour)
@@ -206,7 +209,10 @@ fn manpower(options: &Options, state: &State, _: &Population, beside: &Beside<'_
 fn resources(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return no_pool(hour, "Pooled", &why, None),
+        Followed::Absent(why) => {
+            let (said, why) = crate::faction_goals_table::absent(&why, options, beside);
+            return no_pool(hour, "Pooled", &said, why.as_deref());
+        }
     };
     let spec = PoolSpec {
         wanted: RESOURCE_POOL,

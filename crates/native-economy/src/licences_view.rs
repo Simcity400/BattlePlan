@@ -36,6 +36,7 @@ const LOOK: FlowLook = FlowLook {
     tint: Tint::Sender,
     drill: None,
     legend: false,
+    none: "No country holds a production licence from another at this date",
 };
 
 const READS: &[Read] = &[Read { dataset: &LICENCES, params: &[] }, LABELS, Read { dataset: &LICENCE_TOTALS, params: &[] }, Read { dataset: &LICENCE_TOTALS, params: &[("at", views::Param::RangeStart)] }];

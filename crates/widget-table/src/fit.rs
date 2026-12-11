@@ -391,7 +391,7 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
             w + w + st.bar_gap
         }
     };
-    let worded = !matches!(look.kind, Kind::Who | Kind::Flags | Kind::Icons | Kind::Action | Kind::Mark | Kind::WinRate);
+    let worded = !matches!(look.kind, Kind::Who | Kind::Flags | Kind::Icons | Kind::Action | Kind::WinRate);
     let content = if worded { content.max(cx.text.width(crate::facts::inapplicable(look), &figure)) } else { content };
     let floor = match look.width {
         Width::Auto | Width::Cut => 0.0,

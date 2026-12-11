@@ -50,6 +50,7 @@ const FLOW_LOOK: FlowLook = FlowLook {
     tint: widget_models::flow::Tint::Own,
     drill: Some("Trade"),
     legend: true,
+    none: "No country trades resources with another at this date",
 };
 
 
@@ -207,7 +208,7 @@ fn trade_flow(options: &Options, state: &State, _: &Population, beside: &Beside<
 }
 
 fn trade_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    let (subject, _) = chosen_slot(options, beside, NO_COUNTRY)?;
+    let (subject, subject_name) = chosen_slot(options, beside, NO_COUNTRY)?;
     let chosen = measure(options);
     let read = pairs::read(state, chosen.value, TRADE_UNREAD)?;
     let total_col = pairs::column(state, chosen.value)?;
@@ -274,7 +275,8 @@ fn trade_table(options: &Options, state: &State, population: &Population, beside
             r.country(tag);
         }
     }
-    b.empty("No Resource Trade", None);
+    let why = subject_name.text().map(|name| format!("{} trades no resources at this date", name.as_str()));
+    b.empty("No Resource Trade", why.as_deref());
     b.build().map_err(|e| e.to_string())
 }
 

@@ -26,7 +26,7 @@ pub static WAR_CHOICES: Choices = Choices {
 
 pub const WAR_OPTION: OptionSpec = OptionSpec { name: "war", label: "War", kind: OptionKind::Row(&WAR_CHOICES) };
 
-pub const READS: &[Read] = &[Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }];
+pub const READS: &[Read] = &[Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, views::series::HOLDERS];
 
 #[inline(never)]
 pub fn war_options() -> &'static [OptionSpec] {
@@ -36,11 +36,16 @@ pub fn war_options() -> &'static [OptionSpec] {
 
 #[inline(never)]
 pub fn reads() -> &'static [Read] {
-    static ALL: [Read; 2] = [Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }];
+    static ALL: [Read; 3] = [Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, views::series::HOLDERS];
     &ALL
 }
 
-pub const NO_WAR: &str = "The viewpoint is not at war at this hour.";
+pub const NO_WAR: &str = "No War";
+pub const NO_WAR_LISTED: &str = "The player's war overview lists no war at this hour";
+
+fn no_war_of(name: &str) -> String {
+    format!("{name} is in no war the player's war overview lists, up to this hour")
+}
 pub const NO_SHARE: &str = "No part of this measure was recorded for either side";
 pub const UNATTRIBUTED: &str = "Part of these casualties the game attributes to no single enemy";
 pub const UNREAD: &str = "This war's contributions were not read at this hour";
@@ -230,8 +235,8 @@ pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i
             };
             if candidates.is_empty() {
                 return Ok(views::Followed::Absent(match viewpoint_tag {
-                    Some(wanted) => format!("{wanted} took part in no war of the recording client's overview through this hour."),
-                    None => NO_WAR.to_owned(),
+                    Some(wanted) => views::series::Labels::of(beside).tag_name(wanted).map(|name| no_war_of(&name)).unwrap_or_default(),
+                    None => NO_WAR_LISTED.to_owned(),
                 }));
             }
             let main = war_overview::main_war(candidates.iter().map(|(id, grouped)| Candidate {
@@ -240,8 +245,8 @@ pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i
                 last: grouped.as_of,
                 id: rank(id),
             }))
-            .ok_or_else(|| NO_WAR.to_owned())?;
-            let id = candidates.into_iter().find(|(id, _)| rank(id) == main.id).map(|(id, _)| id.clone()).ok_or_else(|| NO_WAR.to_owned())?;
+            .ok_or_else(|| NO_WAR_LISTED.to_owned())?;
+            let id = candidates.into_iter().find(|(id, _)| rank(id) == main.id).map(|(id, _)| id.clone()).ok_or_else(|| NO_WAR_LISTED.to_owned())?;
             (id, None)
         }
     };

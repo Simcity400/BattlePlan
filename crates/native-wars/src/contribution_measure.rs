@@ -100,7 +100,7 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
         views::Followed::Row(war) => war,
         views::Followed::Absent(why) => {
             let mut b = BarsBuilder::opponents(hour, label, Format::Share);
-            b.empty(&why);
+            if why.is_empty() { b.empty(NO_WAR) } else { b.empty_because(NO_WAR, &why) };
             return b.build().map_err(|e| e.to_string());
         }
     };

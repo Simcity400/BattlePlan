@@ -10,7 +10,20 @@ use crate::faction_goals::{DESCRIPTION, FACTION_GOALS, PROGRESS, STATE, TERM};
 use crate::factions::{FACTION, FACTION_NAME, FACTIONS, of_country};
 
 pub const NO_COUNTRY: &str = "Choose a country to see its faction's goals";
-pub const NO_FACTION: &str = "Not in a faction at this date.";
+pub const NO_FACTION: &str = "No Faction";
+const NO_GOALS: &str = "No Faction Goals";
+
+pub fn no_faction(options: &Options, beside: &Beside<'_>) -> Option<String> {
+    let tag = options.country(COUNTRY.name)?;
+    views::series::Labels::of(beside).tag_name(tag).map(|name| format!("{name} is in no faction at this date"))
+}
+
+pub fn absent(why: &str, options: &Options, beside: &Beside<'_>) -> (String, Option<String>) {
+    match why {
+        NO_FACTION => (NO_FACTION.to_owned(), no_faction(options, beside)),
+        other => (other.to_owned(), None),
+    }
+}
 const ABSENT: &str = "The recording holds no figure for this goal at this hour.";
 const MISSING: &str = "Faction goals were not recorded";
 const NO_NAME: &str = "The recording holds no name for this goal.";
@@ -19,10 +32,10 @@ fn faction_of(country: &str, members: &State) -> Result<Followed<String>, String
     Ok(of_country(members, country)?.map_or_else(|| Followed::Absent(NO_FACTION.to_owned()), |member| Followed::Row(member.faction)))
 }
 
-fn no_goals(hour: i32, why: &str) -> Result<Valid<TableModel>, String> {
+fn no_goals(hour: i32, said: &str, why: Option<&str>) -> Result<Valid<TableModel>, String> {
     let mut b = TableBuilder::new(hour);
     b.who("item", "Goal");
-    b.empty(why, None);
+    b.empty(said, why);
     b.build().map_err(|e| e.to_string())
 }
 
@@ -86,7 +99,10 @@ fn held_in(key: &str) -> Option<&'static str> {
 fn goals(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let faction = match views::choices::one_followed(options, beside, &FACTION_OPTION)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return no_goals(hour, &why),
+        Followed::Absent(why) => {
+            let (said, why) = absent(&why, options, beside);
+            return no_goals(hour, &said, why.as_deref());
+        }
     };
     if let Some(why) = &state.missing {
         return Err(why.to_string());
@@ -108,7 +124,7 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
         }
     }
     if faction_rows.is_empty() {
-        return no_goals(hour, "This faction holds no goals at this hour.");
+        return no_goals(hour, NO_GOALS, Some("This faction holds no goals at this hour"));
     }
 
     let mut b = TableBuilder::new(hour);
@@ -190,7 +206,7 @@ pub static TABLE: View = View {
     group: "Diplomacy",
     label: "Table",
     family: Family::Table,
-    reads: &[Read { dataset: &FACTION_GOALS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }],
+    reads: &[Read { dataset: &FACTION_GOALS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }, views::series::HOLDERS],
     options: &[COUNTRY, FACTION_OPTION, GOALS_FILTER],
     program: Program::Stamped(views::Stamped::Table(goals)),
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
