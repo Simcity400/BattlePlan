@@ -283,7 +283,7 @@ fn hours_read_in_part_are_no_gap_and_say_so_with_their_reason() {
     assert!(p.cache[0].speech.contains(widget_core::missing::READ_IN_PART) && p.cache[0].speech.contains(why) && !p.cache[0].speech.contains(widget_core::missing::RECORDING_GAP), "{}", p.cache[0].speech);
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::READ_IN_PART && matches!(&r.value, TipValue::Text(said) if said.ends_with(why))), "{:?}", tip.rows);
-    let keys: Vec<String> = crate::layout::legend_entries(&m, &crate::layout::series_of(&m, &kit.tokens), &kit.cx()).into_iter().filter(|e| e.hatched).map(|e| e.label).collect();
+    let keys: Vec<String> = crate::layout::legend_entries(&m, &crate::layout::series_of(&m, &kit.tokens), &[], &kit.cx()).into_iter().filter(|e| e.hatched).map(|e| e.label).collect();
     assert_eq!(keys, [widget_core::missing::READ_IN_PART], "the key names what the hatching is");
 }
 
@@ -2077,4 +2077,27 @@ fn lane_names_and_pair_names_each_show_every_country_whole_or_every_flag_alone()
         pairs_bare += usize::from(named(&a) && !paired(&a));
     }
     assert!(bare + pairs_bare > 0, "some width is too narrow for the long names, so the short one's flag stands alone too");
+}
+
+#[test]
+fn two_sides_the_game_paints_alike_are_told_apart_by_stripes_on_the_later_ones_runs_and_key() {
+    let kit = Kit::new();
+    let red = |rgb: u32| Paint::Recorded(scene_marks::Color::hex(rgb));
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.legend(text("Arvenia"), Some(red(0xc0_2020)));
+    b.legend(text("Belmont"), Some(red(0xc4_2424)));
+    b.legend(text("Cordia"), Some(red(0x20_60c0)));
+    for (lane, paint) in [("a", red(0xc0_2020)), ("b", red(0xc4_2424)), ("c", red(0x20_60c0))] {
+        b.lane(lane, text("Sky over Marrowfen"));
+        b.run(lane, "r", FIRST + 10 * DAY, Some(FIRST + 200 * DAY)).label(text("Held")).paint(paint);
+    }
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 900.0, 300.0);
+    let striped = |k: &str| d.layout.placed(&RowKey::from(k)).unwrap().runs.iter().any(|mk| matches!(mk, Mark::Stripes { .. }));
+    assert!(!striped("a"), "the first of two look-alike sides keeps its plain fill");
+    assert!(striped("b"), "the later one is striped, so the two read apart without colour");
+    assert!(!striped("c"), "a side whose colour stands apart stays plain");
+    let keys = crate::layout::legend_entries(&m, &d.layout.series, &d.layout.alike, &kit.cx());
+    let pattern = |label: &str| keys.iter().find(|e| e.label == label).map(|e| e.pattern);
+    assert_eq!((pattern("Arvenia"), pattern("Belmont"), pattern("Cordia")), (Some(widget_core::paint::Pattern::Solid), Some(widget_core::paint::Pattern::Hatched), Some(widget_core::paint::Pattern::Solid)), "the key shows the stripes beside the later side's name");
 }

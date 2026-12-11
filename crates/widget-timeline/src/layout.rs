@@ -48,6 +48,7 @@ pub struct TimelineState {
 pub enum Mark {
     Rect { rect: Tween<Rect>, radius: f32, ink: Color },
     Hatch { rect: Tween<Rect>, radius: f32 },
+    Stripes { rect: Tween<Rect>, radius: f32, ink: Color },
     Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
     Text { origin: Tween<Point>, text: ShapedText, ink: Color },
     Art { rect: Rect, art: widget_core::Art, radius: f32, alone: bool },
@@ -273,6 +274,7 @@ pub struct TimelineLayout {
     pub empty: Option<Decor>,
     pub natural: widget_core::natural::Natural,
     pub series: Dealt<u8>,
+    pub alike: Vec<Paint>,
 }
 
 impl TimelineLayout {
@@ -368,7 +370,7 @@ fn owned_boxes(marks: &[Mark]) -> Vec<(TimelineTarget, Rect)> {
                 out.push((target.clone(), *rect));
                 continue;
             }
-            Mark::Rect { rect, .. } | Mark::Hatch { rect, .. } => rect.from,
+            Mark::Rect { rect, .. } | Mark::Hatch { rect, .. } | Mark::Stripes { rect, .. } => rect.from,
             Mark::Plate { .. } => continue,
             Mark::Diamond { centre, half, .. } => Rect::new(centre.x - half, centre.y - half, centre.x + half, centre.y + half),
             Mark::Line { ends, width, .. } => {
@@ -628,6 +630,25 @@ pub fn series_of(model: &TimelineModel, tokens: &scene_style::Tokens) -> Dealt<u
     SeriesColours::new(tokens).deal(paints.into_iter().map(|p| (if let Paint::Series(s) = p { s } else { 0 }, p)).collect::<Vec<_>>())
 }
 
+pub fn alike_of(model: &TimelineModel, series: &Dealt<u8>, cx: &Ctx<'_>) -> Vec<Paint> {
+    let srgb = |c: Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
+    let legend = model.spec.0.legend.iter().filter_map(|e| e.paint);
+    let runs = model.runs.rows().filter_map(|r| r.cells.get(R::Paint.at()).and_then(widget_core::model::Cell::paint));
+    let (mut kept, mut alike): (Vec<(Paint, scene_style::Srgb8)>, Vec<Paint>) = (Vec::new(), Vec::new());
+    for p in legend.chain(runs).filter_map(|p| drawn(series, Some(p))) {
+        if kept.iter().any(|(k, _)| *k == p) || alike.contains(&p) {
+            continue;
+        }
+        let colour = srgb(ink_of(Some(p), cx));
+        if matches!(p, Paint::Recorded(_)) && kept.iter().any(|&(_, c)| !scene_style::series_apart(c, colour)) {
+            alike.push(p);
+        } else {
+            kept.push((p, colour));
+        }
+    }
+    alike
+}
+
 fn drawn(series: &Dealt<u8>, paint: Option<Paint>) -> Option<Paint> {
     match paint? {
         p @ Paint::Series(s) => series.paint(&s, p),
@@ -635,7 +656,7 @@ fn drawn(series: &Dealt<u8>, paint: Option<Paint>) -> Option<Paint> {
     }
 }
 
-pub fn legend_entries(model: &TimelineModel, series: &Dealt<u8>, cx: &Ctx<'_>) -> Vec<LegendEntry> {
+pub fn legend_entries(model: &TimelineModel, series: &Dealt<u8>, alike: &[Paint], cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let spec = &model.spec.0;
     let mut out = Vec::new();
     let labels: std::collections::BTreeSet<&str> = spec.gaps.iter().map(|g| g.kind.label()).collect();
@@ -644,7 +665,9 @@ pub fn legend_entries(model: &TimelineModel, series: &Dealt<u8>, cx: &Ctx<'_>) -
     }
     for e in &spec.legend {
         let colour = ink_of(drawn(series, e.paint), cx);
-        out.push(LegendEntry::new(said(&e.label, facts::LABEL).drawn, colour).toggles(e.id(), &spec.hidden));
+        let striped = drawn(series, e.paint).is_some_and(|p| alike.contains(&p));
+        let pattern = if striped { widget_core::paint::Pattern::Hatched } else { widget_core::paint::Pattern::Solid };
+        out.push(LegendEntry { pattern, ..LegendEntry::new(said(&e.label, facts::LABEL).drawn, colour).toggles(e.id(), &spec.hidden) });
     }
     out
 }
@@ -707,7 +730,8 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let compact = compact(model, body, cx);
     let (mut lines, vis, extent, any_outcome, places) = lines(model, state, compact, cx);
     let series = series_of(model, cx.tokens);
-    let entries = legend_entries(model, &series, cx);
+    let alike = alike_of(model, &series, cx);
+    let entries = legend_entries(model, &series, &alike, cx);
     let key_at = if entries.is_empty() { LegendAt::Top } else { model.spec.0.placed.shown(widget_core::paint::wide(body, cx)) };
     let fold_w = if key_at == LegendAt::Side { cx.styles.legend.side_width.min(body.width().max(0.0)) } else { body.width().max(0.0) };
     let entries = widget_core::paint::legend_fit(entries, fold_w, widget_core::paint::Fold { lines: widget_core::paint::legend_lines(key_at, body.height(), cx), open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, None, key_at, cx);
@@ -729,7 +753,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         extent
     };
     let geo = Geometry { names: names_beside_flags(model, &lines, &index, &geo, cx), ..geo.fitted(extent, cx) };
-    let mut prior = previous.filter(|p| p.body == body && p.layout.geo == geo && p.layout.series == series).map(|p| Prior { model: p.model, layout: p.layout });
+    let mut prior = previous.filter(|p| p.body == body && p.layout.geo == geo && p.layout.series == series && p.layout.alike == alike).map(|p| Prior { model: p.model, layout: p.layout });
     let window = shown(model, state.zoom.as_ref());
     let next_window = next.map(|n| shown(n, state.zoom.as_ref()));
     let scale = Scale::of(window, geo.plot.1 - geo.plot.0);
@@ -743,7 +767,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let last = first + lines[first..].partition_point(|l| l.top < scroll + whole);
     let mut kept: HashMap<RowKey, Placed> = prior.as_mut().map(|p| std::mem::take(&mut p.layout.placed).into_iter().map(|x| (x.key.clone(), x)).collect()).unwrap_or_default();
     let mut placed = Vec::with_capacity(last - first);
-    let ctx = Context { model, next, state, geo: &geo, window, next_window, scale, origin, index: &index, places, series: &series, cx };
+    let ctx = Context { model, next, state, geo: &geo, window, next_window, scale, origin, index: &index, places, series: &series, alike: &alike, cx };
     for line in &lines[first..last] {
         let key = &model.lanes.rows()[line.index].key;
         let before = kept.remove(key);
@@ -774,7 +798,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let empty = lines.is_empty().then(|| Decor::keep(empty_marks(), empty_b));
     let focus = Decor::keep(focus_marks(&ctx, &lines, &vis, whole, scroll), focus_b);
     let legend_stops = legend.as_ref().map(|(r, e, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, None, geo.placed, cx), |id| TimelineTarget::Legend(RowKey(id)))).unwrap_or_default();
-    TimelineLayout { legend_stops, body, hour: model.hour, origin, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, lines, vis, extent, scroll, whole, placed, index, axis, gaps, legend, playhead, chip: chip_rect, focus, empty, geo, natural, series }
+    TimelineLayout { legend_stops, body, hour: model.hour, origin, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, lines, vis, extent, scroll, whole, placed, index, axis, gaps, legend, playhead, chip: chip_rect, focus, empty, geo, natural, series, alike }
 }
 
 struct Context<'a, 'c> {
@@ -789,6 +813,7 @@ struct Context<'a, 'c> {
     index: &'a Index,
     places: u32,
     series: &'a Dealt<u8>,
+    alike: &'a [Paint],
     cx: &'a Ctx<'c>,
 }
 
@@ -1517,6 +1542,9 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
             let radius = cx.radius(st.bar_radius).min(bar_h);
             out.push(run(last));
             out.push(Mark::Rect { rect: Tween::new(Rect::new(x0, y0, xe0, y1), Rect::new(x0, y0, xe1, y1)), radius, ink });
+            if drawn(c.series, first.paint).is_some_and(|p| c.alike.contains(&p)) {
+                out.push(Mark::Stripes { rect: Tween::new(Rect::new(x0, y0, xe0, y1), Rect::new(x0, y0, xe1, y1)), radius, ink: cx.ink(scene_style::ColourRole::GlassPanelFlat) });
+            }
             let edge = (f64::from(cx.styles.table.partial_tab_w) * scale.grain) as f32;
             if first.since == Since::By {
                 let w = edge.min(xe0 - x0);
