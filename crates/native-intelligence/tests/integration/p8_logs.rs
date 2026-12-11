@@ -251,6 +251,69 @@ fn operations_log_records_lifecycle_completions_orphans_blind_and_gaps() {
 }
 
 #[test]
+fn an_operation_open_at_a_load_goes_on_in_its_own_episode_when_the_loaded_game_keeps_its_id() {
+    let recording = dataset::testing::recording_runs(&[(0, 4), (4, 4)], |synthetic, run, ordinal| {
+        let hour = ordinal + if run == 0 { 0 } else { 4 };
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
+        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 901, literal: b"zz_op_heist".to_vec() }, LexicalTokenRow { token: 902, literal: b"zz_op_probe".to_vec() }]);
+        let heist = |running: bool| OperationRow {
+            id: 10,
+            owner: 100,
+            target: 101,
+            definition_token: 901,
+            preparation_current: 60_000,
+            preparation_required: 100_000,
+            start_hour: if running { 4 } else { 0 },
+            duration_days: if running { 10 } else { 0 },
+            ..Default::default()
+        };
+        let probe = OperationRow { id: 20, owner: 101, target: 100, definition_token: 902, preparation_current: 30_000, preparation_required: 100_000, ..Default::default() };
+        let ops = match hour {
+            0..=3 => vec![heist(false), probe],
+            4 | 5 => vec![heist(true)],
+            _ => Vec::new(),
+        };
+        snapshot(synthetic, TableId::Operations, &ops);
+        let comps = match hour {
+            6 => vec![OperationCompletionRow {
+                owner: 100,
+                sequence: 3,
+                id: 10,
+                target: 101,
+                definition_token: 901,
+                completion_hour: 6,
+                terminal: 1,
+                effect_description: b"Ledgers copied".to_vec(),
+                description_required: 14,
+                ..Default::default()
+            }],
+            _ => Vec::new(),
+        };
+        snapshot(synthetic, TableId::OperationCompletions, &comps);
+    });
+    let campaign = Campaign { facts: facts(), recording, stretches: vec![(0, 0, 3), (1, 4, 7)], span: Span::new(0, 7).unwrap(), witnessed: BTreeMap::new() };
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&operations_log::DATASET), &OPERATIONS_LOG.instance(OPERATIONS_LOG.defaults()));
+    let page = baked.page(7, all());
+    let rows: Vec<_> = page.rows.iter().map(|r| (r.occurrence.born, named(&r.occurrence.cells[operations_log::OPERATION]), r.occurrence.cells[operations_log::STATUS].clone())).collect();
+    assert_eq!(page.total, 2, "the operation the loaded game keeps under the same id is not logged again: {rows:?}");
+    let heist = page.rows.iter().find(|r| named(&r.occurrence.cells[operations_log::OPERATION]) == Some("Vault Heist")).unwrap();
+    assert_eq!(heist.occurrence.born, 0, "the operation first seen before the load goes on in its own episode: {rows:?}");
+    assert_eq!(named(&heist.occurrence.cells[operations_log::STATUS]), Some(STATUS_COMPLETED));
+    assert_eq!(named(&heist.occurrence.cells[operations_log::OUTCOME]), Some("Ledgers copied"));
+    let probe = page.rows.iter().find(|r| named(&r.occurrence.cells[operations_log::OPERATION]) == Some("Border Probe")).unwrap();
+    let unseen = format!("Completed or ended while the game was paused on {}", widget_data::date::format_day(4));
+    for column in [operations_log::STATUS, operations_log::OUTCOME] {
+        assert!(
+            matches!(&probe.occurrence.cells[column], Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == unseen),
+            "the operation the loaded game no longer holds ended unseen at the load, and says so: {:?}",
+            probe.occurrence.cells[column]
+        );
+    }
+}
+
+#[test]
 fn espionage_log_view_projects_dates_flags_operation_art_live_progress_and_filter() {
     let campaign = operations_campaign();
     let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&operations_log::DATASET), &OPERATIONS_LOG.instance(OPERATIONS_LOG.defaults()));

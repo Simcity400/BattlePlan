@@ -74,4 +74,6 @@ The command reader authenticates the in-game idler before reading its pause stat
 
 The relation variants share the base relation field reader. A relation's type word and class identity distinguish it from the others, so an offer never stands in for an access grant. The air-base and docking-rights offer constructors allocate the same object size. The null tactic's explicit singleton denotes absence of a preferred tactic.
 
+The game's save writes an operation's id and its load reads it back, so the operations log follows an operation across a load by that id and its completion, which names the id, closes the same row ([0308](0308-event-identity-and-feed.md)). Completions are kept apart by the collector's completion sequence, which the collector restores from the campaign at every attach, so one completion is never counted twice and a new one is never taken for an old one.
+
 [Operations](../../crates/engine-native-intelligence/src/coperation_instance.rs) · [Operative census](../../crates/engine-native-intelligence/src/coperative_leader.rs) · [Command ownership](../../crates/engine-native-air/src/command_inputs/owners.rs)

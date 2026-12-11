@@ -18,7 +18,7 @@ use replay_data::event_feed_rows::{
     decisions::Operation,
 };
 use replay_data::rows::{FeedEventRow, Recorded, TableId, TagHolderRow};
-use widget_data::date::{format_date_time, format_day};
+use widget_data::date::format_date_time;
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
@@ -2009,7 +2009,7 @@ impl FeedLog {
         }
         let Some(held) = held else { return };
         self.joined = None;
-        let why = ended_unseen(seam);
+        let why = seam.unseen("Answered or expired");
         let open: Vec<((u64, u64), u64)> = self.open.iter().map(|(&key, &id)| (key, id)).collect();
         for ((generation, instance), id) in open {
             let Some(occurrence) = self.occurrences.get_mut(&id).filter(|o| o.card_status == Some(CardStatus::Active)) else { continue };
@@ -2037,16 +2037,6 @@ impl FeedLog {
                 }
             }
         }
-    }
-}
-
-fn ended_unseen(seam: dataset::fold::Seam) -> String {
-    if seam.missed() {
-        format!("Answered or expired in the hours not recorded between {} and {}", format_day(seam.last.saturating_add(1)), format_day(seam.first.saturating_sub(1)))
-    } else if seam.same_hour() {
-        format!("Answered or expired in the hour of the load on {}, or while the game was paused there", format_day(seam.first))
-    } else {
-        format!("Answered or expired while the game was paused on {}", format_day(seam.first))
     }
 }
 

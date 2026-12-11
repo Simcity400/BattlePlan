@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::definitions::{Definitions, LEXICON, Lexicon};
-use dataset::fold::{self, Facts, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
+use dataset::fold::{self, Facts, HOLDER_TABLES, Holding, Hour, In, Input, Seam, Seed};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::log::{Amendment, Birth, LogOut};
@@ -16,10 +16,10 @@ use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 pub static OPERATIONS_LOG: Descriptor = Descriptor {
     name: "intelligence.operations-log",
-    version: 3,
+    version: 4,
     title: "Espionage operations",
     shape: Shape::Log,
-    key: "One occurrence for every espionage operation episode observed in Operations or OperationCompletions within a stretch, amended as its preparation, execution, completion or disappearance is recorded",
+    key: "One occurrence for every espionage operation episode observed in Operations or OperationCompletions, amended as its preparation, execution, completion or disappearance is recorded, across a load too by the game's operation id, which the save keeps",
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour of the operation's current milestone: first seen while preparing, execution start while running, completion hour when completed, or disappearance hour when ended").label("Date"),
         ColumnSpec::new("operation", CellKind::Text, "The operation's name from Operations/OperationCompletions definition_token, LexicalTokens, content operation definitions and localisation; partial or not recorded naming why").label("Operation"),
@@ -38,7 +38,7 @@ pub static OPERATIONS_LOG: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour where Operations is not complete, or that no session recorded, is dark and placed as a gap; open operations become not recorded while Operations is blind and record Outcome not recorded if they vanish without a complete OperationCompletions record; operations open when a session ends keep their last recorded state beside the gap and begin again if seen in the next session",
+    missing: "An hour where Operations is not complete, or that no session recorded, is dark and placed as a gap; open operations become not recorded while Operations is blind and record Outcome not recorded if they vanish without a complete OperationCompletions record; an operation open when a session joins the one before it goes on in its own episode when the joining session's first complete read of Operations holds the same id, and its status and outcome become not recorded, naming the load, when it does not; operations open across hours no session recorded begin again after them",
 };
 
 pub const DATE: usize = 0;
@@ -67,6 +67,7 @@ const NO_PREP: &str = "Preparation was not recorded";
 const NO_COMP_OUTCOME: &str = "Operation outcome was not recorded because operation completions were not complete";
 const BLIND_DISAPPEARED: &str = "Operation outcome was not recorded while operations were not recorded";
 const NO_DEF_TOKEN: &str = "This operation's kind was not recorded";
+const ENDED_UNSEEN: &str = "Completed or ended";
 
 const OP_FIELDS: [&str; 10] = [
     "owner",
@@ -95,7 +96,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     descriptor: &OPERATIONS_LOG,
     inputs: &INPUTS,
     kind: Kind::Log,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     open: |_, facts| Box::new(OperationsLog::new(facts)),
 };
 
@@ -377,6 +378,7 @@ pub struct OperationsLog {
     open: Kept<u64, OpEpisode>,
     seen_completions: Kept<u128, ()>,
     next_id: u64,
+    joined: Option<Seam>,
     told: Scalars,
     keyed: Keyed,
 }
@@ -439,6 +441,7 @@ impl OperationsLog {
             open: Kept::new(),
             seen_completions: Kept::new(),
             next_id: 0,
+            joined: None,
             told: Scalars::default(),
             keyed: Keyed::default(),
         }
@@ -448,16 +451,26 @@ impl OperationsLog {
         handover::bytes(|w| {
             w.u64(self.next_id);
             w.bool(self.comps_complete);
+            w.opt(&self.joined, |w, seam| {
+                w.i64(i64::from(seam.last));
+                w.i64(i64::from(seam.first));
+                w.i64(i64::from(seam.handed));
+            });
         })
     }
 
-    fn reset(&mut self) {
+    fn forget_world(&mut self) {
         self.lexicon.forget();
         self.links.clear();
         self.links_complete = false;
         self.live_ops.clear();
         self.ops_complete = false;
         self.comps_complete = false;
+    }
+
+    fn reset(&mut self) {
+        self.forget_world();
+        self.joined = None;
         for (_, ep) in self.open.iter() {
             self.out.close(ep.born, ep.log_id);
         }
@@ -594,8 +607,9 @@ impl OperationsLog {
 }
 
 impl Stream for OperationsLog {
-    fn joined(&mut self, seam: dataset::fold::Seam) {
+    fn joined(&mut self, seam: Seam) {
         self.out.joined(seam);
+        self.joined = Some(seam);
     }
 
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
@@ -606,7 +620,7 @@ impl Stream for OperationsLog {
         self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
-            self.reset();
+            self.forget_world();
         }
         let holding = at.holders().holding();
         let links_in = at.input(2);
@@ -636,6 +650,7 @@ impl Stream for OperationsLog {
             return;
         }
         self.out.lit();
+        let joined = self.joined.take();
 
         let comps_complete = comps.complete();
         if !comps_complete {
@@ -826,11 +841,11 @@ impl Stream for OperationsLog {
             ep.date = at.hour;
             ep.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
             ep.phase = Cell::Empty;
-            let changed = if ep.went_blind {
-                let why = reason(BLIND_DISAPPEARED);
-                ep.status = Cell::Text(TextValue::NotRecorded(why.clone()));
-                ep.outcome = Cell::Text(TextValue::NotRecorded(why));
-                renamed(&mut ep, None, Some(refused_outcome(BLIND_DISAPPEARED)))
+            let unseen = joined.filter(|_| !ep.went_blind).map(|seam| seam.unseen(ENDED_UNSEEN));
+            let changed = if let Some(why) = unseen.as_deref().or(ep.went_blind.then_some(BLIND_DISAPPEARED)) {
+                ep.status = Cell::Text(TextValue::NotRecorded(reason(why)));
+                ep.outcome = Cell::Text(TextValue::NotRecorded(reason(why)));
+                renamed(&mut ep, None, Some(refused_outcome(why)))
             } else if ep.completions_complete {
                 ep.status = Cell::Text(known_text(STATUS_ENDED));
                 false
@@ -873,7 +888,9 @@ impl Stream for OperationsLog {
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the operations log's loose fields are not one record".to_owned());
         };
-        (self.next_id, self.comps_complete) = handover::read("operations log's fields", bytes, |r| Ok((r.u64()?, r.bool()?)))?;
+        let hour = |r: &mut Reader<'_>| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber);
+        (self.next_id, self.comps_complete, self.joined) =
+            handover::read("operations log's fields", bytes, |r| Ok((r.u64()?, r.bool()?, r.opt(|r| Ok(Seam { last: hour(r)?, first: hour(r)?, handed: hour(r)? }))?)))?;
         self.told.import();
         self.out.import(handover::LOG, records)?;
         self.open.import(OPEN, records, episode_of)?;

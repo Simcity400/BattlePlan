@@ -93,6 +93,17 @@ impl Seam {
     pub fn load_hour_taken_up(self) -> bool {
         self.same_hour() && self.handed == self.last
     }
+
+    pub fn unseen(self, what: &str) -> String {
+        use widget_data::date::format_day;
+        if self.missed() {
+            format!("{what} in the hours not recorded between {} and {}", format_day(self.last.saturating_add(1)), format_day(self.first.saturating_sub(1)))
+        } else if self.same_hour() {
+            format!("{what} in the hour of the load on {}, or while the game was paused there", format_day(self.first))
+        } else {
+            format!("{what} while the game was paused on {}", format_day(self.first))
+        }
+    }
 }
 
 pub struct Dataset {
