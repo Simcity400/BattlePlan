@@ -362,7 +362,7 @@ fn said_at(m: &LanesModel, runs: &[&Run], census: &Census, cx: &Ctx<'_>) -> Said
         Some(run) => {
             let t = facts::tile(m, &run.tile);
             if t.hidden(&m.spec.0.hidden) {
-                return Said2 { text: facts::IDLE_MARK.to_owned(), spoken: widget_core::legend_toggle::HIDDEN.to_owned(), shown: Shown::Exact, quiet: true };
+                return Said2 { text: widget_core::legend_toggle::HIDDEN.to_owned(), spoken: widget_core::legend_toggle::HIDDEN.to_owned(), shown: Shown::Exact, quiet: true };
             }
             match &t.said {
                 Said::Figure(f) if facts::idle(f.value()) => Said2 { text: facts::IDLE_MARK.to_owned(), spoken: facts::IDLE.to_owned(), shown: Shown::Exact, quiet: true },

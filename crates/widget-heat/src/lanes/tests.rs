@@ -71,7 +71,7 @@ fn lanes_draw_each_run_plain_hatch_recording_gaps_and_leave_hours_without_activi
     assert_eq!(shown_in(&m, &d.layout, "10", "readout"), Some(Shown::Exact));
     let other = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Readout(RowKey::from("11"))).unwrap();
     assert_eq!(other.rows[0].value, TipValue::Text(crate::lanes::facts::IDLE.into()), "an hour no run covers reads as no activity");
-    assert_eq!(d.layout.placed(&RowKey::from("11")).unwrap().spoken.1, crate::lanes::facts::IDLE_MARK, "and its value column shows a dash");
+    assert_eq!(d.layout.placed(&RowKey::from("11")).unwrap().spoken.1, "None", "and its value column says None, never the dash of a reading not recorded");
     assert!(d.layout.legend.states.iter().any(|e| e.label == crate::legend::NO_ACTIVITY), "the legend keys the empty track");
     let nodes = d.scene.semantics();
     let item = nodes.iter().find(|n| n.role == Role::ListItem && n.name == "English Channel").expect("a lane node");
@@ -1212,7 +1212,7 @@ fn a_legend_entry_hides_its_category_and_the_last_one_shown_cannot_be_hidden() {
     let d = draw::<HeatLanes>(&kit, &hidden, None, &LanesState::default(), body(640.0, 200.0));
     let lane = d.layout.placed(&RowKey::from("a")).unwrap();
     assert!(lane.live.iter().all(|t| t.look == TileLook::Track), "its data leaves the chart");
-    assert_eq!(lane.spoken.1, crate::lanes::facts::IDLE_MARK);
+    assert_eq!(lane.spoken.1, widget_core::legend_toggle::HIDDEN, "a hidden series says so, never the dash of a reading not recorded");
     assert!(d.layout.legend.entries.iter().any(|e| e.label == "Snow" && e.hidden), "and the entry stays in the legend, dimmed");
     assert_eq!(click(&model(&["snow"]), "rain"), Vec::<Intent>::new(), "the last entry shown cannot be hidden");
     assert_eq!(click(&model(&["snow"]), "snow"), [Intent::Rows { option: widget_core::legend_toggle::OPTION.into(), keys: Vec::new() }], "clicking it again shows it");

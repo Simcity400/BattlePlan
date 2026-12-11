@@ -834,7 +834,8 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let shown = |c: &str| {
                 cell_text(c).map(|value| match value {
                     TextValue::Known(text) | TextValue::Partial { text, .. } => text.as_str().to_owned(),
-                    TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
+                    TextValue::NotApplicable(_) => widget_core::format::NOT_APPLICABLE_LABEL.to_owned(),
+                    TextValue::NotRecorded(reason) | TextValue::Pending(reason) => {
                         widget_core::missing::met_reason(reason, hour);
                         widget_core::missing::DASH.to_owned()
                     }
