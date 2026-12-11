@@ -138,7 +138,7 @@ pub struct Shown<'a> {
     pub map_refused: Option<&'a str>,
     pub map_loading: Option<String>,
     pub page_note: Option<PageNote>,
-    pub map_pane_cut: bool,
+    pub map_pane_cut: Option<String>,
     pub pin_calendar: Option<&'a crate::ui_types::PinCalendar>,
     pub updating: Option<&'a UpdatingRecording>,
     pub map_tile: Option<egui::Rect>,

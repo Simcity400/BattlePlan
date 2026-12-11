@@ -129,7 +129,7 @@ fn run_chrome(
         map_refused: None,
         map_loading: None,
         page_note: None,
-        map_pane_cut: false,
+        map_pane_cut: None,
         pin_calendar: None,
         updating: None,
         map_tile: None,
