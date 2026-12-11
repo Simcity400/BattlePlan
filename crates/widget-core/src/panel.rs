@@ -365,6 +365,7 @@ pub struct Panel<F: Family> {
     placed: frame::FootPlaced,
     foot_height: f32,
     drawn_view: Option<frame::ViewDrawn>,
+    offering: bool,
     scroll_due: Option<f32>,
 }
 
@@ -428,6 +429,7 @@ impl<F: Family> Panel<F> {
             placed: frame::FootPlaced::default(),
             foot_height: 0.0,
             drawn_view: None,
+            offering: false,
             scroll_due: None,
         }
     }
@@ -755,7 +757,13 @@ impl<F: Family> Panel<F> {
         let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
         let laid = self.fitted(shows, body, cx);
         let drawn_view = match (&laid, self.model.as_deref()) {
-            (Some(layout), Some(model)) => F::drawn_view(model, layout),
+            (Some(layout), Some(model)) => F::drawn_view(model, layout).map(|mut drawn| {
+                if self.offering {
+                    let body_cx = bodied(self.zoomed.as_ref(), self.zoom, self.factor(), cx);
+                    drawn.refused.extend(F::other_views_refused(model, &self.state, body, &body_cx));
+                }
+                drawn
+            }),
             _ => None,
         };
         let presented = if drawn_view == self.drawn_view {
@@ -1106,6 +1114,13 @@ impl<F: Family> Panel<F> {
 
     pub fn drawn_view(&self) -> Option<&frame::ViewDrawn> {
         self.drawn_view.as_ref()
+    }
+
+    pub fn set_offering(&mut self, offering: bool) {
+        if self.offering != offering {
+            self.offering = offering;
+            self.dirty = true;
+        }
     }
 
     pub fn held_options(&self) -> Vec<crate::hold::HeldOption> {

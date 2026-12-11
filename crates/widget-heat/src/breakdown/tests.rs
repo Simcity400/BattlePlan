@@ -1039,8 +1039,9 @@ fn other_never_outweighs_the_smallest_part_named_beside_it_and_a_form_that_canno
             if l.form != form {
                 assert_eq!((l.form, named.len()), (Form::Parts, 10), "{form:?} at {w}x{h}: a form that cannot name enough parts falls back to the list of every part");
             }
-            let drawn = <crate::breakdown::Breakdown as widget_core::Family>::drawn_view(&m, &l).expect("a breakdown says the form it draws");
+            let mut drawn = <crate::breakdown::Breakdown as widget_core::Family>::drawn_view(&m, &l).expect("a breakdown says the form it draws");
             assert_eq!(drawn.view, l.form.view(), "{form:?} at {w}x{h}: the chip says the form drawn");
+            drawn.refused.extend(<crate::breakdown::Breakdown as widget_core::Family>::other_views_refused(&m, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, h), &cx));
             for other in [Form::Ring, Form::Mosaic] {
                 let falls = other == l.form || crate::breakdown::layout::layout(&spent_on(other), None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, h), &cx).form != other;
                 assert_eq!(drawn.refused(other.view()).is_some(), falls && other != l.form, "{form:?} at {w}x{h}: {other:?} is offered only where it can be drawn");
@@ -1050,6 +1051,37 @@ fn other_never_outweighs_the_smallest_part_named_beside_it_and_a_form_that_canno
     }
     assert!(fell.iter().any(|&(form, _, fell)| form == Form::Ring && fell), "a ring falls back somewhere here: {fell:?}");
     assert!(fell.iter().any(|&(form, _, fell)| form == Form::Ring && !fell), "and is drawn again where its parts allow, from the same saved choice: {fell:?}");
+}
+
+#[test]
+fn a_relayout_checks_only_the_chosen_form_and_the_other_forms_are_checked_only_while_the_view_menu_is_open() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let checked = || crate::breakdown::layout::CHECKED.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    let _ = checked();
+    let m = spent_on(Form::Ring);
+    let _ = crate::breakdown::layout::layout(&m, None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, 520.0, 240.0), &cx);
+    assert_eq!(checked(), [Form::Ring], "a layout checks its chosen form once and no other");
+    let views = widget_core::ViewSwitch { label: "Spending view".into(), choices: vec!["Parts".into(), "Ring".into(), "Mosaic".into()], ids: vec!["parts", "ring", "mosaic"], current: 1, icon: widget_core::Icon::Sunburst };
+    let mut p = Panel::<Breakdown>::new(FrameContent { title: "Spending".into(), views: Some(views), ..FrameContent::default() }, widget_core::body::Subject { subject: "spending".into(), things: "parts".into(), loading_label: None, pinned: false }, (560.0, 280.0));
+    p.set_body(widget_core::Body::Picture);
+    p.set_model(spent_on(Form::Ring), None);
+    p.rebuild(&cx, Fades::NONE);
+    let shut = checked();
+    assert!(!shut.is_empty() && shut.iter().all(|f| *f == Form::Ring), "with the menu shut only the chosen form is checked: {shut:?}");
+    p.set_offering(true);
+    p.rebuild(&cx, Fades::NONE);
+    let open = checked();
+    assert_eq!(open.iter().filter(|f| **f == Form::Mosaic).count(), 1, "opening the menu checks each other form once: {open:?}");
+    assert!(!open.contains(&Form::Parts), "the part list is never refused, so it is never checked");
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(checked(), [], "while the menu stays open and nothing changes nothing is checked again");
+    p.set_model(spent_on(Form::Ring), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(checked().iter().filter(|f| **f == Form::Mosaic).count(), 1, "a new model while the menu is open checks the other forms again");
+    p.set_offering(false);
+    p.rebuild(&cx, Fades::NONE);
+    assert!(checked().iter().all(|f| *f == Form::Ring), "and shutting the menu stops it");
 }
 
 #[test]

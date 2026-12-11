@@ -1192,6 +1192,14 @@ impl Dashboard {
         self.hosted(at).map(|hosted| hosted.held()).unwrap_or_default()
     }
 
+    pub fn offer_views(&mut self, open: Option<PlacementId>) {
+        for widget in &self.widgets {
+            if let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &widget.drawn) {
+                page.set_offering(index, open == Some(widget.placement));
+            }
+        }
+    }
+
     pub fn drawn_view(&self, at: usize) -> Option<widget_core::ViewDrawn> {
         self.hosted(at)?.drawn_view()
     }

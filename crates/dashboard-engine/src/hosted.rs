@@ -139,6 +139,10 @@ pub trait Hosted: Send {
         None
     }
 
+    fn set_offering(&mut self, offering: bool) {
+        let _ = offering;
+    }
+
     fn moved(&self) -> Option<&str>;
 
     fn drilling(&self) -> widget_core::Drilling;

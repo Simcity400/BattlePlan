@@ -236,8 +236,11 @@ impl Family for Breakdown {
     }
 
     fn drawn_view(_: &BreakdownModel, layout: &BreakdownLayout) -> Option<widget_core::ViewDrawn> {
-        let why = |form: Form| if form == Form::Ring { facts::TOO_MANY_FOR_RING } else { facts::TOO_MANY_FOR_MOSAIC };
-        Some(widget_core::ViewDrawn { view: layout.form.view(), refused: layout.refused.iter().map(|&form| (form.view(), why(form))).collect() })
+        Some(widget_core::ViewDrawn { view: layout.form.view(), refused: layout.refused.iter().map(|&form| refusal(form)).collect() })
+    }
+
+    fn other_views_refused(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &Ctx<'_>) -> Vec<(&'static str, &'static str)> {
+        layout::refused_others(model, state, body, cx).into_iter().map(refusal).collect()
     }
 
     fn held_options(model: &BreakdownModel, state: &BreakdownState) -> Vec<HeldOption> {
@@ -294,6 +297,10 @@ impl Family for Breakdown {
             })
             .collect()
     }
+}
+
+fn refusal(form: Form) -> (&'static str, &'static str) {
+    (form.view(), if form == Form::Ring { facts::TOO_MANY_FOR_RING } else { facts::TOO_MANY_FOR_MOSAIC })
 }
 
 fn verb_label(model: &BreakdownModel) -> String {

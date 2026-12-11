@@ -341,36 +341,38 @@ pub fn relayout(model: &BreakdownModel, _next: Option<&BreakdownModel>, state: &
     layout_from(model, state, body, cx, Some(prior))
 }
 
-fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &Ctx<'_>, prior: Option<BreakdownLayout>) -> BreakdownLayout {
-    let tree = Tree::of(&model.rows);
-    if state.root > 0 && level::resolve(model, &tree, &state.path).depth < state.root {
-        let level = level::level(model, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown, cx.tokens), tokens: cx.tokens });
-        let c = Cx { model, state, cx, size: Size::of(body, cx), level, form: model.spec.0.form };
-        let mut l = empty_layout(&c, body);
-        l.missing_root = Some(format!("{} {NOT_IN_RECORDING}", state.root_label.as_deref().unwrap_or("This Part")));
-        return l;
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CHECKED: std::cell::RefCell<Vec<Form>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct Fitting<'a, 'b> {
+    model: &'a BreakdownModel,
+    sizing: &'a BreakdownModel,
+    tree: &'a Tree,
+    memory: Memory<'a>,
+    rows: usize,
+    size: Size,
+    small: bool,
+    rules: Rules,
+    body: Rect,
+    cx: &'a Ctx<'b>,
+}
+
+impl Fitting<'_, '_> {
+    fn room(&self, named: usize) -> Room<'_> {
+        let st = &self.cx.styles.breakdown;
+        Room { sub_rows: self.rows.max(st.min_sub_row_count as usize), small: self.small, rules: Rules { named, ..self.rules }, tokens: self.cx.tokens }
     }
-    let size = Size::of(body, cx);
-    let fresh = fresh_memory(model, state, cx.tokens.followers.rank_cue.jump_hour_count);
-    let memory = if fresh { Memory { colours: &[], opened: &state.opened } } else { Memory { colours: &state.colours, opened: &state.opened } };
-    let rows = room_rows(body, cx);
-    let small = match size {
-        Size::Wide | Size::Medium => true,
-        Size::Compressed => true,
-        Size::Tiny => false,
-    };
-    let st = &cx.styles.breakdown;
-    let rules = Rules::of(st, cx.tokens);
-    let room = |named: usize| Room { sub_rows: rows.max(st.min_sub_row_count as usize), small, rules: Rules { named, ..rules }, tokens: cx.tokens };
-    let unhidden = (!model.spec.0.hidden.is_empty()).then(|| BreakdownModel { spec: Spec(BreakdownSpec { hidden: Vec::new(), ..model.spec.0.clone() }), ..model.clone() });
-    let sizing = unhidden.as_ref().unwrap_or(model);
-    let fit = |state: &BreakdownState, form: Form| {
-        let mut named = rules.colours;
+
+    fn fit(&self, state: &BreakdownState, form: Form) -> (usize, Option<widget_core::natural::Natural>) {
+        let (sizing, size) = (self.sizing, self.size);
+        let mut named = self.rules.colours;
         let mut given_up = None;
         loop {
-            let level = level::level(sizing, &tree, &state.path, &memory, &room(named));
-            let c = Cx { model: sizing, state, cx, size, level: fit_small(level, rows, size), form };
-            let laid = form_layout(&c, body);
+            let level = level::level(sizing, self.tree, &state.path, &self.memory, &self.room(named));
+            let c = Cx { model: sizing, state, cx: self.cx, size, level: fit_small(level, self.rows, size), form };
+            let laid = form_layout(&c, self.body);
             let folds = |s: &&Shown| match s.piece {
                 Piece::Other { .. } => true,
                 Piece::Row(_) => s.row.is_some_and(|i| level::kind_of(&sizing.rows, i) == Kind::Part),
@@ -386,26 +388,68 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
             given_up = Some(laid.natural);
             named = next;
         }
-    };
+    }
+
+    fn listed(&self, state: &BreakdownState, form: Form, named: Option<usize>) -> bool {
+        #[cfg(test)]
+        CHECKED.with(|checked| checked.borrow_mut().push(form));
+        let shut = match named.filter(|_| !state.legend_open) {
+            Some(named) => named,
+            None => self.fit(&BreakdownState { legend_open: false, ..state.clone() }, form).0,
+        };
+        outweighs(&level::level(self.model, self.tree, &state.path, &self.memory, &self.room(shut)), self.model)
+    }
+}
+
+fn fitting<R>(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &Ctx<'_>, tree: &Tree, then: impl FnOnce(&Fitting<'_, '_>) -> R) -> R {
+    let size = Size::of(body, cx);
+    let fresh = fresh_memory(model, state, cx.tokens.followers.rank_cue.jump_hour_count);
+    let memory = if fresh { Memory { colours: &[], opened: &state.opened } } else { Memory { colours: &state.colours, opened: &state.opened } };
+    let unhidden = (!model.spec.0.hidden.is_empty()).then(|| BreakdownModel { spec: Spec(BreakdownSpec { hidden: Vec::new(), ..model.spec.0.clone() }), ..model.clone() });
+    let small = size != Size::Tiny;
+    then(&Fitting { model, sizing: unhidden.as_ref().unwrap_or(model), tree, memory, rows: room_rows(body, cx), size, small, rules: Rules::of(&cx.styles.breakdown, cx.tokens), body, cx })
+}
+
+fn missing_root(model: &BreakdownModel, state: &BreakdownState, tree: &Tree) -> bool {
+    state.root > 0 && level::resolve(model, tree, &state.path).depth < state.root
+}
+
+pub fn refused_others(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &Ctx<'_>) -> Vec<Form> {
+    let tree = Tree::of(&model.rows);
+    if missing_root(model, state, &tree) {
+        return Vec::new();
+    }
     let chosen = model.spec.0.form;
-    let (named, given_up) = fit(state, chosen);
-    let shut_state = BreakdownState { legend_open: false, ..state.clone() };
-    let outweighed = |shut: usize| outweighs(&level::level(model, &tree, &state.path, &memory, &room(shut)), model);
-    let listed = outweighed(if state.legend_open { fit(&shut_state, chosen).0 } else { named });
-    let refused: Vec<Form> = [Form::Ring, Form::Mosaic].into_iter().filter(|&form| if form == chosen { listed } else { outweighed(fit(&shut_state, form).0) }).collect();
-    let level = level::level(model, &tree, &state.path, &memory, &room(named));
-    let c = match listed {
-        false => Cx { model, state, cx, size, level: fit_small(level, rows, size), form: chosen },
-        true => {
-            let every = Room { rules: Rules { every: true, ..rules }, ..room(named) };
-            Cx { model, state, cx, size, level: fit_small(level::level(model, &tree, &state.path, &memory, &every), rows, size), form: Form::Parts }
-        }
-    };
-    let mut l = form_layout(&c, body);
-    l.refused = refused;
+    fitting(model, state, body, cx, &tree, |f| [Form::Ring, Form::Mosaic].into_iter().filter(|&form| form != chosen && f.listed(state, form, None)).collect())
+}
+
+fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &Ctx<'_>, prior: Option<BreakdownLayout>) -> BreakdownLayout {
+    let tree = Tree::of(&model.rows);
+    if missing_root(model, state, &tree) {
+        let level = level::level(model, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown, cx.tokens), tokens: cx.tokens });
+        let c = Cx { model, state, cx, size: Size::of(body, cx), level, form: model.spec.0.form };
+        let mut l = empty_layout(&c, body);
+        l.missing_root = Some(format!("{} {NOT_IN_RECORDING}", state.root_label.as_deref().unwrap_or("This Part")));
+        return l;
+    }
+    let chosen = model.spec.0.form;
+    let fresh = fresh_memory(model, state, cx.tokens.followers.rank_cue.jump_hour_count);
+    let (mut l, c_drilled, given_up, listed) = fitting(model, state, body, cx, &tree, |f| {
+        let (named, given_up) = f.fit(state, chosen);
+        let listed = f.listed(state, chosen, Some(named));
+        let level = level::level(model, &tree, &state.path, &f.memory, &f.room(named));
+        let c = match listed {
+            false => Cx { model, state, cx, size: f.size, level: fit_small(level, f.rows, f.size), form: chosen },
+            true => {
+                let every = Room { rules: Rules { every: true, ..f.rules }, ..f.room(named) };
+                Cx { model, state, cx, size: f.size, level: fit_small(level::level(model, &tree, &state.path, &f.memory, &every), f.rows, f.size), form: Form::Parts }
+            }
+        };
+        (form_layout(&c, body), drilled(&c), given_up, listed)
+    });
+    l.refused = if listed && chosen != Form::Parts { vec![chosen] } else { Vec::new() };
     l.natural = given_up.unwrap_or(l.natural);
-    let drilled = drilled(&c);
-    l.drilled = drilled;
+    l.drilled = c_drilled;
     l.fresh = fresh;
     l.index = l.entries.iter().enumerate().map(|(i, e)| (e.piece.clone(), i)).collect();
     l.picture_stamp = match &prior {
