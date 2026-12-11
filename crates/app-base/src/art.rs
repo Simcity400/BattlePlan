@@ -1049,10 +1049,7 @@ mod tests {
         let portrait_path = at(&*loader, &dataset::art::portrait(1, "gfx/leaders/zz_portrait.png", "p").handle).unwrap();
         assert_eq!((portrait_path.width, portrait_path.height, portrait_path.rgba.as_slice()), (1, 1, &[111, 122, 133, 255][..]));
 
-        let has_dxc = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|dir| dir.join(if cfg!(windows) { "dxcompiler.dll" } else { "libdxcompiler.so" }).is_file()))
-            .unwrap_or(false);
+        let has_dxc = shader_pipeline::Compiler::discover_path().is_ok_and(|library| library.is_file());
         let check_shader_sprite = |handle: &str, expected_pixel: [u8; 4], expected_sprite: &str| {
             let result = at(&*loader, handle);
             if has_dxc {

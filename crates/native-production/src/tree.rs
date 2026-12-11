@@ -351,8 +351,8 @@ impl Tree {
         Tree { names: Some(names), ..Tree::default() }
     }
 
-    pub(crate) fn moved(names: Arc<Names>, definitions: Arc<Definitions>) -> Tree {
-        Tree { names: Some(names), moves: Some(definitions), ..Tree::default() }
+    pub(crate) fn moved_with(palette: Arc<CategoryPalette>, definitions: Arc<Definitions>) -> Tree {
+        Tree { palette: Some(palette), moves: Some(definitions), ..Tree::default() }
     }
 
     pub(crate) fn priced_with(palette: Arc<CategoryPalette>, unpriced: &'static str) -> Tree {
@@ -364,6 +364,16 @@ impl Tree {
         let mut level = &mut self.tops;
         for part in path {
             let branch = level.entry(part.code).or_insert_with(|| Branch { part: Arc::new(part.clone()), sum: Sum::default(), ic: Sum::default(), kids: BTreeMap::new() });
+            branch.sum.add(value);
+            level = &mut branch.kids;
+        }
+    }
+
+    pub(crate) fn add_shared(&mut self, path: &[&Arc<Part>], value: &Value) {
+        self.whole.add(value);
+        let mut level = &mut self.tops;
+        for part in path {
+            let branch = level.entry(part.code).or_insert_with(|| Branch { part: Arc::clone(part), sum: Sum::default(), ic: Sum::default(), kids: BTreeMap::new() });
             branch.sum.add(value);
             level = &mut branch.kids;
         }

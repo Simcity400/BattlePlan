@@ -456,6 +456,7 @@ pub struct Spending {
     refits: bool,
     names: Arc<Names>,
     definitions: Arc<Definitions>,
+    palette: Arc<tree::CategoryPalette>,
     designs: Designs,
     kinds: Kinds,
     targets: crate::rework::Targets,
@@ -477,13 +478,48 @@ pub struct Spending {
     refused: bool,
     reread: bool,
     kept_held: bool,
+    pruned: bool,
+    design_parts: HashMap<u64, Arc<Part>>,
+    kind_parts: HashMap<u32, Arc<Part>>,
+    fixed_parts: FixedParts,
+}
+
+struct FixedParts {
+    land: Arc<Part>,
+    air: Arc<Part>,
+    naval: Arc<Part>,
+    unresolved: Arc<Part>,
+    purposes: HashMap<(u8, bool), Arc<Part>>,
+}
+
+impl FixedParts {
+    fn new(scope: Scope) -> Self {
+        let mut purposes = HashMap::new();
+        for purpose in [OutputPurpose::New, OutputPurpose::Refit, OutputPurpose::Converted, OutputPurpose::Unknown] {
+            purposes.insert((purpose.raw(), false), Arc::new(purpose_part(scope, purpose, false)));
+            purposes.insert((purpose.raw(), true), Arc::new(purpose_part(scope, purpose, true)));
+        }
+        Self {
+            land: Arc::new(top(1, "land", "Land", true)),
+            air: Arc::new(top(2, "air", "Air", true)),
+            naval: Arc::new(top(1, "naval", "Naval", true)),
+            unresolved: Arc::new(unresolved()),
+            purposes,
+        }
+    }
+
+    fn purpose(&self, purpose: OutputPurpose, nested: bool) -> &Arc<Part> {
+        &self.purposes[&(purpose.raw(), nested)]
+    }
 }
 
 impl Spending {
     fn new(scope: Scope, refits: bool, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+        let palette = Arc::new(tree::CategoryPalette::new(&names));
         Spending {
             scope,
             refits,
+            palette,
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             definitions,
             names,
@@ -507,6 +543,10 @@ impl Spending {
             refused: true,
             reread: false,
             kept_held: false,
+            pruned: false,
+            design_parts: HashMap::new(),
+            kind_parts: HashMap::new(),
+            fixed_parts: FixedParts::new(scope),
         }
     }
 
@@ -559,7 +599,9 @@ impl Spending {
     }
 
     fn settle_kept(&mut self) {
-        tree::kept_to_shown(&mut self.keyed, &self.shown);
+        if std::mem::take(&mut self.pruned) || self.shown.fault().is_some() {
+            tree::kept_to_shown(&mut self.keyed, &self.shown);
+        }
         self.keyed.settle();
         self.held.settle();
         self.held_countries.settle();
@@ -595,6 +637,9 @@ impl Spending {
         self.shown.refuse(Some(Arc::from(why)));
         self.designs.forget();
         self.kinds.forget();
+        self.design_parts.clear();
+        self.kind_parts.clear();
+        self.pruned = false;
         self.refused = true;
     }
 
@@ -619,11 +664,41 @@ impl Spending {
         (from <= i64::from(at.hour)).then(|| unknown(coverage.number(f.unknown_reason, slot).and_then(|c| u8::try_from(c).ok()).unwrap_or(0)))
     }
 
+    fn cached_design_part(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> Arc<Part> {
+        if let Some(part) = self.design_parts.get(&variant) {
+            return Arc::clone(part);
+        }
+        let part = Arc::new(design_part(&mut self.designs, at, holders, variant));
+        self.design_parts.insert(variant, Arc::clone(&part));
+        part
+    }
+
+    fn cached_kind_part(&mut self, lexical: &In<'_>, token: u32) -> Arc<Part> {
+        if let Some(part) = self.kind_parts.get(&token) {
+            return Arc::clone(part);
+        }
+        let mut kind = self.kinds.part(&self.names, &self.definitions, lexical, token);
+        let targeted = kind.named.as_ref().and_then(|shared| match shared.key() {
+            NameKey::List(keys) if matches!(keys.as_slice(), [_, NameKey::Spelling(_)]) => {
+                let mut keys = keys.clone();
+                keys.push(self.targets.key(&keys[1]));
+                Some(dataset::keyed::SharedKey::new(NameKey::List(keys)))
+            }
+            _ => None,
+        });
+        if targeted.is_some() {
+            kind.named = targeted;
+        }
+        let part = Arc::new(kind);
+        self.kind_parts.insert(token, Arc::clone(&part));
+        part
+    }
+
     fn build(&mut self, at: &Hour<'_>, holders: &Holders, ids: &[u32]) -> (Whole, Tree) {
         let definitions = at.input(DEFINITIONS);
         let lexical = at.input(LEXICAL);
         let scope = self.scope;
-        let mut tree = Tree::moved(Arc::clone(&self.names), Arc::clone(&self.definitions));
+        let mut tree = Tree::moved_with(Arc::clone(&self.palette), Arc::clone(&self.definitions));
         let mut equipment: Result<(), &'static str> = Ok(());
         let mut unproven = false;
         let mut leaves: BTreeMap<(u64, Option<OutputPurpose>), (Acc, u32)> = BTreeMap::new();
@@ -637,8 +712,23 @@ impl Spending {
             if let (Ok(()), Err(why)) = (equipment, context.amount(Some(row.flatten()), UNAVAILABLE)) {
                 equipment = Err(why);
             }
-            {
+            let has_banked = self.banked.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).next().is_some();
+            if has_banked {
                 for line in &self.lines_of(id) {
+                    if !self.refits && line.purpose == OutputPurpose::Refit {
+                        continue;
+                    }
+                    if !scope.holds(self.kinds.domain(&definitions, line.variant)) {
+                        continue;
+                    }
+                    let purpose = scope.purposed().then_some(line.purpose);
+                    let entry = leaves.entry((line.variant, purpose)).or_default();
+                    entry.0.add(context.amount(Some(line.spent), unknown(line.code)));
+                    entry.1 = entry.1.max(line.archetype);
+                    unproven |= scope.purposed() && line.purpose == OutputPurpose::Unknown && line.unproven;
+                }
+            } else if let Some(lines) = self.lines.get(&id) {
+                for line in lines.values() {
                     if !self.refits && line.purpose == OutputPurpose::Refit {
                         continue;
                     }
@@ -662,7 +752,7 @@ impl Spending {
         match equipment {
             Err(why) if scope == Scope::DockyardPurposes => {
                 for purpose in [OutputPurpose::New, OutputPurpose::Refit] {
-                    tree.add(&[purpose_part(scope, purpose, false)], &not_recorded(why));
+                    tree.add_shared(&[self.fixed_parts.purpose(purpose, false)], &not_recorded(why));
                 }
             }
             Err(why) => tree.add(&[top(4, "~equipment", "Military factories", false)], &not_recorded(why)),
@@ -670,30 +760,18 @@ impl Spending {
                 for (&(variant, purpose), (acc, archetype)) in &leaves {
                     let Some(value) = acc.value() else { continue };
                     let domain = self.kinds.domain(&definitions, variant);
-                    let design = design_part(&mut self.designs, at, holders, variant);
+                    let design = self.cached_design_part(at, holders, variant);
                     let token = self.kinds.archetype(&definitions, *archetype, variant);
-                    let mut kind = self.kinds.part(&self.names, &self.definitions, &lexical, token);
-                    let targeted = kind.named.as_ref().and_then(|shared| match shared.key() {
-                        NameKey::List(keys) if matches!(keys.as_slice(), [_, NameKey::Spelling(_)]) => {
-                            let mut keys = keys.clone();
-                            keys.push(self.targets.key(&keys[1]));
-                            Some(dataset::keyed::SharedKey::new(NameKey::List(keys)))
-                        }
-                        _ => None,
-                    });
-                    if targeted.is_some() {
-                        kind.named = targeted;
+                    let kind = self.cached_kind_part(&lexical, token);
+                    match (domain, purpose) {
+                        (None, Some(purpose)) => tree.add_shared(&[&self.fixed_parts.unresolved, self.fixed_parts.purpose(purpose, true), &design], &value),
+                        (None, None) => tree.add_shared(&[&self.fixed_parts.unresolved, &kind, &design], &value),
+                        (Some(_), Some(purpose)) => tree.add_shared(&[self.fixed_parts.purpose(purpose, false), &kind, &design], &value),
+                        (Some(EquipmentDomain::Land), None) => tree.add_shared(&[&self.fixed_parts.land, &kind, &design], &value),
+                        (Some(EquipmentDomain::Air), None) => tree.add_shared(&[&self.fixed_parts.air, &kind, &design], &value),
+                        (Some(EquipmentDomain::Naval), None) => tree.add_shared(&[&self.fixed_parts.naval, &kind, &design], &value),
                     }
-                    let path = match (domain, purpose) {
-                        (None, Some(purpose)) => [unresolved(), purpose_part(scope, purpose, true), design],
-                        (None, None) => [unresolved(), kind, design],
-                        (Some(_), Some(purpose)) => [purpose_part(scope, purpose, false), kind, design],
-                        (Some(EquipmentDomain::Land), None) => [top(1, "land", "Land", true), kind, design],
-                        (Some(EquipmentDomain::Air), None) => [top(2, "air", "Air", true), kind, design],
-                        (Some(EquipmentDomain::Naval), None) => [top(1, "naval", "Naval", true), kind, design],
-                    };
                     unassigned |= domain.is_none();
-                    tree.add(&path, &value);
                 }
             }
         }
@@ -713,6 +791,7 @@ impl Spending {
             if let Some(old) = old {
                 for id in old {
                     self.shown.remove(id);
+                    self.pruned = true;
                 }
             }
             return;
@@ -723,6 +802,7 @@ impl Spending {
             if let Some(old) = old {
                 for id in old {
                     self.shown.remove(id);
+                    self.pruned = true;
                 }
             }
             return;
@@ -730,11 +810,14 @@ impl Spending {
         let (whole, tree) = self.build(at, holders, &held);
         let mut ids = Vec::new();
         tree::emit(&mut self.shown, slot, country, whole, &tree, &mut ids, Some(&mut self.keyed));
-        if let Some(old) = old {
+        if let Some(old) = old
+            && old != ids
+        {
             let keep: HashSet<Id> = ids.iter().copied().collect();
             for id in old {
                 if !keep.contains(&id) {
                     self.shown.remove(id);
+                    self.pruned = true;
                 }
             }
         }
@@ -795,6 +878,7 @@ impl Spending {
         for id in before.into_iter().filter(|id| !shown.contains(id)) {
             self.shown.remove(id);
         }
+        self.pruned = true;
         let unplaced = u32::try_from(self.unplaced.len()).unwrap_or(u32::MAX);
         let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
         self.shown.populate(Population { unplaced, refused, ..Population::default() });
@@ -820,6 +904,16 @@ impl Fold for Spending {
         let (totals, countries, coverage) = (at.input(TOTALS), at.input(COUNTRIES), at.input(COVERAGE));
         let targets_changed = self.targets.refresh(&at.input(DEFINITIONS), &at.input(LEXICAL), at.fresh || self.refused);
         let (kinds_all, kinds_variants) = self.kinds.touched(&at.input(DEFINITIONS), &at.input(LEXICAL));
+        if changed.all || holders.whole() || holders.renamed() {
+            self.design_parts.clear();
+        } else {
+            for &v in &changed.variants {
+                self.design_parts.remove(&v);
+            }
+        }
+        if kinds_all || targets_changed {
+            self.kind_parts.clear();
+        }
         let next_unknown = self.read_lines_unknown(at);
         let unknown_changed = next_unknown != self.lines_unknown;
         let rebuild_all = self.refused
@@ -861,6 +955,7 @@ impl Fold for Spending {
                     dirty_ids.insert(id);
                 }
             }
+            let definitions = at.input(DEFINITIONS);
             for (slot, key) in totals.touched() {
                 let id = (key >> 72) as u32;
                 let line = self.read_line(&totals, slot, key);
@@ -868,9 +963,14 @@ impl Fold for Spending {
                 let map = self.lines.entry(id).or_default();
                 let entry_key = (line.variant, purpose);
                 if map.get(&entry_key) != Some(&line) {
+                    let existed = map.contains_key(&entry_key);
+                    let affects = !existed
+                        || ((self.refits || line.purpose != OutputPurpose::Refit) && self.scope.holds(self.kinds.domain(&definitions, line.variant)));
                     self.held.insert((id, line.variant, purpose), Line { variant: 0, purpose: OutputPurpose::default(), ..line });
                     map.insert(entry_key, line);
-                    dirty_ids.insert(id);
+                    if affects {
+                        dirty_ids.insert(id);
+                    }
                 }
             }
         }
@@ -886,9 +986,12 @@ impl Fold for Spending {
             for (slot, key) in countries.touched() {
                 let id = key as u32;
                 let next = countries.number(spent_col, slot);
+                let was_state = self.country(id).map(|o| o.is_some());
                 if self.country_spent.insert(id, next) != Some(next) {
                     self.held_countries.insert(id, next);
-                    dirty_ids.insert(id);
+                    if self.country(id).map(|o| o.is_some()) != was_state {
+                        dirty_ids.insert(id);
+                    }
                 }
             }
         }
@@ -1005,6 +1108,9 @@ impl Fold for Spending {
             self.lines.entry(id).or_default().insert((variant, purpose), Line { variant, purpose: OutputPurpose::from_raw(purpose).unwrap_or_default(), ..line.clone() });
         }
         self.country_spent = self.held_countries.iter().map(|(&id, &spent)| (id, spent)).collect();
+        self.design_parts.clear();
+        self.kind_parts.clear();
+        self.pruned = true;
         self.refused = self.shown.shown().missing.is_some();
         self.reread = true;
         Ok(())
@@ -1038,6 +1144,9 @@ impl Fold for Spending {
         self.banked_countries.import_packed(BANKED_COUNTRIES, records, spent_of)?;
         self.missed.import_packed(MISSED, records, missed_of)?;
         self.uncounted.import_packed(UNCOUNTED, records)?;
+        self.design_parts.clear();
+        self.kind_parts.clear();
+        self.pruned = true;
         self.kept_held = self.holds_unread();
         Ok(())
     }

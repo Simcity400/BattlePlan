@@ -1,17 +1,17 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use dataset::{Facts, Identities, Names, Registration};
 use rayon::prelude::*;
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::{
-    Cell as FCell, Codec, ColumnKind, Epoch, EpochEntry, Field, FileSink, FileWriter, FormShard, Hour, Lexicon, LexiconWriter, LogBlockEntry, LogRows, ReadAt,
+    Cell as FCell, Codec, ColumnKind, Epoch, EpochEntry, Field, FileSink, FileWriter, FormShard, Hour, Lexicon, LexiconWriter, LogBlockEntry, LogRows,
     RecordingFile, RunDir, RunId, ShardWriter, Sink, Standing, TableDir, TableId, Value as FValue,
 };
 use recording_writer::{FormTables, HourIn, RunBegin};
@@ -20,12 +20,13 @@ use replay_columnar::state::{Cell as StoredCell, Kind as Stored};
 use replay_columnar::store::{Store, Value as SValue};
 use replay_data::rows::{LOGS, TableId as RecordedTable};
 
-use crate::back::{ReplayJob, Replayer};
+use crate::back;
 use crate::cache::{StaleForms, stale_forms_with};
 use crate::carry;
 use crate::decl;
 use crate::drive::{Driver, Folding};
 use crate::engaged::EngagedForm;
+use crate::logs;
 use crate::{Recorded, RecordedForms, Writer, form_name, instances, registration};
 
 pub const DEFAULT_CHUNK_HOURS: usize = 4320;
@@ -245,57 +246,79 @@ pub struct RebuildReport {
     pub total_hours: usize,
 }
 
-#[derive(Clone, Default)]
-struct SharedBuffer(Arc<RwLock<Vec<u8>>>);
-
-impl Sink for SharedBuffer {
-    fn len(&self) -> u64 {
-        self.0.read().unwrap_or_else(PoisonError::into_inner).len() as u64
-    }
-
-    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.0.write().unwrap_or_else(PoisonError::into_inner).extend_from_slice(bytes);
-        Ok(())
-    }
-
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-        <Self as ReadAt>::read_at(self, offset, buf)
-    }
-
-    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
-        let mut data = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        let start = usize::try_from(offset).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "offset past memory"))?;
-        let end = start.checked_add(bytes.len()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "write past memory"))?;
-        if end > data.len() {
-            data.resize(end, 0);
-        }
-        data[start..end].copy_from_slice(bytes);
-        Ok(())
-    }
-
-    fn set_len(&mut self, len: u64) -> io::Result<()> {
-        let mut data = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        let len = usize::try_from(len).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "length past memory"))?;
-        data.resize(len, 0);
-        Ok(())
-    }
-
-    fn sync(&mut self) -> io::Result<()> {
-        Ok(())
-    }
+struct ChildSeedPlan {
+    parent: RunId,
+    read: Hour,
+    parent_through: Hour,
+    load_hour_follows: bool,
 }
 
-impl ReadAt for SharedBuffer {
-    fn len(&self) -> io::Result<u64> {
-        Ok(self.0.read().unwrap_or_else(PoisonError::into_inner).len() as u64)
-    }
+enum WriterSnapshot {
+    None,
+    Series(BTreeMap<u64, dataset::stream::Reading>, Option<dataset::stream::Dark>),
+    History(HashMap<u64, (Hour, u64, i64, bool)>),
+    Log(logs::KnownLogs),
+}
 
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-        let data = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        let start = usize::try_from(offset).map_err(|_| io::Error::new(io::ErrorKind::UnexpectedEof, "offset past memory"))?;
-        let end = start.checked_add(buf.len()).filter(|&end| end <= data.len()).ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "read past buffer"))?;
-        buf.copy_from_slice(&data[start..end]);
-        Ok(())
+enum FoldSnapshot {
+    None,
+    Whole(Vec<(u128, Vec<u8>)>),
+    Ready(Vec<Folding>),
+}
+
+struct DatasetCheckpoint {
+    fold: FoldSnapshot,
+    writer: WriterSnapshot,
+}
+
+struct RunHandoff {
+    parent_first: Hour,
+    seeded_ok: HashMap<String, bool>,
+    checkpoints: HashMap<Hour, HashMap<String, DatasetCheckpoint>>,
+}
+
+struct HandoffPlan {
+    capture_hours: HashMap<RunId, BTreeMap<Hour, usize>>,
+    child_plans: HashMap<RunId, ChildSeedPlan>,
+    remaining_children: HashMap<RunId, usize>,
+}
+
+fn plan_handoffs(src: &RecordingFile, ordered_runs: &[RunDir]) -> HandoffPlan {
+    let dirs_by_id: HashMap<RunId, &RunDir> = ordered_runs.iter().map(|dir| (dir.run, dir)).collect();
+    let mut capture_hours: HashMap<RunId, BTreeMap<Hour, usize>> = HashMap::new();
+    let mut child_plans: HashMap<RunId, ChildSeedPlan> = HashMap::new();
+    let mut remaining_children: HashMap<RunId, usize> = HashMap::new();
+    for dir in ordered_runs {
+        let Some(join) = dir.start.join.filter(|join| join.carried) else { continue };
+        let Some(&parent_dir) = dirs_by_id.get(&join.parent) else { continue };
+        let read = (join.hour - 1).min(parent_dir.through);
+        if read >= parent_dir.start.first {
+            *capture_hours.entry(join.parent).or_default().entry(read).or_default() += 1;
+        }
+        let mut load_hour_follows = false;
+        if parent_dir.through == dir.start.first && read != dir.start.first {
+            let parent_counters = branch_links::run_counters(src, parent_dir, dir.start.first);
+            let child_counters = branch_links::run_counters(src, dir, dir.start.first);
+            if parent_counters.zip(child_counters).is_some_and(|(p, c)| branch_links::follows(&p, &c)) {
+                load_hour_follows = true;
+                *capture_hours.entry(join.parent).or_default().entry(dir.start.first).or_default() += 1;
+            }
+        }
+        child_plans.insert(dir.run, ChildSeedPlan { parent: join.parent, read, parent_through: parent_dir.through, load_hour_follows });
+        *remaining_children.entry(join.parent).or_default() += 1;
+    }
+    HandoffPlan { capture_hours, child_plans, remaining_children }
+}
+
+fn snapshot_writer(dataset: &Recorded, run_id: RunId) -> WriterSnapshot {
+    match &dataset.writer {
+        Writer::Series(series) | Writer::Chain { series: Some(series), .. } | Writer::Charted(series) => {
+            let (lines, dark) = series.snapshot_lines();
+            WriterSnapshot::Series(lines, dark)
+        }
+        Writer::History(history) => WriterSnapshot::History(history.snapshot_spans()),
+        Writer::Log(log) => WriterSnapshot::Log(log.snapshot_open(run_id)),
+        Writer::Chain { series: None, .. } | Writer::Counts(_) | Writer::Withheld => WriterSnapshot::None,
     }
 }
 
@@ -335,8 +358,7 @@ pub fn rebuild_to_path(src: &RecordingFile, dst_path: &Path, facts: &Facts, opti
     if let Some(codec) = options.codec {
         writer = writer.with_codec(codec);
     }
-    let path = dst_path.to_path_buf();
-    let result = rebuild_into_writer(src, &mut writer, || RecordingFile::open(Arc::new(File::open(&path)?)).map_err(io::Error::from), facts, options);
+    let result = rebuild_into_writer(src, &mut writer, facts, options);
     match result {
         Ok(report) => {
             if let Err(err) = check_cancelled(options.cancel.as_deref()) {
@@ -356,21 +378,17 @@ pub fn rebuild_to_path(src: &RecordingFile, dst_path: &Path, facts: &Facts, opti
 }
 
 pub fn rebuild_to_memory(src: &RecordingFile, facts: &Facts, options: &RebuildOptions) -> io::Result<(Vec<u8>, RebuildReport)> {
-    let shared = SharedBuffer::default();
-    let mut writer = FileWriter::create(shared.clone())?;
+    let mut writer = FileWriter::create(Vec::new())?;
     if let Some(codec) = options.codec {
         writer = writer.with_codec(codec);
     }
-    let reader = shared.clone();
-    let report = rebuild_into_writer(src, &mut writer, || RecordingFile::open(Arc::new(reader.clone())).map_err(io::Error::from), facts, options)?;
-    let bytes = shared.0.read().unwrap_or_else(PoisonError::into_inner).clone();
-    Ok((bytes, report))
+    let report = rebuild_into_writer(src, &mut writer, facts, options)?;
+    Ok((writer.into_sink(), report))
 }
 
 fn rebuild_into_writer<S: Sink>(
     src: &RecordingFile,
     writer: &mut FileWriter<S>,
-    open_committed: impl Fn() -> io::Result<RecordingFile>,
     facts: &Facts,
     options: &RebuildOptions,
 ) -> io::Result<RebuildReport> {
@@ -430,11 +448,12 @@ fn rebuild_into_writer<S: Sink>(
 
     let parallel_runs = !stale.any_branch_carried && !stale.groups.is_empty() && ordered_runs.len() > 1 && stale.groups.len() <= 8;
     if parallel_runs {
+        let empty_capture = BTreeMap::new();
         let built: Vec<(RunDir, Vec<FormShard>, Option<Vec<u8>>)> = ordered_runs
             .into_par_iter()
             .map(|dir| {
                 check_cancelled(tracker.cancel_flag())?;
-                let (shards, extra_lexicon) = rebuild_run(src, &dir, None, &facts, &stale, chunk_hours, codec, &tracker)?;
+                let (shards, extra_lexicon, _) = rebuild_run(src, &dir, None, &empty_capture, &facts, &stale, chunk_hours, codec, &tracker)?;
                 Ok((dir, shards, extra_lexicon))
             })
             .collect::<io::Result<Vec<_>>>()?;
@@ -445,29 +464,41 @@ fn rebuild_into_writer<S: Sink>(
         check_cancelled(tracker.cancel_flag())?;
         writer.finish_rebuilt()?;
     } else {
-        let mut committed: Option<RecordingFile> = None;
-        let run_count = ordered_runs.len();
-        for (idx, dir) in ordered_runs.into_iter().enumerate() {
+        let mut plan = if stale.any_branch_carried && !stale.groups.is_empty() {
+            plan_handoffs(src, &ordered_runs)
+        } else {
+            HandoffPlan { capture_hours: HashMap::new(), child_plans: HashMap::new(), remaining_children: HashMap::new() }
+        };
+        let empty_capture = BTreeMap::new();
+        let mut handoffs: HashMap<RunId, RunHandoff> = HashMap::new();
+        for dir in ordered_runs {
             check_cancelled(tracker.cancel_flag())?;
-            let (shards, extra_lexicon) = if stale.groups.is_empty() {
+            let child_plan = plan.child_plans.get(&dir.run);
+            let parent_seed = child_plan.and_then(|cp| handoffs.get_mut(&cp.parent).map(|h| (cp, h)));
+            let capture_at = plan.capture_hours.get(&dir.run).unwrap_or(&empty_capture);
+            let (shards, extra_lexicon, handoff) = if stale.groups.is_empty() {
                 let run_hours = (dir.through - dir.start.first + 1).max(0) as usize;
                 tracker.advance_hours(run_hours);
-                (Vec::new(), None)
+                (Vec::new(), None, None)
             } else {
-                rebuild_run(src, &dir, committed.as_ref(), &facts, &stale, chunk_hours, codec, &tracker)?
+                rebuild_run(src, &dir, parent_seed, capture_at, &facts, &stale, chunk_hours, codec, &tracker)?
             };
+            if let Some(cp) = child_plan
+                && let Some(left) = plan.remaining_children.get_mut(&cp.parent)
+            {
+                *left = left.saturating_sub(1);
+                if *left == 0 {
+                    handoffs.remove(&cp.parent);
+                }
+            }
+            if let Some(handoff) = handoff {
+                handoffs.insert(dir.run, handoff);
+            }
             check_cancelled(tracker.cancel_flag())?;
             writer.append_rebuilt_run(src, &dir, |decl| stale.keep_form(decl), shards, extra_lexicon)?;
-            let is_last = idx + 1 == run_count;
-            let need_publish = is_last || stale.any_branch_carried;
-            if need_publish {
-                check_cancelled(tracker.cancel_flag())?;
-                writer.finish_rebuilt()?;
-            }
-            if !is_last && stale.any_branch_carried {
-                committed = Some(open_committed()?);
-            }
         }
+        check_cancelled(tracker.cancel_flag())?;
+        writer.finish_rebuilt()?;
     }
     tracker.emit(stale.groups.len(), total_hours);
 
@@ -1025,10 +1056,81 @@ struct ShardWorker {
     store: Store,
     tables: Vec<WorkerTable>,
     writer: ShardWriter,
+    capture_at: BTreeMap<Hour, usize>,
+    captured: HashMap<Hour, HashMap<String, DatasetCheckpoint>>,
+    seeded_ok: HashMap<String, bool>,
 }
 
 impl ShardWorker {
-    fn apply_chunk(&mut self, chunks: &[TableChunk], lex: &Lexicon, run_first: Hour, chunk_first: Hour, chunk_len: usize, cancel: Option<&AtomicBool>) -> io::Result<()> {
+    fn capture_hour(&mut self, hour: Hour, uses: usize, facts: &Facts) -> io::Result<()> {
+        let WorkerKind::Datasets { datasets, .. } = &self.kind else { return Ok(()) };
+        let entry = self.captured.entry(hour).or_default();
+        let mut replay_names: Vec<String> = Vec::new();
+        let mut replay_regs: Vec<Registration> = Vec::new();
+        let mut replay_folds: Vec<Folding> = Vec::new();
+        let mut replay_counts: Vec<usize> = Vec::new();
+        for dataset in datasets {
+            if dataset.carry.is_none() {
+                continue;
+            }
+            let writer = snapshot_writer(dataset, self.run_id);
+            if dataset.withheld.is_some() || matches!(dataset.fold, Folding::Off) {
+                entry.insert(dataset.name.clone(), DatasetCheckpoint { fold: FoldSnapshot::None, writer });
+                continue;
+            }
+            if dataset.fold.reach() == Some(1) {
+                if let Some(kept) = dataset.fold.kept() {
+                    let mut ok = true;
+                    let start = replay_folds.len();
+                    for _ in 0..uses {
+                        let mut fold = Folding::open(dataset.registration, &dataset.instance, facts);
+                        if fold.import_kept(&kept).is_err() {
+                            ok = false;
+                            break;
+                        }
+                        replay_regs.push(dataset.registration);
+                        replay_folds.push(fold);
+                    }
+                    if ok {
+                        replay_names.push(dataset.name.clone());
+                        replay_counts.push(uses);
+                        entry.insert(dataset.name.clone(), DatasetCheckpoint { fold: FoldSnapshot::None, writer });
+                    } else {
+                        replay_regs.truncate(start);
+                        replay_folds.truncate(start);
+                        entry.insert(dataset.name.clone(), DatasetCheckpoint { fold: FoldSnapshot::None, writer });
+                    }
+                } else {
+                    entry.insert(dataset.name.clone(), DatasetCheckpoint { fold: FoldSnapshot::None, writer });
+                }
+            } else {
+                let fold = match dataset.fold.records() {
+                    Some(records) => FoldSnapshot::Whole(records),
+                    None => FoldSnapshot::None,
+                };
+                entry.insert(dataset.name.clone(), DatasetCheckpoint { fold, writer });
+            }
+        }
+        if !replay_folds.is_empty() {
+            let mut replay_driver = Driver::new_serial(&replay_regs, facts);
+            let mut refs: Vec<&mut Folding> = replay_folds.iter_mut().collect();
+            replay_driver.hour(hour, false, &self.store, &mut refs)?;
+            let mut scratch = Vec::new();
+            for fold in &mut replay_folds {
+                back::settle_replayed(fold, &mut scratch);
+            }
+            let mut iter = replay_folds.into_iter();
+            for (name, count) in replay_names.into_iter().zip(replay_counts) {
+                let copies: Vec<Folding> = iter.by_ref().take(count).collect();
+                if let Some(cp) = entry.get_mut(&name) {
+                    cp.fold = FoldSnapshot::Ready(copies);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_chunk(&mut self, chunks: &[TableChunk], lex: &Lexicon, facts: &Facts, run_first: Hour, run_through: Hour, chunk_first: Hour, chunk_len: usize, cancel: Option<&AtomicBool>) -> io::Result<()> {
         let mut cursors: Vec<ChunkCursors> = self
             .tables
             .iter()
@@ -1365,19 +1467,31 @@ impl ShardWorker {
                 }
             }
             self.writer.end_hour(hour)?;
+            if hour < run_through
+                && let Some(&uses) = self.capture_at.get(&hour)
+            {
+                self.capture_hour(hour, uses, facts)?;
+            }
         }
         Ok(())
     }
 
-    fn finish(mut self, through: Hour) -> io::Result<FormShard> {
+    fn finish(mut self, through: Hour, facts: &Facts) -> io::Result<(FormShard, HashMap<String, bool>, HashMap<Hour, HashMap<String, DatasetCheckpoint>>)> {
         if let WorkerKind::Datasets { datasets, .. } = &mut self.kind {
             let (reg, rw) = self.writer.run_with_forms();
             let mut ft = FormTables::new(reg, rw);
             for dataset in datasets.iter_mut() {
                 RecordedForms::end(dataset, &mut ft, through)?;
+                if dataset.carry.as_ref().is_some_and(|carry| carry.is_blind()) || dataset.withheld.is_some() {
+                    self.seeded_ok.insert(dataset.name.clone(), false);
+                }
             }
         }
-        self.writer.finish(through)
+        if let Some(&uses) = self.capture_at.get(&through) {
+            self.capture_hour(through, uses, facts)?;
+        }
+        let shard = self.writer.finish(through)?;
+        Ok((shard, self.seeded_ok, self.captured))
     }
 }
 
@@ -1448,13 +1562,14 @@ fn partition_datasets(datasets: Vec<Recorded>) -> Vec<Vec<Recorded>> {
 fn rebuild_run(
     src: &RecordingFile,
     dir: &RunDir,
-    committed: Option<&RecordingFile>,
+    parent_seed: Option<(&ChildSeedPlan, &mut RunHandoff)>,
+    capture_at: &BTreeMap<Hour, usize>,
     facts: &Facts,
     stale: &StaleForms,
     chunk_hours: usize,
     codec: Option<Codec>,
     tracker: &ProgressTracker,
-) -> io::Result<(Vec<FormShard>, Option<Vec<u8>>)> {
+) -> io::Result<(Vec<FormShard>, Option<Vec<u8>>, Option<RunHandoff>)> {
     let source_lexicon = src.lexicon(dir).map_err(io::Error::from)?;
     let shared_lexicon = Arc::new(Mutex::new(LexiconWriter::resumed(&source_lexicon)));
     let branch = dir.start.branch.unwrap_or(u64::from(dir.run.0));
@@ -1517,7 +1632,8 @@ fn rebuild_run(
         }
     }
 
-    match (&dir.start.join, committed) {
+    let mut bucket_seeded_ok: Vec<HashMap<String, bool>> = vec![HashMap::new(); buckets.len()];
+    match (&dir.start.join, parent_seed) {
         (None, _) => {
             for &(b_idx, d_idx) in &carried_locs {
                 let (reg, rw) = shard_writers[b_idx].run_with_forms();
@@ -1525,120 +1641,108 @@ fn rebuild_run(
                 if let Some(carry_writer) = &buckets[b_idx][d_idx].carry {
                     carry_writer.seeded(&mut ft, Ok(()));
                 }
+                bucket_seeded_ok[b_idx].insert(buckets[b_idx][d_idx].name.clone(), true);
             }
         }
-        (Some(join), Some(file)) if join.carried && !carried_locs.is_empty() => match Replayer::open(file, join.parent) {
-            Err(why) => {
-                for &(b_idx, d_idx) in &carried_locs {
-                    let (reg, rw) = shard_writers[b_idx].run_with_forms();
-                    let mut ft = FormTables::new(reg, rw);
-                    if let Some(carry_writer) = &buckets[b_idx][d_idx].carry {
-                        carry_writer.seeded(&mut ft, Err(why.clone()));
-                    }
-                }
-            }
-            Ok(parent) => {
-                let asks: Vec<(usize, String, Option<u32>)> = carried_locs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &(b, d))| (i, buckets[b][d].name.clone(), buckets[b][d].fold.reach()))
-                    .collect();
-                let read_results: Vec<(usize, Result<(carry::Handed, Hour), String>)> = parent
-                    .reader()
-                    .spread(asks, |(i, name, reach)| (i, carry::parent_records(file, parent.dir(), join, &name, reach)));
-                let mut outcomes: Vec<Option<Result<Hour, String>>> = vec![None; carried_locs.len()];
-                let mut kept_spans: Vec<(usize, Hour, Hour)> = Vec::new();
-                for (i, result) in read_results {
-                    let (b, d) = carried_locs[i];
-                    match result {
-                        Err(why) => outcomes[i] = Some(Err(why)),
-                        Ok((carry::Handed::Whole(records), read)) => {
-                            outcomes[i] = Some(buckets[b][d].fold.import(&records).map(|()| read));
-                        }
-                        Ok((carry::Handed::Kept(kept), read)) => match buckets[b][d].fold.import_kept(&kept.records) {
-                            Ok(()) => {
-                                outcomes[i] = Some(Ok(read));
-                                kept_spans.push((i, kept.from, read));
+        (Some(join), Some((plan, parent))) if join.carried && !carried_locs.is_empty() => {
+            let read = plan.read;
+            for &(b, d) in &carried_locs {
+                let dataset = &mut buckets[b][d];
+                let name = dataset.name.clone();
+                let outcome: Result<(), String> = if !parent.seeded_ok.get(&name).copied().unwrap_or(false) {
+                    Err(format!("the earlier session's {name} was not the branch's own at the join, so it cannot be carried on"))
+                } else if read < parent.parent_first {
+                    Err(format!("the earlier session began after hour {read}"))
+                } else if parent.checkpoints.get(&read).and_then(|map| map.get(&name)).is_some() {
+                    let loaded_at_first = if plan.load_hour_follows && dataset.fold.takes_up_load_hour() {
+                        match parent.checkpoints.get_mut(&first).and_then(|map| map.get_mut(&name)).map(|c| &mut c.fold) {
+                            Some(FoldSnapshot::Ready(folds)) => {
+                                if let Some(mut at_fold) = folds.pop() {
+                                    at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
+                                    dataset.fold = at_fold;
+                                    true
+                                } else {
+                                    false
+                                }
                             }
-                            Err(why) => outcomes[i] = Some(Err(why)),
-                        },
-                    }
-                }
-                if !kept_spans.is_empty() {
-                    let span_map: HashMap<(usize, usize), (Hour, Hour)> = kept_spans.iter().map(|&(i, from, through)| (carried_locs[i], (from, through))).collect();
-                    let span_ref = &span_map;
-                    let replay_jobs: Vec<ReplayJob<'_>> = buckets
-                        .iter_mut()
-                        .enumerate()
-                        .flat_map(|(b, group)| {
-                            group.iter_mut().enumerate().filter_map(move |(d, dataset)| {
-                                let &(from, through) = span_ref.get(&(b, d))?;
-                                Some(ReplayJob { registration: dataset.registration, fold: &mut dataset.fold, from, through })
-                            })
-                        })
-                        .collect();
-                    if let Err(why) = parent.replay_batch(facts, replay_jobs) {
-                        for (i, _, _) in kept_spans {
-                            outcomes[i] = Some(Err(why.clone()));
-                        }
-                    }
-                }
-                let mut series_asks: Vec<(usize, String, Hour)> = Vec::new();
-                for (i, &(b, d)) in carried_locs.iter().enumerate() {
-                    if let Some(Ok(read)) = outcomes[i] {
-                        let dataset = &mut buckets[b][d];
-                        dataset.fold.joined(dataset::fold::Seam { last: parent.dir().through, first, handed: read });
-                        dataset.at_load = RecordedForms::prepare_at_load(dataset, (file, &parent), first, read, facts);
-                        RecordedForms::take_up_at_load(dataset, branch_links::run_counters(src, dir, first));
-                        for hour in carry::gaps(read, first) {
-                            dataset.fold.gap(hour);
-                        }
-                        if let Some(series_name) = RecordedForms::series_name(dataset) {
-                            series_asks.push((i, series_name, read));
-                        } else {
-                            let (reg, rw) = shard_writers[b].run_with_forms();
-                            let mut ft = FormTables::new(reg, rw);
-                            if let Err(why) = RecordedForms::inherit_non_series(dataset, &mut ft, (file, &parent), join, read, first) {
-                                outcomes[i] = Some(Err(why));
+                            Some(FoldSnapshot::Whole(load_records)) => {
+                                let mut at_fold = Folding::open(dataset.registration, &dataset.instance, facts);
+                                if at_fold.import(load_records).is_ok() {
+                                    at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
+                                    dataset.fold = at_fold;
+                                    true
+                                } else {
+                                    false
+                                }
                             }
+                            _ => false,
                         }
-                    }
-                }
-                if !series_asks.is_empty() {
-                    let pairs: Vec<(&str, Hour)> = series_asks.iter().map(|(_, name, read)| (name.as_str(), *read)).collect();
-                    let opened = parent.opened();
-                    let answers = carry::parent_lines_batch(&opened, join.parent, &pairs);
-                    for ((i, series_name, read), answer) in series_asks.into_iter().zip(answers) {
-                        let (b, d) = carried_locs[i];
-                        match answer {
-                            Ok(lines) => {
-                                let (reg, rw) = shard_writers[b].run_with_forms();
-                                let mut ft = FormTables::new(reg, rw);
-                                RecordedForms::inherit_series(&mut buckets[b][d], &mut ft, &series_name, read, first, lines);
-                            }
-                            Err(why) => outcomes[i] = Some(Err(why)),
-                        }
-                    }
-                }
-                for (i, &(b, d)) in carried_locs.iter().enumerate() {
-                    let outcome = match outcomes[i].take() {
-                        Some(Ok(_)) => Ok(()),
-                        Some(Err(why)) => {
-                            let dataset = &mut buckets[b][d];
-                            dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
-                            dataset.at_load = None;
-                            Err(why)
-                        }
-                        None => Ok(()),
+                    } else {
+                        false
                     };
-                    let (reg, rw) = shard_writers[b].run_with_forms();
-                    let mut ft = FormTables::new(reg, rw);
-                    if let Some(carry_writer) = &buckets[b][d].carry {
-                        carry_writer.seeded(&mut ft, outcome);
+                    let cp = parent.checkpoints.get_mut(&read).and_then(|map| map.get_mut(&name)).expect("checked present");
+                    let imported = if loaded_at_first {
+                        if let FoldSnapshot::Ready(folds) = &mut cp.fold {
+                            let _ = folds.pop();
+                        }
+                        Ok(())
+                    } else {
+                        match &mut cp.fold {
+                            FoldSnapshot::Ready(folds) => match folds.pop() {
+                                Some(mut ready) => {
+                                    ready.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: read });
+                                    for hour in carry::gaps(read, first) {
+                                        ready.gap(hour);
+                                    }
+                                    dataset.fold = ready;
+                                    Ok(())
+                                }
+                                None => Err(format!("the earlier session holds no carried state of {name}")),
+                            },
+                            FoldSnapshot::Whole(records) => dataset.fold.import(records).map(|()| {
+                                dataset.fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: read });
+                                for hour in carry::gaps(read, first) {
+                                    dataset.fold.gap(hour);
+                                }
+                            }),
+                            FoldSnapshot::None => Err(format!("the earlier session holds no carried state of {name}")),
+                        }
+                    };
+                    if imported.is_ok() {
+                        let (reg, rw) = shard_writers[b].run_with_forms();
+                        let mut ft = FormTables::new(reg, rw);
+                        match &cp.writer {
+                            WriterSnapshot::Series(lines, dark) => {
+                                if let Some(series_name) = RecordedForms::series_name(dataset) {
+                                    RecordedForms::inherit_series(dataset, &mut ft, &series_name, read, first, (lines.clone(), dark.clone()));
+                                }
+                            }
+                            WriterSnapshot::History(spans) => {
+                                RecordedForms::inherit_history_in_memory(dataset, read, first, spans.clone());
+                            }
+                            WriterSnapshot::Log(known) => {
+                                RecordedForms::inherit_log_in_memory(dataset, &mut ft, join.parent, read, known.clone());
+                            }
+                            WriterSnapshot::None => {}
+                        }
                     }
+                    imported
+                } else {
+                    Err(format!("the earlier session holds no carried state of {name}"))
+                };
+                let ok = outcome.is_ok();
+                if !ok {
+                    dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
+                    dataset.at_load = None;
                 }
+                let (reg, rw) = shard_writers[b].run_with_forms();
+                let mut ft = FormTables::new(reg, rw);
+                if let Some(carry_writer) = &dataset.carry {
+                    carry_writer.seeded(&mut ft, outcome);
+                }
+                bucket_seeded_ok[b].insert(name, ok);
             }
-        },
+        }
         (Some(_), _) => {
             for &(b_idx, d_idx) in &carried_locs {
                 let (reg, rw) = shard_writers[b_idx].run_with_forms();
@@ -1646,6 +1750,7 @@ fn rebuild_run(
                 if let Some(carry_writer) = &buckets[b_idx][d_idx].carry {
                     carry_writer.seeded(&mut ft, Err(carry::NOT_CARRIED.to_owned()));
                 }
+                bucket_seeded_ok[b_idx].insert(buckets[b_idx][d_idx].name.clone(), false);
             }
         }
     }
@@ -1686,7 +1791,7 @@ fn rebuild_run(
     let table_to_stream: HashMap<RecordedTable, usize> = union_tables.iter().enumerate().map(|(i, (t, ..))| (*t, i)).collect();
 
     let mut workers: Vec<ShardWorker> = Vec::with_capacity(buckets.len() + usize::from(rebuild_engaged));
-    for ((group, driver), sw) in buckets.into_iter().zip(drivers).zip(shard_writers) {
+    for (((group, driver), sw), seeded_ok) in buckets.into_iter().zip(drivers).zip(shard_writers).zip(bucket_seeded_ok) {
         let store = make_store(driver.tables(), first);
         let tables = driver
             .tables()
@@ -1702,7 +1807,17 @@ fn rebuild_run(
                 log_appended: 0,
             })
             .collect();
-        workers.push(ShardWorker { kind: WorkerKind::Datasets { datasets: group, driver: Box::new(driver) }, run_id: dir.run, branch, store, tables, writer: sw });
+        workers.push(ShardWorker {
+            kind: WorkerKind::Datasets { datasets: group, driver: Box::new(driver) },
+            run_id: dir.run,
+            branch,
+            store,
+            tables,
+            writer: sw,
+            capture_at: capture_at.clone(),
+            captured: HashMap::new(),
+            seeded_ok,
+        });
     }
     if rebuild_engaged {
         let sw = ShardWriter::new(dir.run, dir.start.clone(), Arc::clone(&shared_lexicon));
@@ -1714,7 +1829,7 @@ fn rebuild_run(
         {
             let (reg, rw) = sw.run_with_forms();
             let mut ft = FormTables::new(reg, rw);
-            let begin = RunBegin { run: dir.run, branch, start: &dir.start, committed };
+            let begin = RunBegin { run: dir.run, branch, start: &dir.start, committed: None };
             engaged.begin_run(&begin, &mut ft);
         }
         let store = make_store(&engaged_tables, first);
@@ -1731,7 +1846,17 @@ fn rebuild_run(
                 log_appended: 0,
             })
             .collect();
-        workers.push(ShardWorker { kind: WorkerKind::Engaged(Box::new(engaged)), run_id: dir.run, branch, store, tables, writer: sw });
+        workers.push(ShardWorker {
+            kind: WorkerKind::Engaged(Box::new(engaged)),
+            run_id: dir.run,
+            branch,
+            store,
+            tables,
+            writer: sw,
+            capture_at: BTreeMap::new(),
+            captured: HashMap::new(),
+            seeded_ok: HashMap::new(),
+        });
     }
 
     let mut streams: Vec<TableStream> = union_tables
@@ -1793,21 +1918,35 @@ fn rebuild_run(
         check_cancelled(cancel)?;
         workers
             .par_iter_mut()
-            .try_for_each(|worker| worker.apply_chunk(&chunks, &source_lexicon, first, chunk_first, chunk_len, cancel))?;
+            .try_for_each(|worker| worker.apply_chunk(&chunks, &source_lexicon, facts, first, through, chunk_first, chunk_len, cancel))?;
         tracker.advance_hours(chunk_len);
         chunk_first = chunk_last + 1;
     }
 
     check_cancelled(cancel)?;
-    let shards: Vec<FormShard> = workers
+    let finished: Vec<(FormShard, HashMap<String, bool>, HashMap<Hour, HashMap<String, DatasetCheckpoint>>)> = workers
         .into_par_iter()
         .map(|worker| {
             check_cancelled(cancel)?;
-            worker.finish(through)
+            worker.finish(through, facts)
         })
         .collect::<io::Result<Vec<_>>>()?;
+    let need_handoff = !capture_at.is_empty();
+    let mut shards = Vec::with_capacity(finished.len());
+    let mut all_seeded: HashMap<String, bool> = HashMap::new();
+    let mut all_checkpoints: HashMap<Hour, HashMap<String, DatasetCheckpoint>> = HashMap::new();
+    for (shard, seeded, captured) in finished {
+        shards.push(shard);
+        if need_handoff {
+            all_seeded.extend(seeded);
+            for (hour, map) in captured {
+                all_checkpoints.entry(hour).or_default().extend(map);
+            }
+        }
+    }
+    let handoff = need_handoff.then_some(RunHandoff { parent_first: first, seeded_ok: all_seeded, checkpoints: all_checkpoints });
     let extra_lexicon = shared_lexicon.lock().unwrap_or_else(PoisonError::into_inner).take_block();
-    Ok((shards, extra_lexicon))
+    Ok((shards, extra_lexicon, handoff))
 }
 
 #[cfg(test)]
@@ -1828,6 +1967,9 @@ mod tests {
             store: make_store(&[(table, columns.clone(), false)], 0),
             tables: vec![WorkerTable { stream_idx: 0, table, needed_cols: columns.clone(), ord_to_slot: Vec::new(), read_flags: Vec::new(), current_status: Status::NotRecorded, log_forgotten: 0, log_appended: 0 }],
             writer: ShardWriter::new(RunId(1), start, Arc::new(Mutex::new(LexiconWriter::new()))),
+            capture_at: BTreeMap::new(),
+            captured: HashMap::new(),
+            seeded_ok: HashMap::new(),
         };
         let chunk = TableChunk::State(StateChunk {
             keys: Arc::new(vec![7]),
@@ -1839,7 +1981,7 @@ mod tests {
             has_read: false,
             val_cols: held.iter().map(|&col| ValColChunk { col, data: ValChunkData::Numbers(Vec::new()) }).collect(),
         });
-        worker.apply_chunk(&[chunk], &Lexicon::default(), 0, 0, 1, None).expect("the chunk applies");
+        worker.apply_chunk(&[chunk], &Lexicon::default(), &Facts::default(), 0, 0, 0, 1, None).expect("the chunk applies");
         let slot = worker.tables[0].ord_to_slot[0];
         let view = worker.store.view(table.index());
         assert_eq!(view.value(trailing, slot), SValue::Unrecorded, "a column the file does not hold reads as not recorded");

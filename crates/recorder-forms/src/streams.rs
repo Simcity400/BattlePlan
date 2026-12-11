@@ -123,6 +123,10 @@ impl SeriesWriter {
         self.decoder.reset();
     }
 
+    pub(crate) fn snapshot_lines(&self) -> (BTreeMap<u64, Reading>, Option<Dark>) {
+        (self.replay.lines.iter().map(|(&key, (reading, _))| (key, reading.clone())).collect(), self.replay.dark().cloned())
+    }
+
     pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, hour: i32, bytes: &[u8], name: &str) -> io::Result<()> {
         if bytes.is_empty() && !dataset::stream::segment_starts(hour) && self.inherit.as_ref().is_none_or(|inherit| inherit.baseline.is_none()) {
             return Ok(());
@@ -231,15 +235,20 @@ pub(crate) struct HistoryWriter {
     declared: Declared,
     began_last: Vec<u64>,
     carried: HashMap<u64, (i32, u64, i64, bool)>,
+    spans: HashMap<u64, (i32, u64, i64, bool)>,
 }
 
 impl HistoryWriter {
     pub(crate) fn new(table: u32) -> HistoryWriter {
-        HistoryWriter { table, decoder: Decoder::default(), declared: Declared::default(), began_last: Vec::new(), carried: HashMap::new() }
+        HistoryWriter { table, decoder: Decoder::default(), declared: Declared::default(), began_last: Vec::new(), carried: HashMap::new(), spans: HashMap::new() }
     }
 
     pub(crate) fn carry_spans(&mut self, spans: HashMap<u64, (i32, u64, i64, bool)>) {
         self.carried = spans;
+    }
+
+    pub(crate) fn snapshot_spans(&self) -> HashMap<u64, (i32, u64, i64, bool)> {
+        self.spans.clone()
     }
 
     pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, hour: i32, bytes: &[u8], name: &str) -> io::Result<()> {
@@ -275,6 +284,7 @@ impl HistoryWriter {
                     && let Some(ordinal) = table.ordinal(Key::from(key)).filter(|&ordinal| table.is_alive(ordinal))
                 {
                     table.died(ordinal);
+                    self.spans.remove(&key);
                 }
             }
             for (key, presence) in said.presented {
@@ -288,6 +298,7 @@ impl HistoryWriter {
                     table.set(ordinal, LANE, FileCell::number(presence.lane as i64));
                     table.set(ordinal, ID, FileCell::number(presence.id));
                     table.set(ordinal, HELD_BEFORE, FileCell::number(i64::from(held_before)));
+                    self.spans.insert(key, (from, presence.lane, presence.id, held_before));
                 }
                 if presence.began {
                     self.began_last.push(key);
@@ -309,6 +320,7 @@ impl HistoryWriter {
         for key in ended.into_iter().filter(|key| !reopened.contains(key)) {
             if let Some(ordinal) = table.ordinal(Key::from(key)).filter(|&ordinal| table.is_alive(ordinal)) {
                 table.died(ordinal);
+                self.spans.remove(&key);
             }
         }
         self.began_last.clear();
@@ -321,6 +333,7 @@ impl HistoryWriter {
             table.set(ordinal, LANE, FileCell::number(presence.lane as i64));
             table.set(ordinal, ID, FileCell::number(presence.id));
             table.set(ordinal, HELD_BEFORE, FileCell::number(i64::from(held_before)));
+            self.spans.insert(key, (from, presence.lane, presence.id, held_before));
             if presence.began {
                 self.began_last.push(key);
             }

@@ -367,6 +367,28 @@ impl RecordedForms {
         }
     }
 
+    pub(crate) fn inherit_history_in_memory(dataset: &mut Recorded, read: Hour, first: Hour, spans: std::collections::HashMap<u64, (Hour, u64, i64, bool)>) {
+        if carry::gaps(read, first).is_empty()
+            && let Writer::History(history) = &mut dataset.writer
+        {
+            history.carry_spans(spans);
+        }
+    }
+
+    pub(crate) fn inherit_log_in_memory(dataset: &mut Recorded, tables: &mut FormTables<'_>, parent: recording_format::RunId, read: Hour, known: logs::KnownLogs) {
+        if !matches!(dataset.writer, Writer::Log(_)) {
+            return;
+        }
+        let (carry, seed) = (dataset.decl.carry, seed_of(dataset.registration));
+        let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed, dataset.registration.descriptor().version);
+        let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
+        let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields, logs::keyed(dataset.decl))));
+        dataset.tables.push((table, true));
+        if let Writer::Log(log) = &mut dataset.writer {
+            log.inherit_known(parent, read, table, known);
+        }
+    }
+
     pub(crate) fn end(dataset: &mut Recorded, tables: &mut FormTables<'_>, last: Hour) -> io::Result<()> {
         if dataset.withheld.is_some() {
             return Ok(());
