@@ -3755,6 +3755,13 @@ fn a_chart_of_paired_lines_says_what_its_dash_means_even_when_its_legend_folds_a
             assert!(r.y1 <= rect.y1 + 0.5 && r.x1 <= rect.x1 + 0.5 && r.height() > 0.0, "at {w}x{h}: the key {} is drawn inside the legend {rect:?}, not on a row it cuts: {r:?}", e.label);
         }
     }
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Raids Launched and Lost", Format::Integer);
+    b.line("A~0", who("Arvenia", 0)).readings([(H1936, known(1)), (H1936 + 100, known(3))]);
+    b.line("A~1", who("Arvenia \u{b7} Lost", 0).role(crate::Role::Comparison)).readings([(H1936, known(0)), (H1936 + 100, known(1))]);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 560.0, 300.0);
+    let (_, entries, _) = d.layout.legend.as_ref().unwrap();
+    let said: Vec<&str> = entries.iter().filter(|e| e.id.is_none()).map(|e| e.label.as_str()).collect();
+    assert_eq!(said, ["Lost"], "solid lines that name no measure of their own are not given the chart's: the key says only what the dash means");
 }
 
 #[test]

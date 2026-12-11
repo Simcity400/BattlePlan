@@ -655,9 +655,9 @@ fn stroke_key(model: &TimeChartModel, cx: &Ctx<'_>) -> Vec<LegendEntry> {
         let first = ends.next().flatten()?;
         ends.all(|e| e.as_deref() == Some(first.as_str())).then_some(first)
     };
-    let solid = meaning(false).unwrap_or_else(|| model.spec().measure.to_string());
     let Some(dashed) = meaning(true) else { return Vec::new() };
-    vec![LegendEntry { pattern: widget_core::paint::Pattern::Stroke, ..LegendEntry::new(solid, ink) }, LegendEntry { dash: Some((st.paired_dash, st.paired_gap)), ..LegendEntry::new(dashed, ink) }]
+    let solid = meaning(false).map(|solid| LegendEntry { pattern: widget_core::paint::Pattern::Stroke, ..LegendEntry::new(solid, ink) });
+    solid.into_iter().chain(std::iter::once(LegendEntry { dash: Some((st.paired_dash, st.paired_gap)), ..LegendEntry::new(dashed, ink) })).collect()
 }
 
 fn stroked(model: &TimeChartModel, paints: &Paints) -> bool {
