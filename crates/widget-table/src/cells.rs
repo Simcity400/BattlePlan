@@ -558,9 +558,11 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     if let Some(n) = note {
         let ink = cc.secondary();
         let s = if who.is_some() { format!(" \u{b7} {}", n.text().drawn) } else { format!(" {}", n.text().drawn) };
-        cc.partial |= !whole;
-        if whole {
-            cc.left_text(end, &s, st.note_font, ink, right - end);
+        let room = right - end;
+        let fits = whole && cc.cx.text.width(&s, &cc.cx.ty(st.note_font)) <= room;
+        cc.partial |= !fits;
+        if fits {
+            cc.left_text(end, &s, st.note_font, ink, room);
             cc.shown(Field::Note, Shown::Exact);
         }
         printed.push_str(&s);

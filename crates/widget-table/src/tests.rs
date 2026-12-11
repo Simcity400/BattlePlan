@@ -4303,9 +4303,12 @@ fn a_name_cut_for_room_drops_its_note_first() {
     let medals = t.figure("medals", "Medals", Format::Integer).id();
     t.sort(medals, Direction::Descending);
     t.row("a").who(division, Who::named("6. Kavallerie-Division").note(".REAL")).value(medals, known(2));
+    t.row("b").who(division, Who::named("Vessin").note("No ships waiting")).value(medals, known(1));
     let m = t.build().unwrap().into_model();
-    for w in [420.0, 260.0, 200.0, 160.0] {
+    for w in [420.0, 260.0, 200.0, 160.0, 150.0, 140.0, 130.0] {
         let l = draw(&kit, &m, None, &TableState::default(), body(w, 200.0)).layout;
+        let noted = texts(l.placed(&RowKey::from("b")).unwrap());
+        assert!(noted.iter().all(|t| !t.contains("No") || t.ends_with("No ships waiting")), "at {w} px a note is cut instead of drawn whole or left out: {noted:?}");
         let drawn = texts(l.placed(&RowKey::from("a")).unwrap());
         let name = drawn.iter().find(|t| t.starts_with('6'));
         if name.is_some_and(|n| n.ends_with('\u{2026}')) {
