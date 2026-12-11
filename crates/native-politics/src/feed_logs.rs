@@ -564,14 +564,17 @@ pub(crate) fn decision_cells(definitions: &Definitions, naming: Naming<'_>, owne
     Some((name, decision_category(definitions, owner, token), art))
 }
 
+pub(crate) fn highlights(definitions: &Definitions, token: Option<&str>) -> bool {
+    !token.is_some_and(|token| matches!(definitions.decision(token), Ok(Some(decision)) if !decision.state_in_title))
+}
+
 pub(crate) fn decision_scope(definitions: &Definitions, token: Option<&str>, actor: Option<u32>, country: Option<Option<u32>>, state: Option<i64>) -> DecisionScope {
-    let plain = token.is_some_and(|token| matches!(definitions.decision(token), Ok(Some(decision)) if !decision.state_in_title));
     let aim = match (country, state.and_then(|state| u32::try_from(state).ok()).filter(|&state| state > 0)) {
         (Some(target), _) => Aim::Country(target),
         (None, Some(state)) => Aim::State(state),
         (None, None) => Aim::Untargeted,
     };
-    DecisionScope { actor, aim, highlights: !plain }
+    DecisionScope { actor, aim, highlights: highlights(definitions, token) }
 }
 
 fn decision_named_cells(definitions: &Definitions, names: &Names, scripted: &Scripted, key: &NameKey) -> Option<[Cell; 5]> {

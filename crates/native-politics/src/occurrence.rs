@@ -16,6 +16,7 @@ const EMPTY: &str = "it holds no country or state";
 const DECISION_STATE: &str = "a state can join this decision's title scope, and the recording does not hold which";
 const NO_ACTOR: &str = "no country held the deciding country at this hour";
 const NO_TARGET: &str = "no country held the decision's target at this hour";
+const NO_AIM: &str = "this record does not keep what the decision was taken on";
 
 pub(crate) fn scopes(rows: &In<'_>, column: usize, at: u32) -> Option<Vec<EventFeedScope>> {
     if !rows.recorded(column, at) {
@@ -82,6 +83,7 @@ pub(crate) fn event_key(hour: i32, recorded: Option<&[EventFeedScope]>, holding:
 
 pub(crate) enum Aim {
     Untargeted,
+    Unkept,
     Country(Option<u32>),
     State(u32),
 }
@@ -103,6 +105,7 @@ pub(crate) fn decision_key(hour: i32, decision: DecisionScope) -> NameKey {
             return key(hour, &Occurrence { scopes: vec![scope(owner, 0, 1), state] });
         }
         Aim::Untargeted => return key(hour, &Occurrence { scopes: vec![scope(owner, 0, 0)] }),
+        Aim::Unkept => Holds::Unproven(Arc::from(NO_AIM)),
         Aim::Country(target) => country(target, NO_TARGET),
         Aim::State(state) => Holds::State(state),
     };
