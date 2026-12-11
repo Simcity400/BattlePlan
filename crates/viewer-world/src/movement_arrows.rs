@@ -18,7 +18,7 @@ use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_defines::defines::Defines;
 use content_reader_gui::gui::native::{resources, sprites};
-use content_reader_image::{dds, native::Decode};
+use content_reader_image::native::Decode;
 use shader_pipeline::gpu;
 
 use viewer_scene_base::shader_scene;
@@ -40,10 +40,12 @@ struct Style {
     order: usize,
     size: f32,
     effect: Arc<shader_pipeline::library::Effect>,
-    textures: [Result<Option<dds::Texture>, String>; 4],
+    textures: [Vec<u8>; 4],
 }
 
 pub struct Assets {
+    layers: Arc<ResolvedLayers>,
+    decode: Decode,
     styles: BTreeMap<&'static [u8], Result<Style, String>>,
     orders: BTreeMap<&'static [u8], Option<usize>>,
     speed: f32,
@@ -66,7 +68,6 @@ impl Assets {
             .collect();
         let (mut library, shader_defines) =
             viewer_scene_base::shader_sources::library(layers, map, decode);
-        let recorded = layers.without_overlays();
         let mut styles = BTreeMap::new();
         let mut orders = BTreeMap::new();
         for name in STYLES {
@@ -115,28 +116,17 @@ impl Assets {
                     library
                         .load(&definition.effect, &shader_defines)?
                 };
-                let mut images = Vec::with_capacity(4);
-                for path in [
-                    &definition.texture,
-                    &definition.normal,
-                    &definition.specular,
-                    &definition.overlay,
-                ] {
-                    images.push(
-                        arrow_texture(layers, recorded.as_ref(), path, decode)
-                            .map_err(|error| error.to_string())
-                            .and_then(|texture| match texture {
-                                Ok(texture) => Ok(Some(texture.image)),
-                                Err(reason) if reason.native_failure() => Ok(None),
-                                Err(reason) => Err(reason.to_string()),
-                            }),
-                    );
-                }
+                let textures = [
+                    definition.texture.clone(),
+                    definition.normal.clone(),
+                    definition.specular.clone(),
+                    definition.overlay.clone(),
+                ];
                 Ok(Style {
                     order: order.expect("registered arrow belongs to its construction stream"),
                     size: definition.size,
                     effect,
-                    textures: images.try_into().expect("four native texture slots"),
+                    textures,
                 })
             })();
             styles.insert(name, result);
@@ -152,6 +142,8 @@ impl Assets {
             }
         };
         Ok(Self {
+            layers: Arc::new(layers.clone()),
+            decode,
             styles,
             orders,
             speed: number("ARROW_MOVEMENT_SPEED")?,
@@ -164,7 +156,8 @@ struct Uploaded {
     order: usize,
     size: f32,
     arrow: draw::Arrow,
-    textures: [draw::Texture; 4],
+    texture_paths: [Vec<u8>; 4],
+    textures: Option<[draw::Texture; 4]>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -225,7 +218,10 @@ struct Arrow {
 
 pub struct Player {
     retained: shader_scene::State,
+    layers: Arc<ResolvedLayers>,
+    decode: Decode,
     styles: BTreeMap<&'static [u8], Result<Uploaded, String>>,
+    texture_cache: BTreeMap<(Vec<u8>, ColorSpace), draw::Texture>,
     orders: BTreeMap<&'static [u8], Option<usize>>,
     arrows: BTreeMap<Unit, Arrow>,
     draw_order: Vec<Unit>,
@@ -250,7 +246,7 @@ impl Player {
         self.cutoff
     }
 
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, assets: &Assets, samples: u32) -> Self {
+    pub fn new(assets: &Assets, samples: u32) -> Self {
         let styles = assets
             .styles
             .iter()
@@ -260,34 +256,12 @@ impl Player {
                     let arrow =
                         draw::Arrow::new(&style.effect, samples, SCENE_FORMAT, DEPTH_FORMAT)
                             .map_err(|error| error.to_string())?;
-                    let mut views = Vec::with_capacity(4);
-                    for (slot, image) in style.textures.iter().enumerate() {
-                        views.push(image.as_ref().map_err(Clone::clone).and_then(|image| {
-                            image
-                                .as_ref()
-                                .map(|image| {
-                                    textures::upload(
-                                        device,
-                                        queue,
-                                        "selected movement arrow",
-                                        image,
-                                        if matches!(slot, 0 | 3) {
-                                            ColorSpace::Srgb
-                                        } else {
-                                            ColorSpace::Linear
-                                        },
-                                    )
-                                    .map(|texture| texture.view)
-                                })
-                                .transpose()
-                                .map_err(|error| error.to_string())
-                        }));
-                    }
                     Ok(Uploaded {
                         order: style.order,
                         size: style.size,
                         arrow,
-                        textures: views.try_into().expect("four native texture slots"),
+                        texture_paths: style.textures.clone(),
+                        textures: None,
                     })
                 })();
                 (name, uploaded)
@@ -295,7 +269,10 @@ impl Player {
             .collect();
         Self {
             retained: shader_scene::State::default(),
+            layers: Arc::clone(&assets.layers),
+            decode: assets.decode,
             styles,
+            texture_cache: BTreeMap::new(),
             orders: assets.orders.clone(),
             arrows: BTreeMap::new(),
             draw_order: Vec::new(),
@@ -441,9 +418,11 @@ impl Player {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "the arena, encoder and targets, plus the caller's state, matrix, planes and visibility of one draw")]
+    #[expect(clippy::too_many_arguments, reason = "the device, queue, arena, encoder and targets, plus the caller's state, matrix, planes and visibility of one draw")]
     pub fn draw(
         &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
         arena: &gpu::Arena,
         encoder: &mut wgpu::CommandEncoder,
         targets: &Targets,
@@ -462,9 +441,41 @@ impl Player {
             if !arrow.admitted {
                 continue;
             }
-            let Ok(style) = &self.styles[arrow.route.style] else {
+            let Ok(style) = self.styles.get_mut(arrow.route.style).expect("placed style exists") else {
                 continue;
             };
+            let textures = style.textures.get_or_insert_with(|| {
+                let recorded = self.layers.without_overlays();
+                std::array::from_fn(|slot| {
+                    let space = if matches!(slot, 0 | 3) {
+                        ColorSpace::Srgb
+                    } else {
+                        ColorSpace::Linear
+                    };
+                    let path = &style.texture_paths[slot];
+                    let key = (path.clone(), space);
+                    if let Some(cached) = self.texture_cache.get(&key) {
+                        return cached.clone();
+                    }
+                    let uploaded = arrow_texture(&self.layers, recorded.as_ref(), path, self.decode)
+                        .map_err(|error| error.to_string())
+                        .and_then(|texture| match texture {
+                            Ok(texture) => textures::upload(
+                                device,
+                                queue,
+                                "selected movement arrow",
+                                &texture.image,
+                                space,
+                            )
+                            .map(|uploaded| Some(uploaded.view))
+                            .map_err(|error| error.to_string()),
+                            Err(reason) if reason.native_failure() => Ok(None),
+                            Err(reason) => Err(reason.to_string()),
+                        });
+                    self.texture_cache.insert(key, uploaded.clone());
+                    uploaded
+                })
+            });
             if bucket != Some(arrow.route.style) {
                 if self.refused_styles.iter().any(|name| {
                     self.orders[name].is_none_or(|order| {
@@ -474,7 +485,7 @@ impl Player {
                     forget_unknown(retained);
                     pixel_replaced = true;
                 }
-                style.arrow.bind_style(retained, &style.textures);
+                style.arrow.bind_style(retained, textures);
                 bucket = Some(arrow.route.style);
                 last_order = Some(style.order);
             }
@@ -494,7 +505,7 @@ impl Player {
                     arrow.vertices.clone(),
                     arrow.count,
                     &constants,
-                    &style.textures,
+                    textures,
                 ) {
                     Ok(_) if !visible => {}
                     Ok(submission) => {

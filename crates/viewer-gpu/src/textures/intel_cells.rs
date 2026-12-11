@@ -183,14 +183,14 @@ impl IntelCells {
                     .push(cell);
             }
         }
-        Ok(Self(map_display_data::retained::Retained::new(
+        Ok(Self(Arc::new(map_display_data::retained::Retained::new(
             IntelComposition {
                 province_cells,
                 offsets,
                 entries,
                 land_provinces,
             },
-        )))
+        ))))
     }
 
     pub fn cells(&self) -> usize {

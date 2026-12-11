@@ -17,7 +17,7 @@ pub struct MapAssets {
     pub heightmap: Arc<IndexedImage>,
     pub post: Arc<PostAssets>,
     pub shadow_blur: Arc<shader_pipeline::library::Effect>,
-    pub spawn_city: Arc<Vec<bool>>,
+    pub spawn_city: Arc<viewer_gpu::province_map::BitMask>,
     pub sight: std::sync::OnceLock<viewer_gpu::terrain_sight::TerrainSight>,
 }
 

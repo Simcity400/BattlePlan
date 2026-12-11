@@ -4613,6 +4613,25 @@ impl ResolvedLayers {
         !self.layers.is_empty() && self.layers.iter().all(|layer| layer.facts.is_some())
     }
 
+    pub fn carried_fingerprint(&self) -> Option<[u8; 32]> {
+        if self.layers.is_empty()
+            || self
+                .layers
+                .iter()
+                .any(|layer| layer.facts.is_none() || layer.overlay.is_some())
+        {
+            return None;
+        }
+        let mut hasher = blake3::Hasher::new();
+        for layer in &self.layers {
+            let facts = layer.facts.as_ref()?;
+            hasher.update(&(layer.id.len() as u64).to_le_bytes());
+            hasher.update(layer.id.as_bytes());
+            hasher.update(&facts.pack.fingerprint());
+        }
+        Some(*hasher.finalize().as_bytes())
+    }
+
     pub fn presentation(&self) -> &ResolvedLayers {
         self.presentation.as_deref().unwrap_or(self)
     }

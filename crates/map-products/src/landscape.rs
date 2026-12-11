@@ -90,7 +90,7 @@ struct BuildingKey {
     perspective: u32,
     fog: bool,
     content: [u8; 32],
-    city: Operand<Vec<bool>>,
+    city: Operand<viewer_gpu::province_map::BitMask>,
     fog_bytes: Option<Operand<perspective::values::Values<u32, u8>>>,
     visibility_gap: Option<&'static str>,
 }
@@ -483,7 +483,7 @@ impl ProductHour<'_> {
         &self,
         assets: &map_buildings::MapBuildingAssets,
         choice: &perspective::Choice,
-        city: &Arc<Vec<bool>>,
+        city: &Arc<viewer_gpu::province_map::BitMask>,
         spans: &mut BuilderSpans,
     ) -> io::Result<(map_display_data::buildings::Buildings, MapBuildingSummary)> {
         let _scope = viewer_runtime::profiling::thread_span("buildings");

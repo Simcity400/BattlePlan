@@ -1319,15 +1319,48 @@ pub fn read(layers: &ResolvedLayers, language: &str) -> io::Result<Localisation>
     read_with(layers, language, &|bytes| parse_file(bytes, language))
 }
 
+static SHARED_LOCALISATION: std::sync::Mutex<
+    Vec<([u8; 32], String, std::sync::Weak<Localisation>)>,
+> = std::sync::Mutex::new(Vec::new());
+
 pub fn read_shared(
     layers: &ResolvedLayers,
     language: &str,
     build: impl FnOnce(&ResolvedLayers, &str) -> io::Result<Localisation>,
 ) -> io::Result<std::sync::Arc<Localisation>> {
     let language = carried(layers, language);
-    layers.retained_product("localisation", 1, language.as_bytes(), |reader| {
+    let carried_key = layers.carried_fingerprint();
+    if let Some(fp) = carried_key {
+        let mut shared = SHARED_LOCALISATION
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        shared.retain(|(_, _, weak)| weak.strong_count() > 0);
+        if let Some(existing) = shared
+            .iter()
+            .find(|(k, lang, _)| *k == fp && lang == language)
+            .and_then(|(_, _, weak)| weak.upgrade())
+        {
+            return Ok(existing);
+        }
+    }
+    let built = layers.retained_product("localisation", 1, language.as_bytes(), |reader| {
         build(reader, language)?.packed()
-    })
+    })?;
+    if let Some(fp) = carried_key {
+        let mut shared = SHARED_LOCALISATION
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        shared.retain(|(_, _, weak)| weak.strong_count() > 0);
+        if let Some(existing) = shared
+            .iter()
+            .find(|(k, lang, _)| *k == fp && lang == language)
+            .and_then(|(_, _, weak)| weak.upgrade())
+        {
+            return Ok(existing);
+        }
+        shared.push((fp, language.to_owned(), std::sync::Arc::downgrade(&built)));
+    }
+    Ok(built)
 }
 
 pub fn declared_languages(layers: &ResolvedLayers) -> io::Result<Vec<String>> {

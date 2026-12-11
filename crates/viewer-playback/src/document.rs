@@ -1666,16 +1666,19 @@ impl Content {
 
     pub fn release_loading(&self) {
         self.loading.finish();
+        self.scene_textures.release_loading_caches();
     }
 
     pub fn finish_loading(&self) -> bool {
         self.release_loading();
         if !self.audio.is_ready() {
             let audio = self.audio.clone();
+            let textures = self.scene_textures.clone();
             let _ = std::thread::Builder::new()
                 .name("map audio".into())
                 .spawn(move || {
                     let _ = audio.get();
+                    textures.release_loading_caches();
                 });
         }
         if self
@@ -6078,11 +6081,13 @@ fn load_rivers(
         rivers::RiverDefines::load,
     ) {
         Ok(river_defines) => {
-            let (river_mesh, river_trace) = rivers::build(image, heights, river_defines)?;
+            let (river_mesh, mut river_trace) = rivers::build(image, heights, river_defines)?;
+            river_trace.rivers = Vec::new();
             Ok((river_mesh, river_trace, started.elapsed(), None))
         }
         Err(error) => {
-            let river_trace = rivers::trace(image)?;
+            let mut river_trace = rivers::trace(image)?;
+            river_trace.rivers = Vec::new();
             Ok((
                 RiverMesh::default(),
                 river_trace,

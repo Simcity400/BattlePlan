@@ -572,7 +572,8 @@ fn encode_asset_bitmaps(bitmaps: &viewer_world::map_assets::AssetBitmaps) -> Vec
     encode_indexed_rle(&bitmaps.rivers, &mut out);
     encode_indexed_rle(&bitmaps.trees, &mut out);
     encode_bool_bits(&bitmaps.perm_snow, &mut out);
-    encode_bool_bits(&bitmaps.spawn_city, &mut out);
+    push_u32(&mut out, bitmaps.spawn_city.len() as u32);
+    out.extend_from_slice(bitmaps.spawn_city.as_bytes());
     out.extend_from_slice(&bitmaps.atlas_of_palette);
     push_bytes(&mut out, &bitmaps.terrain_ids);
     let warnings = rmp_serde::to_vec(&bitmaps.warnings).unwrap_or_default();
@@ -586,7 +587,14 @@ fn decode_asset_bitmaps(bytes: &[u8]) -> Option<viewer_world::map_assets::AssetB
     let rivers = Arc::new(decode_indexed_rle(&mut cur)?);
     let trees = Arc::new(decode_indexed_rle(&mut cur)?);
     let perm_snow = Arc::<[bool]>::from(decode_bool_bits(&mut cur)?);
-    let spawn_city = Arc::new(decode_bool_bits(&mut cur)?);
+    let spawn_city_len = cur.u32()? as usize;
+    let spawn_city_packed = spawn_city_len.div_ceil(8);
+    let (spawn_city_bytes, rest) = cur.0.split_at_checked(spawn_city_packed)?;
+    cur.0 = rest;
+    let spawn_city = Arc::new(viewer_gpu::province_map::BitMask::from_packed(
+        spawn_city_bytes.to_vec(),
+        spawn_city_len,
+    )?);
     let (atlas_slice, rest) = cur.0.split_at_checked(256)?;
     cur.0 = rest;
     let atlas_of_palette: [u8; 256] = atlas_slice.try_into().ok()?;
@@ -743,7 +751,9 @@ mod tests {
                 palette: tr_pal,
             }),
             perm_snow: Arc::from(vec![true, false, false, true, false, true, true, false]),
-            spawn_city: Arc::new(vec![false, true, false, false, true, false, false, true]),
+            spawn_city: Arc::new(viewer_gpu::province_map::BitMask::from_bools(&[
+                false, true, false, false, true, false, false, true,
+            ])),
             atlas_of_palette: std::array::from_fn(|i| (i % 16) as u8),
             terrain_ids: Arc::new(vec![0, 1, 2, 3, 4, 5, 6, 7]),
             warnings: vec!["mod-warning".into()],

@@ -4348,17 +4348,9 @@ impl Shell {
                 revision: self.revision,
                 compared,
             };
-            let switching_page = self.dashboard.shown().is_some_and(|shown| shown.page != content.page);
             if let Err(why) = self.dashboard.show(content, &rects, area, (arrangement.height + inset + inset) * ppp, &mut self.renderer) {
                 self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
                 return;
-            }
-            if switching_page {
-                for reader in self.readers.values() {
-                    reader.release_content_caches();
-                }
-                content_reader_layers::release_playback_caches();
-                engine_heap::purge_all();
             }
             self.dashboard.remember(&shown, followed);
         }

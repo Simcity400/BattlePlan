@@ -725,6 +725,14 @@ impl TextureCache {
         uploads.predecoded = Some((sources, warnings));
     }
 
+    pub fn release_loading_caches(&self) {
+        let layers = {
+            let uploads = self.0.lock().unwrap_or_else(|error| error.into_inner());
+            Arc::clone(&uploads.reader.layers)
+        };
+        layers.release_caches();
+    }
+
     pub fn rebind_icons(
         &self,
         device: &wgpu::Device,
@@ -1567,8 +1575,6 @@ impl Scene {
             map_text_events: Default::default(),
             map_text_refusals: Default::default(),
             movement_arrows: crate::movement_arrows::Player::new(
-                device,
-                queue,
                 &assets.movement_arrows,
                 samples,
             ),
@@ -5022,6 +5028,8 @@ impl Scene {
                 let wrapped = actor_views[view];
                 if native_queue == viewer_models::NativeQueue::Regular
                     && self.movement_arrows.draw(
+                        device,
+                        queue,
                         arena,
                         &mut encoder,
                         targets,
