@@ -25,6 +25,7 @@ struct TableSpec {
     show_lost_at_cap: bool,
     choose: &'static str,
     none: &'static str,
+    spent: &'static str,
 }
 
 const POLITICAL_SPEC: TableSpec = TableSpec {
@@ -32,6 +33,7 @@ const POLITICAL_SPEC: TableSpec = TableSpec {
     show_lost_at_cap: false,
     choose: "Choose a country to see its political power spending.",
     none: "The recording holds no political power spending for",
+    spent: "political power",
 };
 
 const COMMAND_SPEC: TableSpec = TableSpec {
@@ -39,6 +41,7 @@ const COMMAND_SPEC: TableSpec = TableSpec {
     show_lost_at_cap: true,
     choose: "Choose a country to see its command power spending.",
     none: "The recording holds no command power spending for",
+    spent: "command power",
 };
 
 fn text<'t>(t: &'t Table, row: usize, column: usize) -> Option<&'t str> {
@@ -231,7 +234,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
                 b.empty("No Spending Recorded", Some(why.as_str()));
             }
             Value::Zero | Value::Known(_) => {
-                let why = views::series::Labels::of(beside).tag_name(tag).map(|name| format!("{name} has spent none of it yet"));
+                let why = views::series::Labels::of(beside).tag_name(tag).map(|name| format!("{name} has spent no {} yet", spec.spent));
                 b.empty("Nothing Spent Yet", why.as_deref());
             }
         }
