@@ -147,7 +147,7 @@ pub const NOT_IN_RECORDING: &str = "Is Not In This Recording";
 
 impl BreakdownLayout {
     pub fn names_cut(&self) -> bool {
-        self.cut || self.list.as_ref().is_some_and(|l| l.extent > l.rect.height() + 0.5)
+        self.cut || self.list.as_ref().is_some_and(|l| l.extent - l.rect.height() > f32::EPSILON)
     }
 
     pub fn rows(&self) -> EntryRows<'_> {
