@@ -131,7 +131,8 @@ fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: 
     });
     let (on, all) = counted(scoped, gear::QUALITY.iter().map(|(switch, _)| *switch));
     section(m, QUALITY, Some(&on_count(on, all)), |_| {}, |m| {
-        for (index, pair) in gear::QUALITY.chunks(2).enumerate() {
+        let columns = (m.kit.c.settings_quality_columns_count as usize).max(1);
+        for (index, pair) in gear::QUALITY.chunks(columns).enumerate() {
             if index > 0 {
                 page::hairline(m, true);
             }
@@ -148,7 +149,7 @@ fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: 
                         });
                     });
                 }
-                if pair.len() == 1 {
+                for _ in pair.len()..columns {
                     page::hairline(m, false);
                     m.add(build::grow(Style::default()), Mark::Box);
                 }

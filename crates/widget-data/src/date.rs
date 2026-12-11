@@ -1,5 +1,5 @@
 pub use game_base::calendar::{
-    DAYS_PER_YEAR, GameDate, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS, MONTH_NAMES, engine_hour,
+    DAYS_PER_WEEK, DAYS_PER_YEAR, GameDate, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS, MONTH_NAMES, engine_hour,
     first_hour_of_month, game_date,
 };
 
@@ -254,6 +254,34 @@ pub fn lasted(hours: i32) -> String {
         plural(&((f64::from(days) / DAYS_PER_MONTH).round() as i32).to_string(), "Month", "Months")
     } else {
         plural(&days.to_string(), "Day", "Days")
+    }
+}
+
+pub fn span_label(hours: f64) -> String {
+    let year = f64::from(DAYS_PER_YEAR * HOURS_PER_DAY);
+    let month = year / MONTH_LENGTHS.len() as f64;
+    let week = f64::from(DAYS_PER_WEEK * HOURS_PER_DAY);
+    let day = f64::from(HOURS_PER_DAY);
+    let near = |unit: f64| hours >= unit * 1.5;
+    if near(year) {
+        format!("{} Yr", (hours / year).round())
+    } else if near(month) {
+        format!("{} Mo", (hours / month).round())
+    } else if near(week) {
+        format!("{} Wk", (hours / week).round())
+    } else if hours >= day * 2.0 {
+        format!("{} D", (hours / day).round())
+    } else {
+        format!("{} H", hours.round())
+    }
+}
+
+pub fn missing_time(hours: i64) -> String {
+    let day = i64::from(HOURS_PER_DAY);
+    if hours < day + day {
+        if hours == 1 { "1 hour".to_owned() } else { format!("{hours} hours") }
+    } else {
+        format!("{} days", (hours + day / 2) / day)
     }
 }
 

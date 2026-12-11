@@ -92,13 +92,7 @@ fn counted(count: usize, one: &str, many: &str) -> String {
     if count == 1 { format!("1 {one}") } else { format!("{count} {many}") }
 }
 
-pub fn missing_time(hours: i64) -> String {
-    if hours < 48 {
-        if hours == 1 { "1 hour".to_owned() } else { format!("{hours} hours") }
-    } else {
-        format!("{} days", (hours + 12) / 24)
-    }
-}
+pub use widget_core::date::missing_time;
 
 pub fn status(recording: &Recording) -> String {
     let gaps: usize = recording.branches.iter().map(|branch| branch.gaps.len()).sum();

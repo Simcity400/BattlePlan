@@ -1,10 +1,7 @@
-use widget_core::date::{DAYS_PER_YEAR, HOURS_PER_DAY, MONTH_LENGTHS, format_time, game_date, short_month};
+use widget_core::date::{format_time, game_date, short_month};
 pub use widget_core::date_axis::{Step, Unit, boundaries};
 
-const YEAR: f64 = (DAYS_PER_YEAR * HOURS_PER_DAY) as f64;
-const MONTH: f64 = YEAR / MONTH_LENGTHS.len() as f64;
-const DAY: f64 = HOURS_PER_DAY as f64;
-const WEEK: i32 = HOURS_PER_DAY * 7;
+pub use widget_core::date::span_label;
 
 pub fn label(step: Step, hour: f64) -> String {
     let Some(d) = game_date(hour.floor() as i32) else { return String::new() };
@@ -31,21 +28,6 @@ fn widest(step: Step) -> &'static str {
         Unit::Month => "May",
         Unit::Day => "28",
         Unit::Hour => "18:00",
-    }
-}
-
-pub fn span_label(hours: f64) -> String {
-    let near = |unit: f64| hours >= unit * 1.5;
-    if near(YEAR) {
-        format!("{} Yr", (hours / YEAR).round())
-    } else if near(MONTH) {
-        format!("{} Mo", (hours / MONTH).round())
-    } else if near(f64::from(WEEK)) {
-        format!("{} Wk", (hours / f64::from(WEEK)).round())
-    } else if hours >= DAY * 2.0 {
-        format!("{} D", (hours / DAY).round())
-    } else {
-        format!("{} H", hours.round())
     }
 }
 
@@ -98,10 +80,10 @@ impl View {
         hour >= self.from && hour <= self.to
     }
 
-    pub fn eased(self, goal: View, keep: f64) -> View {
+    pub fn eased(self, goal: View, keep: f64, snap: f64) -> View {
         let k = keep.clamp(0.0, 1.0);
         let next = View { from: goal.from + (self.from - goal.from) * k, to: goal.to + (self.to - goal.to) * k };
-        let close = (next.from - goal.from).abs().max((next.to - goal.to).abs()) < goal.span() * 1e-4;
+        let close = (next.from - goal.from).abs().max((next.to - goal.to).abs()) < goal.span() * snap;
         if close { goal } else { next }
     }
 }
@@ -191,7 +173,7 @@ mod tests {
             assert!((zoom_position(span_at(position, extent, least), extent, least) - position).abs() < 1e-9);
         }
         assert_eq!(span_label(extent.span()), "10 Yr");
-        assert_eq!(span_label(DAY * 3.0), "3 D");
+        assert_eq!(span_label(f64::from(widget_core::date::HOURS_PER_DAY) * 3.0), "3 D");
         assert_eq!(span_label(least), "12 H");
     }
 

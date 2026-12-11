@@ -102,6 +102,37 @@ pub struct Presentation {
     pub folded: Vec<String>,
 }
 
+impl Presentation {
+    pub fn zoom_scale(&self) -> f32 {
+        f32::from(self.zoom) / 100.0
+    }
+}
+
+pub const DETACHED_JOBS: usize = 2;
+const INLINE_BUDGET_NS: u64 = 400_000;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Cost {
+    ns: u64,
+    hours: i32,
+}
+
+impl Cost {
+    pub fn measured(held: Option<Cost>, ns: u64, hours: i32) -> Cost {
+        let hours = hours.max(1);
+        Cost { ns: held.map_or(ns, |held| ns.max(held.over(hours) / 4 * 3)), hours }
+    }
+
+    pub fn over(self, hours: i32) -> u64 {
+        let scaled = u128::from(self.ns) * u128::from(hours.max(1).unsigned_abs()) / u128::from(self.hours.max(1).unsigned_abs());
+        u64::try_from(scaled).unwrap_or(u64::MAX)
+    }
+
+    pub fn fits_inline(self, room: u64) -> bool {
+        self.ns <= room.min(INLINE_BUDGET_NS)
+    }
+}
+
 impl Default for Presentation {
     fn default() -> Self {
         Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, expand: None, expand_key: None, expand_note: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new() }

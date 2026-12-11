@@ -183,18 +183,25 @@ pub struct Reading {
     pub generation: u64,
 }
 
+fn quality_rank(quality: Quality) -> u8 {
+    match quality {
+        Quality::Exact => 2,
+        Quality::Coarse => 1,
+        Quality::Beyond => 0,
+    }
+}
+
 impl Reading {
     pub fn is_exact(&self) -> bool {
         self.quality == Quality::Exact && self.shows == self.hour
     }
 
     pub fn rank(&self) -> (i32, u8) {
-        let quality = match self.quality {
-            Quality::Exact => 2,
-            Quality::Coarse => 1,
-            Quality::Beyond => 0,
-        };
-        (self.shows, quality)
+        (self.shows, quality_rank(self.quality))
+    }
+
+    pub fn exact_rank(hour: i32) -> (i32, u8) {
+        (hour, quality_rank(Quality::Exact))
     }
 
     fn picture(&self) -> bool {
