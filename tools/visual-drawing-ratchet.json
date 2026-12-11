@@ -352,10 +352,6 @@
   "crates/viewer/src/app/air_orders.rs": {
     "egui::Ui": 1
   },
-  "crates/viewer/src/app/early.rs": {
-    ".painter(": 1,
-    "egui::Ui": 1
-  },
   "crates/viewer/src/app/find_view.rs": {
     "egui::Ui": 1
   },
