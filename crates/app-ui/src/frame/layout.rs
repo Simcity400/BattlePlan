@@ -1499,6 +1499,21 @@ mod tests {
     }
 
     #[test]
+    fn analytics_updating_uses_the_same_bar_note_slot_with_a_ring() {
+        let mut m = model(Location::Analytics, 3, 3, false);
+        let quiet = laid(&m, (1600.0, 900.0), &Scroll::default());
+        m.bar.note = Some(crate::frame::PageNote {
+            title: "Updating Analytics".into(),
+            value: Some("35,082 Of 65,107 Hours · about 48 s left".into()),
+            progress: Some(0.53),
+        });
+        let l = laid(&m, (1600.0, 900.0), &Scroll::default());
+        assert!(l.items.iter().any(|p| p.kind == Kind::Region(Region::Note)));
+        assert_eq!(l.controls().count(), quiet.controls().count());
+        assert!(l.items.iter().any(|p| p.kind == Kind::Ring(0.53)));
+    }
+
+    #[test]
     fn editing_shows_add_reset_discard_and_done_with_its_menu_and_keeps_the_timeline_and_zoom() {
         let mut m = model(Location::Analytics, 3, 3, false);
         m.bar.page_actions = crate::frame::PageActions::Arranging { reset: false, dirty: true };

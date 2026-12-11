@@ -172,6 +172,35 @@ fn a_rewritten_recording_reopens_at_its_newest_revision_with_the_same_history_ho
 }
 
 #[test]
+fn analytics_updated_keeps_playhead_and_clears_transient_move_without_reopen() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(130)));
+    app.step(AppEvent::Playback(PlaybackEvent::Speed(crate::playback::Speed::DEFAULT)));
+    app.step(AppEvent::Playback(PlaybackEvent::Play));
+    app.step(AppEvent::Tick(0.5));
+    let before = app.sample().unwrap();
+    let held = app.campaigns().shown().map(|(recording, _)| recording.clone()).unwrap();
+
+    let moved_effects = app.step(AppEvent::Campaign(role, CampaignEvent::Moved(vec![held.path.clone()]))).effects();
+    assert!(matches!(&moved_effects[..], [AppEffect::Campaign(_, CampaignEffect::Check { .. })]));
+    assert_eq!(app.campaigns().slot(role).map(|slot| slot.kind()), Some("moving"));
+
+    let mut refreshed = held.clone();
+    refreshed.revision = "refreshed-revision".into();
+    assert_eq!(
+        app.step(AppEvent::Campaign(role, CampaignEvent::AnalyticsUpdated { from_revision: "wrong".into(), recording: refreshed.clone() })),
+        Outcome::Ignored(Ignored::Stale)
+    );
+    let effects = app.step(AppEvent::Campaign(role, CampaignEvent::AnalyticsUpdated { from_revision: held.revision, recording: refreshed })).effects();
+    assert!(!effects.iter().any(|effect| matches!(effect, AppEffect::Campaign(_, CampaignEffect::Release { .. } | CampaignEffect::Open { .. }))));
+    let after = app.sample().unwrap();
+    assert_eq!((after.branch, after.position, after.playing), (before.branch, before.position, true));
+    assert_eq!(app.campaigns().shown().map(|(recording, branch)| (recording.revision.as_str(), branch.id)), Some(("refreshed-revision", 1)));
+    assert_eq!(app.campaigns().slot(role).map(|slot| slot.kind()), Some("open"));
+}
+
+#[test]
 fn a_reopening_that_cannot_show_the_same_history_ends_in_the_named_failure_and_releases_the_reader() {
     for newest in [None, Some(0), Some(1)] {
         let mut app = start();

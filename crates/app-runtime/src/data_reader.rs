@@ -144,6 +144,28 @@ pub struct Opened {
     pub reading: Reading,
     pub branch: u64,
     pub span: timeline::Span,
+    pub stale_groups: std::collections::BTreeSet<String>,
+}
+
+impl Opened {
+    pub fn needs_refresh(&self, instance: &Instance) -> bool {
+        if self.stale_groups.is_empty() {
+            return false;
+        }
+        needs_group(&self.stale_groups, instance)
+    }
+}
+
+fn needs_group(stale: &std::collections::BTreeSet<String>, instance: &Instance) -> bool {
+    if crate::details::reading::registered(instance.name())
+        .is_some_and(|registration| matches!(back::route(registration), Route::Form(_)))
+        && stale.contains(&recorder_forms::form_name(instance))
+    {
+        return true;
+    }
+    let uses_holders = instance.descriptor.shape == dataset::Shape::Series
+        || instance.descriptor.columns.iter().any(|column| column.key == views::series::SLOT);
+    uses_holders && stale.contains(dataset::holders::HOLDERS.name)
 }
 
 pub const NO_JOIN: &str = "the recording offers no such history choice";
@@ -177,7 +199,30 @@ pub fn lines(reader: &recording::Reader, choices: &Choices) -> Result<Vec<(u64, 
 }
 
 pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool) -> Result<Opened, String> {
-    let recorded = Recorded::open_path(path).map_err(|error| error.to_string())?;
+    open_for(path, branch, joins, show_hidden, None)
+}
+
+pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool, instance: Option<&Instance>) -> Result<Opened, String> {
+    use replay::campaign::recorded::{Threads, Views};
+    let immediate = Recorded::open_path_immediate(path, Threads::Global).map_err(|error| error.to_string())?;
+    let stale_before = immediate
+        .reader()
+        .file()
+        .map(|file| recorder_forms::cache::stale_forms(file).groups)
+        .unwrap_or_default();
+    let should_refresh = matches!(immediate.views, Views::Stale { .. } | Views::Updating)
+        && instance.is_none_or(|inst| needs_group(&stale_before, inst));
+    let recorded = if should_refresh {
+        drop(immediate);
+        Recorded::open_path(path).map_err(|error| error.to_string())?
+    } else {
+        immediate
+    };
+    let stale_groups = recorded
+        .reader()
+        .file()
+        .map(|file| recorder_forms::cache::stale_forms(file).groups)
+        .unwrap_or_default();
     let reader = recorded.reader();
     let runs = &reader.branches().runs;
     let choices = chosen(runs, joins)?;
@@ -201,7 +246,7 @@ pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_h
     });
     let on = Arc::new(OnReader::new(reader.clone(), line, facts));
     let live = Live::on_reader(on, crate::details::reading::registered, catalogue::recorded_series);
-    Ok(Opened { reading: Reading { live, identities_asked }, branch: number, span })
+    Ok(Opened { reading: Reading { live, identities_asked }, branch: number, span, stale_groups })
 }
 
 #[cfg(test)]

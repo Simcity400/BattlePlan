@@ -494,7 +494,7 @@ fn known_text(words: &str) -> TextValue {
 
 fn short_of(token: &str, name: &TextValue) -> String {
     let source = name.text().map_or(token, |t| t.as_str());
-    source.chars().take(12).collect()
+    source.to_owned()
 }
 
 fn tech_art(definitions: &Definitions, token: &str, name: &TextValue) -> Cell {

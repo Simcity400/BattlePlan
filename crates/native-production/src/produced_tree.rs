@@ -28,7 +28,6 @@ pub const NEW: &str = "new";
 pub const CONVERSIONS: &str = "conversions";
 pub const REFITS: &str = "refits";
 
-pub const OWN_DESIGNS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Purpose {
@@ -280,7 +279,6 @@ pub struct Part {
     pub title: Option<String>,
     pub group: Option<Arc<str>>,
     pub owner: Option<usize>,
-    pub members: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -561,7 +559,6 @@ impl Scope<'_> {
             title: Some(title_of(p, &path, "")),
             group,
             owner: None,
-            members: 0,
         }
     }
 
@@ -640,9 +637,7 @@ impl Scope<'_> {
             designs.sort_by(|a, b| b.1.cmp(&a.1).then(p.designs[a.0].variant.cmp(&p.designs[b.0].variant)));
             let value = |pick: &dyn Fn(&Leaf) -> bool| sum_of(leaves.iter().filter(|l| pick(l)).map(|l| if self.counting.units { l.units.clone() } else { l.ic.clone() }));
             let mut cells = vec![Value::Zero; parts.len()];
-            let own: Vec<usize> = designs.iter().map(|(d, _)| *d).collect();
-            let shown_here = if own.len() > OWN_DESIGNS + 1 { OWN_DESIGNS } else { own.len() };
-            for &d in &own[..shown_here] {
+            for &(d, _) in &designs {
                 parts.push(Part {
                     id: Arc::from(format!("{DESIGN}{}", p.designs[d].variant)),
                     steps: Vec::new(),
@@ -651,23 +646,8 @@ impl Scope<'_> {
                     title: None,
                     group: None,
                     owner: Some(country),
-                    members: 0,
                 });
                 cells.push(value(&|l| l.design == d));
-            }
-            if own.len() > shown_here {
-                let rest: Vec<usize> = own[shown_here..].to_vec();
-                parts.push(Part {
-                    id: Arc::from(format!("{OTHER}{}", p.countries[country].key)),
-                    steps: Vec::new(),
-                    name: TextValue::Known(Text::new(format!("Other ({})", rest.len())).expect("fixed label")),
-                    art: None,
-                    title: None,
-                    group: None,
-                    owner: Some(country),
-                    members: rest.len(),
-                });
-                cells.push(value(&|l| rest.contains(&l.design)));
             }
             let mut figures = self.tally(&node, &[], &[country]).pop().map_or_else(|| Figures { total: Value::Zero, units: Value::Zero, new: Value::Zero, conversions: Value::Zero, parts: Vec::new(), main_design: None }, |(_, f)| f);
             figures.parts = cells;

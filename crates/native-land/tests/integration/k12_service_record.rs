@@ -415,6 +415,41 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
 }
 
 #[test]
+fn with_a_country_followed_the_record_starts_on_its_most_decorated_division_before_its_log_is_read() {
+    let view: &View = &service_record_view::DEFAULT;
+    let Program::Stamped(views::Stamped::Log(program)) = view.program else { panic!("division service record is a log view") };
+    let following = |tag: &str| view.options([(views::common::COUNTRY.name.to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap();
+    let campaign = service_record_campaign();
+    let choices_states = dataset_fixtures::states(&campaign, Registration::Chain(&division_choices::DATASET), &DIVISION_CHOICES_DESC.instance(DIVISION_CHOICES_DESC.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&service_record::DATASET), &SERVICE_RECORD.instance(SERVICE_RECORD.defaults()));
+    let sides = [Side::Read(Arc::new(choices_states[&24].clone())), Side::Read(holders_table())];
+    let beside = Beside::new(view.beside(), &sides);
+    let unset = view.options(Vec::new()).unwrap();
+    let krr = following("KRR");
+
+    assert_eq!(view.prompt(&krr), None, "with a country followed the body does not ask");
+    assert!(view.prompt(&unset).is_some(), "with no country followed it keeps its choice");
+    let none = Filter::new(service_record::DIVISION as u8, Vec::new());
+    assert_eq!(views::log::asked(&program, view.options, &krr, &Beside::NONE), Some(none.clone()), "the start is not guessed before the divisions are read");
+    let started = Some(Filter::new(service_record::DIVISION as u8, vec![701]));
+    assert_eq!(views::log::asked(&program, view.options, &krr, &beside), started, "the log is asked for the followed country's most decorated division");
+    assert_eq!(views::log::asked(&program, view.options, &unset, &beside), Some(none), "with no country followed nothing is started");
+    let chosen = view.options([(views::common::COUNTRY.name.to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), (DIVISION_OPTION.name.to_owned(), OptionValue::Row(Some(Arc::from("702"))))]).unwrap();
+    assert_eq!(views::log::asked(&program, view.options, &chosen, &beside), Some(Filter::new(service_record::DIVISION as u8, vec![702])), "a division the player chose is read as chosen");
+
+    let options = views::log::options_for(&program, view.options, &krr, &beside).unwrap();
+    assert_eq!(options.row(DIVISION_OPTION.name), Some("701"), "the started division is what the view projects");
+    assert_eq!(krr.row(DIVISION_OPTION.name), None, "and it is never written back as the player's choice");
+    let model = (program.project)(&options, &baked.page(24, Ask { offset: 0, limit: 20, filter: started }), &beside, 24).unwrap();
+    assert_eq!(model.rows().key(0).as_str(), "__summary", "the record of the started division is shown");
+
+    let nobody = following("KQZ");
+    let options = views::log::options_for(&program, view.options, &nobody, &beside).unwrap();
+    let refused = (program.project)(&options, &baked.page(24, Ask { offset: 0, limit: 20, filter: views::log::asked(&program, view.options, &nobody, &beside) }), &beside, 24);
+    assert!(matches!(refused, Err(views::Blocked::NotHere(_))), "a country with no divisions says so and offers the choice: {refused:?}");
+}
+
+#[test]
 fn division_choices_is_a_function_of_the_recording_and_pinned() {
     let campaign = service_record_campaign();
     let choices_reg = Registration::Chain(&division_choices::DATASET);

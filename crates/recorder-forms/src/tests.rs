@@ -2605,7 +2605,7 @@ fn rebuild_reports_progress_through_channel_and_formats_title_case_quantity() {
         stale_names: vec!["production.lines".to_owned()],
     };
     let qty = mid.quantity();
-    assert!(qty.starts_with("12,345 / 65,107 Hours · ~"), "unexpected quantity format: {qty}");
+    assert!(qty.starts_with("12,345 Of 65,107 Hours · about "), "unexpected quantity format: {qty}");
     assert!(!qty.ends_with('.'), "quantity is not a sentence: {qty}");
 }
 

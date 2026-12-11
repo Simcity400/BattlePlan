@@ -1057,6 +1057,7 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     branch: Option<replay_data::BranchId>,
     resets_taken: u64,
     resets_shown: u64,
+    short: BTreeSet<usize>,
     mode: Option<viewer_map_modes::map_mode::MapMode>,
     mode_settled: Vec<bool>,
     view_shown: View,
@@ -1308,6 +1309,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             branch: None,
             resets_taken: 0,
             resets_shown: 0,
+            short: BTreeSet::new(),
             mode: None,
             mode_settled: Vec::new(),
             view_shown: View::default(),
@@ -2520,7 +2522,7 @@ impl<P: PlaybackProducts> MapSide<P> {
 
     pub fn exact_for_request(&self, head: Hour) -> bool {
         self.applied == Some(head) && !self.composing && !self.superseded && self.makers_home()
-            && self.epoch == self.clock.epoch()
+            && self.epoch == self.clock.epoch() && self.short.is_empty()
             && self.ready.iter().zip(&self.reads).all(|(&ready, reads)| ready || reads.is_err()) && self.head_products_reached(head)
     }
 
@@ -2853,6 +2855,16 @@ impl<P: PlaybackProducts> MapSide<P> {
         frame.applied = Some(step.last());
         self.applied = Some(step.last());
         self.epoch = step.epoch();
+        if step.reset() && !still {
+            self.short.clear();
+        }
+        for changes in step.tables() {
+            if changes.short_of(step.last()) {
+                self.short.insert(changes.table());
+            } else {
+                self.short.remove(&changes.table());
+            }
+        }
         if step.reset() {
             frame.sought = frame.sought.or(step.built().sought);
         }

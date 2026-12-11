@@ -9,7 +9,7 @@ use widget_models::table::{TableBuilder, TableModel};
 
 use crate::options::Held;
 use crate::window::{Base, Gain, Slice};
-use crate::{Beside, OptionValue, Options, Side};
+use crate::{Beside, OptionKind, OptionSpec, OptionValue, Options, Side, Unset};
 
 pub const ROWS: u32 = 256;
 
@@ -65,7 +65,24 @@ pub enum Chosen {
     Refused(Arc<str>),
 }
 
-pub fn chosen(program: &LogProgram, options: &Options, beside: &Beside<'_>) -> Chosen {
+fn started(specs: &[OptionSpec], options: &Options, beside: &Beside<'_>) -> Option<Options> {
+    let mut started = options.clone();
+    for spec in specs.iter().filter(|spec| matches!(spec.kind, OptionKind::Row(_)) && options.row(spec.name).is_none()) {
+        let Some(choices) = spec.kind.choices().filter(|choices| choices.unset.follows()) else { continue };
+        if matches!(choices.unset, Unset::Lead(_) | Unset::Follow(_)) && options.country(crate::common::COUNTRY.name).is_none() {
+            continue;
+        }
+        beside.of(choices.dataset)?;
+        if let Some(key) = crate::choices::start(spec, &started, beside) {
+            started = started.started(spec.name, &key);
+        }
+    }
+    Some(started)
+}
+
+pub fn chosen(program: &LogProgram, specs: &[OptionSpec], options: &Options, beside: &Beside<'_>) -> Chosen {
+    let Some(options) = started(specs, options, beside) else { return Chosen::Waiting };
+    let options = &options;
     let mut tags = options.plain_tags().peekable();
     if tags.peek().is_none() {
         return Chosen::Ready(options.clone(), (program.filter)(options));
@@ -99,32 +116,32 @@ pub fn chosen(program: &LogProgram, options: &Options, beside: &Beside<'_>) -> C
     Chosen::Ready(options, filter)
 }
 
-pub fn ready(program: &LogProgram, options: &Options, slice: &Slice, answered: &Beside<'_>) -> bool {
+pub fn ready(program: &LogProgram, specs: &[OptionSpec], options: &Options, slice: &Slice, answered: &Beside<'_>) -> bool {
     let Base::Log(base) = &slice.window.base else { return true };
-    match chosen(program, options, answered) {
+    match chosen(program, specs, options, answered) {
         Chosen::Ready(_, filter) => base.ask.filter == filter,
         Chosen::Waiting => false,
         Chosen::Refused(_) => true,
     }
 }
 
-pub fn asked(program: &LogProgram, options: &Options, beside: &Beside<'_>) -> Option<Filter> {
-    match chosen(program, options, beside) {
+pub fn asked(program: &LogProgram, specs: &[OptionSpec], options: &Options, beside: &Beside<'_>) -> Option<Filter> {
+    match chosen(program, specs, options, beside) {
         Chosen::Ready(_, filter) => filter,
         Chosen::Waiting | Chosen::Refused(_) => (program.filter)(&options.holding(Arc::default())),
     }
 }
 
-pub fn options_for(program: &LogProgram, options: &Options, beside: &Beside<'_>) -> Result<Options, String> {
-    match chosen(program, options, beside) {
+pub fn options_for(program: &LogProgram, specs: &[OptionSpec], options: &Options, beside: &Beside<'_>) -> Result<Options, String> {
+    match chosen(program, specs, options, beside) {
         Chosen::Ready(options, _) => Ok(options),
         Chosen::Waiting => Err(WAITING.to_owned()),
         Chosen::Refused(why) => Err(why.to_string()),
     }
 }
 
-pub fn project(program: &LogProgram, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
-    let options = options_for(program, options, beside).map_err(crate::not_recorded)?;
+pub fn project(program: &LogProgram, specs: &[OptionSpec], options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
+    let options = options_for(program, specs, options, beside).map_err(crate::not_recorded)?;
     let model = (program.project)(&options, &page(slice, hour).map_err(crate::not_recorded)?, beside, hour)?;
     matched(program, &options, beside, model)
 }
@@ -280,19 +297,19 @@ mod tests {
         let holders = [Side::Read(crate::tests::holders_state(&[("KQA", 7, 0, Some(23), "Kaqa", 1), ("KQA", 3, 24, None, "Kaqa", 1), ("KQD", 5, 0, None, "Kade", 2)]))];
         let beside = Beside::new(READS, &holders);
 
-        assert_eq!(asked(&ONE, &chooser("KQA"), &beside), Some(Filter::new(1, [3, 7])), "the tag the chooser writes is the country across both of its slots");
-        assert_eq!(asked(&ONE, &chooser("KQD"), &beside), Some(Filter::one(1, 5)));
-        assert_eq!(asked(&ONE, &chooser("KQZ"), &beside), Some(Filter::new(1, [])), "a country that held no slot by the hour matches no row, never every row");
-        assert_eq!(asked(&ONE, &chooser("KQD#5"), &Beside::NONE), Some(Filter::one(1, 5)), "a slot named outright needs no holders");
-        assert_eq!(asked(&ONE, &Options::defaults(&[COUNTRY]), &beside), None, "no country chosen reads every row");
+        assert_eq!(asked(&ONE, &[], &chooser("KQA"), &beside), Some(Filter::new(1, [3, 7])), "the tag the chooser writes is the country across both of its slots");
+        assert_eq!(asked(&ONE, &[], &chooser("KQD"), &beside), Some(Filter::one(1, 5)));
+        assert_eq!(asked(&ONE, &[], &chooser("KQZ"), &beside), Some(Filter::new(1, [])), "a country that held no slot by the hour matches no row, never every row");
+        assert_eq!(asked(&ONE, &[], &chooser("KQD#5"), &Beside::NONE), Some(Filter::one(1, 5)), "a slot named outright needs no holders");
+        assert_eq!(asked(&ONE, &[], &Options::defaults(&[COUNTRY]), &beside), None, "no country chosen reads every row");
 
         let both = Options::of(&[COUNTRIES], [(COUNTRIES.name.to_owned(), OptionValue::Countries(vec![Arc::from("KQD"), Arc::from("KQA")]))]).unwrap();
-        assert_eq!(asked(&SEVERAL, &both, &beside), Some(Filter::new(1, [3, 5, 7])));
+        assert_eq!(asked(&SEVERAL, &[], &both, &beside), Some(Filter::new(1, [3, 5, 7])));
 
-        assert_eq!(chosen(&ONE, &chooser("KQA"), &Beside::NONE), Chosen::Waiting, "before the holders answer, the log waits");
-        assert_eq!(asked(&ONE, &chooser("KQA"), &Beside::NONE), Some(Filter::new(1, [])), "and reads no row while it waits");
+        assert_eq!(chosen(&ONE, &[], &chooser("KQA"), &Beside::NONE), Chosen::Waiting, "before the holders answer, the log waits");
+        assert_eq!(asked(&ONE, &[], &chooser("KQA"), &Beside::NONE), Some(Filter::new(1, [])), "and reads no row while it waits");
         let refused = [Side::Without(Arc::from("The holder history was not read"))];
-        assert_eq!(chosen(&ONE, &chooser("KQA"), &Beside::new(READS, &refused)), Chosen::Refused(Arc::from("The holder history was not read")));
+        assert_eq!(chosen(&ONE, &[], &chooser("KQA"), &Beside::new(READS, &refused)), Chosen::Refused(Arc::from("The holder history was not read")));
     }
 
     #[test]
@@ -306,7 +323,7 @@ mod tests {
         };
         let holders = [Side::Read(crate::tests::holders_state(&[("KQA", 7, 0, None, "Kaqa", 1)]))];
         let beside = Beside::new(READS, &holders);
-        let filtered = super::options_for(&ONE, &chooser("KQA"), &beside).unwrap();
+        let filtered = super::options_for(&ONE, &[], &chooser("KQA"), &beside).unwrap();
         let clear = Action::Pick(Pick::every(COUNTRY.name, super::CLEAR_FILTER));
         assert_eq!(super::matched(&ONE, &filtered, &beside, empty(None)).unwrap_err(), Blocked::NoMatch(Ask::titled("No Matching Battles").because("Showing Kaqa only.").offering(clear.clone())), "the filter is named by the country's recorded name, with the way to clear it");
         assert_eq!(super::matched(&ONE, &filtered, &beside, empty(Some("Kaqa has fought no land battle"))).unwrap_err(), Blocked::NoMatch(Ask::titled("No Matching Battles").because("Kaqa has fought no land battle").offering(clear)), "a view's own reason line wins");

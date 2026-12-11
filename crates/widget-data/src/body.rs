@@ -12,6 +12,7 @@ pub const NOTHING_SHOWN: &str = "No Data At This Date";
 pub const HISTORY_NOT_RECORDED: &str = "History Not Recorded";
 pub const STATE_NOT_RECORDED: &str = "Not Recorded";
 pub const ANALYTICS_NOT_UP_TO_DATE: &str = "Analytics Not Up To Date";
+pub const UPDATING_ANALYTICS: &str = "Updating Analytics";
 pub const NO_GROUP_MEMBERS: &str = "No Group Members";
 pub const NO_GROUP_MEMBERS_YET: &str = "No Group Members Yet";
 pub const NOTHING_RANKED: &str = "No Country Above Zero";
@@ -336,6 +337,11 @@ pub enum Body {
     NotUpToDate {
         reason: String,
     },
+    UpdatingAnalytics {
+        progress: Option<String>,
+        reason: String,
+        quiet: bool,
+    },
     Refused {
         refusal: Refusal,
     },
@@ -581,6 +587,7 @@ kinds!(BodyKind {
     NotApplicable => "not-applicable",
     Unavailable => "unavailable",
     NotUpToDate => "not-up-to-date",
+    UpdatingAnalytics => "updating-analytics",
     Refused => "refused",
     FailedRetry => "failed-retry",
     Empty => "empty",
@@ -607,6 +614,7 @@ impl Body {
             Body::NotApplicable { .. } => BodyKind::NotApplicable,
             Body::Unavailable { .. } | Body::NotOverTime { .. } | Body::NotShown { .. } => BodyKind::Unavailable,
             Body::NotUpToDate { .. } => BodyKind::NotUpToDate,
+            Body::UpdatingAnalytics { .. } => BodyKind::UpdatingAnalytics,
             Body::Refused { .. } => BodyKind::Refused,
             Body::Failed { .. } => BodyKind::FailedRetry,
             Body::Empty { .. } => BodyKind::Empty,
@@ -625,7 +633,7 @@ impl Body {
 
     pub fn reason(&self) -> Option<&str> {
         match self {
-            Body::NotApplicable { reason } | Body::NotUpToDate { reason } => Some(reason),
+            Body::NotApplicable { reason } | Body::NotUpToDate { reason } | Body::UpdatingAnalytics { reason, .. } => Some(reason),
             Body::Unavailable { message } => Some(message),
             Body::NotOverTime { detail } | Body::NotShown { detail } => Some(detail),
             Body::NotRecorded { reason, .. } => reason.as_deref(),
@@ -1003,6 +1011,13 @@ impl Body {
             },
             Body::NotUpToDate { reason } => StateText {
                 title: Some(ANALYTICS_NOT_UP_TO_DATE.to_owned()),
+                why: Some(reason.clone()),
+                ..StateText::default()
+            },
+            Body::UpdatingAnalytics { quiet: true, .. } => StateText::default(),
+            Body::UpdatingAnalytics { progress, reason, quiet: false } => StateText {
+                title: Some(UPDATING_ANALYTICS.to_owned()),
+                detail: progress.clone(),
                 why: Some(reason.clone()),
                 ..StateText::default()
             },

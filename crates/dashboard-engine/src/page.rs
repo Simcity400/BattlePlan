@@ -153,6 +153,7 @@ pub struct Page {
     costs: Vec<(u64, u64)>,
     spawn: Option<Spawn>,
     measure: Option<crate::hosted::Measure>,
+    analytics_updating: Option<(Option<String>, String)>,
 }
 
 fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
@@ -165,7 +166,7 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
         Shape::History | Shape::Log => 0,
         Shape::Series | Shape::Table => 1u32 << rect.width().max(1.0).log2().round().clamp(0.0, 30.0) as u32,
     };
-    let log = view.program.log().map(|program| views::LogAsk { offset: 0, limit: views::log::ROWS, filter: views::log::asked(&program, options, &views::Beside::NONE), shallow: false });
+    let log = view.program.log().map(|program| views::LogAsk { offset: 0, limit: views::log::ROWS, filter: views::log::asked(&program, view.options, options, &views::Beside::NONE), shallow: false });
     Some(Scope { trailing, px, zoom: None, log })
 }
 
@@ -316,7 +317,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: std::collections::HashSet::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None, measure: None };
+        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: std::collections::HashSet::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None, measure: None, analytics_updating: None };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -356,6 +357,7 @@ impl Page {
                     }
                     widget.set_spawn(self.spawn.clone());
                     widget.set_measure(self.measure.clone());
+                    widget.set_analytics_updating(self.analytics_updating.clone());
                     if let Some(reading) = self.engine.held(source).filter(|_| !hidden) {
                         widget.offer(reading);
                     }
@@ -609,6 +611,25 @@ impl Page {
         self.engine.retry(self.widgets[widget].source())
     }
 
+    pub fn set_analytics_updating(&mut self, updating: Option<(Option<String>, String)>) {
+        if self.analytics_updating == updating {
+            return;
+        }
+        self.analytics_updating = updating.clone();
+        for widget in &mut self.widgets {
+            widget.set_analytics_updating(updating.clone());
+        }
+    }
+
+    pub fn retry_not_up_to_date(&mut self) -> bool {
+        let sources: Vec<SourceId> = self.engine.live().collect();
+        let mut cleared = false;
+        for source in sources {
+            cleared |= self.engine.retry_not_up_to_date(source);
+        }
+        cleared
+    }
+
     pub fn input(&mut self, widget: usize, cx: &Ctx<'_>, input: Input) -> Handled {
         let handled = self.widgets[widget].input(cx, input);
         if handled.intents.contains(&Intent::State(Action::Retry(Retry::Local))) {
@@ -842,7 +863,7 @@ impl Page {
             let Some(scope) = self.engine.scope(widget.source()) else { continue };
             checked += 1;
             let (reads, sides): (Vec<views::Read>, Vec<Side>) = placement.view.sides().into_iter().zip(widget.sides()).filter_map(|(read, source)| self.held_side(*source).map(|sided| (read, sided.side.clone()))).unzip();
-            let wanted = views::log::asked(&program, &placement.options, &views::Beside::new(&reads, &sides));
+            let wanted = views::log::asked(&program, placement.view.options, &placement.options, &views::Beside::new(&reads, &sides));
             if scope.log.as_ref().is_some_and(|ask| ask.filter != wanted) {
                 moved.push((i, Scope { log: scope.log.map(|ask| views::LogAsk { offset: 0, filter: wanted, ..ask }), ..scope }));
             }

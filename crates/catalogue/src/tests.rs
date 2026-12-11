@@ -127,3 +127,13 @@ fn every_leaf_crate_in_the_tree_has_its_line_in_the_list() {
     }
     assert!(!BATCHES.is_empty());
 }
+
+#[test]
+fn with_a_country_followed_only_the_views_that_must_ask_open_on_a_choice() {
+    let followed = |v: &'static View| {
+        let given = v.options.iter().any(|spec| spec.name == views::common::COUNTRY.name).then(|| (views::common::COUNTRY.name.to_owned(), views::OptionValue::Country(Some("KQA".into()))));
+        v.options(given).expect("a followed country is a valid option")
+    };
+    let asking: Vec<String> = views().filter(|v| v.unbound(&followed(v)).is_some()).map(View::id).collect();
+    assert_eq!(asking, Vec::<String>::new());
+}

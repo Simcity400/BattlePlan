@@ -263,7 +263,7 @@ impl FactionPools {
                         };
                         let art = match info.icon {
                             Ok(Some(sprite)) => {
-                                let short: String = name.text().map_or(spelling.as_str(), Text::as_str).chars().take(12).collect();
+                                let short: String = name.text().map_or(spelling.as_str(), Text::as_str).to_owned();
                                 Cell::Art(dataset::art::sprite(&sprite, short))
                             }
                             Ok(None) | Err(_) => Cell::Empty,

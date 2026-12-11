@@ -95,7 +95,7 @@ fn label_of(choices: &Choices, state: &State, row: usize) -> TextValue {
     }
 }
 
-fn followed(choices: &Choices, options: &Options, state: &State) -> Result<Followed<String>, Blocked> {
+fn followed(choices: &Choices, options: &Options, state: &State, beside: &Beside<'_>) -> Result<Followed<String>, Blocked> {
     match choices.unset {
         Unset::Follow(rule) => {
             let country = options.country(COUNTRY.name).ok_or_else(|| choose(choices))?;
@@ -103,19 +103,28 @@ fn followed(choices: &Choices, options: &Options, state: &State) -> Result<Follo
         }
         Unset::Lead(rule) => {
             let country = options.country(COUNTRY.name).ok_or_else(|| choose(choices))?;
-            Ok(match rule(country, state).map_err(crate::not_recorded)? {
-                Followed::Row(keys) => keys.into_iter().next().map_or_else(|| Followed::Absent(String::new()), Followed::Row),
-                Followed::Absent(why) => Followed::Absent(why),
-            })
+            match rule(country, state, beside).map_err(crate::not_recorded)? {
+                Followed::Row(keys) => keys.into_iter().next().map(Followed::Row).ok_or_else(|| choose(choices)),
+                Followed::Absent(why) => Ok(Followed::Absent(why)),
+            }
         }
         Unset::Scoped(Scoped { follow: Some(rule), .. }) => Ok(rule(&scope(options, choices.choose)?, state).map_err(crate::not_recorded)?),
         Unset::Scoped(Scoped { follow: None, .. }) | Unset::Choose | Unset::Every => Err(choose(choices)),
     }
 }
 
-fn lead(rule: crate::Lead, choices: &Choices, options: &Options, state: &State, option: &OptionSpec) -> Result<Vec<String>, Blocked> {
+pub fn start(option: &OptionSpec, options: &Options, beside: &Beside<'_>) -> Option<String> {
+    let choices = option.kind.choices().filter(|choices| choices.unset.follows())?;
+    let state = rows(option, choices, beside).ok()?;
+    match followed(choices, options, state, beside) {
+        Ok(Followed::Row(key)) => Some(key),
+        Ok(Followed::Absent(_)) | Err(_) => None,
+    }
+}
+
+fn lead(rule: crate::Lead, choices: &Choices, options: &Options, state: &State, beside: &Beside<'_>, option: &OptionSpec) -> Result<Vec<String>, Blocked> {
     let country = options.country(COUNTRY.name).ok_or_else(|| choose(choices))?;
-    match rule(country, state).map_err(crate::not_recorded)? {
+    match rule(country, state, beside).map_err(crate::not_recorded)? {
         Followed::Row(keys) if !keys.is_empty() => Ok(keys),
         Followed::Row(_) => Err(choose(choices)),
         Followed::Absent(why) => Err(not_here(option, &why)),
@@ -149,7 +158,7 @@ pub fn one_followed<'s>(options: &Options, beside: &Beside<'s>, option: &OptionS
     let state = rows(option, choices, beside).map_err(crate::not_recorded)?;
     let (key, followed) = match options.row(option.name) {
         Some(key) => (key.to_owned(), false),
-        None => match followed(choices, options, state)? {
+        None => match followed(choices, options, state, beside)? {
             Followed::Row(key) => (key, true),
             Followed::Absent(why) => return Ok(Followed::Absent(why)),
         },
@@ -172,8 +181,8 @@ pub fn any<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> R
     let wanted: Vec<String> = match (saved.is_empty(), choices.unset) {
         (false, _) => saved.iter().map(|key| key.to_string()).collect(),
         (true, Unset::Every) => return Ok(Picks { state, every: true, keys: Vec::new(), rows: (0..state.table.len()).collect(), gone: None }),
-        (true, Unset::Lead(rule)) => lead(rule, choices, options, state, option)?,
-        (true, unset) if unset.follows() => match followed(choices, options, state)? {
+        (true, Unset::Lead(rule)) => lead(rule, choices, options, state, beside, option)?,
+        (true, unset) if unset.follows() => match followed(choices, options, state, beside)? {
             Followed::Row(key) => vec![key],
             Followed::Absent(why) => return Err(not_here(option, &why)),
         },

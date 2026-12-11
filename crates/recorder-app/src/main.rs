@@ -173,14 +173,13 @@ impl App {
             }
         }
         let update = self.host.updates().map(|updates| updates.map(|updates| updates.state()));
-        let mut model = match self.kept.take() {
+        let model = match self.kept.take() {
             Some(mut model) => {
                 model.status(self.latest.clone());
                 model
             }
             None => Model::new(model::panel_name(instance), self.latest.clone(), prompted, update),
         };
-        model.updating = self.host.updating();
         self.host.library().register_panel(&model.panel);
         let first = model.first();
         self.panel = Some(Shown { model, drawn_revision: 0 });
@@ -484,12 +483,6 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Update(state) => {
                 if let Some(model) = self.model() {
                     model.updated(*state);
-                }
-                self.redraw();
-            }
-            AppEvent::Updating(updating) => {
-                if let Some(model) = self.model() {
-                    model.updating = updating;
                 }
                 self.redraw();
             }

@@ -1783,7 +1783,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         transport,
         page_actions: page_actions(app),
         aircraft: aircraft_chip(shown),
-        note: shown.page_note.clone().filter(|_| location == Location::Analytics),
+        note: shown.page_note.clone().filter(|_| !settings_page && open),
         exporting: export_chip(app),
         agent: shown.agent.map(str::to_owned),
         tools: frame_tools(shown),

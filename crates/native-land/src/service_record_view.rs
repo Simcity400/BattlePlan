@@ -35,7 +35,7 @@ const READS: &[Read] = &[
     HOLDERS,
 ];
 
-const OPTIONS: &[OptionSpec] = &[DIVISION_OPTION, SHOW_OPTION];
+const OPTIONS: &[OptionSpec] = &[views::common::COUNTRY, DIVISION_OPTION, SHOW_OPTION];
 
 fn filter(options: &Options) -> Option<Filter> {
     let column = match options.choice(SHOW_OPTION.name) {

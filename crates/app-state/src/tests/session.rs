@@ -54,7 +54,19 @@ fn a_campaign_slot_keeps_its_invariants_and_never_sticks() {
                 Campaign::Opening { path, .. } => path.clone(),
                 _ => path(pick),
             };
-            match choice % 13 {
+            match choice % 14 {
+                13 => {
+                    let (from_revision, rec) = match slot.state() {
+                        Campaign::Open { recording, .. } => {
+                            let mut next = recording.clone();
+                            next.revision = format!("{}-refreshed-{}", recording.revision, pick % 3);
+                            let from = if pick % 4 != 0 { recording.revision.clone() } else { "another revision".into() };
+                            (from, next)
+                        }
+                        _ => ("another revision".into(), recording(&opening, pick % 3)),
+                    };
+                    CampaignEvent::AnalyticsUpdated { from_revision, recording: rec }
+                }
                 12 => CampaignEvent::Superseded {
                     revision: match slot.state() {
                         Campaign::Open { recording, .. } if pick % 4 != 0 => recording.revision.clone(),

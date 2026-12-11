@@ -106,7 +106,7 @@ impl Plain {
 
 pub type Follow = fn(&str, &State) -> Result<Followed<String>, String>;
 
-pub type Lead = fn(&str, &State) -> Result<Followed<Vec<String>>, String>;
+pub type Lead = fn(&str, &State, &crate::Beside<'_>) -> Result<Followed<Vec<String>>, String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Followed<T> {
@@ -418,6 +418,14 @@ impl Options {
             Some(OptionValue::Countries(tags)) => tags,
             _ => &[],
         }
+    }
+
+    pub fn started(&self, name: &str, key: &str) -> Options {
+        let mut started = self.clone();
+        if let Some((_, value)) = started.0.iter_mut().find(|(held, value)| *held == name && matches!(value, OptionValue::Row(None))) {
+            *value = OptionValue::Row(Some(Arc::from(key)));
+        }
+        started
     }
 
     pub fn row(&self, name: &str) -> Option<&str> {

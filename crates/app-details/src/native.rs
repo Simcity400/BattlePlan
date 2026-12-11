@@ -162,18 +162,21 @@ fn notices(recorded: &Recorded) -> Vec<Notice> {
         replay_recording::control::ControlRecord::EventLoss { after_hour, hour, .. } => Some(Notice::EventLoss { after: after_hour, hour }),
         _ => None,
     }));
-    notices.extend(analytics(&recorded.views).map(|detail| Notice::Analytics { detail: detail.to_owned() }));
+    notices.extend(analytics_notice(&recorded.views).map(|detail| Notice::Analytics { detail: detail.to_owned() }));
     notices
 }
 
+pub const ANALYTICS_UPDATING: &str = "BattlePlan is bringing this recording's analytics up to date in the background.";
+pub const ANALYTICS_WAITING: &str = "Another BattlePlan window is bringing this recording's analytics up to date.";
+pub const ANALYTICS_STALE: &str = "This recording's analytics are not up to date yet. Opening it in BattlePlan brings them up to date.";
 pub const ANALYTICS_THIS_SESSION: &str = "This recording is read-only, so BattlePlan updates its analytics each time it opens. Make the file writable to keep the update.";
 pub const ANALYTICS_STILL_RECORDING: &str = "This recording is still open for recording, so BattlePlan has not updated its analytics, and views that need them say so. They update when it is opened after the recorder has finished it.";
 pub const ANALYTICS_NOT_UPDATED: &str = "BattlePlan could not update this recording's analytics, so views that need them say so. Opening it again tries once more.";
 
-fn analytics(views: &replay::campaign::recorded::Views) -> Option<&'static str> {
+pub fn analytics_notice(views: &replay::campaign::recorded::Views) -> Option<&'static str> {
     use replay::campaign::recorded::Views;
     match views {
-        Views::Current => None,
+        Views::Current | Views::Updating | Views::Stale { .. } => None,
         Views::ThisSession => Some(ANALYTICS_THIS_SESSION),
         Views::StillRecording => Some(ANALYTICS_STILL_RECORDING),
         Views::NotUpdated(_) => Some(ANALYTICS_NOT_UPDATED),
@@ -197,6 +200,31 @@ impl Native {
 
     pub fn open_with(path: &Path, campaign: RecordingId, joins: &Joins, control: &replay::campaign::recorded::OpenControl) -> Result<(Opened, bool), String> {
         let (recorded, replaced_in_place) = dashboard_base::stamps::span("open: recording index", || Recorded::open_path_reporting(path, control)).map_err(|error| error.to_string())?;
+        Ok((Self::from_recorded(path, campaign, joins, recorded)?, replaced_in_place))
+    }
+
+    pub fn open_immediate(path: &Path, campaign: RecordingId, joins: &Joins) -> Result<Opened, String> {
+        let recorded = dashboard_base::stamps::span("open: recording index", || Recorded::open_path_immediate(path, replay::campaign::recorded::Threads::bounded())).map_err(|error| error.to_string())?;
+        Self::from_recorded(path, campaign, joins, recorded)
+    }
+
+    pub fn refresh_analytics(
+        path: &Path,
+        campaign: RecordingId,
+        joins: &Joins,
+        control: &replay::campaign::recorded::OpenControl,
+        on_waiting: impl Fn(),
+    ) -> Result<Result<(Opened, bool), replay::campaign::recorded::Views>, std::io::Error> {
+        match Recorded::refresh_in_background(path, replay::campaign::recorded::Threads::bounded(), control, on_waiting)? {
+            replay::campaign::recorded::Refreshed::Updated { recorded, replaced_in_place } => match Self::from_recorded(path, campaign, joins, *recorded) {
+                Ok(opened) => Ok(Ok((opened, replaced_in_place))),
+                Err(why) => Ok(Err(replay::campaign::recorded::Views::NotUpdated(why))),
+            },
+            replay::campaign::recorded::Refreshed::Kept(views) => Ok(Err(views)),
+        }
+    }
+
+    fn from_recorded(path: &Path, campaign: RecordingId, joins: &Joins, recorded: Recorded) -> Result<Opened, String> {
         let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
         let identity = dataset::revision_identity(recorded.reader().revision());
         let (choices, chosen_runs) = chosen(recorded.reader(), joins)?;
@@ -208,7 +236,7 @@ impl Native {
         let tables = recording_facts::Scope::of(recorded.reader());
         let recorded = Arc::new(recorded);
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
-        Ok((Opened { native: Native { recorded, choices, main, withheld, tables, lives: Mutex::default(), show_hidden: SHOW_HIDDEN.load(Ordering::Relaxed), memberships: Mutex::default(), map: Mutex::new(None), commands: OnceLock::new() }, recording, identity, choices: chosen_runs }, replaced_in_place))
+        Ok(Opened { native: Native { recorded, choices, main, withheld, tables, lives: Mutex::default(), show_hidden: SHOW_HIDDEN.load(Ordering::Relaxed), memberships: Mutex::default(), map: Mutex::new(None), commands: OnceLock::new() }, recording, identity, choices: chosen_runs })
     }
 
     pub fn reader(&self) -> &Reader {

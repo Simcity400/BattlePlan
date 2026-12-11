@@ -612,7 +612,7 @@ impl<F: Family> Panel<F> {
     }
 
     fn loading(&self) -> bool {
-        matches!(self.body, Body::Loading { .. }) || self.model.is_none() && self.body.shows_picture()
+        matches!(self.body, Body::Loading { .. } | Body::UpdatingAnalytics { .. }) || self.model.is_none() && self.body.shows_picture()
     }
 
     fn held(&self, cx: &Ctx<'_>) -> HeldLook {
