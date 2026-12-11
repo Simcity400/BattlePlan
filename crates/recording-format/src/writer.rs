@@ -1451,8 +1451,13 @@ pub struct FormRegistry<'a>(&'a mut Vec<FormDecl>);
 impl FormRegistry<'_> {
     pub fn form(&mut self, decl: FormDecl) -> FormId {
         if let Some(at) = self.0.iter().position(|held| held.name == decl.name) {
-            self.0[at].version = decl.version;
-            self.0[at].derived = decl.derived;
+            let held = &mut self.0[at];
+            if held.derived && decl.derived && held.version != decl.version {
+                held.version = 0;
+            } else {
+                held.version = decl.version;
+                held.derived = decl.derived;
+            }
             return FormId(at as u16);
         }
         self.0.push(decl);
