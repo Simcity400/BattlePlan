@@ -3586,6 +3586,17 @@ fn no_two_lines_or_layers_one_chart_draws_look_alike_and_each_hover_swatch_is_it
         assert_eq!(row.swatch.map(|p| p.resolve(cx.tokens)), Some(*colour), "{key}'s hover swatch is its line's colour");
     }
 
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Many", Format::Integer);
+    for k in 0..25i64 {
+        b.line(&format!("l{k}"), who(&format!("Line {k}"), u8::try_from(k % 20).unwrap())).readings([(H1936, known(k)), (H1936 + 100, known(k + 1))]);
+    }
+    let many = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 900.0, 400.0);
+    let looks: Vec<(scene_marks::Color, Option<(f32, f32)>)> = many.layout.lines.iter().map(|l| (l.colour, l.dash)).collect();
+    assert_eq!(looks.len(), 25);
+    for (n, (ca, da)) in looks.iter().enumerate() {
+        assert!(looks[n + 1..].iter().all(|(cb, db)| da != db || apart(*ca, *cb)), "twenty-five lines past the colours apart are each told apart by colour or stroke: {looks:?}");
+    }
+
     let end = H1936 + 30 * 24;
     let mut b = TimeChartBuilder::lines(H1936, end, "Available", Format::Integer);
     b.step().split(true);

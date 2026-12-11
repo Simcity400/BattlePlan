@@ -9,6 +9,7 @@ use dataset::level::{Bucket, Held, RECORDED, bucket_start};
 use widget_models::bars::{BarsBuilder, BarsModel, PartSpec, Who as BarWho};
 use widget_data::model::series::{Exact, Summary, flag};
 use widget_data::model::{Cell, Column, Paint, Row, RowKey, Table, TableDelta, Valid};
+use widget_data::series::slot_of;
 use widget_data::{Art, Bound, Direction, Fixed, Format, Scale, Text, TextValue, Value};
 use dataset::stream::Dark;
 use widget_models::time_chart::{Darkness, Form, Role, TimeChartBuilder, TimeChartModel, Who};
@@ -400,11 +401,10 @@ fn part_specs(look: &MixLook, parts: &[u32], beside: &Beside<'_>) -> Vec<PartSpe
         Names::Family(source) => Some(Family::of(beside, source)),
         Names::Columns(_) | Names::Arted(..) | Names::Painted(..) | Names::Labels(_) | Names::LabelsOr(..) => None,
     };
-    let colours = paints(&parts.iter().map(|&p| u64::from(p)).collect::<Vec<u64>>());
     parts
         .iter()
-        .zip(colours)
-        .map(|(&part, fallback)| {
+        .map(|&part| (part, slot_of(u64::from(part))))
+        .map(|(part, fallback)| {
             let (label, paint): (Arc<str>, Paint) = match look.names {
                 Names::Columns(descriptor) | Names::Arted(descriptor, _) | Names::Painted(descriptor, _) => {
                     let label = descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map_or_else(|| Arc::from(PART_NOT_NAMED), |c| Arc::from(if c.label.is_empty() { c.key } else { c.label }));
@@ -679,17 +679,6 @@ fn joined(name: TextValue, part: Option<&str>) -> TextValue {
         },
         other => other,
     }
-}
-
-fn shared_paints(ranks: &[u64]) -> Vec<(Paint, u8)> {
-    let mut distinct: Vec<u64> = Vec::new();
-    for rank in ranks {
-        if !distinct.contains(rank) {
-            distinct.push(*rank);
-        }
-    }
-    let colours = strokes(&distinct);
-    ranks.iter().map(|rank| colours[distinct.iter().position(|d| d == rank).unwrap_or(0)]).collect()
 }
 
 fn part_of(id: &str) -> Option<(u32, Option<&str>)> {
@@ -1220,12 +1209,12 @@ impl Lines {
         }
     }
 
-    fn paints_of(&self, planned: &[Planned]) -> Vec<(Paint, u8)> {
-        let mut colours = self.colours(&planned.iter().map(|line| line.rank.0).collect::<Vec<u64>>());
+    fn paints_of(&self, planned: &[Planned]) -> Vec<Paint> {
+        let mut colours: Vec<Paint> = planned.iter().map(|line| slot_of(line.rank.0)).collect();
         for (line, colour) in planned.iter().zip(colours.iter_mut()) {
             match each_of(&line.id) {
-                Some((_, dataset::parts::UNSPLIT)) if self.family.is_some() => *colour = (dataset::army::UNORDERED, 0),
-                Some((_, part)) if self.family_part(part) => *colour = (Paint::Series(u8::try_from(line.rank.2 & u64::from(u32::MAX)).unwrap_or(u8::MAX)), 0),
+                Some((_, dataset::parts::UNSPLIT)) if self.family.is_some() => *colour = dataset::army::UNORDERED,
+                Some((_, part)) if self.family_part(part) => *colour = Paint::Series(u8::try_from(line.rank.2 & u64::from(u32::MAX)).unwrap_or(u8::MAX)),
                 _ => {}
             }
         }
@@ -1325,18 +1314,11 @@ impl Lines {
         }
     }
 
-    fn colours(&self, ranks: &[u64]) -> Vec<(Paint, u8)> {
-        match self.keys {
-            Keys::Each { .. } | Keys::Ranked { .. } | Keys::Paired { .. } => shared_paints(ranks),
-            _ => strokes(ranks),
-        }
-    }
-
-    fn who(&self, id: &str, fallback: (Paint, u8)) -> Who {
+    fn who(&self, id: &str, fallback: Paint) -> Who {
         let (name, paint, art, role) = self.look(id);
         let who = match paint {
             Some(paint) => Who::new(name, paint),
-            None => Who::new(name, fallback.0).stroke(fallback.1),
+            None => Who::new(name, fallback),
         }
         .role(role);
         match art {
@@ -1394,35 +1376,6 @@ pub fn value_scaled(look: &Look, scale: Scale, held: &Held) -> Value {
         Held::Dark(dark) => Value::NotRecorded(reason(dark.reason())),
         Held::Absent => Value::NotApplicable(reason(look.absent)),
     }
-}
-
-const PALETTE: u8 = 20;
-
-pub fn paints(keys: &[u64]) -> Vec<Paint> {
-    strokes(keys).into_iter().map(|(paint, _)| paint).collect()
-}
-
-pub fn strokes(keys: &[u64]) -> Vec<(Paint, u8)> {
-    let size = usize::from(PALETTE);
-    let mut taken = vec![false; size];
-    let mut used = 0;
-    let mut reuse = 0u8;
-    keys.iter()
-        .map(|&key| {
-            if used == size {
-                taken.fill(false);
-                used = 0;
-                reuse = reuse.saturating_add(1);
-            }
-            let mut slot = usize::try_from(key % u64::from(PALETTE)).unwrap_or(0);
-            while taken[slot] {
-                slot = (slot + 1) % size;
-            }
-            taken[slot] = true;
-            used += 1;
-            (Paint::Series(u8::try_from(slot).unwrap_or(0)), reuse)
-        })
-        .collect()
 }
 
 const BREAKS: u8 = flag::BREAK_BEFORE | flag::BREAK_AFTER;
@@ -2439,8 +2392,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
         }
     }
     if !plan.unattributed.is_empty() {
-        let paint = lines.colours(&plan.lines.iter().map(|line| line.rank.0).chain(std::iter::once(u64::MAX)).collect::<Vec<u64>>()).pop().unwrap_or((Paint::Series(0), 0));
-        window.summed(&mut b, UNATTRIBUTED_KEY, Who::new(unattributed_name(), paint.0).stroke(paint.1), &plan.unattributed);
+        window.summed(&mut b, UNATTRIBUTED_KEY, Who::new(unattributed_name(), slot_of(u64::MAX)), &plan.unattributed);
     }
     if let Some(name) = lines.other.filter(|_| !plan.other.is_empty()) {
         window.summed(&mut b, OTHER_KEY, Who::new(TextValue::from_option(Some(name), reason(NO_NAME)), Paint::Role(widget_data::ColourRole::TextTertiary)), &plan.other);
@@ -2768,22 +2720,21 @@ fn step_scaled_with(
             }
             let paint_column = u32::try_from(widget_models::time_chart::LOOK_COLS.paint).unwrap_or(u32::MAX);
             let stroke_column = u32::try_from(widget_models::time_chart::LOOK_COLS.stroke).unwrap_or(u32::MAX);
-            let colours = strokes(&all.iter().map(|(rank, ..)| rank.0).collect::<Vec<u64>>());
-            for ((_, id, new), (colour, stroke)) in all.iter().zip(colours) {
+            for (rank, id, new) in &all {
+                let colour = slot_of(rank.0);
                 let row = RowKey::new(&**id);
                 if *new {
                     let (name, paint, art, role) = lines.look(id);
                     if role != Role::Primary {
                         return Err(ROLED.to_owned());
                     }
-                    let (paint, stroke) = paint.map_or((colour, stroke), |paint| (paint, 0));
-                    looks.inserted.push(Row::new(row, vec![Cell::Text(name), Cell::Paint(paint), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0), Cell::Int(i64::from(stroke))]));
+                    looks.inserted.push(Row::new(row, vec![Cell::Text(name), Cell::Paint(paint.unwrap_or(colour)), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0), Cell::Int(0)]));
                 } else if lines.look(id).1.is_none() {
                     if model.paint(&row) != colour {
                         looks.cells.push((row.clone(), paint_column, Cell::Paint(colour)));
                     }
-                    if model.stroke(&row) != stroke {
-                        looks.cells.push((row, stroke_column, Cell::Int(i64::from(stroke))));
+                    if model.stroke(&row) != 0 {
+                        looks.cells.push((row, stroke_column, Cell::Int(0)));
                     }
                 }
             }

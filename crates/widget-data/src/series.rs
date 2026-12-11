@@ -2,6 +2,10 @@ use scene_style::{Palette, Srgb8, Tokens};
 
 use crate::model::Paint;
 
+pub fn slot_of(key: u64) -> Paint {
+    Paint::Series(u8::try_from(key % scene_style::SERIES_SLOTS as u64).unwrap_or(0))
+}
+
 #[derive(Clone, Debug)]
 pub struct SeriesColours<'t> {
     tokens: &'t Tokens,
