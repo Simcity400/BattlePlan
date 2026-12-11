@@ -24,6 +24,10 @@ impl Paint for crate::document::Content {
         let regions = product.layers.regions;
         let classes = ClassPlan::new(&self.border_meshes, &regions, &product.zone);
         let highlighted = ZonePlan::new(&self.border_meshes, &regions, &product.zone);
-        Ok(Fill { mode: mode.clone(), regions, zone: product.zone, classes, highlighted })
+        let quiet = match &*product.projection {
+            map_display_data::landscape::ModeProjection::Stock { fill } => fill.quiet,
+            map_display_data::landscape::ModeProjection::Scripted { .. } => None,
+        };
+        Ok(Fill { mode: mode.clone(), regions, zone: product.zone, classes, highlighted, quiet })
     }
 }

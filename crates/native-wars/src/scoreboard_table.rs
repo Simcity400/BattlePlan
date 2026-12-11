@@ -21,7 +21,8 @@ const TOP_BAR: &str = "all.top-bar";
 const ABSENT: &str = "The recording holds no figure for this country at this hour.";
 const MISSING: &str = "This column is not on the scoreboard";
 const NO_NAME: &str = "The recording holds no name for this country.";
-const NO_COLUMNS: &str = "Choose at least one column to show on the scoreboard.";
+pub const NO_COLUMNS: &str = "No Columns Chosen";
+pub const SHOW_FIRST: &str = "Show Factories";
 
 const READS: &[Read] = &[
     Read { dataset: &SCOREBOARD, params: &[] },
@@ -288,12 +289,12 @@ fn row_who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art
     who
 }
 
-pub fn board(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn board(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let joined = join(state, beside)?;
     let t = &joined.table;
     let shown: Vec<&ColumnDef> = COLUMNS.iter().filter(|def| options.toggle(def.toggle.name)).collect();
     if shown.is_empty() {
-        return Err(NO_COLUMNS.to_owned());
+        return Err(views::Blocked::Choose(views::Ask::titled(NO_COLUMNS).offering(widget_data::body::Action::Pick(widget_data::body::Pick::toggle(SHOW_FACTORIES.name, true, SHOW_FIRST)))));
     }
     let rank_key = match options.choice(RANK_BY.name) {
         "" => FACTORIES,
@@ -359,7 +360,7 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
     if found.rows.is_empty() && found.missing.is_empty() {
         b.empty("No Countries", None);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static TABLE: View = View {
@@ -477,6 +478,6 @@ mod tests {
                 ("showShips".to_owned(), OptionValue::Toggle(false)),
             ])
             .unwrap();
-        assert!(program(&none, &board, &Population::default(), &beside, 10).is_err_and(|e| e.contains("at least one column")));
+        assert!(program(&none, &board, &Population::default(), &beside, 10).is_err_and(|e| matches!(e, views::Blocked::Choose(ask) if ask.title.as_deref() == Some(super::NO_COLUMNS) && ask.control.as_ref().map(widget_data::body::Action::label) == Some(super::SHOW_FIRST))));
     }
 }

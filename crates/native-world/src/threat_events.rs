@@ -491,7 +491,7 @@ fn until_text(cell: &Cell) -> TextValue {
     }
 }
 
-pub fn events_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn events_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let added_fmt = Format::Number(NumberFormat::new(FIXED5).signed().percent(Percent::Points));
     let mut t = TableBuilder::log(hour, None);
@@ -523,7 +523,7 @@ pub fn events_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
         let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("No event involving {name} has changed world tension"), "No event has changed world tension");
         t.empty(EMPTY, why.as_deref());
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
 pub static EVENTS: View = View {

@@ -893,6 +893,28 @@
       ],
       "result": {
         "properties": {
+          "analytics": {
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "current",
+                  "thisSessionOnly",
+                  "stillRecording",
+                  "notUpdated"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
           "branches": {
             "type": "integer"
           },
@@ -1033,11 +1055,12 @@
           "span",
           "branches",
           "mainBranch",
-          "contentVerified"
+          "contentVerified",
+          "analytics"
         ],
         "type": "object"
       },
-      "summary": "Describes one recording: format, campaign, game build, mod stack, DLC, sessions and recorded span.",
+      "summary": "Describes one recording: format, campaign, game build, mod stack, DLC, sessions, recorded span and whether its analytics are up to date.",
       "unstable": false
     },
     {

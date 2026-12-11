@@ -15,8 +15,8 @@ fn ic() -> Format {
 pub const CHOOSE: &str = "Choose a country to see its refits.";
 const MISSING: &str = "Refits were not recorded";
 
-pub fn table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+pub fn table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
     let c = columns(t, &["country", "parent", "name", "art", "progress", "strength", "dockyards"], MISSING)?;
     let amounts = columns(t, &["done", "cost", "remaining", "ships"], MISSING)?;
@@ -59,10 +59,10 @@ pub fn table(options: &Options, state: &State, population: &Population, beside: 
         };
         r.country(tag);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn program(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn program(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     table(options, state, population, beside, hour)
 }
 

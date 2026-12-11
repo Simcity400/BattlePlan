@@ -39,6 +39,10 @@ pub fn delta_e(a: Srgb8, b: Srgb8, vision: Vision) -> f32 {
     distance(a, b, vision) as f32
 }
 
+pub fn series_apart(a: Srgb8, b: Srgb8) -> bool {
+    distance(a, b, Vision::Normal) >= crate::generated::GATE.series_apart
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Palette {
     slots: Vec<Colour>,
@@ -78,7 +82,11 @@ impl Palette {
     }
 
     pub fn apart(&self, i: usize, j: usize) -> bool {
-        self.distance(i, j, Vision::Normal) >= crate::generated::GATE.series_apart
+        series_apart(self.slots[i].srgb, self.slots[j].srgb)
+    }
+
+    pub fn apart_from(&self, i: usize, colour: Srgb8) -> bool {
+        series_apart(self.slots[i].srgb, colour)
     }
 
     pub fn touching_safe(&self) -> usize {

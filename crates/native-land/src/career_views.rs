@@ -217,17 +217,13 @@ fn grouped(n: i64) -> String {
     if n < 0 { format!("{}{out}", widget_data::format::MINUS) } else { out }
 }
 
-fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
+fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
     let picked = match views::choices::one_followed(options, beside, &COMMANDER_OPTION)? {
         views::Followed::Row(picked) => picked,
-        views::Followed::Absent(why) => {
-            let mut b = CardBuilder::new(hour, "Experience", Format::Integer);
-            b.empty(&why);
-            return b.build().map_err(|e| e.to_string());
-        }
+        views::Followed::Absent(why) => return Err(views::choices::not_here(&COMMANDER_OPTION, &why)),
     };
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let t = &state.table;
     let at = |k: &str| t.column(k).ok_or_else(|| MISSING_CAREER.to_owned());
@@ -237,7 +233,7 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         (at(ATTACK.key)?, at(DEFENSE.key)?, at(THIRD.key)?, at(FOURTH.key)?, at(EXPERIENCE.key)?, at(REQUIRED.key)?, at(FOUGHT.key)?, at(WON.key)?, at(LOST.key)?);
     let (dkind_c, dhour_c, traits_status_c, training_status_c) = (at(DATE_KIND.key)?, at(DATE_HOUR.key)?, at(TRAITS_STATUS.key)?, at(TRAINING_STATUS.key)?);
     let Some(row) = t.position(&RowKey::from(picked.key.as_str())) else {
-        return Err(NOT_SERVING.to_owned());
+        return Err(views::choices::not_here(&COMMANDER_OPTION, NOT_SERVING));
     };
     let (leaders, trait_table, skill_table, labels) = (read(beside, &LEADERS), read(beside, &TRAIT_VALUES), read(beside, &SKILL_VALUES), read(beside, views::series::LABELS.dataset));
     let category = t.column(CATEGORY.key).and_then(|c| whole_i64(t.cell(row, c)));
@@ -372,7 +368,7 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
             }
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 fn darkness(dark: &Dark) -> Darkness {
@@ -517,17 +513,13 @@ fn timeline_heading(picked: &views::choices::Picked<'_>, career: &Career) -> (Te
     (name, art, sub)
 }
 
-fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
+fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
     if !matches!(slice.window.base, Base::History { .. }) {
-        return Err(NOT_HISTORY.to_owned());
+        return Err(NOT_HISTORY.to_owned().into());
     }
     let picked = match views::choices::one_followed(options, beside, &COMMANDER_OPTION)? {
         views::Followed::Row(picked) => picked,
-        views::Followed::Absent(why) => {
-            let mut b = TimelineBuilder::new(hour, slice.window.first);
-            b.empty(Text::new(why.as_str()).map_err(|e| e.to_string())?);
-            return b.build().map_err(|e| e.to_string());
-        }
+        views::Followed::Absent(why) => return Err(views::choices::not_here(&COMMANDER_OPTION, &why)),
     };
     let leader: u64 = picked.key.parse().map_err(|_| format!("Leader key {:?} is not a valid 64-bit reference", picked.key))?;
     let first = slice.window.first;
@@ -643,10 +635,10 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
         }
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn step_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let first = slice.window.first;
     let target = hour.min(slice.through).max(first);
     let base = model.hour;
@@ -675,7 +667,7 @@ fn step_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &
         });
     if quiet {
         let delta = TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() };
-        return model.apply(&delta).map_err(|e| e.to_string());
+        return model.apply(&delta).map_err(views::not_built);
     }
     *model = project_timeline(options, slice, beside, target)?;
     Ok(())

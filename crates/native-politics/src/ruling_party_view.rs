@@ -102,7 +102,7 @@ pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     MarkerSet { markers: out, gaps }
 }
 
-fn charted(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn charted(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     if series::single_country_tag(options).is_some() {
         for refused in REFUSED {
             widget_data::missing::met(refused, None, None);
@@ -111,14 +111,14 @@ fn charted(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     let mut model = series::chart_marked(&LOOK, &lines(options, beside), slice, hour, &markers(options, slice, beside, hour))?.into_model();
     model.spec.0.ruled = true;
     model.spec.0.soft = true;
-    Valid::new(model).map_err(|e| e.to_string())
+    Valid::new(model).map_err(views::not_built)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let held = model.markers.len();
     let now = markers(options, slice, beside, hour);
     if now.markers.len() != held {
-        return Err(RESTEPPED.to_owned());
+        return Err(RESTEPPED.to_owned().into());
     }
     series::step(&LOOK, &lines(options, beside), slice, model, gains, hour)
 }

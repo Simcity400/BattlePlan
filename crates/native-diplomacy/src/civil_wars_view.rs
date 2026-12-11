@@ -143,9 +143,9 @@ struct SideEntry {
     unseen: bool,
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
     if !matches!(slice.window.base, Base::History { .. }) {
-        return Err(NOT_HISTORY.to_owned());
+        return Err(NOT_HISTORY.to_owned().into());
     }
     let countries = Labels::of(beside);
     let selected = options.countries(COUNTRIES.name);
@@ -153,9 +153,9 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         None
     } else {
         match beside.of(HOLDERS.dataset) {
-            None => return Err("This timeline reads no holder history (world.holders), so it cannot filter by country.".to_owned()),
-            Some(Side::Without(why)) => return Err(why.to_string()),
-            Some(Side::Read(state)) if state.missing.is_some() => return Err(state.missing.as_deref().unwrap_or(UNREASONED).to_owned()),
+            None => return Err("This timeline reads no holder history (world.holders), so it cannot filter by country.".to_owned().into()),
+            Some(Side::Without(why)) => return Err(why.to_string().into()),
+            Some(Side::Read(state)) if state.missing.is_some() => return Err(state.missing.as_deref().unwrap_or(UNREASONED).to_owned().into()),
             Some(Side::Read(_)) => {}
         }
         let tenancy = countries.tenancy().ok_or("This timeline reads no holder history (world.holders), so it cannot filter by country.")?;
@@ -301,10 +301,10 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         }
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let first = slice.window.first;
     let target = hour.min(slice.through).max(first);
     let base = model.hour;
@@ -317,7 +317,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
         });
     if quiet {
         let delta = TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() };
-        return model.apply(&delta).map_err(|e| e.to_string());
+        return model.apply(&delta).map_err(views::not_built);
     }
     *model = project(options, slice, beside, target)?;
     Ok(())

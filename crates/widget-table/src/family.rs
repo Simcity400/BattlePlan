@@ -407,7 +407,11 @@ fn picked(model: &TableModel, column: &Arc<str>, tool: crate::layout::HeadTool) 
 fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Tooltip> {
     let look = model.spec().looks.get(column)?;
     let label = model.columns()[column].label.to_string();
-    let anchor = l.heads.iter().find(|h| h.column == column).map_or(l.body, |h| h.rect);
+    let head = l.heads.iter().find(|h| h.column == column);
+    if look.hint.is_none() && head.is_some_and(|h| h.whole) {
+        return None;
+    }
+    let anchor = head.map_or(l.body, |h| h.rect);
     let title = match crate::layout::head_unit(&label, look.unit.as_deref()) {
         Some(u) => format!("{label} ({u})"),
         None => label,

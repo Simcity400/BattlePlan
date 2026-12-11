@@ -352,7 +352,7 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     for (body, why) in missing {
         let (spoken, targets, hatched) = state(&body);
         assert_eq!(spoken, vec![format!("{} {why}", widget_core::body::STATE_NOT_RECORDED), "Change Time".to_owned()], "an unread reading says Not Recorded and its reason: {body:?}");
-        assert_eq!(targets, vec![Target::Action(Action::ChangeTime), Target::Note(why.into())], "a pinned widget offers only to change time, and its reason on hover: {body:?}");
+        assert_eq!(targets, vec![Target::Action(Action::ChangeTime)], "a pinned widget offers only to change time; its reason is on screen, so no hover repeats it: {body:?}");
         assert!(!hatched, "missing data is never a hatched box: {body:?}");
     }
 
@@ -374,12 +374,25 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     let why = "The total score multiplier is 0 in this recording, so the game gives every country a total score of 0.";
     let (spoken, targets, _) = state(&Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: Some("Every Country Scores 0".into()), why: Some(why.into()) } });
     assert_eq!(spoken, vec![format!("Every Country Scores 0 {why}")], "an empty state with a reason speaks it after its label");
-    assert_eq!(targets, vec![Target::Note(why.into())], "and offers it on hover");
+    assert!(targets.is_empty(), "a reason shown whole has no hover card repeating it");
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut out: Out<()> = Out::new();
+    let body = Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: Some("Every Country Scores 0".into()), why: Some(why.into()) } };
+    states::marks(&body, &body.text(&subject()), Rect::new(0.0, 0.0, 300.0, 60.0), &cx, &mut out);
+    let (_, short) = out.finish();
+    assert_eq!(short.targets.values().cloned().collect::<Vec<Target<()>>>(), vec![Target::Note(why.into())], "a body too short to say the reason offers it on hover");
     let pick = widget_core::body::Pick::new("rankBy", "land", "Rank By Land");
     let said = states::Nothing { said: Some("Every Country Scores 0"), why: Some(why), pick: Some(&pick), ranked: false };
     let (spoken, targets, _) = drawn(|cx, rect, out| states::nothing("bars", 0, &said, rect, cx, out));
     assert_eq!(spoken, vec![format!("Every Country Scores 0 {why}"), "Rank By Land".to_owned()], "a family's empty state that offers a choice speaks it as its one button");
-    assert_eq!(targets, vec![Target::Action(Action::Pick(pick.clone())), Target::Note(why.into())], "and the button carries the option it sets");
+    assert_eq!(targets, vec![Target::Action(Action::Pick(pick.clone()))], "and the button carries the option it sets");
+
+    let gone = "The chosen war is not in this recording at this hour.";
+    let (spoken, targets, hatched) = state(&widget_core::body::Blocked::Gone(widget_core::body::Ask::titled("Chosen War Not Found").because(gone).offering(Action::Choose("Choose A War"))).body());
+    assert_eq!(spoken, vec![format!("Chosen War Not Found {gone}"), "Choose A War".to_owned()], "a blocked state speaks its label, its reason, then its one control");
+    assert_eq!(targets, vec![Target::Action(Action::Choose("Choose A War"))], "the control is a button; the reason is on its face, so no hover repeats it");
+    assert!(!hatched, "a choice the user can make is never hatched as a gap");
 
     let (spoken, targets, _) = state(&Body::Choose { choice: widget_core::body::Choice::Country { prompt: None } });
     assert_eq!(spoken, vec!["Choose Country".to_owned()], "the body is its one action, never a sentence repeating it");
@@ -2047,9 +2060,9 @@ fn a_widget_reports_each_dash_and_plain_partial_it_draws_to_the_recording_once_u
     assert_eq!(drawn, vec![widget_core::missing::DASH.to_owned(), "Arvenia".to_owned()], "a missing name is a dash and a partial one is plain");
     let mut met: Vec<(String, Vec<String>)> = recording.groups().into_iter().map(|g| (g.reason, g.data.into_iter().map(|(data, _)| data).collect())).collect();
     met.sort();
-    let both = || vec!["Name".to_owned(), "naval losses".to_owned()];
+    let both = || vec!["Army size".to_owned(), "Name".to_owned()];
     let expected: Vec<(String, Vec<String>)> = ["name read late at hour 1", "name read late at hour 2", "no name at hour 1", "no name at hour 2"].into_iter().map(|r| (r.to_owned(), both())).collect();
-    assert_eq!(met, expected, "each distinct reason once, under the widget's subject and the figure's label, and nothing after the recording is left");
+    assert_eq!(met, expected, "each distinct reason once, under the widget's title and the figure's label, and nothing after the recording is left");
 }
 
 struct Stilled;
@@ -2915,6 +2928,17 @@ fn activating_a_state_prompt_by_keyboard_or_semantic_key_emits_the_same_intent_a
     let details = semantics.iter().find(|n| n.role == Role::Button && n.name == "Details").expect("Details button");
     assert_eq!(panel.activate(&cx, details.key), vec![Intent::State(Action::Details { technical: "missing unit".into() })]);
     assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), vec![Intent::State(Action::Retry(Retry::Stream))]);
+
+    let toggle = Action::Pick(widget_core::body::Pick::toggle("showFactories", true, "Show Factories"));
+    panel.set_body(widget_core::body::Blocked::Choose(widget_core::body::Ask::titled("No Columns Chosen").offering(toggle.clone())).body());
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), vec![Intent::State(toggle.clone())], "a blocked state's one control is reached by keys");
+    let shown = panel.semantics().into_iter().find(|n| n.role == Role::Button && n.name == "Show Factories").expect("the toggle is a button");
+    assert_eq!(panel.activate(&cx, shown.key), vec![Intent::State(toggle)], "and by its semantic key, as a click");
+
+    panel.set_body(widget_core::body::Blocked::Gone(widget_core::body::Ask::titled("Level Not Found").offering(Action::Back("Leave Panther".into()))).body());
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), Vec::<Intent>::new(), "leaving a level is the panel's own step, never sent to the app");
 }
 
 struct Opener;
@@ -3035,6 +3059,10 @@ fn axis_ticks_drop_decimals_only_when_every_tick_is_whole() {
     assert_eq!(widget_core::paint::tick_labels(&at(&[0, 5, 10, 15, 20], 0), &two), ["0", "5", "10", "15", "20"], "5, not 5.00");
     let mixed = widget_core::paint::tick_labels(&at(&[0, 25, 50], 1), &two);
     assert!(mixed.iter().any(|l| l.contains('.')), "a fractional tick keeps every tick's decimals so they line up: {mixed:?}");
+    assert_eq!(widget_core::paint::tick_labels(&at(&[0, 5, 10], 1), &widget_core::Format::Integer), ["0", "0.5", "1"], "a label that rounding would repeat takes the precision that tells it apart");
+    let days = widget_core::paint::tick_labels(&at(&[0, 12, 24], 0), &widget_core::Format::Date);
+    let named: Vec<&String> = days.iter().filter(|l| !l.is_empty()).collect();
+    assert!(named.iter().enumerate().all(|(i, l)| !named[..i].contains(l)), "a label no precision tells apart is left off its tick, never repeated: {days:?}");
 }
 
 #[test]

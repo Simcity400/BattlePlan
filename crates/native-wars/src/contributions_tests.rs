@@ -421,13 +421,13 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
     assert_eq!(model.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), [key("30.0", 0).as_str()], "choosing X03 as viewpoint picks war 30.0");
 
     let bystander = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("X05"))))]).unwrap();
-    assert!(project(&bystander, &hours[&40], &dataset::rows::population(&hours[&40]), &b40, 40).unwrap().spec.0.empty.as_ref().map(|e| e.label()).is_some_and(|e| e.contains("X05")), "a country in no recorded war is said as a fact, naming it");
+    assert!(project(&bystander, &hours[&40], &dataset::rows::population(&hours[&40]), &b40, 40).unwrap_err() == views::choices::not_here(&crate::war_choice::WAR_OPTION, crate::war_choice::NOT_IN_A_LISTED_WAR), "a country in no recorded war does not apply here, said as a fact in the game's terms, with the war chooser");
 
     let s20 = side_at(20);
     let b20 = views::Beside::new(view.beside(), &s20);
     assert_eq!(
         project(&by_war, &hours[&20], &dataset::rows::population(&hours[&20]), &b20, 20).unwrap_err(),
-        "War 30.0 is not in this recording at this hour, so this view draws nothing",
+        views::choices::chosen_gone(&crate::war_choice::WAR_OPTION, false),
         "before a chosen war begins, the named state says it is not at this hour"
     );
 
@@ -445,7 +445,7 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
 
     let s5 = side_at(5);
     let b5 = views::Beside::new(view.beside(), &s5);
-    assert_eq!(project(&options, &hours[&5], &dataset::rows::population(&hours[&5]), &b5, 5).unwrap().spec.0.empty.as_ref().map(|e| e.label()), Some(NO_WAR), "not being at war is said as a fact");
+    assert_eq!(project(&options, &hours[&5], &dataset::rows::population(&hours[&5]), &b5, 5).unwrap_err(), views::choices::not_here(&crate::war_choice::WAR_OPTION, NO_WAR), "not being at war is said as a fact, with the war chooser beside it");
 }
 
 #[test]
@@ -506,6 +506,6 @@ fn sides_table_shows_two_panes_with_leads_ten_shares_totals_raw_tips_war_choice_
     let b20 = views::Beside::new(view.beside(), &s20);
     assert_eq!(
         project(&by_war, &hours[&20], &dataset::rows::population(&hours[&20]), &b20, 20).unwrap_err(),
-        "War 30.0 is not in this recording at this hour, so this view draws nothing"
+        views::choices::chosen_gone(&crate::war_choice::WAR_OPTION, false)
     );
 }

@@ -164,7 +164,7 @@ fn naval_losses_count_ships_and_convoys_lost_and_sunk_by_each_country_from_when_
     assert_eq!(cell(h5, "MNN#1", "sunk:ships"), &at_least(3, &format!("{retention} {uncounted}")));
     assert_eq!(cell(h5, "KRR#0", "sunk:convoys"), &count(5), "convoys keep their own retention");
 
-    assert!(by_hour[&6].missing.as_deref().is_some_and(|why| why.starts_with("Naval losses are not known at this hour")));
+    assert_eq!(by_hour[&6].missing.as_deref(), Some("Naval losses are not recorded at this hour"), "an hour the loss totals were not read is refused by name");
     assert!(matches!(stream.dark(6), Some(Dark::Blind(_))));
     assert_eq!(cell(&by_hour[&7], "KRR#0", "lost:ships"), &at_least(3, &retention));
     assert!(by_hour[&(GAP as i32)].missing.is_some());

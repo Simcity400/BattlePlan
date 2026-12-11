@@ -275,6 +275,7 @@ pub struct Placed {
     pub hit: Rect,
     pub look: Look,
     pub name: String,
+    pub label: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -294,6 +295,30 @@ pub struct FrameLayout {
 }
 
 
+impl FrameLayout {
+    pub fn shifted(self, dx: f32) -> Self {
+        let by = |r: Rect| Rect::new(r.x0 + dx, r.y0, r.x1 + dx, r.y1);
+        let placed = |p: Placed| {
+            let look = match p.look {
+                Look::Chip { text, flag, chevron, mark, glyph, date } => Look::Chip { text, flag: flag.map(by), chevron, mark: mark.map(by), glyph: glyph.map(|(r, i)| (by(r), i)), date },
+                Look::Menu => Look::Menu,
+            };
+            Placed { rect: by(p.rect), hit: by(p.hit), look, ..p }
+        };
+        FrameLayout {
+            body: by(self.body),
+            grip: self.grip.map(by),
+            icon: self.icon.map(by),
+            back: self.back.map(by),
+            title: self.title.map(|(x, t)| (x + dx, t)),
+            measure: self.measure.map(placed),
+            summary: self.summary.map(|(x, t)| (x + dx, t)),
+            controls: self.controls.into_iter().map(placed).collect(),
+            ..self
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KeyStop {
     Panel,
@@ -307,12 +332,20 @@ pub struct FrameImpl {
     pub marks: fn(&FrameContent, &FrameLayout, Option<FrameControl>, bool, bool, &Ctx<'_>, &mut Out<()>),
     pub ring: fn(&FrameLayout, KeyStop, Option<Rect>, &Ctx<'_>, &mut Out<()>),
     pub tag: fn(Key, Rect, &str, &Ctx<'_>, &mut Out<()>),
+    pub rail: fn(Key, (Rect, Rect), &Ctx<'_>, &mut Out<()>),
 }
 
 static FRAME_IMPL: std::sync::OnceLock<FrameImpl> = std::sync::OnceLock::new();
 
 pub fn register(frame: FrameImpl) {
     let _ = FRAME_IMPL.set(frame);
+}
+
+pub fn layout_in(content: &FrameContent, (width, height): (f32, f32), show_summary: bool, column: Option<f32>, cx: &Ctx<'_>) -> FrameLayout {
+    match column.filter(|c| *c < width) {
+        Some(c) => FrameLayout { width, ..layout(content, c, height, show_summary, cx).shifted(f32::midpoint(width - c, 0.0).round()) },
+        None => layout(content, width, height, show_summary, cx),
+    }
 }
 
 pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx: &Ctx<'_>) -> FrameLayout {
@@ -328,6 +361,11 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
 pub fn tag<T: Hash + Clone>(key: Key, rect: Rect, tag: &str, cx: &Ctx<'_>, out: &mut Out<T>) {
     let f = FRAME_IMPL.get().expect("widget frame implementation was not registered; call widget_frame::install()");
     out.with_frame_out(|frame_out| (f.tag)(key, rect, tag, cx, frame_out));
+}
+
+pub fn rail<T: Hash + Clone>(key: Key, (rail, chrome): ((Rect, Rect), scene_marks::Stamp), cx: &Ctx<'_>, out: &mut Out<T>) {
+    let f = FRAME_IMPL.get().expect("widget frame implementation was not registered; call widget_frame::install()");
+    out.group(key, crate::paint::drawn_stamp((crate::paint::rect_bits(rail.0), crate::paint::rect_bits(rail.1), chrome)), |out| out.with_frame_out(|frame_out| (f.rail)(key, rail, cx, frame_out)));
 }
 
 pub fn ring<T: Hash + Clone>(l: &FrameLayout, stop: KeyStop, at: Option<Rect>, cx: &Ctx<'_>, out: &mut Out<T>) {

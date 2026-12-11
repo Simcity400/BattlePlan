@@ -115,7 +115,7 @@ fn totals(beside: &Beside<'_>, measure: &str, since: Option<i32>, until: Option<
     grouped(period.end, |_, key| period.value(key, column), amount_format(), label, unlinked)
 }
 
-fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, String> {
+fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, views::Blocked> {
     let measure = options.choice(MEASURE.name);
     let chosen = Chosen::of(options);
     let (flows, unit) = match Period::of(options) {

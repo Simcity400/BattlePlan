@@ -2518,6 +2518,15 @@ fn incomplete_or_wrong_relation_and_faction_tables_never_pass() {
 fn game_score_extended_oracle_compares_every_country_and_records_empty_wings() {
     let (mut frame, mut saved, membership, _) = fixture();
     add_country(&mut frame, &mut saved, 201, 8, b"BBB");
+    let defines = content_reader_defines::defines::Defines::new().unwrap();
+    defines
+        .load(
+            "common/defines/00_defines.lua",
+            b"NDefines = { NCountry = { COUNTRY_SCORE_MULTIPLIER = 0, ARMY_SCORE_MULTIPLIER = 0, \
+              NAVY_SCORE_MULTIPLIER = 0, AIR_SCORE_MULTIPLIER = 0, INDUSTRY_SCORE_MULTIPLIER = 0, \
+              PROVINCE_SCORE_MULTIPLIER = 0 } }",
+        )
+        .unwrap();
     let run = |frame: &DecodedFrame| {
         let mut report = Report::default();
         report.record_tables(frame);
@@ -2529,7 +2538,7 @@ fn game_score_extended_oracle_compares_every_country_and_records_empty_wings() {
                 base_resources: Err("unused".into()),
                 railway_adjacency: Err("unused".into()),
                 buildings: Err("unused".into()),
-                defines: Err("unused".into()),
+                defines: Ok(&defines),
                 raid_graph: Err("unused".into()),
                 equipment: Err("unused".into()),
                 leader_traits: Err("unused".into()),

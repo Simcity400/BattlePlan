@@ -18,8 +18,8 @@ pub(super) struct Links {
     pub(super) covered: bool,
 }
 
-fn event_key(kind: u32, id: u32, instance: u32, receiver: u32) -> u128 {
-    u128::from(kind) << 96 | u128::from(id) << 64 | u128::from(instance) << 32 | u128::from(receiver)
+fn event_key(kind: u32, id: u32, instance: u32) -> u128 {
+    u128::from(kind) << 96 | u128::from(id) << 64 | u128::from(instance) << 32
 }
 
 fn number(view: &TableView<'_>, column: usize, slot: u32) -> io::Result<u64> {
@@ -117,11 +117,7 @@ impl Open {
             links.generation = Some(event.generation);
         }
         let Some(script) = event.script else { return Ok(None) };
-        let receiver = match event.source {
-            Source::ScriptEvent | Source::NewsEvent => event.target.id,
-            _ => event.actor.id,
-        };
-        let dispatch = script.native_event.zip(script.instance).map(|(native, instance)| event_key(native.kind, native.id, instance, receiver));
+        let dispatch = script.native_event.zip(script.instance).map(|(native, instance)| event_key(native.kind, native.id, instance));
         let decision = token.filter(|token| !token.is_empty() && links.covered).map(|token| -> Fact { (event.actor.id, token.into(), script.country_target, script.numeric_target) });
         let own = u128::from(event.generation) << 64 | u128::from(event.sequence);
         Ok(match event.source {

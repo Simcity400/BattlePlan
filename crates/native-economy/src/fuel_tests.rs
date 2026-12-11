@@ -99,7 +99,7 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     let h0 = at(&states, 0);
     let sides = [Side::Read(Arc::new(at(&countries, 0).clone()))];
     let beside = Beside::new(BARS_VIEW.beside(), &sides);
-    assert_eq!(program(&country(&BARS_VIEW, None), h0, &h0.population, &beside, 0).unwrap_err(), PROMPT);
+    assert_eq!(program(&country(&BARS_VIEW, None), h0, &h0.population, &beside, 0).unwrap_err(), views::common::choose_country());
 
     let model = program(&country(&BARS_VIEW, Some("KRR")), h0, &h0.population, &beside, 0).unwrap();
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();

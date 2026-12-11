@@ -206,6 +206,40 @@ fn item_8_a_projection_error_lasts_while_its_inputs_do_and_clears_the_picture() 
 }
 
 #[test]
+fn a_view_that_cannot_draw_says_why_in_its_own_kind_and_only_a_missing_reading_reads_not_recorded() {
+    use views::{Ask, Blocked};
+    use widget_core::body::{Action, BodyKind, Pick, Subject};
+    crate::install();
+    widget_frame::install();
+    let kit = Kit::new();
+    let base = crate::tests::view("factories", "country");
+    let cases: [(views::PerHour<widget_models::table::TableModel>, BodyKind, &str, Option<&str>); 5] = [
+        (|_, _, _, _, _| Err(Blocked::Choose(Ask::titled("No Columns Chosen").offering(Action::Pick(Pick::toggle("showFactories", true, "Show Factories"))))), BodyKind::Choose, "No Columns Chosen", Some("Show Factories")),
+        (|_, _, _, _, _| Err(Blocked::Gone(Ask::titled("Chosen War Not Found").because("The chosen war is not in this recording at this hour.").offering(Action::Choose("Choose A War")))), BodyKind::Gone, "Chosen War Not Found", Some("Choose A War")),
+        (|_, _, _, _, _| Err(Blocked::NoMatch(Ask::titled("No Matching Battles").offering(Action::Pick(Pick::every("country", "Clear Filter"))))), BodyKind::NoMatch, "No Matching Battles", Some("Clear Filter")),
+        (|_, _, _, _, _| Err(Blocked::NotHere(Ask::titled("No Faction").because("Not in a faction at this date.").offering(Action::Choose("Choose A Faction")))), BodyKind::NotHere, "No Faction", Some("Choose A Faction")),
+        (|_, _, _, _, _| Err(Blocked::not_recorded("Factories were not recorded at this hour")), BodyKind::NotRecorded, "Not Recorded", None),
+    ];
+    let subject = Subject { subject: "factories".to_owned(), things: "factories".to_owned(), loading_label: None, pinned: false };
+    for (program, kind, title, control) in cases {
+        let view: &'static views::View = Box::leak(Box::new(views::View { family: views::Family::Table, program: views::Program::Table(program), ..*base }));
+        let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("BBB"))))]).unwrap();
+        let mut page = Page::new(vec![Placement { key: 0, view, options, rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap();
+        let held = factories(&["AAA", "BBB"]);
+        let mut store = Scripted { answer: move |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, content: Content::Table(Arc::clone(&held)) }, reads: 0 };
+        let c = clock(10.0, 0.0, false, 0);
+        page.read(&mut store, &c);
+        page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
+        let body = page.hosted(0).body();
+        assert_eq!(body.kind(), kind, "{body:?}");
+        let said = body.text(&subject);
+        assert_eq!(said.title.as_deref(), Some(title), "the state is named for what blocks it: {body:?}");
+        assert_eq!(said.actions.iter().map(Action::label).collect::<Vec<_>>(), control.into_iter().collect::<Vec<_>>(), "with its one control, or none for a missing reading");
+        assert_eq!(kind == BodyKind::NotRecorded, matches!(body, Body::NotRecorded { .. }), "only a reading the recording lacks is shown as Not Recorded");
+    }
+}
+
+#[test]
 fn item_8_a_dataset_refusal_is_shown_as_itself() {
     crate::install();
     widget_frame::install();

@@ -19,7 +19,7 @@ use replay_data::rows::{
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Side, View};
 use widget_data::model::{Cell, Column, Paint, RowKey, Table};
-use widget_data::{Fixed, Reason, Text, TextValue, Value};
+use widget_data::{Fixed, Text, TextValue, Value};
 use widget_models::table::TableCell;
 
 const BLIND_HOUR: u32 = 15;
@@ -411,7 +411,7 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
     let page_gone = baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&opt_gone) });
     let gone = (program.project)(&opt_gone, &page_gone, &beside, 24);
     assert!(gone.is_err(), "an unrecorded division reports a named error");
-    assert!(Reason::new(gone.unwrap_err()).is_ok());
+    assert!(matches!(gone.unwrap_err(), views::Blocked::Gone(_)));
 }
 
 #[test]

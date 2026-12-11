@@ -1369,7 +1369,14 @@ impl ShardWorker {
         Ok(())
     }
 
-    fn finish(self, through: Hour) -> io::Result<FormShard> {
+    fn finish(mut self, through: Hour) -> io::Result<FormShard> {
+        if let WorkerKind::Datasets { datasets, .. } = &mut self.kind {
+            let (reg, rw) = self.writer.run_with_forms();
+            let mut ft = FormTables::new(reg, rw);
+            for dataset in datasets.iter_mut() {
+                RecordedForms::end(dataset, &mut ft, through)?;
+            }
+        }
         self.writer.finish(through)
     }
 }
@@ -1472,6 +1479,7 @@ fn rebuild_run(
                     bytes: Vec::new(),
                     carry: None,
                     reseed: false,
+                    at_load: None,
                 });
             }
         }
@@ -1579,7 +1587,9 @@ fn rebuild_run(
                 for (i, &(b, d)) in carried_locs.iter().enumerate() {
                     if let Some(Ok(read)) = outcomes[i] {
                         let dataset = &mut buckets[b][d];
-                        dataset.fold.joined(dataset::fold::Seam { last: parent.dir().through, first });
+                        dataset.fold.joined(dataset::fold::Seam { last: parent.dir().through, first, handed: read });
+                        dataset.at_load = RecordedForms::prepare_at_load(dataset, (file, &parent), first, read, facts);
+                        RecordedForms::take_up_at_load(dataset, branch_links::run_counters(src, dir, first));
                         for hour in carry::gaps(read, first) {
                             dataset.fold.gap(hour);
                         }
@@ -1616,6 +1626,7 @@ fn rebuild_run(
                         Some(Err(why)) => {
                             let dataset = &mut buckets[b][d];
                             dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
+                            dataset.at_load = None;
                             Err(why)
                         }
                         None => Ok(()),

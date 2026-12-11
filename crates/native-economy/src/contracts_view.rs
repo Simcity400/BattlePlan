@@ -33,7 +33,7 @@ const LOOK: TableLook = TableLook {
 
 pub const LINK: Link = Link { detail: crate::market::DETAIL, subject: Subject::Key(|key| Some(format!("{}{key}", crate::market::CONTRACT_SUBJECT))) };
 
-fn contracts_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn contracts_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     linked(&LOOK, &LINK, options, state, population, beside, hour)
 }
 

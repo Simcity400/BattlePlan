@@ -8,6 +8,7 @@ use widget_core::art::unshown;
 use widget_core::ctx::readable_on;
 use widget_core::legend_at::{self, LegendAt};
 use widget_core::model::{Cell, RowKey, Table, Valid};
+use widget_core::series::Dealt;
 use widget_core::stamp::{row_stamp, unchanged};
 use widget_core::{Art, Ctx, Family, ListState, Previous, Rows, Shown, TextValue, Value};
 
@@ -552,14 +553,14 @@ fn self_shown(model: &MatrixModel) -> bool {
     model.rows.rows().iter().any(|r| model.columns.position(&r.key).is_some())
 }
 
-fn legend_of(model: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Legend {
+fn legend_of(model: &MatrixModel, census: &Census, series: &Dealt<Arc<str>>, cx: &Ctx<'_>) -> Legend {
     let st = &cx.styles.heat_matrix;
     let spec = &model.spec.0;
     let mut entries: Vec<Entry> = spec
         .categories
         .iter()
         .map(|c| {
-            let look = Sample::Fill(legend::category_colour(c, cx).unwrap_or_else(|| cx.ink(st.track_ground)));
+            let look = Sample::Fill(legend::category_colour(c, series, cx).unwrap_or_else(|| cx.ink(st.track_ground)));
             Entry { label: c.label.to_string(), look, id: Some(c.key.clone()), hidden: widget_core::legend_toggle::is_hidden(&spec.hidden, &c.key) }
         })
         .collect();
@@ -577,7 +578,7 @@ fn legend_of(model: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Legend {
     Legend { states: legend::states(&census.seen, false), ramp, unit: None, entries, states_last: false, open: false }
 }
 
-fn look_of(cell: &CellFacts<'_>, hidden: &[Arc<str>], now: &Census, next: Option<(&CellFacts<'_>, &Census)>, cx: &Ctx<'_>) -> (CellLook, Shown) {
+fn look_of(cell: &CellFacts<'_>, hidden: &[Arc<str>], now: &Census, next: Option<(&CellFacts<'_>, &Census)>, series: &Dealt<Arc<str>>, cx: &Ctx<'_>) -> (CellLook, Shown) {
     if cell.own {
         return (CellLook::Own, Shown::Exact);
     }
@@ -610,7 +611,7 @@ fn look_of(cell: &CellFacts<'_>, hidden: &[Arc<str>], now: &Census, next: Option
         }
         Said::Word(w) if is_dash(w) => (CellLook::Nothing, Shown::Exact),
         Said::Word(_) => (CellLook::Track, Shown::Exact),
-        Said::Category(c) => (legend::category_colour(c, cx).map_or(CellLook::Track, CellLook::Fill), Shown::Exact),
+        Said::Category(c) => (legend::category_colour(c, series, cx).map_or(CellLook::Track, CellLook::Fill), Shown::Exact),
     }
 }
 
@@ -656,6 +657,7 @@ struct Frame<'a> {
     census: &'a Census,
     next_census: Option<&'a Census>,
     compact: &'a [bool],
+    series: &'a Dealt<Arc<str>>,
 }
 
 fn place_row(f: &Frame<'_>, i: usize, y: f32, cx: &Ctx<'_>) -> PlacedRow {
@@ -690,7 +692,7 @@ fn place_row(f: &Frame<'_>, i: usize, y: f32, cx: &Ctx<'_>) -> PlacedRow {
         let column = m.columns.rows()[c].key.0.clone();
         let cf = facts::cell(m, i, &column);
         let nf = next_row.filter(|(n, _)| n.columns.position(&RowKey(column.clone())).is_some()).map(|(n, j)| facts::cell(n, j, &column));
-        let (look, shown) = look_of(&cf, &m.spec.0.hidden, f.census, nf.as_ref().zip(f.next_census), cx);
+        let (look, shown) = look_of(&cf, &m.spec.0.hidden, f.census, nf.as_ref().zip(f.next_census), f.series, cx);
         let rect = Rect::new(x + half, y + half, x + g.cw - half, y + g.ch - half);
         let label = cell_label(&cf, &look, rect, m, f.census, f.compact.get(k).copied().unwrap_or(true), cx);
         let col_name = facts::column_head(m, c).name.drawn;
@@ -869,7 +871,8 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let next_sums = next.map(|n| Sums::of(n, cx));
     let census = sums.tally.census(&base.spec.0.scale);
     let next_census = next.zip(next_sums.as_ref()).map(|(n, s)| s.tally.census(&n.spec.0.scale));
-    let legend = Legend { open: state.legend_open, ..legend_of(base, &census, cx) };
+    let series = legend::categories(&base.spec.0.categories, cx.tokens);
+    let legend = Legend { open: state.legend_open, ..legend_of(base, &census, &series, cx) };
     let geo = geometry(base, body, &legend, &sums, cx);
     let shown = match dragged_order(base, state, &geo).and_then(|o| reordered(base, &o)) {
         Some(m) => Some(Arc::new(m)),
@@ -938,7 +941,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         prev_model = Some(p.model);
         prev_next = p.next;
     }
-    let frame = Frame { model: m, next, geo: &geo, slots: &slots, census: &census, next_census: next_census.as_ref(), compact: &compact };
+    let frame = Frame { model: m, next, geo: &geo, slots: &slots, census: &census, next_census: next_census.as_ref(), compact: &compact, series: &series };
     let mut visible = Vec::with_capacity(row_slots.len());
     for &(i, y) in &row_slots {
         let key = &m.rows.rows()[i].key;

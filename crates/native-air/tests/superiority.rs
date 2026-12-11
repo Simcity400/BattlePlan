@@ -390,10 +390,10 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     assert_eq!(vp_pinned_keys, ["12", "8", "7"], "the viewpoint pins its chosen regions first too");
 
     let vp_no_country = REGION.options([("mode".to_owned(), OptionValue::Choice(Arc::from("viewpoint")))]).unwrap();
-    assert_eq!(superiority_region::project(&vp_no_country, &view_hours[&0], &Population::default(), &beside, 0).unwrap_err(), superiority_region::CHOOSE_PROMPT);
-    assert!(superiority_region::project(&vp_opts("KZZ", "contested"), &view_hours[&0], &Population::default(), &beside, 0).unwrap_err().contains("KZZ"));
-    assert!(superiority_region::project(&vp_opts("KQD", "contested"), &view_hours[&0], &Population::default(), &beside, 0).unwrap_err().contains("More than one"));
-    assert!(superiority_region::project(&vp_opts("KQA", "contested"), &view_hours[&2], &Population::default(), &beside, 2).unwrap_err().contains("Air superiority is"));
+    assert_eq!(superiority_region::project(&vp_no_country, &view_hours[&0], &Population::default(), &beside, 0).unwrap_err(), views::common::choose_country());
+    assert!(superiority_region::project(&vp_opts("KZZ", "contested"), &view_hours[&0], &Population::default(), &beside, 0).unwrap_err() == views::common::country_absent(), "a country no slot holds is not here, with the chooser");
+    assert!(superiority_region::project(&vp_opts("KQD", "contested"), &view_hours[&0], &Population::default(), &beside, 0).unwrap_err() == views::common::shared_tag());
+    assert!(superiority_region::project(&vp_opts("KQA", "contested"), &view_hours[&2], &Population::default(), &beside, 2).unwrap_err().to_string().contains("Air superiority is"));
 
     let wing = |region: u32, wings: i64| AirRegionWingRow { region, wings };
     let wings_rec = recording(3, |s, h| match h {
@@ -431,7 +431,7 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     assert_eq!(pact.rows.cell(0, pact.rows.column(col::WHOLE).unwrap()), &fixed5(850_000), "the whole is the compared sides' total");
     let lone = superiority_region::project(&sides_opts(&["c:KQC", "f:99"]), &view_hours[&0], &Population::default(), &beside, 0).unwrap();
     assert!(lone.spec.0.warnings.iter().any(|w| w.contains("f:99")), "a chosen side the hour does not hold is named");
-    assert!(superiority_region::project(&sides_opts(&["f:99"]), &view_hours[&0], &Population::default(), &beside, 0).unwrap_err().contains("f:99"));
+    assert!(superiority_region::project(&sides_opts(&["f:99"]), &view_hours[&0], &Population::default(), &beside, 0).unwrap_err() == views::choices::chosen_gone(&native_air::superiority_sides::SIDES_OPTION, true), "a saved side the recording lacks is gone, with the chooser");
 
     let excluded_col = side_hours[&0].table.column(superiority_sides::COL_EXCLUDED).unwrap();
     let excluded: Vec<&Cell> = (0..side_hours[&0].table.len()).map(|row| side_hours[&0].table.cell(row, excluded_col)).collect();
@@ -469,7 +469,7 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     assert_eq!(pinned_outside.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["8", "7"]);
     assert!(matches!(pinned_outside.rows.cell(0, pinned_outside.rows.column(col::READOUT).unwrap()), Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == superiority_region::OUTSIDE_THEATRES), "a chosen region outside the theatres says so");
     let unknown = theatre_beside(Some("The regions of the air theatres are not known at this hour"));
-    assert_eq!(superiority_region::project(&theatre_opts(vec![]), &view_hours[&0], &Population::default(), &Beside::new(REGION.beside(), &unknown), 0).unwrap_err(), "The regions of the air theatres are not known at this hour");
+    assert_eq!(superiority_region::project(&theatre_opts(vec![]), &view_hours[&0], &Population::default(), &Beside::new(REGION.beside(), &unknown), 0).unwrap_err(), views::Blocked::from("The regions of the air theatres are not known at this hour"));
 }
 
 struct Hours {
@@ -693,7 +693,7 @@ fn superiority_timeline_follows_a_country_changing_slot_with_gaps_missing_and_st
     assert_eq!(drilled_68.lanes.cell(0, name_col), &known(superiority_timeline::FRIENDLY_SHARE), "so its lane names what it shows");
     assert_eq!(drilled_68.scores, model_68.scores, "with the region's own scores");
     let rooted = superiority_timeline::project(&into(&["99"], 1, Some("Nowhere Sound")), &played.slice(68), &beside, 68);
-    assert_eq!(rooted.err().as_deref(), Some("This recording has no Nowhere Sound."), "a widget rooted at a region the recording lacks says so by name");
+    assert_eq!(rooted.err(), Some(views::common::drill_gone("Nowhere Sound")), "a widget rooted at a region the recording lacks says so by name and offers the way out");
 
     let mut stepped = model_68;
     let step_gains = played.extend(&mut source, 71);
@@ -757,8 +757,8 @@ fn superiority_timeline_follows_a_country_changing_slot_with_gaps_missing_and_st
     assert_eq!(*in_theatre, *superiority_timeline::project(&theatre_opts, &played.slice(77), &theatre_beside, 77).unwrap(), "a change in a region outside the theatres steps nothing");
 
     let no_country = TIMELINE.options([]).unwrap();
-    assert!(superiority_timeline::project(&no_country, &played.slice(68), &beside, 68).unwrap_err().contains("Choose a country"));
-    assert!(superiority_timeline::project(&opts, &played.slice(68), &Beside::NONE, 68).unwrap_err().contains("world.holders"));
+    assert!(superiority_timeline::project(&no_country, &played.slice(68), &beside, 68).unwrap_err() == views::common::choose_country());
+    assert!(superiority_timeline::project(&opts, &played.slice(68), &Beside::NONE, 68).unwrap_err().to_string().contains("world.holders"));
 }
 
 fn sides_table(entries: &[(u32, &str, &str, u64, Paint)]) -> Arc<State> {

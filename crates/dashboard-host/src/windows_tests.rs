@@ -69,11 +69,11 @@ fn a_window_bucket_says_which_hours_were_recorded_dark_and_between_sessions() {
     assert!(!dark.is_empty() && dark.iter().all(|recorded| recorded.sum.flags & flag::MISSING != 0), "a bucket holding dark hours marks the recording's coverage missing there");
 }
 
-fn air_force_lines(options: &views::Options, slice: &views::Slice, beside: &views::Beside<'_>, hour: i32) -> Result<widget_core::model::Valid<widget_time_chart::TimeChartModel>, String> {
+fn air_force_lines(options: &views::Options, slice: &views::Slice, beside: &views::Beside<'_>, hour: i32) -> Result<widget_core::model::Valid<widget_time_chart::TimeChartModel>, views::Blocked> {
     views::series::chart(&native_world::lines::AIR_FORCE, &views::series::Lines::of(options, beside), slice, hour)
 }
 
-fn air_force_step(options: &views::Options, slice: &views::Slice, beside: &views::Beside<'_>, model: &mut widget_core::model::Valid<widget_time_chart::TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn air_force_step(options: &views::Options, slice: &views::Slice, beside: &views::Beside<'_>, model: &mut widget_core::model::Valid<widget_time_chart::TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     views::series::step(&native_world::lines::AIR_FORCE, &views::series::Lines::of(options, beside), slice, model, gains, hour)
 }
 

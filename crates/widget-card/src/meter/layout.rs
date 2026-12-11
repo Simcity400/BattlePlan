@@ -284,7 +284,8 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
     let next_rows = next.map(|n| (n, if n.rows.columns() == t.columns() { cols.clone() } else { Cols::of(&n.rows) }));
     let mut facts: Vec<Option<Facts<'_>>> = (first..last).map(|i| (!is_heading(t, &cols, i)).then(|| compose(t, &cols, spec, i))).collect();
     let widest = facts.iter().flatten().filter(|f| f.chip.is_none()).map(|f| figure_width(f, cx)).fold(0.0f32, f32::max);
-    let columns = Columns::fit(presence, widest, width, spec, cx);
+    let mut columns = Columns::fit(presence, widest, width, spec, cx);
+    columns.short = columns.note > 0.0 && facts.iter().flatten().any(|f| crate::meter::row::note_too_wide(f, columns.note, cx));
 
     let (mut kept, before) = match prior {
         Some(p) if p.columns == columns => {

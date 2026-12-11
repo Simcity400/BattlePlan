@@ -141,7 +141,6 @@ pub struct LegendEntry {
     pub pattern: Pattern,
     pub id: Option<Arc<str>>,
     pub hidden: bool,
-    pub art: Option<crate::Art>,
     pub size: Option<f64>,
     pub folded: Vec<String>,
 }
@@ -151,10 +150,6 @@ impl LegendEntry {
         let label = label.into();
         let label = if label.trim().is_empty() || label == crate::missing::DASH { crate::missing::NAME_NOT_RECORDED.to_owned() } else { label };
         Self { label, colour, ..Self::default() }
-    }
-
-    pub fn art(self, art: Option<crate::Art>) -> Self {
-        Self { art, ..self }
     }
 
     pub fn sized(self, size: Option<f64>) -> Self {
@@ -181,8 +176,7 @@ pub use crate::legend_toggle::{FEWER, MORE, more_label};
 
 fn swatch_room(e: &LegendEntry, cx: &Ctx<'_>) -> f32 {
     let l = &cx.styles.legend;
-    let art = if e.art.is_some() { l.art_width + l.swatch_gap } else { 0.0 };
-    if e.pattern == Pattern::Words { 0.0 } else { l.swatch + l.swatch_gap + art }
+    if e.pattern == Pattern::Words { 0.0 } else { l.swatch + l.swatch_gap }
 }
 
 fn entry_width(e: &LegendEntry, font: &scene_style::TypeStyle, cx: &Ctx<'_>) -> f32 {
@@ -379,13 +373,8 @@ pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entrie
             } else {
                 out.b.rect(k, sw, &swatch(e.colour, radius, cx));
             }
-            let mut tx = sw.x1 + l.swatch_gap;
-            if let Some(art) = &e.art {
-                let place = Rect::from_size(tx, (top + f32::midpoint(row_h, -l.art_height)).round(), l.art_width, l.art_height);
-                crate::art::art(out, k.child("art"), place, art, 0.0, cx);
-                tx = place.x1 + l.swatch_gap;
-            }
-            x = match cx.fit_beside(&e.label, l.font, (rect.x1 - tx).max(0.0), e.art.as_ref().is_some_and(crate::Art::is_flag)) {
+            let tx = sw.x1 + l.swatch_gap;
+            x = match cx.fit_words(&e.label, l.font, (rect.x1 - tx).max(0.0)) {
                 Some(t) => {
                     out.b.text(k.child("label"), Point::new(tx.round(), baseline(top, row_h, &t)), &t, if e.hidden { hidden_ink } else { ink });
                     if e.hidden {
@@ -443,7 +432,21 @@ pub fn tick_labels(ticks: &[Decimal], format: &Format) -> Vec<String> {
         })
         .collect();
     let labels = compact.filter(|labels| ticks.iter().zip(labels).any(|(d, l)| l.len() < tick_label(*d, format).len())).unwrap_or_else(|| ticks.iter().map(|d| tick_label(*d, format)).collect());
-    whole_ticks(labels)
+    let labels = whole_ticks(labels);
+    if !blurred(&labels) {
+        return labels;
+    }
+    let exact: Vec<String> = ticks.iter().map(|d| crate::format::format_exact(Fixed::new(d.units, d.scale).unwrap_or(Fixed::ZERO), format).unwrap_or_else(|_| tick_label(*d, format))).collect();
+    let mut kept: Vec<String> = Vec::with_capacity(exact.len());
+    for label in exact {
+        let repeated = kept.contains(&label);
+        kept.push(if repeated { String::new() } else { label });
+    }
+    kept
+}
+
+fn blurred(labels: &[String]) -> bool {
+    labels.iter().enumerate().any(|(i, l)| l.starts_with('<') || l.starts_with(&format!("{}<", crate::format::MINUS)) || labels[..i].contains(l))
 }
 
 fn zero_decimals(label: &str) -> Option<(usize, usize)> {

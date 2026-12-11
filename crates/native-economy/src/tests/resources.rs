@@ -11,7 +11,7 @@ use widget_data::{Fixed, Value};
 
 use super::*;
 use crate::resources::{COL_EXPORTED, COL_IMPORTED, COL_NET, COL_PRODUCED, COL_PRODUCTION, COL_PROJECTS, DATASET, RESOURCES};
-use crate::resources_view::{BARS_VIEW, NO_COUNTRY, NO_ROW};
+use crate::resources_view::{BARS_VIEW, NO_ROW};
 
 const RES_GONE: u32 = 10;
 const DEFS_GONE: u32 = 12;
@@ -181,10 +181,10 @@ fn resource_balance_bars_view_shows_the_whole_net_in_out_of_the_named_figures_so
     let beside = Beside::new(BARS_VIEW.beside(), &sides);
 
     let unbound = BARS_VIEW.options(Vec::new()).unwrap();
-    assert_eq!(program(&unbound, h0, &h0.population, &beside, 0).unwrap_err(), NO_COUNTRY);
+    assert_eq!(program(&unbound, h0, &h0.population, &beside, 0).unwrap_err(), views::common::choose_country());
 
     let missing_tag = BARS_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("ZZZ"))))]).unwrap();
-    assert!(program(&missing_tag, h0, &h0.population, &beside, 0).unwrap_err().contains("This country was not held"));
+    assert!(program(&missing_tag, h0, &h0.population, &beside, 0).unwrap_err() == views::common::country_absent());
 
     let krr = BARS_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
     let model = program(&krr, h0, &h0.population, &beside, 0).unwrap();

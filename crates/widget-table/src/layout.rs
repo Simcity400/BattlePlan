@@ -5,7 +5,7 @@ use scene_marks::{Color, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::{ColourRole, Density, TableStyle, TypeRole};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::date::format_date_range;
-use widget_core::model::{Darkness, Paint, RowKey};
+use widget_core::model::{Darkness, RowKey};
 use widget_core::series::{Dealt, SeriesColours};
 use widget_core::natural::Natural;
 use widget_core::stamp;
@@ -318,6 +318,7 @@ pub struct Head {
     pub sortable: bool,
     pub parts: Vec<(f32, ShapedText)>,
     pub scrolled: bool,
+    pub whole: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -960,7 +961,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     };
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
     let natural = match feed {
-        Some(_) => Natural::tall(tall),
+        Some(_) => Natural::size(cx.styles.card.row_max_width, tall),
         None => Natural::size(fit.natural * pane_count as f32 + gutter * (pane_count - 1) as f32, tall),
     };
     let max_scroll_x = (fit.content - fit.room).max(0.0);
@@ -1198,7 +1199,8 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     }
     let lead = if sorted.is_some() { arrow } else { 0.0 };
     let room = (x1 - x0 - lead).max(0.0);
-    let text = cx.fit_whole(crate::fit::head_label(model, c.column, room, cx), st.head_font, room);
+    let drawn = crate::fit::head_label(model, c.column, room, cx);
+    let text = cx.fit_whole(drawn, st.head_font, room);
     let ink = if sorted.is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.tertiary_ink) };
     let x = if c.end { x1 - text.width } else { x0 + lead };
     let unit = head_unit(&col.label, look.unit.as_deref()).and_then(|u| cx.fit_entire(u, TypeRole::Label, room)).map(|t| {
@@ -1226,7 +1228,8 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
         }
     }
     let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
-    Head { column: c.column, rect, text, x: x.round(), unit, arrow_x, ink, sorted, sortable, parts, scrolled: !c.pinned }
+    let whole = drawn == &*col.label && !text.truncated && !text.glyphs.is_empty() && (unit.is_some() || head_unit(&col.label, look.unit.as_deref()).is_none());
+    Head { column: c.column, rect, text, x: x.round(), unit, arrow_x, ink, sorted, sortable, parts, scrolled: !c.pinned, whole }
 }
 
 pub const FRESH: &str = "New Events";
@@ -1345,10 +1348,7 @@ fn series_of(model: &TableModel, cx: &Ctx<'_>) -> Dealt<RowKey> {
     let who: Vec<usize> = (0..model.columns().len()).filter(|&c| model.look(c).kind == Kind::Who).collect();
     let wanted = (0..model.len()).filter_map(|r| {
         who.iter().find_map(|&c| match model.rows.cell(r, c) {
-            TableCell::Who(w) => match w.paint {
-                Some(Paint::Series(n)) => Some((model.rows.key(r).clone(), n)),
-                _ => None,
-            },
+            TableCell::Who(w) => w.paint.map(|p| (model.rows.key(r).clone(), p)),
             _ => None,
         })
     });

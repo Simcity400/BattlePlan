@@ -31,11 +31,11 @@ fn figure(state: &State, row: usize, column: usize) -> Value {
     state.table.cell(row, column).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NOT_A_VALUE)))
 }
 
-fn branch_bars(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn branch_bars(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
-    let (slot, country) = chosen_slot(options, beside, PROMPT)?;
+    let (slot, country) = chosen_slot(options, beside)?;
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| format!("economy.fuel-consumers holds no {key} column"));
     let (name, paint, requested, received) = (col(dataset::NAME.key)?, col(dataset::PAINT.key)?, col(REQUESTED)?, col(RECEIVED)?);
@@ -60,7 +60,7 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
         shown += 1;
     }
     b.caption(country, (shown == 0).then_some(NONE_REQUESTED));
-    widget_models::bars::linked(b.build().map_err(|e| e.to_string())?, DETAIL, |_| true).map_err(|e| e.to_string())
+    widget_models::bars::linked(b.build().map_err(|e| e.to_string())?, DETAIL, |_| true).map_err(views::not_built)
 }
 
 fn words(value: &Value, format: &Format) -> TextValue {
@@ -96,11 +96,11 @@ fn look() -> Look {
 
 const PARTS: Parts = Parts::lines(Names::Labels(&FUEL_CONSUMERS));
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    widget_models::time_chart::linked(series::chart(&look(), &Lines::parts(options, beside, &PARTS), slice, hour)?, DETAIL, options.country(COUNTRY.name)).map_err(|e| e.to_string())
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
+    widget_models::time_chart::linked(series::chart(&look(), &Lines::parts(options, beside, &PARTS), slice, hour)?, DETAIL, options.country(COUNTRY.name)).map_err(views::not_built)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step(&look(), &Lines::parts(options, beside, &PARTS), slice, model, gains, hour)
 }
 

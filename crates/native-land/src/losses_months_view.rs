@@ -24,20 +24,20 @@ pub const TIME_AXIS: OptionSpec = views::chart::MONTH_AXIS;
 const WINDOW: OptionSpec = views::chart::WINDOW;
 const COLUMNS: OptionSpec = views::chart::COLUMNS;
 
-const MANPOWER: MonthTable<'static> = MonthTable { table: &LOSSES_MONTH_TOTALS, prompt: PROMPT, absent: ABSENT, names: None, measure: "Manpower Lost", unit: Some("Casualties"), nothing: "No Manpower Lost", none: "{country} lost no manpower in these months", fixed: Some(&["ground", "air", "navy"]), format: Format::Integer, decimals: 0, wrap: true };
+const MANPOWER: MonthTable<'static> = MonthTable { table: &LOSSES_MONTH_TOTALS, prompt: PROMPT, absent: ABSENT, names: None, measure: "Manpower Lost", unit: "Casualties", nothing: "No Manpower Lost", none: "{country} lost no manpower in these months", fixed: Some(&["ground", "air", "navy"]), format: Format::Integer, decimals: 0, wrap: true };
 
 const BY_GROUP: MonthTable<'static> = MonthTable { fixed: None, ..MANPOWER };
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let spec = if options.choice(MANPOWER_STACK.name) == "army-group" { &BY_GROUP } else { &MANPOWER };
     let chart = month_bars(spec, options, slice, beside, hour)?;
     match options.country(COUNTRY.name) {
-        Some(tag) => widget_models::time_chart::linked(chart, DETAIL, Some(tag)).map_err(|refusal| refusal.to_string()),
+        Some(tag) => widget_models::time_chart::linked(chart, DETAIL, Some(tag)).map_err(views::not_built),
         None => Ok(chart),
     }
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     *model = project(options, slice, beside, hour)?;
     Ok(())
 }
@@ -71,7 +71,7 @@ pub const EQUIPMENT_STACK: OptionSpec = OptionSpec {
 };
 
 const fn equipment(measure: &'static str, nothing: &'static str, none: &'static str) -> MonthTable<'static> {
-    MonthTable { table: &EQUIPMENT_LOSSES_MONTHS, prompt: PROMPT, absent: ABSENT, names: None, measure, unit: None, nothing, none, fixed: None, format: Format::Decimal1, decimals: 5, wrap: false }
+    MonthTable { table: &EQUIPMENT_LOSSES_MONTHS, prompt: PROMPT, absent: ABSENT, names: None, measure, unit: crate::equipment_losses_months::ITEMS, nothing, none, fixed: None, format: Format::Decimal1, decimals: 5, wrap: false }
 }
 
 static LEDGERS: [(&str, MonthTable<'static>); 4] = [
@@ -81,13 +81,13 @@ static LEDGERS: [(&str, MonthTable<'static>); 4] = [
     ("enemy", equipment("Enemy Losses Dealt", "No enemy losses dealt at this date.", "{country} destroyed no enemy equipment in these months")),
 ];
 
-fn project_equipment(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project_equipment(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let chosen = options.choice(LEDGER.name);
     let spec = LEDGERS.iter().find(|(ledger, _)| *ledger == chosen).map_or(&LEDGERS[0].1, |(_, spec)| spec);
     month_bars(spec, options, slice, beside, hour)
 }
 
-fn step_equipment(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step_equipment(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     *model = project_equipment(options, slice, beside, hour)?;
     Ok(())
 }

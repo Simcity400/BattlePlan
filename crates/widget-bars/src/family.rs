@@ -96,6 +96,10 @@ impl Family for Bars {
         layout::in_view(model, layout).map(|view| layout::foot_in_view(model, view))
     }
 
+    fn stops(_: &BarsModel, layout: &BarsLayout) -> Vec<(BarTarget, Rect)> {
+        layout.legend_stops.clone()
+    }
+
     fn empty(_: &BarsModel, layout: &BarsLayout) -> bool {
         layout.visible.is_empty()
     }
@@ -205,11 +209,9 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         .map(|(about, row)| {
             let row = match &about {
                 facts::About::Part(k) => {
-                    let art = model.spec.0.part_art.iter().find(|(key, _)| key == k).map(|(_, art)| art.clone());
-                    let row = row.art(art);
                     match facts.part_paint(k) {
                         Some(paint) => row.swatch(paint),
-                        None => row,
+                        None => row.art(model.spec.0.part_art.iter().find(|(key, _)| key == k).map(|(_, art)| art.clone())),
                     }
                 }
                 _ => row,

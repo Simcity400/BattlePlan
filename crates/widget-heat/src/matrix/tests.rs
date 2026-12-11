@@ -1149,7 +1149,7 @@ fn a_legend_entry_hides_its_colour_band_so_its_cells_draw_empty() {
     let p = panel_of(build(&[]), (900.0, 420.0), &cx);
     let l = p.layout().unwrap();
     let look = |l: &MatrixLayout, c: &str| l.placed(&RowKey::from("A")).unwrap().cells.iter().find(|x| &*x.column == c).unwrap().look;
-    let top = crate::legend::category_colour(&Category::on_ramp("broken", "Broken", crate::Ramp::Sequential, Fixed::integer(1)), &cx);
+    let top = crate::legend::category_colour(&Category::on_ramp("broken", "Broken", crate::Ramp::Sequential, Fixed::integer(1)), &widget_core::series::Dealt::default(), &cx);
     assert_eq!(Some(look(l, "B")), top.map(CellLook::Fill), "Broken is the top of the ramp, drawn as one colour that clears the mark floor");
     let (rect, id, _) = l.legend_marks.hits.iter().find(|h| &*h.1 == "broken").cloned().expect("the Broken key is a toggle");
     let at = Point::new(f32::midpoint(rect.x0, rect.x1), f32::midpoint(rect.y0, rect.y1));
@@ -1387,7 +1387,19 @@ fn every_ramp_cell_drawn_carries_its_figure_however_narrow_the_matrix() {
         assert!(bare.is_empty(), "at {w}: a cell shows its colour without its figure: {bare:?} cw {} ch {} rects {:?}", d.layout.geo.cw, d.layout.geo.ch, cells.iter().filter(|c| c.label.is_none()).map(|c| c.rect).collect::<Vec<_>>());
         let cut: Vec<&str> = cells.iter().filter(|c| c.rect.x1 > d.layout.geo.grid.width() + 1.0).map(|c| &*c.column).collect();
         assert!(cut.is_empty(), "at {w}: a column is cut at the grid's edge, so its figures read short: {cut:?}");
+        let g = &d.layout.geo;
+        let across = d.scene.painted_bounds(Key::of(("heat-matrix", "rail", "across")).child("thumb")).map(|(r, _)| r);
+        let hidden = d.layout.columns.len() < tags.len();
+        assert_eq!(across.is_some(), hidden, "at {w}: columns off to the side are told by the rail, and only then ({} of {} shown)", d.layout.columns.len(), tags.len());
+        if let Some(thumb) = across {
+            assert!(thumb.y0 >= g.grid.y1 && (thumb.width() - g.grid.width() * g.grid.width() / g.extent_x).abs() <= 1.0, "at {w}: the rail sits under the grid and its thumb is the share of columns in view: {thumb:?} grid {:?} extent {}", g.grid, g.extent_x);
+        }
     }
+    let short = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(420.0, 90.0));
+    let down = short.scene.painted_bounds(Key::of(("heat-matrix", "rail", "down")).child("thumb")).map(|(r, _)| r);
+    assert!(short.layout.rows_window.1 - short.layout.rows_window.0 < 4 && down.is_some_and(|t| t.x0 >= short.layout.geo.grid.x1), "rows cut off below are told by a rail beside the grid: {:?} {down:?}", short.layout.rows_window);
+    let tall = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(900.0, 300.0));
+    assert!(tall.scene.painted_bounds(Key::of(("heat-matrix", "rail", "down")).child("thumb")).is_none() && tall.scene.painted_bounds(Key::of(("heat-matrix", "rail", "across")).child("thumb")).is_none(), "a matrix that shows everything draws no rail");
 }
 
 #[test]

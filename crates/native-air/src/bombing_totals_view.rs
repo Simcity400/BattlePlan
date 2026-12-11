@@ -17,7 +17,7 @@ pub const RANK_BY: OptionSpec = OptionSpec {
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, RANK_BY];
 const READS: &[Read] = &[Read { dataset: &BOMBING_TOTALS, params: &[] }];
 
-fn project(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn project(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let spec = PairedSpec {
         left_col: TAKEN_COL.key,
         right_col: DEALT_COL.key,

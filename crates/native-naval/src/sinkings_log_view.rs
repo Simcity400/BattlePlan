@@ -56,7 +56,7 @@ fn who_at(labels: &Labels, cell: &Cell, at_hour: i32) -> Option<Who> {
     }
 }
 
-pub fn sinkings_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn sinkings_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
@@ -105,7 +105,7 @@ pub fn sinkings_table(options: &Options, page: &Page, beside: &Beside<'_>, hour:
         let why = views::log::none(options, COUNTRY.name, beside, page, |name| format!("{name} has lost no ship and sunk none"), "No ship has been sunk");
         t.empty(EMPTY, why.as_deref());
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
 pub static SHIPS_SUNK: View = View {

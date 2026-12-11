@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use game_base::calendar::first_hour_of_month;
 use proptest::prelude::*;
-use scene_marks::{Fades, Point, Rect, Role};
+use scene_marks::{Color, Fades, Point, Rect, Role};
 use widget_core::model::{Codec, Model, Paint, RowKey, Valid};
 use widget_core::testing::{Expected, KeptKit, Names, Poke, Refused, Step, expected_facts_hold, kept_matches_full};
 use widget_core::tooltip::TipValue;
@@ -232,6 +232,22 @@ fn a_categorical_lane_takes_its_legend_from_the_model() {
     assert!(lane.done.iter().any(|t| matches!(t.look, TileLook::Fill(_))));
     assert!(lane.live.iter().any(|t| t.look == TileLook::Track), "a category with no colour of its own shows the track");
 
+    let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer));
+    for (k, label, slot) in [("rain", "Rain", 0), ("snow", "Snow", 0), ("mud", "Mud", 2), ("sleet", "Sleet", 8)] {
+        b.category(Category::new(k, label, Some(Paint::Series(slot))));
+    }
+    b.lane("r", LaneHead::named("Ardennes")).run("r", s, Some(s + 9), Tile::Category("rain".into())).run("r", s + 10, None, Tile::Category("snow".into()));
+    let m = b.build().unwrap();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(600.0, 200.0));
+    let keyed: Vec<(&str, Color)> = d.layout.legend.entries.iter().filter_map(|e| if let crate::legend::Sample::Fill(c) = e.look { Some((e.label.as_str(), c)) } else { None }).collect();
+    assert_eq!(keyed.len(), 4, "{keyed:?}");
+    let apart = |a: Color, b: Color| scene_style::series_apart(scene_style::Srgb8::new(a.r(), a.g(), a.b()), scene_style::Srgb8::new(b.r(), b.g(), b.b()));
+    for (n, (a, ca)) in keyed.iter().enumerate() {
+        assert!(keyed[n + 1..].iter().all(|(_, cb)| apart(*ca, *cb)), "{a} looks like another category: {keyed:?}");
+    }
+    let tiles: Vec<Color> = d.layout.visible[0].done.iter().chain(&d.layout.visible[0].live).filter_map(|t| if let TileLook::Fill(c) = t.look { Some(c) } else { None }).collect();
+    assert_eq!(tiles, [keyed[0].1, keyed[1].1], "each tile is drawn in its category's key colour");
+
     for mode in [scene_style::Mode::Dark, scene_style::Mode::Light] {
         let kit = Kit::of(mode);
         let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer));
@@ -319,7 +335,7 @@ fn a_narrow_lane_name_shows_whole_or_cut_after_a_whole_word_and_never_inside_one
         let t: String = t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect();
         assert!(names.contains(&t.as_str()), "a wide frame has room for every lane's whole name: {t:?}");
     }
-    assert!(wide.layout.geo.plot.width() >= kit.styles.heat_lanes.plot_keep_width, "and its plot keeps its reading width");
+    assert!(wide.layout.geo.plot.width() >= kit.styles.frame.plot_keep_width, "and its plot keeps its reading width");
     assert_eq!(tile, body(520.0, 220.0).x0 + kit.styles.heat_lanes.name_width, "a tile keeps its name column");
 }
 

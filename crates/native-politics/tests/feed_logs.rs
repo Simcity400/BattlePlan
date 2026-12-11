@@ -217,7 +217,7 @@ fn feed(hour: u32) -> Vec<FeedEventRow> {
                 numeric_target: Some(7),
                 ..edge(1, h, feed_logs::SELECTED, KRR, 0, "synth_dec_bridge")
             },
-            edge(2, h, feed_logs::SCRIPT_EVENT, KRR, MNN, "synth_event_flood"),
+            FeedEventRow { instance: Some(FLOOD), ..edge(2, h, feed_logs::SCRIPT_EVENT, KRR, MNN, "synth_event_flood") },
             FeedEventRow { days: Some(15), instance: Some(50), lifecycle: Some(0), numeric_target: Some(-1), ..edge(8, h, feed_logs::ACTIVATED, KRR, 0, "synth_dec_mission") },
         ],
         2 => vec![
@@ -229,17 +229,54 @@ fn feed(hour: u32) -> Vec<FeedEventRow> {
             FeedEventRow { opener: Some(8), instance: Some(50), lifecycle: Some(2), ..edge(9, h, feed_logs::TIMED_OUT, KRR, 0, "synth_dec_mission") },
             FeedEventRow { days: Some(10), instance: Some(60), lifecycle: Some(4), ..edge(10, h, feed_logs::ACTIVATED, MNN, 0, "synth_dec_abort") },
         ],
-        3 => vec![FeedEventRow { opener: Some(2), option: Some(1), ..edge(4, h, feed_logs::EVENT_OPTION, MNN, 0, "synth_event_flood") }],
-        5 => vec![FeedEventRow { opener: Some(1), ..edge(5, h, feed_logs::COMPLETED, KRR, 0, "synth_dec_bridge") }, edge(6, h, feed_logs::NEWS_EVENT, 0, KRR, "synth_news_comet")],
-        11 => vec![FeedEventRow { opener: Some(3), ..edge(7, h, feed_logs::CANCELLED, MNN, KRR, "synth_dec_border") }],
+        3 => vec![FeedEventRow { option: Some(1), instance: Some(FLOOD), ..edge(4, h, feed_logs::EVENT_OPTION, KRR, MNN, "synth_event_flood") }],
+        5 => vec![FeedEventRow { opener: Some(1), ..edge(5, h, feed_logs::COMPLETED, KRR, 0, "synth_dec_bridge") }, FeedEventRow { instance: Some(COMET), ..edge(6, h, feed_logs::NEWS_EVENT, 0, KRR, "synth_news_comet") }],
+        7 => vec![FeedEventRow { instance: Some(STRANDED), ..edge(12, h, feed_logs::SCRIPT_EVENT, KRR, MNN, "synth_event_flood") }],
+        11 => vec![FeedEventRow { generation: LOADED, opener: Some(3), ..edge(7, h, feed_logs::CANCELLED, MNN, KRR, "synth_dec_border") }],
         _ => Vec::new(),
     }
 }
 
+const FLOOD: u32 = 70;
+const COMET: u32 = 71;
+const STRANDED: u32 = 72;
+const FLOOD_DUE: i32 = 40;
+
+fn pending(sequence: u64, hour: i32, source: EventFeedSource, instance: u32, change: Option<EventFeedScriptChange>) -> EventFeedEvent {
+    EventFeedEvent {
+        sequence,
+        generation: 1,
+        hour,
+        source,
+        actor: EventFeedCountry::default(),
+        target: EventFeedCountry::default(),
+        cause: Recorded::NotRecorded,
+        script: Some(EventFeedScript { instance: Some(instance), change, ..EventFeedScript::default() }),
+    }
+}
+
+const LOADED: u64 = 2;
+
 fn history(hour: u32) -> Vec<EventFeedHistoryRow> {
+    let mut packs = history_in(hour);
+    if hour >= 10 {
+        for pack in &mut packs {
+            pack.generation = LOADED;
+        }
+    }
+    packs
+}
+
+fn history_in(hour: u32) -> Vec<EventFeedHistoryRow> {
     let h = i32::try_from(hour).unwrap();
+    let stored = |sequence, instance, due_hour| pending(sequence, h, EventFeedSource::ScriptState, instance, Some(EventFeedScriptChange::PendingStored { due_hour }));
+    let removed = |sequence, instance| pending(sequence, h, EventFeedSource::ScriptState, instance, Some(EventFeedScriptChange::PendingRemoved));
     match hour {
-        1 => vec![history_pack(h, vec![history_ev(8, h, EventFeedSource::DecisionActivated, KRR, TIMED, 50, 0)])],
+        1 => vec![history_pack(h, vec![history_ev(8, h, EventFeedSource::DecisionActivated, KRR, TIMED, 50, 0), stored(101, FLOOD, FLOOD_DUE)])],
+        3 => vec![history_pack(h, vec![pending(4, h, EventFeedSource::EventOption, FLOOD, None), removed(102, FLOOD)])],
+        5 => vec![history_pack(h, vec![stored(103, COMET, 6)])],
+        6 => vec![history_pack(h, vec![removed(104, COMET)])],
+        7 => vec![history_pack(h, vec![stored(105, STRANDED, 400)])],
         2 => vec![history_pack(
             h,
             vec![
@@ -361,15 +398,20 @@ fn politics_event_choices_log_each_fired_event_with_its_chosen_option() {
     assert_eq!(why(&flood.cells[choice::NAME]), None);
     assert_eq!(words(&flood.cells[choice::DESCRIPTION]).as_deref(), Some("Waters rise across the basin."));
     assert!(matches!(&flood.cells[choice::ART], Cell::Art(art) if art.handle.as_ref() == "sprite/1/0/GFX_synth_flood"));
-    assert_eq!(why(&flood.cells[choice::OPTION]).as_deref(), Some(feed_logs::NO_CHOICE));
-    assert!(matches!(&flood.cells[choice::LETTER], Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == feed_logs::NO_CHOICE), "no letter while awaiting");
+    assert!(matches!(&flood.cells[choice::OPTION], Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == feed_logs::AWAITING), "the game holds it for a choice");
+    assert!(matches!(&flood.cells[choice::LETTER], Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == feed_logs::AWAITING), "no letter while awaiting");
+    assert!(matches!(&flood.cells[choice::RESOLVED], Cell::Value(Value::NotApplicable(why)) if why.as_str() == feed_logs::AWAITING));
+    assert_eq!(flood.cells[choice::EXPIRES], Cell::Int(i64::from(FLOOD_DUE)), "the hour the game's pending event falls due");
     assert_eq!(words(&flood.cells[choice::TOKEN]).as_deref(), Some("synth_event_flood"), "the event's recorded token");
 
     let chosen = baked.page(3, all());
-    assert_eq!(words(&chosen.rows[0].occurrence.cells[choice::OPTION]).as_deref(), Some("Build levees"), "the chosen option's localised text from event definitions");
-    assert_eq!(why(&chosen.rows[0].occurrence.cells[choice::OPTION]), None);
-    assert_eq!(chosen.rows[0].occurrence.cells[choice::RESOLVED], Cell::Int(3));
-    assert_eq!(words(&chosen.rows[0].occurrence.cells[choice::LETTER]).as_deref(), Some("B"), "the second option's letter from its recorded ordinal");
+    assert_eq!(chosen.total, 1, "a choice whose option names its sender, recorded with no link to its firing, joins the firing by the game's instance");
+    let flood = &chosen.rows[0].occurrence;
+    assert_eq!(words(&flood.cells[choice::OPTION]).as_deref(), Some("Build levees"), "the chosen option's localised text from event definitions");
+    assert_eq!(why(&flood.cells[choice::OPTION]), None);
+    assert_eq!(flood.cells[choice::RESOLVED], Cell::Int(3));
+    assert_eq!(flood.cells[choice::RECEIVER], Cell::Int(1), "still the receiver, not the option's sender");
+    assert_eq!(words(&flood.cells[choice::LETTER]).as_deref(), Some("B"), "the second option's letter from its recorded ordinal");
     assert_eq!((feed_logs::option_letter(0), feed_logs::option_letter(25), feed_logs::option_letter(26), feed_logs::option_letter(27)), ("A".to_owned(), "Z".to_owned(), "AA".to_owned(), "AB".to_owned()));
 
     let news = baked.page(5, all());
@@ -378,6 +420,21 @@ fn politics_event_choices_log_each_fired_event_with_its_chosen_option() {
     assert_eq!(words(&comet.cells[choice::NAME]).as_deref(), Some("Comet Sighted"));
     assert_eq!(words(&comet.cells[choice::KIND]).as_deref(), Some("News event"));
     assert_eq!(why(&comet.cells[choice::DESCRIPTION]).as_deref(), Some(feed_logs::NO_DESCRIPTION));
+    assert_eq!(why(&comet.cells[choice::OPTION]).as_deref(), Some(feed_logs::AWAITING));
+
+    let expired = baked.page(6, all());
+    let comet = &expired.rows[0].occurrence;
+    assert!(matches!(&comet.cells[choice::OPTION], Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == feed_logs::EXPIRED), "removed by the game with no option taken");
+    assert_eq!((comet.cells[choice::RESOLVED].clone(), comet.cells[choice::EXPIRES].clone()), (Cell::Int(6), Cell::Int(6)));
+    assert_eq!(comet.children.iter().map(|child| words(&child.cells[choice::NAME])).collect::<Vec<_>>(), [Some("News event fired".to_owned()), Some("Expired".to_owned())]);
+
+    let stranded = |page: &Page| page.rows.iter().find(|row| row.occurrence.born == 7).map(|row| row.occurrence.cells[choice::OPTION].clone());
+    assert_eq!(why(&stranded(&baked.page(7, all())).unwrap()).as_deref(), Some(feed_logs::AWAITING), "awaiting while the recording watches");
+    assert!(
+        matches!(stranded(&baked.page(12, all())), Some(Cell::Text(TextValue::NotRecorded(why))) if why.as_str().starts_with("Feed events were not recorded from")),
+        "once the recording stops reading the game, an event it never saw answered or expire is not recorded, never still awaiting: {:?}", stranded(&baked.page(12, all()))
+    );
+    assert!(feed_logs::past_due(23, 24) && !feed_logs::past_due(0, 23), "the game removes an unanswered event at its first daily check after the day it falls due");
 }
 
 const ENVOY_TITLE: &str = "[From.GetNameDef] Sends an Envoy";
@@ -478,11 +535,11 @@ fn envoys(hour: u32) -> Vec<FeedEventRow> {
     ];
     match hour {
         1 => vec![
-            FeedEventRow { scopes: Recorded::Value(graph), ..edge(1, h, feed_logs::SCRIPT_EVENT, MNN, KRR, "synth_event_envoy") },
-            edge(2, h, feed_logs::SCRIPT_EVENT, MNN, KRR, "synth_event_envoy"),
+            FeedEventRow { scopes: Recorded::Value(graph), instance: Some(80), ..edge(1, h, feed_logs::SCRIPT_EVENT, MNN, KRR, "synth_event_envoy") },
+            FeedEventRow { instance: Some(81), ..edge(2, h, feed_logs::SCRIPT_EVENT, MNN, KRR, "synth_event_envoy") },
             FeedEventRow { country_target: Some(MNN), ..edge(3, h, feed_logs::SELECTED, KRR, 0, "synth_dec_demand") },
         ],
-        2 => vec![FeedEventRow { opener: Some(1), option: Some(0), ..edge(4, h, feed_logs::EVENT_OPTION, KRR, 0, "synth_event_envoy") }],
+        2 => vec![FeedEventRow { opener: Some(1), option: Some(0), instance: Some(80), ..edge(4, h, feed_logs::EVENT_OPTION, MNN, KRR, "synth_event_envoy") }],
         _ => Vec::new(),
     }
 }
@@ -530,6 +587,7 @@ fn event_and_decision_text_is_named_in_the_scopes_its_occurrence_recorded() {
     assert_eq!(words(&scoped.cells[choice::OPTION]).as_deref(), Some("Welcome the Mennish envoy"), "the chosen option is named in the scopes its event fired with");
     let unscoped = &chosen.rows.iter().find(|row| row.occurrence.cells[choice::RESOLVED] != Cell::Int(2)).unwrap().occurrence;
     assert_eq!(partial(&unscoped.cells[choice::NAME]).as_deref(), Some("\u{2026} Sends an Envoy"), "an event whose scopes were not recorded keeps its expressions elided");
+    assert!(matches!(&unscoped.cells[choice::OPTION], Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == feed_logs::UNSEEN), "an event the recording never saw the game hold for a choice says so");
 
     let mut decisions = dataset_fixtures::log(&campaign, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
     let demand = &decisions.page(1, all()).rows[0].occurrence;
@@ -610,7 +668,7 @@ fn labels(campaign: &Campaign, hour: i32) -> State {
     dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
 }
 
-fn table(view: &'static views::View, project: fn(&views::Options, &Page, &Beside<'_>, i32) -> Result<widget_data::model::Valid<widget_models::table::TableModel>, String>, page: &Page, labels: State, country: Option<&str>) -> widget_models::table::TableModel {
+fn table(view: &'static views::View, project: fn(&views::Options, &Page, &Beside<'_>, i32) -> Result<widget_data::model::Valid<widget_models::table::TableModel>, views::Blocked>, page: &Page, labels: State, country: Option<&str>) -> widget_models::table::TableModel {
     let sides = [Side::Read(Arc::new(labels))];
     let beside = Beside::new(view.beside(), &sides);
     let options = view.options(country.map(|c| ("country".to_owned(), OptionValue::Country(Some(c.into()))))).unwrap();
@@ -698,15 +756,25 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
         matches!(&timing, Some(widget_models::table::TipFigure::Text(TextValue::Known(t))) if t.as_str().contains("\u{2192} chosen") && t.as_str().ends_with("same day")),
         "a chosen event's hover gives when it fired and when it was chosen: {timing:?}"
     );
-    let page = choices.page(13, all());
     let comet = |model: &widget_models::table::TableModel| (0..model.len()).find(|&row| widget_models::table::exact_text(model, row, model.column("event").unwrap()) == "Comet Sighted").expect("the news event's row");
-    for (hour, since) in [(13, "Under a day"), (5 + 41 * 24, "41 days")] {
-        let model = shown(&CHOICES_VIEW, &page, labels(&campaign, 3), hour);
-        let row = comet(&model);
-        assert_eq!(tip(&model, row, native_politics::feed_log_views::SINCE_FIRED).as_deref(), Some(since), "an event with no recorded choice is aged to the hour shown, {hour}");
-        assert_eq!(tip(&model, row, "Status"), None, "it is never said to be awaiting a choice the recording may simply not hold");
-    }
-    assert_eq!(why(&page.rows.iter().find(|row| row.occurrence.born == 5).unwrap().occurrence.cells[choice::OPTION]).as_deref(), Some(feed_logs::NO_CHOICE));
+    let waiting = choices.page(5, all());
+    let waited = shown(&CHOICES_VIEW, &waiting, labels(&campaign, 3), 5);
+    let row = comet(&waited);
+    assert_eq!(widget_models::table::exact_text(&waited, row, waited.column("choice").unwrap()), feed_logs::AWAITING, "the game holds it for a choice");
+    assert_eq!(tip(&waited, row, native_politics::feed_log_views::SINCE_FIRED).as_deref(), Some("Under a day"), "aged to the hour shown");
+    assert_eq!(tip(&waited, row, native_politics::feed_log_views::EXPIRES), Some(format!("{} \u{b7} today", widget_data::date::format_day(6))), "and when the game lets it expire");
+    let later = shown(&CHOICES_VIEW, &waiting, labels(&campaign, 3), 30);
+    let row = comet(&later);
+    assert!(
+        matches!(later.rows().cell(row, later.column("choice").unwrap()), widget_models::table::TableCell::Text(TextValue::NotRecorded(why), _) if why.as_str() == feed_logs::UNSEEN_END),
+        "shown on a day after it fell due, an event whose removal the history it is read in never saw is not recorded"
+    );
+    let page = choices.page(13, all());
+    let ended = shown(&CHOICES_VIEW, &page, labels(&campaign, 3), 13);
+    let row = comet(&ended);
+    assert_eq!(widget_models::table::exact_text(&ended, row, ended.column("choice").unwrap()), feed_logs::EXPIRED);
+    assert!(tip(&ended, row, "Timing").is_some_and(|timing| timing.contains("\u{2192} expired")), "an expired event's hover gives when it fired and when it expired");
+    assert_eq!(tip(&ended, row, native_politics::feed_log_views::SINCE_FIRED), None, "it is no longer aged");
     assert!(matches!(model.rows().cell(flood, model.column("kind").unwrap()), widget_models::table::TableCell::Who(_)), "the event's picture sits in its Kind cell");
     assert!(matches!(model.rows().cell(flood, model.column("event").unwrap()), widget_models::table::TableCell::Who(who) if who.art.is_none()), "and not beside its title");
 

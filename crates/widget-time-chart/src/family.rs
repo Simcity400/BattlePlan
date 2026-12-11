@@ -91,6 +91,10 @@ impl Family for TimeChart {
         model.spec().moved.as_deref()
     }
 
+    fn stops(_: &TimeChartModel, layout: &ChartLayout) -> Vec<(ChartTarget, Rect)> {
+        layout.legend.as_ref().map(|(_, _, hits)| hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_) | ChartTarget::LegendMore | ChartTarget::Unread)).cloned().collect()).unwrap_or_default()
+    }
+
     fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget, posed: Option<Rect>) -> Option<Tooltip> {
         if layout.months.is_some() || layout.panels.is_some() {
             return tooltip(model, layout, target);
@@ -600,7 +604,7 @@ pub const PART_UNREAD: &str = "A part of this layer is not recorded at this hour
 pub const UNHELD_AT_HOUR: &str = "Nothing of this part is held at this hour.";
 pub const PART_RANGED: &str = "This layer adds parts known here only as ranges; its value waits for the hour's exact readings.";
 
-fn part_rows(model: &TimeChartModel, key: &RowKey, hour: i32, (count, other): (usize, scene_style::ColourRole)) -> Vec<TipRow> {
+fn part_rows(model: &TimeChartModel, paints: &crate::paints::Paints, key: &RowKey, hour: i32, (count, other): (usize, scene_style::ColourRole)) -> Vec<TipRow> {
     let parts: Vec<&RowKey> = model.parts_of(key).filter(|part| !matches!(model.answer(part, hour), None | Some(Answer::Absent { .. }))).collect();
     let mut named: Vec<(String, Paint, Vec<&RowKey>)> = Vec::new();
     for part in &parts {
@@ -610,18 +614,7 @@ fn part_rows(model: &TimeChartModel, key: &RowKey, hour: i32, (count, other): (u
             None => named.push((name, model.paint(part), vec![part])),
         }
     }
-    let many = named.len() > count + 1;
-    let mut layers: Vec<(String, Paint, Vec<&RowKey>)> = Vec::new();
-    for (i, (name, paint, keys)) in named.into_iter().enumerate() {
-        if many && i >= count {
-            if layers.len() == count {
-                layers.push((crate::panels::OTHER.to_owned(), Paint::Role(other), Vec::new()));
-            }
-            layers[count].2.extend(keys);
-        } else {
-            layers.push((name, paint, keys));
-        }
-    }
+    let layers: Vec<(String, Paint, Vec<&RowKey>)> = paints.layers(named, count, Paint::Role(other)).into_iter().map(|(name, paint, keys)| (name, paint, keys.into_iter().flatten().collect())).collect();
     layers
         .into_iter()
         .filter_map(|(name, paint, keys)| {
@@ -655,7 +648,7 @@ fn unread(why: &'static str) -> Value {
     Value::NotRecorded(widget_core::value::Reason::new(why).expect("fixed reason"))
 }
 
-fn year_rows(model: &TimeChartModel, col: &months::MonthCol) -> Vec<TipRow> {
+fn year_rows(model: &TimeChartModel, l: &ChartLayout, col: &months::MonthCol) -> Vec<TipRow> {
     model
         .keys()
         .filter_map(|key| {
@@ -666,7 +659,7 @@ fn year_rows(model: &TimeChartModel, col: &months::MonthCol) -> Vec<TipRow> {
                 None => return None,
             };
             let name = crate::facts::name_of(model.name(key)).drawn;
-            Some(at_least(TipRow::of(name, &formatted(&value, model))).swatch(model.paint(key)).art(model.art(key).cloned()))
+            Some(at_least(TipRow::of(name, &formatted(&value, model))).swatch(l.paints.line(model, key)).art(model.art(key).cloned()))
         })
         .collect()
 }
@@ -680,18 +673,18 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
     let mut total = Some(Fixed::ZERO);
     let cols = &m.cols[s.cols.0..=s.cols.1];
     if cols.iter().all(|c| c.outside) {
-        let rows = model.keys().map(|key| TipRow::new(crate::facts::name_of(model.name(key)).drawn, TipValue::NotApplicable(widget_core::value::Reason::from(OUTSIDE))).swatch(model.paint(key)).art(model.art(key).cloned())).collect();
+        let rows = model.keys().map(|key| TipRow::new(crate::facts::name_of(model.name(key)).drawn, TipValue::NotApplicable(widget_core::value::Reason::from(OUTSIDE))).swatch(l.paints.line(model, key)).art(model.art(key).cloned())).collect();
         return Some(Tooltip::new(title, Some(at), rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)));
     }
     if m.columns == months::Columns::Years && !s.folded() {
-        rows = year_rows(model, last);
+        rows = year_rows(model, l, last);
         total = last.total();
     } else {
         for key in model.keys() {
             if model.answer(key, at).is_some_and(|answer| months::earlier(&answer, last.last)) {
                 total = None;
                 let name = crate::facts::name_of(model.name(key)).drawn;
-                rows.push(TipRow::of(name, &formatted(&unread(MONTH_PART_UNREAD), model)).swatch(model.paint(key)).art(model.art(key).cloned()));
+                rows.push(TipRow::of(name, &formatted(&unread(MONTH_PART_UNREAD), model)).swatch(l.paints.line(model, key)).art(model.art(key).cloned()));
                 continue;
             }
             let Some(said) = said_at(model, key, at) else { continue };
@@ -700,7 +693,7 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
                 None if !matches!(model.answer(key, at), Some(Answer::Absent { .. })) => total = None,
                 None => {}
             }
-            rows.push(said.row().swatch(model.paint(key)).art(model.art(key).cloned()));
+            rows.push(said.row().swatch(l.paints.line(model, key)).art(model.art(key).cloned()));
             rows.extend(fact_rows(model, key.as_str(), at, true));
         }
         rows.extend(fact_rows(model, "", at, false));
@@ -736,7 +729,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
                 Some(share) => with_share(s.row(), share),
                 None => s.row(),
             };
-            row.swatch(model.paint(key)).art(model.art(key).cloned())
+            row.swatch(l.paints.line(model, key)).art(model.art(key).cloned())
         })
         .collect();
     let px = l.hover.as_ref().map_or(l.plot.x1, |x| x.px);
@@ -760,8 +753,8 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
         rows.push(if focused { row.strong() } else { row });
         if focused {
             let parts = match exact.map(|e| &e.read) {
-                Some(Ok(read)) if read.has_line(key) => part_rows(read, key, h, l.parts),
-                _ => part_rows(model, key, h, l.parts),
+                Some(Ok(read)) if read.has_line(key) => part_rows(read, &l.paints, key, h, l.parts),
+                _ => part_rows(model, &l.paints, key, h, l.parts),
             };
             rows.extend(parts);
         }
@@ -784,7 +777,7 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
         }
         ChartTarget::Legend(k) | ChartTarget::Label(k) => {
             let said = said_last(model, k)?;
-            let rows = vec![TipRow::of(said.label, &said.text).swatch(model.paint(k)).at(said.at)];
+            let rows = vec![TipRow::of(said.label, &said.text).swatch(l.paints.line(model, k)).at(said.at)];
             Some(Tooltip::new(said.name.drawn, Some(said.at), rows, l.plot).art(model.art(k).cloned()))
         }
         ChartTarget::LegendMore => l.legend.as_ref().and_then(|(rect, entries, _)| widget_core::paint::more_tip(entries, *rect)),

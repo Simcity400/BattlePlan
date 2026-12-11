@@ -192,7 +192,7 @@ fn command_power_view_shows_chosen_countrys_value_and_ceiling_roles_and_steps() 
     assert!((stepping.project)(&none, &slice_full, &beside, 10).is_err());
 
     let unknown = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("ZZZ"))))]).unwrap();
-    assert!((stepping.project)(&unknown, &slice_full, &beside, 10).is_err_and(|why| why.contains("ZZZ")));
+    assert!((stepping.project)(&unknown, &slice_full, &beside, 10).is_err_and(|why| why.to_string().contains("ZZZ")));
 
     let chosen = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
     let model = (stepping.project)(&chosen, &slice_full, &beside, 10).unwrap();
