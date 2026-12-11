@@ -1519,6 +1519,34 @@ fn a_flagged_line_names_its_country_and_measure_where_it_ends_when_the_frame_has
 }
 
 #[test]
+fn a_series_read_only_at_isolated_hours_keeps_its_end_label_with_its_reading_not_recorded_at_the_hour() {
+    let kit = Kit::new();
+    let play = H1936 + 400;
+    let unread = || Value::NotRecorded(reason("Stockpile not read this hour"));
+    let mut b = TimeChartBuilder::lines(H1936, play, "Stockpile", Format::Integer);
+    b.line("INF", who("Infantry Equipment", 0)).readings([(H1936, known(10)), (play, known(20))]);
+    b.line("TRK", who("Trucks", 1)).readings([(H1936 + 100, known(300)), (H1936 + 101, unread()), (H1936 + 250, known(380)), (H1936 + 251, unread())]);
+    b.line("FTR", who("Fighters", 2)).readings([(H1936 + 120, known(40)), (H1936 + 121, Value::NotApplicable(reason("No stock listed this hour")))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 900.0, 320.0);
+    let trk = d.layout.labels.iter().find(|e| e.key.as_str() == "TRK").expect("a series read only at isolated hours still ends in its label");
+    assert_eq!(glyphs(&trk.value), widget_core::missing::DASH, "its figure at the hour is not recorded, never its last reading passed off as current");
+    assert!((trk.anchor.from - 380.0).abs() < 0.5, "the label sits at its last drawn mark: {}", trk.anchor.from);
+    let tip = TimeChart::tooltip(&m, &d.layout, &ChartTarget::Label(trk.key.clone()), None).expect("its label has a hover");
+    assert_eq!(tip.title, "Trucks", "the hover names the series");
+    let ftr = d.layout.labels.iter().find(|e| e.key.as_str() == "FTR").expect("a series with nothing listed at the hour still ends in its label");
+    assert!((ftr.anchor.from - 40.0).abs() < 0.5, "at its last drawn mark: {}", ftr.anchor.from);
+    let mut crowded = TimeChartBuilder::lines(H1936, play, "Autonomy", Format::Integer);
+    for i in 0..12 {
+        crowded.line(&format!("GONE{i:02}"), who(&format!("Ended {i}"), 3)).readings([(H1936 + 10, known(50)), (H1936 + 11, Value::NotApplicable(reason("No longer a subject")))]);
+    }
+    crowded.line("LIVE", who("Live Subject", 4)).readings([(H1936, known(90)), (play, known(90))]);
+    let crowded = crowded.build().unwrap().into_model();
+    let small = draw(&kit, &crowded, None, &ChartState::default(), 500.0, 200.0);
+    assert!(small.layout.labels.iter().any(|e| e.key.as_str() == "LIVE"), "when labels must give way, a series read at the hour keeps its label before ones with nothing to say: {:?}", small.layout.labels.iter().map(|e| e.key.as_str()).collect::<Vec<_>>());
+}
+
+#[test]
 fn far_from_the_first_hour_every_hour_lands_on_its_pixel() {
     let kit = Kit::new();
     for end in [87_599, 438_000] {
@@ -2795,7 +2823,12 @@ fn a_legend_never_takes_the_plot_and_its_overflow_can_be_reached() {
     assert!(rect.height() <= f32::midpoint(body.height(), 0.0) && l.plot.y1 <= body.y1 && l.plot.height() > 0.0, "legend {rect:?} plot {:?}", l.plot);
     let more = hits.iter().find_map(|(t, r)| matches!(t, ChartTarget::LegendMore).then_some(*r)).expect("an entry that reaches the hidden ones");
     let first = hits.iter().find_map(|(t, _)| if let ChartTarget::Legend(k) = t { Some(k.clone()) } else { None });
-    let rel = Input::Release { at: more.centre(), over: Some(widget_core::Hit { target: ChartTarget::LegendMore, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
+    let stops = TimeChart::stops(&m, l);
+    assert_eq!(stops.last().map(|(t, r)| (t.clone(), *r)), Some((ChartTarget::LegendMore, more)), "the keys are keyboard stops in reading order, ending on the overflow");
+    assert!(stops.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count() == hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count(), "every drawn key is a stop");
+    let tip = TimeChart::tooltip(&m, l, &ChartTarget::LegendMore, Some(more)).expect("the overflow names what it folds");
+    assert!(tip.rows.iter().any(|r| r.label.contains("A country with a long name")) || tip.title.contains("More"), "{tip:?}");
+    let rel =Input::Release { at: more.centre(), over: Some(widget_core::Hit { target: ChartTarget::LegendMore, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
     let (s, _) = TimeChart::reduce(&m, l, &ChartState::default(), &rel, &kit.cx());
     let d = draw(&kit, &m, None, &s, body.width(), body.height());
     let shown = d.layout.legend.as_ref().unwrap().2.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count();

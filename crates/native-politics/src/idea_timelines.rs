@@ -362,6 +362,8 @@ fn spirit_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, held: Vec
         }
         lanes.entry(h.idea).or_default().push(h);
     }
+    let ended = |idea: &u32| lanes[idea].last().is_some_and(|h| h.end.is_some());
+    order.sort_by_key(ended);
     let mut shown = 0;
     for idea in order {
         let runs = &lanes[&idea];

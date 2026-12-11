@@ -658,6 +658,11 @@ fn valued(answer: Option<Answer>, scale: Scale) -> Option<(i32, f32)> {
     }
 }
 
+fn last_drawn(model: &TimeChartModel, key: &RowKey) -> Option<f32> {
+    let held = model.trace(key)?.scaled(Scale::Linear).range(0, model.covered(), 0);
+    held.has_value().then_some(held.last)
+}
+
 fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, shift: u32, shown: Option<Shown>, scale: Scale) -> Option<Head> {
     let trace = model.trace(key)?.scaled(scale);
     let at = model.covered().checked_sub(1)?;
@@ -758,7 +763,14 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 continue;
             }
             let p = model.answer(k, model.hour());
-            let Some((_, v)) = valued(p.clone(), Scale::Linear) else { continue };
+            let v = match (valued(p.clone(), Scale::Linear), &p) {
+                (Some((_, v)), _) => v,
+                (None, Some(Answer::Listed { .. } | Answer::Absent { .. })) if spec.form == Form::Lines => match last_drawn(model, k) {
+                    Some(v) => v,
+                    None => continue,
+                },
+                _ => continue,
+            };
             let anchor_now = match spec.form {
                 Form::Lines => v,
                 Form::Stacked | Form::Share if model.role(k) == Role::Ceiling => v,
@@ -912,7 +924,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let first = |e: &EndLabel| [spec.followed.as_ref(), state.focus.as_ref(), state.line.as_ref()].contains(&Some(&e.key));
         let size = |e: &EndLabel| if spec.form == Form::Lines { 0.0 } else { valued(e.reading.clone(), Scale::Linear).map_or(0.0, |(_, v)| v.abs()) };
         let mut order: Vec<usize> = (0..labels.len()).collect();
-        order.sort_by(|&a, &b| first(&labels[b]).cmp(&first(&labels[a])).then(size(&labels[b]).total_cmp(&size(&labels[a]))));
+        let read = |e: &EndLabel| valued(e.reading.clone(), Scale::Linear).is_some();
+        order.sort_by(|&a, &b| first(&labels[b]).cmp(&first(&labels[a])).then(read(&labels[b]).cmp(&read(&labels[a]))).then(size(&labels[b]).total_cmp(&size(&labels[a]))));
         let mut keep = vec![false; labels.len()];
         for &i in order.iter().take(room) {
             keep[i] = true;
