@@ -289,6 +289,7 @@ pub fn shown_title(content: &FrameContent) -> String {
 pub use widget_data::frame::{CountryChip, DATE_RANGE, EXPAND, Expand, Exported, FOOT_PATH, FOOT_TOTAL, Form, FrameContent, FrameControl, HELD, LIVE, PINNED, READING, RESTORE, StaticTime, TimeChip, TimeMark as Mark, ViewDrawn, ViewSwitch, WHOLE_CAMPAIGN};
 
 #[derive(Clone, Debug, PartialEq)]
+#[expect(clippy::large_enum_variant, reason = "nearly every control is a chip, so boxing it would add an allocation to each one and save nothing")]
 pub enum Look {
     Chip { text: Option<ShapedText>, flag: Option<Rect>, chevron: bool, mark: Option<Rect>, glyph: Option<(Rect, Icon)>, date: Option<crate::states::SlottedDate> },
     Menu,

@@ -68,7 +68,7 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn ink(&self, role: ColourRole) -> Color {
-        self.tokens.colour(role).into()
+        colour(self.tokens, role)
     }
 
     pub fn ty(&self, role: TypeRole) -> TypeStyle {
@@ -200,11 +200,11 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn space(&self, role: SpaceRole) -> f32 {
-        self.tokens.space.get(role)
+        spacing(self.tokens, role)
     }
 
     pub fn radius(&self, role: RadiusRole) -> f32 {
-        self.tokens.radius.get(role)
+        rounding(self.tokens, role)
     }
 
     pub fn stroke(&self, role: StrokeRole) -> f32 {
@@ -280,12 +280,24 @@ pub struct PillLook {
 impl PillLook {
     pub fn of(tokens: &Tokens) -> Self {
         Self {
-            ink: tokens.colour(ColourRole::Missing).into(),
-            plate: tokens.colour(ColourRole::MissingFill).into(),
-            pad: tokens.space.get(SpaceRole::Xs),
-            radius: tokens.radius.get(RadiusRole::Chip),
+            ink: colour(tokens, ColourRole::Missing),
+            plate: colour(tokens, ColourRole::MissingFill),
+            pad: spacing(tokens, SpaceRole::Xs),
+            radius: rounding(tokens, RadiusRole::Chip),
         }
     }
+}
+
+fn colour(tokens: &Tokens, role: ColourRole) -> Color {
+    tokens.colour(role).into()
+}
+
+fn spacing(tokens: &Tokens, role: SpaceRole) -> f32 {
+    tokens.space.get(role)
+}
+
+fn rounding(tokens: &Tokens, role: RadiusRole) -> f32 {
+    tokens.radius.get(role)
 }
 
 #[derive(Clone, Copy)]
@@ -299,8 +311,8 @@ impl<'a> Measure<'a> {
         Self { inner, look: PillLook::of(tokens) }
     }
 
-    pub fn over<'b>(self, inner: &'b dyn TextMeasure) -> Measure<'b> {
-        Measure { inner, look: self.look }
+    pub fn with_look(inner: &'a dyn TextMeasure, look: PillLook) -> Self {
+        Self { inner, look }
     }
 
     pub fn restyled(self, tokens: &Tokens) -> Self {
@@ -312,7 +324,7 @@ impl<'a> Measure<'a> {
             return self.inner.shape(text, style, max_width);
         }
         let whole = self.lay(text, style);
-        let Some(max) = max_width.filter(|&max| whole.width > max + 0.01) else { return whole };
+        let Some(max) = max_width.filter(|&max| whole.width > max) else { return whole };
         let ends = scene_marks::cuts(text);
         let fits = ends.partition_point(|&end| self.width(&format!("{}\u{2026}", &text[..end]), style) <= max);
         match fits.checked_sub(1) {
@@ -329,7 +341,7 @@ impl<'a> Measure<'a> {
             .into_iter()
             .map(|part| match part {
                 Part::Text(plain) => self.inner.width(plain, style),
-                Part::Unrecorded(kind) => self.inner.width(kind.word(), style) + 2.0 * self.look.pad,
+                Part::Unrecorded(kind) => self.inner.width(kind.word(), style) + self.look.pad + self.look.pad,
             })
             .sum()
     }
@@ -352,15 +364,15 @@ impl<'a> Measure<'a> {
                     first: first as u32,
                     end: out.glyphs.len() as u32,
                     lead,
-                    width: shaped.width + 2.0 * pad,
+                    width: shaped.width + pad + pad,
                     radius: self.look.radius,
                     ink: self.look.ink,
                     plate: self.look.plate,
                 });
             }
-            pen += shaped.width + 2.0 * pad;
+            pen += shaped.width + pad + pad;
         }
-        let round = (out.ascent + out.descent) * 0.5;
+        let round = f32::midpoint(out.ascent + out.descent, 0.0);
         for pill in &mut out.pills {
             pill.radius = pill.radius.min(round);
         }
