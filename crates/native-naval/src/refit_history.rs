@@ -30,7 +30,7 @@ pub const COLUMNS: [ColumnSpec; 15] = [COUNTRY, PARENT, categories::FACTORY, cat
 
 pub static REFIT_HISTORY: Descriptor = Descriptor {
     name: "naval.refit-history",
-    version: 3,
+    version: 4,
     title: "Naval refit history",
     shape: Shape::Table,
     key: "TAG#slot/t<archetype token>/v<design refitted to>/r<line handle> for each refit line of the country since the branch began, and that key /v<design refitted from> for each design its ships had on it; the type and design parts match production.spending's keys",

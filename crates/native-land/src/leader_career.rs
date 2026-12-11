@@ -88,7 +88,7 @@ pub const COLUMNS: [ColumnSpec; 25] = [
 
 pub static LEADER_CAREER: Descriptor = Descriptor {
     name: "land.leader-career",
-    version: 3,
+    version: 4,
     title: "Commander career snapshot",
     shape: Shape::Table,
     key: "One leader row per army or navy commander serving at the hour keyed by its 64-bit reference, plus held trait rows (<ref>/t/<ordinal>) and trait-training rows (<ref>/x/<ordinal>)",

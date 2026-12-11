@@ -58,7 +58,7 @@ fn part_words(key: &str) -> Option<String> {
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "naval.losses",
-    version: 4,
+    version: 5,
     title: "Naval losses by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded naval loss totals; the series is keyed by (slot << 32) | part, part = attribution * 3 + kind (attribution 0 lost, 1 sunk by; kind 0 ships, 1 convoys, 2 both)",

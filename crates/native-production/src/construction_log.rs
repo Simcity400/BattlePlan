@@ -15,7 +15,7 @@ use widget_data::{Text, TextValue, Value};
 
 pub static LOG: Descriptor = Descriptor {
     name: "production.construction-log",
-    version: 3,
+    version: 4,
     title: "Construction log",
     shape: Shape::Log,
     key: "One occurrence for every construction project (a building or railway line in a construction queue, or one seen only through its output) the recording saw in a stretch, born at the hour it was first seen and amended as it changes, across a load too, by the game's construction line",
