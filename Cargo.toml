@@ -567,45 +567,6 @@ opt-level = 0
 [profile.dev-app.package.viewer-tooltip]
 opt-level = 0
 
-[profile.dev-app.package.catalogue]
-opt-level = 0
-
-[profile.dev-app.package.native-air]
-opt-level = 0
-
-[profile.dev-app.package.native-diplomacy]
-opt-level = 0
-
-[profile.dev-app.package.native-economy]
-opt-level = 0
-
-[profile.dev-app.package.native-intelligence]
-opt-level = 0
-
-[profile.dev-app.package.native-land]
-opt-level = 0
-
-[profile.dev-app.package.native-naval]
-opt-level = 0
-
-[profile.dev-app.package.native-players]
-opt-level = 0
-
-[profile.dev-app.package.native-politics]
-opt-level = 0
-
-[profile.dev-app.package.native-production]
-opt-level = 0
-
-[profile.dev-app.package.native-research]
-opt-level = 0
-
-[profile.dev-app.package.native-wars]
-opt-level = 0
-
-[profile.dev-app.package.native-world]
-opt-level = 0
-
 [profile.release-lto]
 inherits = "release"
 lto = "thin"
