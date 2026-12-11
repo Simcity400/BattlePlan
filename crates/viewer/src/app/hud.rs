@@ -1,82 +1,12 @@
 use crate::controls::{Frame, flight, walker};
 use dashboard_core::protocol::CameraMode;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
-use scene_style::{ColourRole, FamilyStyles, Scale, Theme, Tokens, TypeRole};
 
 const CARD_AUTO_HIDE: f64 = 3.0;
 const PILL_DWELL: f64 = 1.2;
 pub(super) const CHOOSE_START: &str = "Choose Starting Position";
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct OverlayStyle {
-    pub(crate) plate: Color32,
-    pub(crate) border: Color32,
-    pub(crate) divider: Color32,
-    pub(crate) ink: Color32,
-    pub(crate) quiet_ink: Color32,
-    pub(crate) key_fill: Color32,
-    pub(crate) key_border: Color32,
-    pub(crate) warning_mark: Color32,
-    pub(crate) warning_ink: Color32,
-    pub(crate) error_ink: Color32,
-    pub(crate) title_size: f32,
-    pub(crate) body_size: f32,
-    pub(crate) label_size: f32,
-    pub(crate) pill_pad_x: f32,
-    pub(crate) pill_pad_y: f32,
-    pub(crate) pill_radius: f32,
-    pub(crate) pill_height: f32,
-    pub(crate) fade_in: f64,
-    pub(crate) fade_out: f64,
-    pub(crate) reduced: bool,
-}
-
-pub(crate) fn default_look() -> (Tokens, FamilyStyles) {
-    let scale = Scale::new(1.0).expect("unit scale");
-    (Tokens::resolve(Theme::dark(), scale), FamilyStyles::at(scale))
-}
-
-fn role_colour(tokens: &Tokens, role: ColourRole) -> Color32 {
-    let c = tokens.colour(role);
-    Color32::from_rgba_unmultiplied(c.srgb.r, c.srgb.g, c.srgb.b, scene_style::pack_alpha(c.alpha))
-}
-
-impl OverlayStyle {
-    pub(crate) fn from_theme(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> Self {
-        let c = &styles.chrome;
-        let plate = role_colour(tokens, c.overlay_plate);
-        let ink = role_colour(tokens, c.overlay_ink);
-        Self {
-            plate,
-            border: role_colour(tokens, c.overlay_line),
-            divider: role_colour(tokens, c.divider_line),
-            ink,
-            quiet_ink: role_colour(tokens, c.overlay_quiet_ink),
-            key_fill: role_colour(tokens, c.button_band),
-            key_border: role_colour(tokens, c.control_line),
-            warning_mark: role_colour(tokens, c.warning_mark),
-            warning_ink: role_colour(tokens, c.warning_ink),
-            error_ink: role_colour(tokens, c.negative_ink),
-            title_size: tokens.type_scale.get(TypeRole::BodyStrong).size,
-            body_size: tokens.type_scale.get(TypeRole::Body).size,
-            label_size: tokens.type_scale.get(TypeRole::Label).size,
-            pill_pad_x: c.notice_pad_x,
-            pill_pad_y: c.popover_compact_pad,
-            pill_radius: tokens.radius.get(c.overlay_radius),
-            pill_height: c.button_small_height,
-            fade_in: f64::from(tokens.motion.overlay_in.seconds()),
-            fade_out: f64::from(tokens.motion.overlay_out.seconds()),
-            reduced,
-        }
-    }
-}
-
-impl Default for OverlayStyle {
-    fn default() -> Self {
-        let (tokens, styles) = default_look();
-        Self::from_theme(&tokens, &styles, false)
-    }
-}
+pub(crate) use chrome_controls::style::{Overlay as OverlayStyle, standalone_look as default_look};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AircraftHud {
