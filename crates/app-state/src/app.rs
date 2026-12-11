@@ -711,7 +711,7 @@ impl App {
     pub fn arranged(&self, placements: &[crate::layout::Placement]) -> crate::layout::Arrangement {
         match self.pages.edit(self.pages.shown()) {
             crate::pages::Edit::Editing { .. } => crate::layout::drawn(placements, self.width, self.grid),
-            crate::pages::Edit::Viewing => crate::layout::arranged(placements, self.width, self.grid),
+            crate::pages::Edit::Viewing => crate::layout::arranged(placements, self.width, self.grid, |placement| self.pages.catalogue().least_rows(&placement.view)),
         }
     }
 
