@@ -1777,3 +1777,44 @@ fn flow_expands_label_columns_and_keeps_every_country_name_when_one_overflows_wi
     let tip = crate::tooltip(&m2, l2, &node("l:long")).unwrap();
     assert_eq!(tip.title, long, "tooltip carries the full country name");
 }
+
+#[test]
+fn no_two_parts_or_sending_nodes_one_flow_draws_look_alike_and_the_hover_swatch_is_the_drawn_colour() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let apart = |a: scene_marks::Color, b: scene_marks::Color| scene_style::series_apart(scene_style::Srgb8::new(a.r(), a.g(), a.b()), scene_style::Srgb8::new(b.r(), b.g(), b.b()));
+    let mut b = trade();
+    b.legend(widget_core::legend_at::LegendAt::Top, true);
+    for (k, name, slot) in [("oil", "Oil", 0), ("steel", "Steel", 0), ("coal", "Coal", 2), ("rubber", "Rubber", 8)] {
+        b.part(k, text(name), Some(Paint::Series(slot)));
+    }
+    b.node("USA", Side::Centre, Who::named("United States"));
+    b.node("HOL", Side::Left, Who::named("Netherlands"));
+    b.edge("HOL", "USA", known(40)).part("oil", known(10)).part("steel", known(10)).part("coal", known(10)).part("rubber", known(10));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 320.0);
+    let keyed: Vec<(String, scene_marks::Color)> = d.layout.fixed.legend.as_ref().expect("a parts legend").1.iter().map(|e| (e.label.clone(), e.colour)).collect();
+    assert_eq!(keyed.len(), 4, "{keyed:?}");
+    for (n, (a, ca)) in keyed.iter().enumerate() {
+        assert!(keyed[n + 1..].iter().all(|(_, cb)| apart(*ca, *cb)), "{a} looks like another part: {keyed:?}");
+    }
+    let tip = crate::tooltip(&m, &d.layout, &ribbon("HOL", "USA")).unwrap();
+    for (label, colour) in &keyed {
+        let row = tip.rows.iter().find(|r| r.label == *label).expect("the hover names each part");
+        assert_eq!(row.swatch.map(|p| p.resolve(cx.tokens)), Some(*colour), "{label}'s hover swatch is its legend colour");
+    }
+
+    let mut b = trade();
+    b.tint(crate::Tint::Sender);
+    b.node("USA", Side::Centre, Who::named("United States"));
+    for (k, name, slot) in [("HOL", "Netherlands", 0), ("RAJ", "Raj", 0), ("ENG", "England", 2), ("CAN", "Canada", 8)] {
+        b.node(k, Side::Left, Who::named(name).paint(Paint::Series(slot)));
+        b.edge(k, "USA", known(10));
+    }
+    let d = draw(&kit, &b.build().unwrap().into_model(), 640.0, 320.0);
+    let bands: Vec<scene_marks::Color> = d.layout.links.iter().filter_map(|p| p.marks.iter().find_map(|m| if let Mark::Band { ink, .. } = m { Some(ink.with_alpha(1.0)) } else { None })).collect();
+    assert_eq!(bands.len(), 4);
+    for (n, a) in bands.iter().enumerate() {
+        assert!(bands[n + 1..].iter().all(|b| apart(*a, *b)), "two senders' ribbons are drawn alike: {bands:?}");
+    }
+}

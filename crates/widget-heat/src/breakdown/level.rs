@@ -19,9 +19,9 @@ pub struct Rules {
 }
 
 impl Rules {
-    pub fn of(st: &BreakdownStyle, ramp: &scene_style::Palette) -> Self {
+    pub fn of(st: &BreakdownStyle, tokens: &scene_style::Tokens) -> Self {
         Rules {
-            colours: SeriesColours::room(ramp),
+            colours: SeriesColours::room(tokens),
             opens: st.opens_ratio,
             closes: st.closes_ratio,
             small: st.small_level_count as usize,
@@ -242,7 +242,7 @@ pub struct Room<'a> {
     pub sub_rows: usize,
     pub small: bool,
     pub rules: Rules,
-    pub ramp: &'a scene_style::Palette,
+    pub tokens: &'a scene_style::Tokens,
 }
 
 struct Held {
@@ -331,10 +331,10 @@ fn colour_of(t: &Table, i: usize, held: &Held) -> Colour {
 }
 
 fn reserve(t: &Table, rows: &[usize], book: &mut SeriesColours<'_>, held: &mut Held) {
-    let wanted: Vec<(RowKey, u8)> = rows
+    let wanted: Vec<(RowKey, Paint)> = rows
         .iter()
         .filter_map(|&i| match paint_of(t, i) {
-            Some(Paint::Series(n)) if held.series.get(&t.rows()[i].key).is_none() => Some((t.rows()[i].key.clone(), n)),
+            Some(p @ (Paint::Series(_) | Paint::Recorded(_))) if held.series.get(&t.rows()[i].key).is_none() => Some((t.rows()[i].key.clone(), p)),
             _ => None,
         })
         .collect();
@@ -503,7 +503,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let missing = if resolved.other.is_none() { unaccounted(&whole, &values, base, parent_key.clone()) } else { None };
     let level_parts = cut.shown.len() + usize::from(!cut.other.is_empty()) + cut.rest.len() + usize::from(missing.is_some());
 
-    let mut book = SeriesColours::of(room.ramp);
+    let mut book = SeriesColours::new(room.tokens);
     let mut held = Held { series: Dealt::default(), dealt: Vec::new() };
     reserve(t, &cut.shown, &mut book, &mut held);
     remembered(t, &cut.shown, memory, &mut book, &mut held);

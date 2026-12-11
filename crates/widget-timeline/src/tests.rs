@@ -257,7 +257,7 @@ fn hours_read_in_part_are_no_gap_and_say_so_with_their_reason() {
     assert!(p.cache[0].speech.contains(widget_core::missing::READ_IN_PART) && p.cache[0].speech.contains(why) && !p.cache[0].speech.contains(widget_core::missing::RECORDING_GAP), "{}", p.cache[0].speech);
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::READ_IN_PART && matches!(&r.value, TipValue::Text(said) if said.ends_with(why))), "{:?}", tip.rows);
-    let keys: Vec<String> = crate::layout::legend_entries(&m, &kit.cx()).into_iter().filter(|e| e.hatched).map(|e| e.label).collect();
+    let keys: Vec<String> = crate::layout::legend_entries(&m, &crate::layout::series_of(&m, &kit.tokens), &kit.cx()).into_iter().filter(|e| e.hatched).map(|e| e.label).collect();
     assert_eq!(keys, [widget_core::missing::READ_IN_PART], "the key names what the hatching is");
 }
 
@@ -1979,4 +1979,24 @@ fn a_compact_five_year_timeline_keeps_a_year_label_for_each_year_it_has_room_for
     let step = d.layout.axis_step.map(|(_, s)| s).unwrap();
     let labelled: Vec<String> = crate::axis::ticks(d.layout.window, step, d.layout.geo.plot, true, &kit.cx()).into_iter().filter(|t| t.labelled).map(|t| t.text).collect();
     assert!(labelled.len() >= 3, "a five-year span keeps enough short year labels to read the span at 340 px, not one: step {step:?}, {labelled:?}");
+}
+
+#[test]
+fn no_two_keyed_colours_one_timeline_draws_look_alike_and_each_run_is_drawn_in_its_key() {
+    let kit = Kit::new();
+    let apart = |a: Color, b: Color| scene_style::series_apart(scene_style::Srgb8::new(a.r(), a.g(), a.b()), scene_style::Srgb8::new(b.r(), b.g(), b.b()));
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    for (k, name, slot) in [("a", "Puppet", 0u8), ("b", "Dominion", 2), ("c", "Colony", 8)] {
+        b.lane(k, text(name));
+        b.run(k, "r", FIRST + 10 * DAY, None).label(text(name)).paint(Paint::Series(slot));
+        b.legend(text(name), Some(Paint::Series(slot)));
+    }
+    let d = draw(&kit, &b.build().unwrap().into_model(), 640.0, 240.0);
+    let keyed: Vec<(String, Color)> = d.layout.legend.as_ref().expect("a key").1.iter().map(|e| (e.label.clone(), e.colour)).collect();
+    assert_eq!(keyed.len(), 3, "{keyed:?}");
+    for (n, (a, ca)) in keyed.iter().enumerate() {
+        assert!(keyed[n + 1..].iter().all(|(_, cb)| apart(*ca, *cb)), "{a} looks like another key: {keyed:?}");
+    }
+    let inks: Vec<Color> = d.layout.placed.iter().flat_map(|p| p.runs.iter().chain(&p.live)).filter_map(|m| if let Mark::Rect { ink, .. } = m { Some(ink.with_alpha(1.0)) } else { None }).collect();
+    assert!(keyed.iter().all(|(_, c)| inks.contains(&c.with_alpha(1.0))), "each run is drawn in its key's colour: {keyed:?} {inks:?}");
 }

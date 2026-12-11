@@ -3559,3 +3559,57 @@ fn marker_gaps_and_unrecorded_markers_draw_in_lane_without_blocking_series() {
     assert!(shown.iter().any(|x| &*x.subject == gkey.as_str() && &*x.fact == "marker gap" && x.shown == widget_core::Shown::Missing));
     assert!(shown.iter().any(|x| &*x.subject == "m1" && &*x.fact == "marker" && x.shown == widget_core::Shown::Missing));
 }
+
+#[test]
+fn no_two_lines_or_layers_one_chart_draws_look_alike_and_each_hover_swatch_is_its_drawn_colour() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let apart = |a: scene_marks::Color, b: scene_marks::Color| scene_style::series_apart(scene_style::Srgb8::new(a.r(), a.g(), a.b()), scene_style::Srgb8::new(b.r(), b.g(), b.b()));
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Wings", Format::Integer);
+    b.legend(true);
+    for (k, slot, v) in [("cas", 0, 1), ("tac", 0, 2), ("fighter", 2, 3), ("naval", 8, 4)] {
+        b.line(k, who(k, slot)).readings([(H1936, known(v)), (H1936 + 100, known(v + 1))]);
+    }
+    let m = b.build().unwrap().into_model();
+    let at = H1936 + 50;
+    let d = draw(&kit, &m, None, &ChartState { hover: Some(at), ..ChartState::default() }, 600.0, 240.0);
+    let drawn: Vec<(&str, scene_marks::Color, Option<(f32, f32)>)> = d.layout.lines.iter().map(|l| (l.key.as_str(), l.colour, l.dash)).collect();
+    assert_eq!(drawn.len(), 4);
+    for (n, (a, ca, da)) in drawn.iter().enumerate() {
+        for (b, cb, db) in &drawn[n + 1..] {
+            assert!(da != db || apart(*ca, *cb), "{a} and {b} are drawn alike: {drawn:?}");
+        }
+    }
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
+    for (key, colour, _) in &drawn {
+        let row = tip.rows.iter().find(|r| r.label == *key).expect("the hover names each line");
+        assert_eq!(row.swatch.map(|p| p.resolve(cx.tokens)), Some(*colour), "{key}'s hover swatch is its line's colour");
+    }
+
+    let end = H1936 + 30 * 24;
+    let mut b = TimeChartBuilder::lines(H1936, end, "Available", Format::Integer);
+    b.step().split(true);
+    b.line("GER", who("German Reich", 0)).readings([(H1936, known(100)), (end, known(100))]);
+    for (k, (part, slot, v)) in [("Military", 0, 60), ("Naval", 0, 10), ("Civilian", 2, 20), ("Synthetic", 8, 10)].into_iter().enumerate() {
+        b.line(&format!("GER~{k}"), who(part, slot).role(crate::Role::Part)).readings([(H1936, known(v)), (end, known(v))]);
+    }
+    let split = b.build().unwrap().into_model();
+    let d = draw(&kit, &split, None, &ChartState::default(), 800.0, 320.0);
+    let layers: Vec<(&str, scene_marks::Color)> = d.layout.panels.as_ref().expect("split panels").layers.iter().map(|l| (l.name.as_str(), l.colour)).collect();
+    assert_eq!(layers.len(), 4, "{layers:?}");
+    for (n, (a, ca)) in layers.iter().enumerate() {
+        assert!(layers[n + 1..].iter().all(|(_, cb)| apart(*ca, *cb)), "{a} looks like another layer: {layers:?}");
+    }
+}
+
+#[test]
+fn an_event_marker_flag_stands_alone_on_the_axis_so_a_failed_one_carries_its_tag() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 24 * 60, "Tension", Format::Integer);
+    b.line("A", who("A", 0)).readings([(H1936, known(1)), (H1936 + 24 * 60, known(5))]);
+    b.marker("war", H1936 + 24 * 30, "War declared").art(Art::missing("GER", widget_core::flag::NOT_RECORDED));
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
+    assert!(d.layout.markers.iter().any(|m| m.icon.is_some()), "the marker draws its picture: {:?}", d.layout.markers);
+    let tag = scene_marks::Key::of(("tc", "marker-icon", "war")).child("art").child("tag");
+    assert!(d.scene.painted_bounds(tag).is_some(), "a marker's flag has no name beside it, so its failed picture carries the tag");
+}

@@ -6,6 +6,7 @@ use widget_core::art::unshown;
 use widget_core::ctx::{Ctx, baseline, mix, shifted};
 use widget_core::fit::sample_widest_with;
 use widget_core::model::{Paint, RowKey};
+use widget_core::series::{Dealt, SeriesColours};
 use widget_core::legend_at::LegendAt;
 use widget_core::paint::{LegendEntry, legend_height, missing_stub};
 use widget_core::stamp::{logged_unchanged, row_stamp, unchanged};
@@ -14,7 +15,7 @@ use widget_core::{Drawn, ListState, Look, Previous, Rows, Shown, TextValue};
 use crate::axis::{Tick, ticks};
 use crate::facts::{self, GapFacts, LaneFacts, RunFacts, said};
 use crate::family::Timeline;
-use crate::model::{Height, Kind, L, Opens, Shape, Since, TimelineModel, Tone, Until, end_of, kind_of, lane_of, opens_of, start_of};
+use crate::model::{Height, Kind, L, Opens, R, Shape, Since, TimelineModel, Tone, Until, end_of, kind_of, lane_of, opens_of, start_of};
 use crate::window::{Scale, Span, Zoom, hour_at, shown, x_of};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -269,6 +270,7 @@ pub struct TimelineLayout {
     pub focus: Decor,
     pub empty: Option<Decor>,
     pub natural: widget_core::natural::Natural,
+    pub series: Dealt<u8>,
 }
 
 impl TimelineLayout {
@@ -582,7 +584,21 @@ fn desired_outcome_width(model: &TimelineModel, lines: &[Line], compact: bool, c
 }
 
 
-pub fn legend_entries(model: &TimelineModel, cx: &Ctx<'_>) -> Vec<LegendEntry> {
+pub fn series_of(model: &TimelineModel, tokens: &scene_style::Tokens) -> Dealt<u8> {
+    let mut paints: std::collections::HashSet<Paint> = model.spec.0.legend.iter().filter_map(|e| e.paint).collect();
+    paints.extend(model.runs.rows().filter_map(|r| r.cells.get(R::Paint.at()).and_then(widget_core::model::Cell::paint)));
+    paints.extend(model.lanes.rows().iter().filter_map(|r| r.cells.get(L::Swatch.at()).and_then(widget_core::model::Cell::paint)));
+    SeriesColours::new(tokens).deal(paints.into_iter().map(|p| (if let Paint::Series(s) = p { s } else { 0 }, p)).collect::<Vec<_>>())
+}
+
+fn drawn(series: &Dealt<u8>, paint: Option<Paint>) -> Option<Paint> {
+    match paint? {
+        p @ Paint::Series(s) => series.paint(&s, p),
+        p => Some(p),
+    }
+}
+
+pub fn legend_entries(model: &TimelineModel, series: &Dealt<u8>, cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let spec = &model.spec.0;
     let mut out = Vec::new();
     let labels: std::collections::BTreeSet<&str> = spec.gaps.iter().map(|g| g.kind.label()).collect();
@@ -590,7 +606,7 @@ pub fn legend_entries(model: &TimelineModel, cx: &Ctx<'_>) -> Vec<LegendEntry> {
         out.push(LegendEntry { hatched: true, ..LegendEntry::new(label, Color::TRANSPARENT) });
     }
     for e in &spec.legend {
-        let colour = e.paint.map_or_else(|| cx.ink(cx.styles.timeline.run_fill), |p| p.resolve(cx.tokens));
+        let colour = ink_of(drawn(series, e.paint), cx);
         out.push(LegendEntry::new(said(&e.label, facts::LABEL).drawn, colour).toggles(e.id(), &spec.hidden));
     }
     out
@@ -653,7 +669,8 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let next = next.filter(|n| facts::tweens(model, n));
     let compact = compact(model, body, cx);
     let (mut lines, vis, extent, any_outcome, places) = lines(model, state, compact, cx);
-    let entries = legend_entries(model, cx);
+    let series = series_of(model, cx.tokens);
+    let entries = legend_entries(model, &series, cx);
     let key_at = if entries.is_empty() { LegendAt::Top } else { model.spec.0.placed.shown(widget_core::paint::wide(body, cx)) };
     let fold_w = if key_at == LegendAt::Side { cx.styles.legend.side_width.min(body.width().max(0.0)) } else { body.width().max(0.0) };
     let entries = widget_core::paint::legend_fit(entries, fold_w, widget_core::paint::Fold { lines: widget_core::paint::legend_lines(key_at, body.height(), cx), open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, None, key_at, cx);
@@ -675,7 +692,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         extent
     };
     let geo = geo.fitted(extent, cx);
-    let mut prior = previous.filter(|p| p.body == body && p.layout.geo == geo).map(|p| Prior { model: p.model, layout: p.layout });
+    let mut prior = previous.filter(|p| p.body == body && p.layout.geo == geo && p.layout.series == series).map(|p| Prior { model: p.model, layout: p.layout });
     let window = shown(model, state.zoom.as_ref());
     let next_window = next.map(|n| shown(n, state.zoom.as_ref()));
     let scale = Scale::of(window, geo.plot.1 - geo.plot.0);
@@ -689,7 +706,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let last = first + lines[first..].partition_point(|l| l.top < scroll + whole);
     let mut kept: HashMap<RowKey, Placed> = prior.as_mut().map(|p| std::mem::take(&mut p.layout.placed).into_iter().map(|x| (x.key.clone(), x)).collect()).unwrap_or_default();
     let mut placed = Vec::with_capacity(last - first);
-    let ctx = Context { model, next, state, geo: &geo, window, next_window, scale, origin, index: &index, places, cx };
+    let ctx = Context { model, next, state, geo: &geo, window, next_window, scale, origin, index: &index, places, series: &series, cx };
     for line in &lines[first..last] {
         let key = &model.lanes.rows()[line.index].key;
         let before = kept.remove(key);
@@ -719,7 +736,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     });
     let empty = lines.is_empty().then(|| Decor::keep(empty_marks(), empty_b));
     let focus = Decor::keep(focus_marks(&ctx, &lines, &vis, whole, scroll), focus_b);
-    TimelineLayout { body, hour: model.hour, origin, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, lines, vis, extent, scroll, whole, placed, index, axis, gaps, legend, playhead, chip: chip_rect, focus, empty, geo, natural }
+    TimelineLayout { body, hour: model.hour, origin, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, lines, vis, extent, scroll, whole, placed, index, axis, gaps, legend, playhead, chip: chip_rect, focus, empty, geo, natural, series }
 }
 
 struct Context<'a, 'c> {
@@ -733,6 +750,7 @@ struct Context<'a, 'c> {
     origin: i32,
     index: &'a Index,
     places: u32,
+    series: &'a Dealt<u8>,
     cx: &'a Ctx<'c>,
 }
 
@@ -920,7 +938,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         picture(&mut m, &mut x, a, (st.icon_size, st.icon_size), st.icon_radius, "art", &mut names);
     } else if let Some(p) = lane.swatch {
         let r = Rect::from_size(x, (mid - f32::midpoint(st.swatch_size, 0.0)).round(), st.swatch_size, st.swatch_size);
-        m.push(Mark::Rect { rect: Tween::from(r), radius: st.swatch_radius, ink: p.resolve(cx.tokens) });
+        m.push(Mark::Rect { rect: Tween::from(r), radius: st.swatch_radius, ink: ink_of(drawn(c.series, Some(p)), cx) });
         x += st.swatch_size + st.media_gap;
     }
     let heading = lane.kind == Kind::Heading;
@@ -1365,7 +1383,7 @@ fn tone_ink(c: &Context<'_, '_>, kind: Kind, it: &Item<'_>, first: &RunFacts<'_>
     if kind == Kind::Group {
         return faded(c.cx.ink(st.chevron_mark), st.ended_opacity);
     }
-    let base = ink_of(first.paint, c.cx);
+    let base = ink_of(drawn(c.series, first.paint), c.cx);
     let tone = it.facts.last().and_then(|f| f.tone).unwrap_or(if it.open { Tone::Full } else { Tone::Light });
     match tone {
         Tone::Full => base,
@@ -1541,7 +1559,7 @@ fn edge_marks(c: &Context<'_, '_>, line: &Line, live: &[&Item<'_>]) -> Vec<Mark>
         if !continues(c, it) || hidden_paint(c.model, it.facts.first().and_then(|f| f.paint)) {
             continue;
         }
-        let base = ink_of(it.facts.first().and_then(|f| f.paint), cx);
+        let base = ink_of(drawn(c.series, it.facts.first().and_then(|f| f.paint)), cx);
         let ink = mix(base, cx.ink(st.leading_edge_line), st.leading_edge_opacity);
         out.push(Mark::Rect { rect: Tween::from(Rect::new(-st.leading_edge, y0, 0.0, y0 + st.bar_height)), radius: 0.0, ink });
     }

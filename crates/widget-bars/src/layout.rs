@@ -8,6 +8,7 @@ use widget_core::ctx::{Ctx, baseline, readable_on};
 use widget_core::fit::{Priority, Slot, allocate, longest_indices};
 use widget_core::format::{FormatOptions, Shared, format_shared, format_text, shared_form};
 use widget_core::model::{Cell, Paint, RowKey, Table};
+use widget_core::series::{Dealt, SeriesColours};
 use widget_core::legend_at::LegendAt;
 use widget_core::paint::{LegendEntry, Pattern, legend_height, missing_stub, tick_labels};
 use widget_core::value::Reason;
@@ -135,6 +136,8 @@ pub struct Cols {
     pub other_paint: Option<Paint>,
     pub every: Vec<usize>,
     pub head: Vec<usize>,
+    pub series: Dealt<Arc<str>>,
+    pub rows: Dealt<RowKey>,
 }
 
 impl Cols {
@@ -171,6 +174,8 @@ impl Cols {
             parts,
             other: Vec::new(),
             other_paint: None,
+            series: Dealt::default(),
+            rows: Dealt::default(),
             head: [col::RANK, col::ART, col::NAME, col::SECTION, col::COUNTRY].iter().filter_map(|k| c(k)).collect(),
         }
     }
@@ -194,8 +199,53 @@ impl Cols {
         self.other_paint = Some(paint);
     }
 
+    fn deal(&mut self, t: &Table, (keyed, hatched): (bool, &[Arc<str>]), other: Paint, tokens: &scene_style::Tokens) {
+        if !keyed {
+            self.parts.clone_from(&self.every);
+            self.other.clear();
+            self.other_paint = None;
+        }
+        let column = |c: usize| &t.columns()[c];
+        let painted = |c: &usize| column(*c).paint.map(|p| (column(*c).key.clone(), p));
+        let (marked, solid): (Vec<usize>, Vec<usize>) = self.parts.iter().partition(|&&c| hatched.contains(&column(c).key));
+        let mut book = SeriesColours::new(tokens);
+        self.series = book.deal(solid.iter().filter_map(painted));
+        let mut lone = Vec::new();
+        for (key, paint) in marked.iter().filter_map(painted) {
+            let twin = solid.iter().find(|&&c| column(c).paint == Some(paint)).map(|&c| &column(c).key);
+            if !twin.is_some_and(|twin| self.series.follow(key.clone(), twin)) {
+                lone.push((key, paint));
+            }
+        }
+        self.series.extend(book.deal(lone));
+        let (kept, folded): (Vec<usize>, Vec<usize>) = self.parts.iter().partition(|&&c| column(c).paint.is_none_or(|p| self.series.paint(&column(c).key, p).is_some()));
+        if !folded.is_empty() {
+            self.parts = kept;
+            self.other.extend(folded);
+            self.other.sort_unstable();
+            self.other_paint = Some(other);
+        }
+        let row = |i: usize| t.rows()[i].key.clone();
+        let opp = |i: usize| cell(t, i, self.opp).key().cloned();
+        let own = (0..t.len()).filter_map(|i| cell(t, i, self.paint).paint().map(|p| (row(i), p)));
+        let theirs = (0..t.len()).filter_map(|i| opp(i).zip(cell(t, i, self.opp_paint).paint()));
+        self.rows = SeriesColours::new(tokens).deal(own.chain(theirs).collect::<Vec<_>>());
+    }
+
+    pub fn part_paint(&self, t: &Table, c: usize) -> Option<Paint> {
+        let column = &t.columns()[c];
+        column.paint.and_then(|p| self.series.paint(&column.key, p))
+    }
+
+    fn row_paint(&self, t: &Table, i: usize, opponent: bool, other: Paint) -> Option<Paint> {
+        let (paint, key) = if opponent { (cell(t, i, self.opp_paint).paint()?, cell(t, i, self.opp).key()) } else { (cell(t, i, self.paint).paint()?, Some(&t.rows()[i].key)) };
+        Some(key.map_or(Some(paint), |k| self.rows.paint(k, paint)).unwrap_or(other))
+    }
+
     fn mapped(&self, from: &Table, to: &Table) -> Cols {
         let mut cols = Cols::of(to);
+        cols.series = self.series.clone();
+        cols.rows = self.rows.clone();
         if self.other.is_empty() {
             return cols;
         }
@@ -284,7 +334,7 @@ pub enum Mark {
     Outline { axis: usize, rect: Tween<Rect>, colour: Color, width: f32, radius: f32, corners: Corners },
     Tick { axis: usize, x: Tween<f32>, y0: f32, y1: f32, width: f32, colour: Color },
     Text { axis: Option<usize>, origin: Tween<Point>, text: ShapedText, ink: Color },
-    Art { rect: Rect, art: Art },
+    Art { rect: Rect, art: Art, alone: bool },
     Rule { rect: Rect, role: ColourRole },
     Shown { field: Field, shown: Shown },
     Own(Option<BarTarget>),
@@ -1023,7 +1073,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let (mut cols, was) = match &mut prior {
         Some(p) => {
             let cols = std::mem::take(&mut p.cols);
-            let was = (cols.parts.clone(), cols.other.clone());
+            let was = (cols.parts.clone(), cols.other.clone(), (cols.series.clone(), cols.rows.clone()));
             (cols, Some(was))
         }
         None => (Cols::of(t), None),
@@ -1045,7 +1095,8 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     if keyed {
         cols.fold(t, shown, usize::try_from(st.part_count).unwrap_or(usize::MAX), Paint::Role(st.other_part_mark));
     }
-    let same_fold = was.as_ref().is_none_or(|(parts, other)| cols.folds() == (parts.as_slice(), other.as_slice()));
+    cols.deal(t, (keyed, &spec.hatched), Paint::Role(st.other_part_mark), cx.tokens);
+    let same_fold = was.as_ref().is_none_or(|(parts, other, dealt)| cols.folds() == (parts.as_slice(), other.as_slice()) && (&cols.series, &cols.rows) == (&dealt.0, &dealt.1));
 
     let headed = match form {
         Form::Paired => spec.left_header.is_some() || spec.right_header.is_some() || spec.name_header.is_some(),
@@ -1065,7 +1116,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             .map(|&c| {
                 let column = &t.columns()[c];
                 let art = spec.part_art.iter().find(|(key, _)| *key == column.key).map(|(_, art)| art.clone());
-                LegendEntry { pattern: if spec.hatched.contains(&column.key) { Pattern::Hatched } else { Pattern::Solid }, ..LegendEntry::new(column.label.to_string(), column.paint.map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens))) }.toggles(column.key.clone(), &spec.hidden).art(art).sized(Some(part_total(t, shown, c)))
+                LegendEntry { pattern: if spec.hatched.contains(&column.key) { Pattern::Hatched } else { Pattern::Solid }, ..LegendEntry::new(column.label.to_string(), cols.part_paint(t, c).map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens))) }.toggles(column.key.clone(), &spec.hidden).art(art).sized(Some(part_total(t, shown, c)))
             })
             .chain(other)
             .collect()
@@ -1981,7 +2032,7 @@ fn place(
     let ink = cx.ink(st.primary_ink);
     let (light_ink, dark_ink) = (cx.ink(ColourRole::FillInkLight), cx.ink(ColourRole::FillInkDark));
     let muted = cx.ink(st.secondary_ink);
-    let colour = cell(t, i, cols.paint).paint().map_or_else(|| cx.ink(st.missing_mark), |p| p.resolve(cx.tokens));
+    let colour = cols.row_paint(t, i, false, Paint::Role(st.other_part_mark)).map_or_else(|| cx.ink(st.missing_mark), |p| p.resolve(cx.tokens));
     let (head_stamp, name_missing, spoken_name, art_unshown) = match earlier {
         Some(p) => {
             r.marks = p.marks;
@@ -2018,7 +2069,7 @@ fn place(
             if let Some(a) = cell(t, i, cols.art).art() {
                 let (aw, ah) = if spec.form == Form::Net { (st.net_art_size, st.net_art_size) } else { (st.flag_w, st.flag_h) };
                 let fr = Rect::from_size(g.media_x, (mid - f32::midpoint(ah, 0.0)).round(), aw, ah);
-                r.marks.push(Mark::Art { rect: fr, art: a.clone() });
+                r.marks.push(Mark::Art { rect: fr, art: a.clone(), alone: g.name_w <= 0.0 });
                 art_unshown = widget_core::art::unshown(a, cx);
                 if art_unshown.is_some() {
                     r.shows_as(Field::Art, Shown::Missing);
@@ -2406,7 +2457,7 @@ fn place(
             if let Some((oname, v)) = theirs {
                 let of = v.text();
                 let oname = oname.map(name_of);
-                let opaint = cell(t, i, cols.opp_paint).paint().map_or(colour, |p| p.resolve(cx.tokens));
+                let opaint = cols.row_paint(t, i, true, Paint::Role(st.other_part_mark)).map_or(colour, |p| p.resolve(cx.tokens));
                 if of.look.is_missing() {
                     r.missing(Rect::new(g.right_plot_left, 0.0, g.right_plot_right, height), of, false);
                     r.shows(Field::Theirs, of.look);
@@ -2421,14 +2472,16 @@ fn place(
                     r.text(None, Tween::from(x0.round()), text, if of.look == Look::Zero { muted } else { ink }, (x0, x0 + w));
                     r.shows(Field::Theirs, of.look);
                 }
-                if let Some(n) = &oname {
-                    if let Some(shaped) = cx.fit_words(&n.drawn, st.name_font, g.right_name_w) {
-                        r.plain(g.right_name_x + g.right_name_w - shaped.width, shaped, if n.look.is_missing() { muted } else { ink });
-                    }
+                let mut named = false;
+                if let Some(n) = &oname
+                    && let Some(shaped) = cx.fit_words(&n.drawn, st.name_font, g.right_name_w)
+                {
+                    r.plain(g.right_name_x + g.right_name_w - shaped.width, shaped, if n.look.is_missing() { muted } else { ink });
+                    named = true;
                 }
                 if let Some(a) = cell(t, i, cols.opp_art).art() {
                     let fr = Rect::from_size(g.right - g.media_w, (mid - f32::midpoint(st.flag_h, 0.0)).round(), st.flag_w, st.flag_h);
-                    r.marks.push(Mark::Art { rect: fr, art: a.clone() });
+                    r.marks.push(Mark::Art { rect: fr, art: a.clone(), alone: !named });
                     if facts.opp_art.is_some() {
                         r.shows_as(Field::OpponentArt, Shown::Missing);
                     }

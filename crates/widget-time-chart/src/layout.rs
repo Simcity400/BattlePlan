@@ -17,6 +17,7 @@ pub use crate::facts::{Piece, Raw, name_of, split, uneven};
 use crate::facts::{said_hovered, said_last};
 use crate::model::{Answer, Form, Interpolation, Role, Scale, Span, TimeChartModel, col};
 use crate::months::{self, MonthsPlace};
+use crate::paints::Paints;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ChartTarget {
@@ -369,6 +370,7 @@ pub struct ChartLayout {
     pub months: Option<MonthsPlace>,
     pub playback: Option<(i32, f32)>,
     pub parts: (usize, scene_style::ColourRole),
+    pub paints: Paints,
     pub panels: Option<crate::panels::PanelsPlace>,
     pub value_slot: (Vec<String>, f32),
     pub stamps: Stamps,
@@ -551,13 +553,13 @@ fn on_top(model: &TimeChartModel, key: &RowKey, state: &ChartState) -> bool {
     lit(state) == Some(key) || (spec.emphasis && spec.followed.as_ref() == Some(key))
 }
 
-fn line_look(model: &TimeChartModel, key: &RowKey, state: &ChartState, cx: &Ctx<'_>) -> (Color, f32, f32, bool) {
+fn line_look(model: &TimeChartModel, paints: &Paints, key: &RowKey, state: &ChartState, cx: &Ctx<'_>) -> (Color, f32, f32, bool) {
     let st = &cx.styles.time_chart;
     let spec = model.spec();
     let role = model.role(key);
     let colour = match role {
         Role::Tail => cx.ink(st.tail_mark),
-        _ => softened(model.paint(key), spec.soft, cx),
+        _ => softened(paints.line(model, key), spec.soft, cx),
     };
     let lit = lit(state);
     let followed = spec.followed.as_ref() == Some(key) || lit == Some(key);
@@ -580,11 +582,11 @@ fn paired(model: &TimeChartModel) -> bool {
     model.spec().form == Form::Lines && model.keys().any(|k| matches!(model.role(k), Role::Comparison | Role::Ceiling))
 }
 
-fn line_dash(model: &TimeChartModel, key: &RowKey, cx: &Ctx<'_>) -> Option<(f32, f32)> {
+fn line_dash(model: &TimeChartModel, paints: &Paints, key: &RowKey, cx: &Ctx<'_>) -> Option<(f32, f32)> {
     let st = &cx.styles.time_chart;
     match model.role(key) {
         Role::Comparison | Role::Ceiling if model.spec().form == Form::Lines => Some((st.paired_dash, st.paired_gap)),
-        _ => crate::model::dash(model.stroke(key), st),
+        _ => crate::model::dash(paints.stroke(model, key), st),
     }
 }
 
@@ -695,6 +697,7 @@ struct Prior<'p> {
 
 #[expect(clippy::too_many_lines, reason = "the layout places every part of the chart from one set of measurements, in painter's order, and carries forward what the previous layout already made")]
 fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TimeChart>>) -> ChartLayout {
+    let paints = Paints::of(model, cx.tokens);
     let prior = previous.map(|p| {
         let (extends, still) = model.steps_from(p.model);
         let next_same = match (p.next, next) {
@@ -784,13 +787,13 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             };
             let art = model.art(k).cloned();
             let unshown = art.as_ref().and_then(|a| widget_core::art::unshown(a, cx));
-            let sample = paired(model).then(|| line_dash(model, k, cx).map_or(Sample::Solid, Sample::Dashed));
+            let sample = paired(model).then(|| line_dash(model, &paints, k, cx).map_or(Sample::Solid, Sample::Dashed));
             let art_w = if art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap } + if sample.is_some() { st.end_label_sample + st.end_label_inner_gap } else { 0.0 };
             let show_name = art.is_none() || if spec.form == Form::Lines { body.width() >= st.end_label_named_width } else { !small };
             let full_name = before.map_or_else(|| name_of(model.name(k)).drawn, |e| e.full_name.clone());
             let name = show_name.then(|| named(before, &full_name, f32::INFINITY).unwrap_or_else(|| cx.shape(&full_name, st.end_label_font, None)));
             let name_w = name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap);
-            let colour = line_look(model, k, state, cx).0;
+            let colour = line_look(model, &paints, k, state, cx).0;
             labels.push(EndLabel { key: k.clone(), colour, sample, art, unshown, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0, shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: f32::INFINITY, reading: p, printed, who: Stamp::fresh(), stamp: Stamp::fresh() });
         }
         for l in &mut labels {
@@ -800,7 +803,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let month_colours: Vec<(Color, f32)> = if spec.months.is_some() {
         keys.iter()
             .map(|k| {
-                let (colour, _, opacity, _) = line_look(model, k, state, cx);
+                let (colour, _, opacity, _) = line_look(model, &paints, k, state, cx);
                 (colour, opacity)
             })
             .collect()
@@ -846,9 +849,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let entries: Vec<LegendEntry> = all
             .iter()
             .map(|k| {
-                let dash = line_dash(model, k, cx);
+                let dash = line_dash(model, &paints, k, cx);
                 let pattern = if stroked && dash.is_none() { widget_core::paint::Pattern::Stroke } else { widget_core::paint::Pattern::Solid };
-                LegendEntry { dash, pattern, ..LegendEntry::new(name_of(model.name(k)).drawn, line_look(model, k, state, cx).0) }.toggles(k.0.clone(), &spec.hidden).sized(size(k))
+                LegendEntry { dash, pattern, ..LegendEntry::new(name_of(model.name(k)).drawn, line_look(model, &paints, k, state, cx).0) }.toggles(k.0.clone(), &spec.hidden).sized(size(k))
             })
             .collect();
         let row_h = cx.styles.legend.row_height;
@@ -1039,7 +1042,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         .map(|(index, key)| {
             let role = model.role(key);
             let unstacked = spec.form == Form::Lines || role == Role::Ceiling;
-            let (colour, width, opacity, area) = line_look(model, key, state, cx);
+            let (colour, width, opacity, area) = line_look(model, &paints, key, state, cx);
             let spoken = std::mem::take(&mut spokens[index]);
             let head_val = if unstacked && in_view { head_of(model, next, key, shift, spoken.shown, scale) } else { None };
             let now = model.answer(key, model.hour());
@@ -1075,7 +1078,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             } else {
                 None
             };
-            LinePlace { index, key: key.clone(), role, lineage: model.lineage(key).unwrap_or_default(), colour, width, dash: line_dash(model, key, cx), opacity, area, sparse, points, tail, stamp: Stamp::fresh(), head: head_val, now, spoken, top: on_top(model, key, state) }
+            LinePlace { index, key: key.clone(), role, lineage: model.lineage(key).unwrap_or_default(), colour, width, dash: line_dash(model, &paints, key, cx), opacity, area, sparse, points, tail, stamp: Stamp::fresh(), head: head_val, now, spoken, top: on_top(model, key, state) }
         })
         .collect();
     let stack_key = Key::of((
@@ -1409,6 +1412,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         months,
         playback,
         parts: (usize::try_from(st.part_count).unwrap_or(usize::MAX), st.other_part_mark),
+        paints,
         panels: None,
         value_slot,
         stamps,
