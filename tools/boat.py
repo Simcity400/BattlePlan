@@ -681,11 +681,15 @@ def pool_name(state, image):
     return POOL_NAME + "-" + hashlib.sha256(pool).hexdigest()[:12]
 
 
+RESUME_REFUSED = '"code":"resume_failed"'
+
+
 def select_vm(state, lane, size, passed):
     """Allocate under one machine-wide lock. A live, unclaimed sandbox saves a start."""
     image = os.environ.get("BOAT_SNAPSHOT") or SNAPSHOT
     group = pool_name(state, image)
     began = time.monotonic()
+    refused = set()
     while time.monotonic() - began < 1800:
         gate = hold_lock(state / "allocate.lock")
         if gate is None:
@@ -702,7 +706,7 @@ def select_vm(state, lane, size, passed):
             for vm in candidates:
                 vmid = vm["id"]
                 stopped = vm["state"] == "stopped"
-                if vmid in passed or vm["state"] not in USABLE or stopped and len(live) >= CAP:
+                if vmid in passed or vmid in refused or vm["state"] not in USABLE or stopped and len(live) >= CAP:
                     continue
                 lock = hold_lock(state / (vmid + ".lock"))
                 if lock is None:
@@ -710,7 +714,15 @@ def select_vm(state, lane, size, passed):
                 try:
                     if stopped:
                         check_start()
-                        boat("resume", vmid, "--no-env", "--no-wait", "--ttl", str(LEASE_SECONDS))
+                        try:
+                            boat("resume", vmid, "--no-env", "--no-wait", "--ttl", str(LEASE_SECONDS))
+                        except Failure as error:
+                            if RESUME_REFUSED not in str(error):
+                                raise
+                            say(f"Boat will not resume {vmid}; passing over it: {str(error)[:300]}")
+                            refused.add(vmid)
+                            lock.close()
+                            continue
                     else:
                         boat("extend", vmid, "--ttl", str(LEASE_SECONDS))
                     preferred.write_text(vmid)
