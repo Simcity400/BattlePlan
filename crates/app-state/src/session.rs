@@ -159,6 +159,8 @@ pub enum CampaignEvent {
     NotRepointed { token: Token, why: String },
     #[serde(skip)]
     Superseded { revision: String, hour: Option<i32> },
+    #[serde(skip)]
+    AnalyticsUpdated { from_revision: String, recording: Recording },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,6 +187,7 @@ impl Kind for CampaignEvent {
             CampaignEvent::Repointed { .. } => "repointed",
             CampaignEvent::NotRepointed { .. } => "not-repointed",
             CampaignEvent::Superseded { .. } => "superseded",
+            CampaignEvent::AnalyticsUpdated { .. } => "analytics-updated",
         }
     }
 }
@@ -325,6 +328,8 @@ impl Machine for Slot {
         "following", "choose-branch" => "following";
         "following", "choose-join" => "opening" ["release", "open"];
         "following", "rejoin" => "opening" ["release", "open"];
+        "open", "analytics-updated" => "open";
+        "moving", "analytics-updated" => "open";
     };
     const RESTING: &'static [&'static str] = &["empty", "open", "failed"];
 
@@ -451,6 +456,14 @@ impl Machine for Slot {
                 if let Campaign::Open { moving, lost, .. } = &mut self.state {
                     (*moving, *lost) = (None, true);
                 }
+                Outcome::none()
+            }
+            (Campaign::Open { recording: held, branch, joins, following: None, .. }, CampaignEvent::AnalyticsUpdated { from_revision, recording }) => {
+                if held.revision != from_revision || held.id != recording.id || recording.check().is_err() || recording.branch(*branch).is_none() {
+                    return Outcome::Ignored(Ignored::Stale);
+                }
+                let (branch, joins) = (*branch, joins.clone());
+                self.state = Campaign::Open { recording, branch, joins, moving: None, lost: false, following: None };
                 Outcome::none()
             }
             _ => Outcome::Ignored(Ignored::NotNow),

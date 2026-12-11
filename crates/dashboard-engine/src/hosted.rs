@@ -125,6 +125,8 @@ pub trait Hosted: Send {
 
     fn set_presentation(&mut self, presentation: Presentation);
 
+    fn set_analytics_updating(&mut self, _updating: Option<(Option<String>, String)>) {}
+
     fn retune(&mut self, options: views::Options);
 
     fn drilled(&self) -> Option<(Vec<String>, String)>;
@@ -160,6 +162,8 @@ pub trait Hosted: Send {
     fn quiet(&mut self, quiet: bool);
 
     fn waited_long(&self) -> bool;
+
+    fn awaits(&self) -> Option<i32>;
 
     fn takes(&self, reading: &Reading) -> bool;
 

@@ -439,6 +439,7 @@ pub struct Build {
     pub(crate) fresh: Vec<u32>,
     pub(crate) groups: u32,
     pub(crate) kept: u32,
+    pub(crate) bound: Option<u64>,
     pub(crate) dropped: Vec<Key>,
     refused_slots: Vec<(Key, FaultKind)>,
     refused_clips: Vec<[u32; 4]>,
@@ -495,6 +496,7 @@ impl Build {
         self.fresh.clear();
         self.groups = 0;
         self.kept = 0;
+        self.bound = None;
         self.dropped.clear();
         self.refused_slots.clear();
         self.refused_clips.clear();
@@ -624,6 +626,7 @@ pub struct SceneBuilder {
     bodies: u32,
     undo: Vec<(u16, Transform, u32)>,
     committed: KeyMap<Committed>,
+    committed_to: Option<u64>,
     pending: KeyMap<Committed>,
     committed_clips: Vec<Rect>,
     declared: Vec<(Key, Transform)>,
@@ -1018,7 +1021,7 @@ impl SceneBuilder {
         let clips = self.build.clips.len();
         let context = self.context();
         let kept = match self.committed.get(&key).copied().filter(|_| !duplicate) {
-            Some(c) if c.keepable && !(context.slot_refused || context.clip_refused || context.parent_refused) && c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && !self.claimed.contains_key(&key) && self.uses_hold(&c) && self.replay_fits(&c) && self.prefix_holds(clips) => Some(c),
+            Some(c) if self.build.bound.is_some() && c.keepable && !(context.slot_refused || context.clip_refused || context.parent_refused) && c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && !self.claimed.contains_key(&key) && self.uses_hold(&c) && self.replay_fits(&c) && self.prefix_holds(clips) => Some(c),
             _ => None,
         };
         let b = &mut self.build;
@@ -1206,8 +1209,17 @@ impl SceneBuilder {
         }
     }
 
+    pub fn bind(&mut self, scene: &crate::Scene) {
+        let received = scene.received();
+        if self.committed_to != Some(received) {
+            self.forget();
+        }
+        self.build.bound = Some(received);
+    }
+
     pub fn forget(&mut self) {
         self.committed.clear();
+        self.committed_to = None;
         self.committed_clips.clear();
         self.committed_declared.clear();
         self.committed_uses.clear();
@@ -1253,8 +1265,9 @@ impl SceneBuilder {
         &mut self.build
     }
 
-    pub(crate) fn commit(&mut self) {
+    pub(crate) fn commit(&mut self, received: u64) {
         std::mem::swap(&mut self.committed, &mut self.pending);
+        self.committed_to = Some(received);
         self.committed_clips.clear();
         self.committed_clips.extend_from_slice(&self.build.clips);
         std::mem::swap(&mut self.committed_declared, &mut self.declared);
@@ -1271,6 +1284,7 @@ impl SceneBuilder {
         }
         self.build_no += 1;
         self.clear();
+        self.build.bound = Some(received);
     }
 
     fn item(&mut self) {

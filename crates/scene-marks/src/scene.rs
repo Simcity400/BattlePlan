@@ -230,6 +230,7 @@ pub struct Scene {
     fraction: f32,
     opacity: f32,
     generation: u64,
+    received: u64,
     pick_epoch: u64,
     stats: ReconcileStats,
     faults: Vec<Fault>,
@@ -327,6 +328,7 @@ impl Scene {
             fraction: 1.0,
             opacity: 1.0,
             generation: 0,
+            received: fresh_epoch(),
             pick_epoch: fresh_epoch(),
             stats: ReconcileStats::default(),
             faults: Vec::new(),
@@ -398,10 +400,16 @@ impl Scene {
 
     pub fn reconcile_from(&mut self, builder: &mut SceneBuilder, fades: Fades) {
         self.apply(builder.build_mut(), fades);
-        builder.commit();
+        builder.commit(self.received);
+    }
+
+    pub(crate) fn received(&self) -> u64 {
+        self.received
     }
 
     fn apply(&mut self, build: &mut Build, fades: Fades) {
+        assert!(build.kept == 0 || build.bound == Some(self.received), "a build keeps groups only for the scene its builder was bound to");
+        self.received = fresh_epoch();
         self.generation += 1;
         self.pick_epoch = fresh_epoch();
         self.owned = std::cell::OnceCell::new();

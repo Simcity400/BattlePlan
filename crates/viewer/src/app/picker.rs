@@ -1229,6 +1229,29 @@ mod tests {
     }
 
     #[test]
+    fn an_exported_frame_is_lit_by_its_own_hour_under_the_games_speed_rule() {
+        use video_export::schedule::frame_plan::MotionIntent;
+        use viewer_gpu::frame::DayNight;
+        let mut viewer = viewer();
+        viewer.graphics.day_night = true;
+        viewer.speed = 0.0;
+        let speeds = Ok(viewer_gpu::frame::GameSpeeds::test());
+        let motion = |playing, hours_per_second| MotionIntent { playing, reset_continuity: false, hours_per_second, reduced_motion: false };
+        let first = 60_828_396;
+        viewer.exported = Some((0.0, motion(true, 5.0)));
+        viewer.frame_light(first, 1.0, &speeds);
+        let (_, later) = viewer.frame_light(first + 12, 1.2, &speeds);
+        assert_eq!(later, DayNight::at_hour(first + 12), "twelve hours on, the light is the later hour's, not the first frame's");
+        viewer.exported = Some((0.5, motion(true, 5.0)));
+        let (_, between) = viewer.frame_light(first + 12, 1.21, &speeds);
+        assert_eq!(between.hour_fraction, ((first + 12).rem_euclid(24) as f32 + 0.5) / 24.0, "a frame between hours is lit between them");
+        viewer.exported = Some((0.0, motion(true, 1000.0)));
+        assert_eq!(viewer.frame_light(first, 1.3, &speeds).1.strength, 0.0, "a video at the game's fastest speed hides the cycle, as the game does while playing at it");
+        viewer.exported = Some((0.0, motion(false, 1000.0)));
+        assert_eq!(viewer.frame_light(first, 1.4, &speeds).1.strength, 1.0, "a picture is a paused map");
+    }
+
+    #[test]
     fn campaign_saved_settings_reach_the_frame_without_changing_the_hour() {
         use dashboard_core::{map_settings::Store, protocol::CampaignMapSettings};
         let root =

@@ -40,7 +40,7 @@ pub(crate) struct Ring {
 }
 
 fn whole(step: &Step) -> bool {
-    step.tables.iter().all(|changes| changes.short() == 0 && changes.head().is_none_or(|head| head >= step.last))
+    step.tables.iter().all(|changes| !changes.short_of(step.last))
 }
 
 fn next_of(built: &VecDeque<Arc<Step>>, next: u64) -> usize {

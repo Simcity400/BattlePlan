@@ -9,7 +9,7 @@ use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::Facts;
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
-use game_model::division_career::{HISTORY_AWARDS, HISTORY_SUMMARY, enemy_killed_men, history_division, history_list, history_ordinal, manpower_sum, unidentified_awards};
+use game_model::division_career::{HISTORY_AWARDS, HISTORY_CAREER, HISTORY_SUMMARY, enemy_killed_men, history_division, history_list, history_ordinal, manpower_sum, unidentified_awards};
 use replay_data::rows::{DivisionEventRow, DivisionManpowerContributor, NameOperands, TableId};
 use views::{Beside, Choices, Followed, OptionKind, OptionSpec, Unset};
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
@@ -32,12 +32,13 @@ pub const LEVEL_NAME: ColumnSpec = ColumnSpec::new("level-name", CellKind::Text,
 pub const CASUALTIES: ColumnSpec = ColumnSpec::new("casualties", CellKind::Value, "Casualties taken by the division as shown on its panel").label("Casualties Taken").unit("Casualties");
 pub const KILLED: ColumnSpec = ColumnSpec::new("enemy-killed", CellKind::Value, "Enemy men killed by the division in recorded battles since the branch began, across loads, rounded to whole men: DivisionKills.killed_raw of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Enemy Killed").unit("Casualties");
 pub const AWARDS: ColumnSpec = ColumnSpec::new("awards", CellKind::Text, "Summary of the division's identified medals and counts").label("Honours");
+pub const RECORD: ColumnSpec = ColumnSpec::new("record", CellKind::Value, "How many entries the game keeps in the division's career and award history").label("Record Entries");
 
-pub const COLUMNS: [ColumnSpec; 15] = [NAME, ART, COUNTRY, FLAG, TEMPLATE, SERVING, REMOVED, LAST_SEEN, MEDALS, EXPERIENCE, LEVEL, LEVEL_NAME, CASUALTIES, KILLED, AWARDS];
+pub const COLUMNS: [ColumnSpec; 16] = [NAME, ART, COUNTRY, FLAG, TEMPLATE, SERVING, REMOVED, LAST_SEEN, MEDALS, EXPERIENCE, LEVEL, LEVEL_NAME, CASUALTIES, KILLED, AWARDS, RECORD];
 
 pub static DIVISION_CHOICES_DESC: Descriptor = Descriptor {
     name: "land.division-choices",
-    version: 2,
+    version: 3,
     title: "Division choices",
     shape: Shape::Table,
     key: "One row per revealed division observed up to this hour in the branch, keyed by its recorded 64-bit id, carrying its latest name, counter, country, active status and service summary figures",
@@ -113,8 +114,10 @@ pub fn most_decorated_of(country: &str, state: &State, _: &Beside<'_>) -> Result
     if own.is_empty() {
         return Ok(Followed::Absent(NO_DIVISIONS.to_owned()));
     }
-    let medals = |row: usize| t.cell(row, medals_c).value().and_then(Value::measured).map(|medals| medals.trunc());
-    let most = own.into_iter().filter_map(|row| Some((medals(row)?, row))).max_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    let whole = |row: usize, column: Option<usize>| column.and_then(|c| t.cell(row, c).value().and_then(Value::measured)).map(|figure| figure.trunc());
+    let (serving_c, record_c) = (t.column(SERVING.key), t.column(RECORD.key));
+    let rank = |row: usize| Some((whole(row, Some(medals_c))?, whole(row, serving_c) == Some(1), whole(row, record_c).unwrap_or(0)));
+    let most = own.into_iter().filter_map(|row| Some((rank(row)?, row))).max_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
     Ok(Followed::Row(most.map(|(_, row)| t.rows()[row].key.as_str().to_owned()).into_iter().collect()))
 }
 
@@ -163,6 +166,7 @@ struct Remembered {
     casualties: Value,
     killed: Value,
     awards: TextValue,
+    record: Value,
 }
 
 impl Remembered {
@@ -183,6 +187,7 @@ impl Remembered {
             Cell::Value(self.casualties.clone()),
             Cell::Value(self.killed.clone()),
             Cell::Text(self.awards.clone()),
+            Cell::Value(self.record.clone()),
         ]
     }
 }
@@ -216,6 +221,7 @@ const BANK: u8 = handover::OWN + 6;
 const DEAD_KEYED: u8 = handover::OWN + 9;
 const REFUSED_ALIVE: u8 = handover::OWN + 10;
 const UNREAD_HISTORY: u8 = handover::OWN + 11;
+const CAREER_PART: u8 = handover::OWN + 12;
 
 fn put_active(div: &ActiveDivision, w: &mut Writer) {
     w.u64(u64::from(div.owner));
@@ -265,6 +271,18 @@ fn put_awards(awards: &BTreeMap<u32, AwardEntry>, w: &mut Writer) {
     }
 }
 
+fn put_career(career: &BTreeSet<u32>, w: &mut Writer) {
+    w.usize(career.len());
+    for &ordinal in career {
+        w.u64(u64::from(ordinal));
+    }
+}
+
+fn career_of(r: &mut Reader<'_>) -> Result<BTreeSet<u32>, CodecError> {
+    let entries = r.list(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber))?;
+    Ok(entries.into_iter().collect())
+}
+
 fn awards_of(r: &mut Reader<'_>) -> Result<BTreeMap<u32, AwardEntry>, CodecError> {
     let entries = r.list(|r| {
         let ordinal = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
@@ -307,6 +325,7 @@ fn put_remembered(row: &Remembered, w: &mut Writer) {
     row.casualties.encode(w);
     row.killed.encode(w);
     row.awards.encode(w);
+    row.record.encode(w);
 }
 
 fn remembered_of(r: &mut Reader<'_>) -> Result<Remembered, CodecError> {
@@ -326,6 +345,7 @@ fn remembered_of(r: &mut Reader<'_>) -> Result<Remembered, CodecError> {
         casualties: Value::decode(r)?,
         killed: Value::decode(r)?,
         awards: TextValue::decode(r)?,
+        record: Value::decode(r)?,
     })
 }
 
@@ -337,6 +357,7 @@ pub struct DivisionChoices {
     by_template: HashMap<u64, BTreeSet<u64>>,
     medals: Kept<u64, SummaryMedals>,
     awards: Kept<u64, BTreeMap<u32, AwardEntry>>,
+    career: Kept<u64, BTreeSet<u32>>,
     removals: Kept<u64, TextValue>,
     remembered: Kept<u64, Remembered>,
     link: usize,
@@ -404,7 +425,7 @@ fn awards_text(names: &Names, key: &NameKey) -> Option<TextValue> {
         _ => return None,
     };
     if total <= 0 {
-        return Some(template::known("No medals"));
+        return Some(template::known("No Medals"));
     }
     let mut parts: Vec<String> = Vec::new();
     let mut partial_why: Option<String> = None;
@@ -507,6 +528,7 @@ impl DivisionChoices {
             by_template: HashMap::new(),
             medals: Kept::new(),
             awards: Kept::new(),
+            career: Kept::new(),
             removals: Kept::new(),
             remembered: Kept::new(),
             link: fold::column(TableId::CountryLinks, "canonical_slot"),
@@ -575,6 +597,11 @@ impl DivisionChoices {
                 w.u64(id);
                 put_awards(a, w);
             }
+            w.usize(self.career.len());
+            for (&id, c) in self.career.iter() {
+                w.u64(id);
+                put_career(c, w);
+            }
         })
     }
 
@@ -582,6 +609,7 @@ impl DivisionChoices {
         self.active.settle();
         self.medals.settle();
         self.awards.settle();
+        self.career.settle();
         self.removals.settle();
         self.remembered.settle();
         self.bank.settle();
@@ -658,6 +686,18 @@ impl DivisionChoices {
             }
             None => self.medals.remove(&id).is_some(),
         }
+    }
+
+    fn set_career(&mut self, id: u64, ordinal: u32, held: bool) -> bool {
+        if held {
+            return self.career.get_or_insert_with(id, BTreeSet::new).insert(ordinal);
+        }
+        let Some(entries) = self.career.get_mut(&id) else { return false };
+        let removed = entries.remove(&ordinal);
+        if entries.is_empty() {
+            self.career.remove(&id);
+        }
+        removed
     }
 
     fn set_award(&mut self, id: u64, ordinal: u32, next: Option<AwardEntry>) -> bool {
@@ -860,6 +900,12 @@ impl DivisionChoices {
             }
         };
         let awards = awards_text(&self.names, &awards_key).unwrap_or_else(|| TextValue::NotRecorded(reason(HISTORY_UNREAD)));
+        let record = if history.complete() {
+            let entries = self.career.get(&id).map_or(0, BTreeSet::len) + self.awards.get(&id).map_or(0, BTreeMap::len);
+            Value::known(Fixed::integer(i128::try_from(entries).unwrap_or(i128::MAX)))
+        } else {
+            Value::NotRecorded(reason(&history.refused("Division history is")))
+        };
         let row = RowKey::new(id.to_string());
         self.keyed.set(&row, NameKey::List(vec![army_key, template_key, icon_key, flag_key, level_key, awards_key]));
         self.dead_keyed.remove(&id);
@@ -882,6 +928,7 @@ impl DivisionChoices {
             casualties,
             killed,
             awards,
+            record,
         };
         let changed = self.remembered.get(&id) != Some(&next);
         if changed || force_write {
@@ -940,8 +987,10 @@ impl Fold for DivisionChoices {
             if (history.whole && !history.resumed) || history.moved || reread_history {
                 dirty.extend(self.medals.keys().copied());
                 dirty.extend(self.awards.keys().copied());
+                dirty.extend(self.career.keys().copied());
                 self.medals.clear();
                 self.awards.clear();
+                self.career.clear();
                 for (slot, key) in history.rows() {
                     let id = history_division(key);
                     match history_list(key) {
@@ -954,6 +1003,10 @@ impl Fold for DivisionChoices {
                                 self.awards.get_or_insert_with(id, BTreeMap::new).insert(history_ordinal(key), a);
                                 dirty.insert(id);
                             }
+                        }
+                        HISTORY_CAREER => {
+                            self.career.get_or_insert_with(id, BTreeSet::new).insert(history_ordinal(key));
+                            dirty.insert(id);
                         }
                         _ => {}
                     }
@@ -968,6 +1021,9 @@ impl Fold for DivisionChoices {
                         HISTORY_AWARDS if self.set_award(id, history_ordinal(key), None) => {
                             dirty.insert(id);
                         }
+                        HISTORY_CAREER if self.set_career(id, history_ordinal(key), false) => {
+                            dirty.insert(id);
+                        }
                         _ => {}
                     }
                 }
@@ -978,6 +1034,9 @@ impl Fold for DivisionChoices {
                             dirty.insert(id);
                         }
                         HISTORY_AWARDS if self.set_award(id, history_ordinal(key), self.read_award(&history, slot)) => {
+                            dirty.insert(id);
+                        }
+                        HISTORY_CAREER if self.set_career(id, history_ordinal(key), true) => {
                             dirty.insert(id);
                         }
                         _ => {}
@@ -1117,6 +1176,7 @@ impl Fold for DivisionChoices {
             && self.active.export(ACTIVE, out, put_active)
             && self.medals.export(MEDALS_PART, out, put_medals)
             && self.awards.export(AWARDS_PART, out, put_awards)
+            && self.career.export(CAREER_PART, out, put_career)
             && self.removals.export(REMOVALS, out, put_removal)
             && self.remembered.export(REMEMBERED, out, put_remembered)
             && self.bank.export(BANK, out)
@@ -1124,7 +1184,7 @@ impl Fold for DivisionChoices {
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, ACTIVE, MEDALS_PART, AWARDS_PART, REMOVALS, REMEMBERED, BANK, BANK + 1, BANK + 2, handover::KEYS])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, ACTIVE, MEDALS_PART, AWARDS_PART, CAREER_PART, REMOVALS, REMEMBERED, BANK, BANK + 1, BANK + 2, handover::KEYS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the division choices' loose fields are not one record".to_owned());
@@ -1137,6 +1197,7 @@ impl Fold for DivisionChoices {
         self.active.import(ACTIVE, records, active_of)?;
         self.medals.import(MEDALS_PART, records, medals_of)?;
         self.awards.import(AWARDS_PART, records, awards_of)?;
+        self.career.import(CAREER_PART, records, career_of)?;
         self.removals.import(REMOVALS, records, removal_of)?;
         self.remembered.import(REMEMBERED, records, remembered_of)?;
         self.bank.import(BANK, records)?;
@@ -1163,11 +1224,12 @@ impl Fold for DivisionChoices {
         let active = self.active.changed(ACTIVE, out, put_active);
         let medals = self.medals.changed(MEDALS_PART, out, put_medals);
         let awards = self.awards.changed(AWARDS_PART, out, put_awards);
+        let career = self.career.changed(CAREER_PART, out, put_career);
         let removals = self.removals.changed(REMOVALS, out, put_removal);
         let remembered = self.remembered.changed(REMEMBERED, out, put_remembered);
         let bank = self.bank.changed(BANK, out);
         let keyed = self.keyed.changed(out);
-        scalars && shown && active && medals && awards && removals && remembered && bank && keyed
+        scalars && shown && active && medals && awards && career && removals && remembered && bank && keyed
     }
 
     fn reach(&self) -> Option<u32> {
@@ -1231,7 +1293,7 @@ impl Fold for DivisionChoices {
         let mut had_history = false;
         for (_, bytes) in handover::of(records, UNREAD_HISTORY) {
             had_history = true;
-            let (medals, awards) = handover::read("division choices' unread history", bytes, |r| {
+            let (medals, awards, career) = handover::read("division choices' unread history", bytes, |r| {
                 let mc = r.usize()?;
                 let mut medals = Vec::with_capacity(mc.min(4096));
                 for _ in 0..mc {
@@ -1242,7 +1304,12 @@ impl Fold for DivisionChoices {
                 for _ in 0..ac {
                     awards.push((r.u64()?, awards_of(r)?));
                 }
-                Ok((medals, awards))
+                let cc = r.usize()?;
+                let mut career = Vec::with_capacity(cc.min(4096));
+                for _ in 0..cc {
+                    career.push((r.u64()?, career_of(r)?));
+                }
+                Ok((medals, awards, career))
             })?;
             for (id, m) in medals {
                 self.medals.insert(id, m);
@@ -1250,10 +1317,14 @@ impl Fold for DivisionChoices {
             for (id, a) in awards {
                 self.awards.insert(id, a);
             }
+            for (id, c) in career {
+                self.career.insert(id, c);
+            }
         }
         self.active.settle();
         self.medals.settle();
         self.awards.settle();
+        self.career.settle();
         self.remembered.settle();
         self.keyed.settle();
         self.refused = true;

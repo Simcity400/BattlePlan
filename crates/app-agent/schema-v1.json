@@ -907,13 +907,21 @@
               "reason": {
                 "type": "string"
               },
+              "staleGroups": {
+                "type": "integer"
+              },
               "state": {
                 "enum": [
                   "current",
+                  "updating",
+                  "stale",
                   "thisSessionOnly",
                   "stillRecording",
                   "notUpdated"
                 ]
+              },
+              "totalGroups": {
+                "type": "integer"
               }
             },
             "required": [

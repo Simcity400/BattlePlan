@@ -88,7 +88,7 @@ fn entry_status(cell: &Cell) -> Status {
     let word = text_of(cell);
     let (mark, tone) = match word.text().map(Text::as_str) {
         Some("Awarded" | "Cited") => (StatusMark::Dot, Tone::Positive),
-        Some("Took part") => (StatusMark::Outline, Tone::Plain),
+        Some(game_model::division_career::STATUS_TOOK_PART) => (StatusMark::Outline, Tone::Plain),
         Some("Destroyed" | "Overrun" | "Lost") => (StatusMark::Fill, Tone::Negative),
         Some(_) => (StatusMark::Outline, Tone::Grey),
         None => (StatusMark::Outline, Tone::Grey),

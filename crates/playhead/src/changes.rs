@@ -670,6 +670,10 @@ impl Changes {
         self.stalled
     }
 
+    pub fn short_of(&self, last: Hour) -> bool {
+        self.short > 0 || self.head.is_some_and(|head| head < last)
+    }
+
     pub fn columns(&self) -> &[Written] {
         &self.columns
     }

@@ -829,6 +829,88 @@ fn stepped_frames_reach_every_hour_across_a_block_end() {
     }
 }
 
+struct Shut {
+    inner: Arc<Recording>,
+    closed: Mutex<Option<(u64, u64)>>,
+    opened: std::sync::Condvar,
+}
+
+impl Shut {
+    fn open(&self) {
+        *self.closed.lock().unwrap() = None;
+        self.opened.notify_all();
+    }
+}
+
+struct OpenOnDrop(Arc<Shut>);
+
+impl Drop for OpenOnDrop {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+impl replay_columnar::unit::reader::Extents for Shut {
+    fn read_at(&self, offset: u64, length: usize, out: &mut Vec<u8>) -> io::Result<()> {
+        let mut closed = self.closed.lock().unwrap();
+        while closed.is_some_and(|(from, to)| offset < to && offset + length as u64 > from) {
+            closed = self.opened.wait(closed).unwrap();
+        }
+        drop(closed);
+        self.inner.extents(0).read_at(offset, length, out)
+    }
+}
+
+impl Pages for Shut {
+    fn extents(&self, _run: usize) -> &dyn replay_columnar::unit::reader::Extents {
+        self
+    }
+
+    fn runs(&self) -> &[playhead::pages::Run] {
+        self.inner.runs()
+    }
+
+    fn kinds(&self, table: usize) -> Option<&[Kind]> {
+        self.inner.kinds(table)
+    }
+}
+
+#[test]
+fn a_table_whose_next_block_is_late_keeps_its_hour_from_being_exact_until_the_playhead_takes_it_up() {
+    let (recording, states) = record(1, 2 * BLOCK, busy);
+    let frames: Vec<_> = recording.runs[0].held_pages()[1].tables[0].parts.iter().flat_map(|part| part.frames.iter().map(|frame| (frame.offset, frame.offset + u64::from(frame.stored)))).collect();
+    let closed = (frames.iter().map(|&(from, _)| from).min().unwrap(), frames.iter().map(|&(_, to)| to).max().unwrap());
+    let shut = Arc::new(Shut { inner: Arc::clone(&recording), closed: Mutex::new(Some(closed)), opened: std::sync::Condvar::new() });
+    let pages: Arc<dyn Pages> = Arc::clone(&shut) as Arc<dyn Pages>;
+    let units = Units { name: "late block".into(), timeline: Timeline::whole(&*pages).unwrap(), kinds: Arc::new(recording.kinds.clone()), pages };
+    let entry = open(units, quick()).unwrap();
+    let composes = Arc::new(Mutex::new(0));
+    let mut side = MapSide::new(Arc::clone(&entry), vec![Box::new(Sum::new(&composes))], View::default()).unwrap();
+    let _open = OpenOnDrop(Arc::clone(&shut));
+    entry.anchor(0, false, 0.0, true);
+    let end = BLOCK as i32 - 1;
+    side.catch_up(end).unwrap();
+    let asked = end + 7;
+    let until = Instant::now() + Duration::from_secs(30);
+    while side.applied() != Some(asked) {
+        assert!(Instant::now() < until, "the playhead never stepped past the block end: applied {:?}", side.applied());
+        let before = side.entry().playhead().step_state();
+        side.frame_synced(asked).unwrap();
+        if side.applied() != Some(asked) {
+            side.wait_step_after(before, asked).unwrap();
+        }
+    }
+    let mirror = side.parts().unwrap().0.get(table(0)).unwrap();
+    assert_eq!(mirror.head(), Some(end), "the table stands at the block end while its next block is late");
+    assert!(!side.exact_for_request(asked), "hour {asked} is not exact while its table stands at hour {end}");
+    shut.open();
+    side.catch_up(asked).unwrap();
+    let mirror = side.parts().unwrap().0.get(table(0)).unwrap();
+    assert_eq!(mirror.head(), Some(asked), "once its block lands the table is taken up to the asked hour");
+    assert_eq!(differ(mirror, &states[0][asked as usize], &[0]), None);
+    assert_eq!(sum_layer(&side, 0).total(), sum_of(mirror, Num::of(table(0), 0)));
+}
+
 #[test]
 fn live_dashboard_playback_keeps_the_exact_rewind_after_an_export() {
     let (recording, _) = record(1, BLOCK, busy);

@@ -89,7 +89,7 @@ fn status(cell: &Cell) -> Status {
     let (mark, tone) = match word.text().map(|t| t.as_str()) {
         Some(division_log::CREATED_LABEL) => (StatusMark::Dot, Tone::Positive),
         Some("Destroyed" | "Overrun" | "Lost") => (StatusMark::Fill, Tone::Negative),
-        Some("Returned" | "Merged" | "HQ transferred" | "Volunteer transferred" | "Exile transferred") => (StatusMark::Outline, Tone::Plain),
+        Some("Returned" | "Merged" | "HQ Transferred" | "Volunteer Transferred" | "Exile Transferred") => (StatusMark::Outline, Tone::Plain),
         Some(_) => (StatusMark::Outline, Tone::Grey),
         None => (StatusMark::Outline, Tone::Grey),
     };
