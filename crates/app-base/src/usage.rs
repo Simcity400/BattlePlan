@@ -1,4 +1,4 @@
-use scene_marks::{Color, Key, Painted};
+use scene_marks::{Key, Painted};
 use scene_style::{ColourRole, Tokens};
 
 use crate::chrome_host::Paint;
@@ -31,17 +31,7 @@ pub fn merged(uses: impl IntoIterator<Item = crate::chrome_host::Use>) -> Vec<cr
     out
 }
 
-pub fn candidates(tokens: &Tokens, inks: [u32; 2]) -> Vec<ColourRole> {
-    let mut out = Vec::new();
-    for ink in inks.into_iter().filter(|ink| Color(*ink).a() > 0) {
-        for role in ColourRole::ALL {
-            if Color::from(tokens.colour(role)).0 == ink && !out.contains(&role) {
-                out.push(role);
-            }
-        }
-    }
-    out
-}
+pub use chrome_controls::scene::roles_drawing as candidates;
 
 pub fn resolve(candidates: &[ColourRole], mut repaints: impl FnMut(ColourRole) -> bool) -> Option<ColourRole> {
     match candidates {
@@ -54,7 +44,7 @@ pub fn resolve(candidates: &[ColourRole], mut repaints: impl FnMut(ColourRole) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scene_marks::{Fades, Rect, RectStyle, Scene, SceneBuilder};
+    use scene_marks::{Color, Fades, Rect, RectStyle, Scene, SceneBuilder};
     use scene_style::{Mode, Scale, Theme};
 
     fn tokens() -> Tokens {

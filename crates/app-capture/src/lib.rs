@@ -1,4 +1,3 @@
-use scene_marks::Fades;
 use scene_render::{BackdropSpec, GlassTier, Renderer};
 use scene_style::Tokens;
 use std::path::Path;
@@ -114,14 +113,6 @@ pub fn ctx_revision(mode: scene_style::Mode, scale: f32) -> u64 {
 
 pub fn text_gamma() -> (f32, f32) {
     (scene_render::TEXT_GAMMA[0], scene_render::TEXT_GAMMA[1])
-}
-
-pub fn fades(tokens: &Tokens, interval: f32) -> Fades {
-    if interval >= 1.0 / 60.0 {
-        Fades { enter: tokens.motion.enter.seconds().min(interval), exit: tokens.motion.exit.seconds().min(interval) }
-    } else {
-        Fades::NONE
-    }
 }
 
 pub fn look(tokens: &Tokens) -> Look {

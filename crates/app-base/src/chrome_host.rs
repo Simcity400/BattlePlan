@@ -209,6 +209,7 @@ pub struct Inspected {
 pub trait ChromeHost: PreparedPass {
     fn replace_device(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat);
     fn restyle(&mut self, tokens: &Tokens, styles: &FamilyStyles, reduced: bool);
+    fn pop_out(&self, device: &wgpu::Device, format: wgpu::TextureFormat) -> Box<dyn ChromeHost>;
     fn refont(&mut self, families: &scene_text::Families);
     fn measure_with(&mut self, text: Arc<dyn scene_marks::TextMeasure + Send + Sync>);
     fn context(&self) -> &egui::Context;

@@ -26,6 +26,22 @@ impl Live {
     }
 }
 
+pub fn canvas(tokens: &Tokens) -> scene_style::Colour {
+    tokens.colour(ColourRole::SurfaceCanvas)
+}
+
+pub fn roles_drawing(tokens: &Tokens, inks: [u32; 2]) -> Vec<ColourRole> {
+    let mut out = Vec::new();
+    for ink in inks.into_iter().filter(|ink| Color(*ink).a() > 0) {
+        for role in ColourRole::ALL {
+            if Color::from(tokens.colour(role)).0 == ink && !out.contains(&role) {
+                out.push(role);
+            }
+        }
+    }
+    out
+}
+
 fn faded(color: Color, opacity: f32) -> Color {
     color.with_alpha(f32::from(color.a()) / f32::from(u8::MAX) * opacity)
 }

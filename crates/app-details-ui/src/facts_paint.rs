@@ -1,7 +1,7 @@
 use app_base::access::Node;
 use app_base::details_layout::{CLOSE, HEADER, Laid, Part, dated, key, value_text};
 use scene_marks::{Color, Key, Point, Rect, RectStyle, SceneBuilder, TextMeasure};
-use scene_style::{ChromeStyle, ColourRole, SpaceRole, Tokens, TypeRole};
+use scene_style::{ChromeStyle, ColourRole, FamilyStyles, SpaceRole, Tokens, TypeRole};
 use widget_data::tooltip::{TipRow, Tooltip};
 
 fn wrap(text: &dyn TextMeasure, words: &str, style: &scene_style::TypeStyle, width: f32) -> Vec<String> {
@@ -38,12 +38,14 @@ fn row_height(row: &TipRow, w: f32, tokens: &Tokens, c: &ChromeStyle, text: &dyn
     (1 + under(row, w, tokens, text).len()) as f32 * c.detail_row_height
 }
 
-pub fn content_height(facts: &Tooltip, w: f32, tokens: &Tokens, c: &ChromeStyle, text: &dyn TextMeasure) -> f32 {
+pub fn content_height(facts: &Tooltip, w: f32, tokens: &Tokens, styles: &FamilyStyles, text: &dyn TextMeasure) -> f32 {
+    let c = &styles.chrome;
     facts.rows.iter().map(|row| row_height(row, w, tokens, c, text)).sum()
 }
 
 #[expect(clippy::too_many_arguments, reason = "one window's whole picture: its size, scroll, focus, facts and the shared style")]
-pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused: Option<Part>, ppp: f32, tokens: &Tokens, c: &ChromeStyle, text: &dyn TextMeasure) -> Laid {
+pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused: Option<Part>, ppp: f32, tokens: &Tokens, styles: &FamilyStyles, text: &dyn TextMeasure) -> Laid {
+    let c = &styles.chrome;
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let (w, h) = size;
     let header = HEADER * ppp;
@@ -119,6 +121,6 @@ pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused:
         y += rh;
     }
     b.set_clip(scene_marks::ClipId::WIDGET);
-    Laid { build: b.finish(), hits, nodes, body, content: content_height(facts, w, tokens, c, text) }
+    Laid { build: b.finish(), hits, nodes, body, content: content_height(facts, w, tokens, styles, text) }
 }
 

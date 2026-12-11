@@ -26,6 +26,7 @@ app-capture.workspace = true
 dataset.workspace = true
 platform.workspace = true
 timeline.workspace = true
+scene-controls.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
 scene-text.workspace = true

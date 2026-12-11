@@ -51,6 +51,7 @@ replay-recording.workspace = true
 replay-settings.workspace = true
 rfd.workspace = true
 same-file.workspace = true
+scene-controls.workspace = true
 scene-marks.workspace = true
 scene-render.workspace = true
 scene-style.workspace = true

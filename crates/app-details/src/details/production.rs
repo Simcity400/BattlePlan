@@ -10,7 +10,7 @@ use game_model::production_detail::{
 use native_production::detail::{line_breakdown, produced};
 use scene_marks::{Build, Fades, Key, Rect, Scene, TextMeasure};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
-use scene_style::{ChromeStyle, Tokens, TypeStyle};
+use scene_style::{FamilyStyles, Tokens, TypeStyle};
 
 use super::reading::{Handle, Missing};
 use super::{Census, Spec};
@@ -485,14 +485,14 @@ impl ProductionDetails {
         true
     }
 
-    #[expect(clippy::too_many_arguments, reason = "matches details::Host::sync with shared chrome tokens and text measure")]
+    #[expect(clippy::too_many_arguments, reason = "matches details::Host::sync with shared tokens, styles and text measure")]
     pub fn sync(
         &mut self,
         details: &Details,
         viewport: Rect,
         renderer: &mut Renderer,
         tokens: &Tokens,
-        chrome: &ChromeStyle,
+        styles: &FamilyStyles,
         text: &dyn TextMeasure,
         ppp: f32,
         revision: u64,
@@ -516,11 +516,11 @@ impl ProductionDetails {
             let size = (rect.width(), rect.height());
             let stamp = held.stamp(&window.title, size, revision);
             if held.drawn != Some(stamp) {
-                let laid = lay_window(&window.title, held, size, ppp, tokens, chrome, text);
+                let laid = lay_window(&window.title, held, size, ppp, tokens, styles, text);
                 let max_scroll = (laid.content - laid.body.height()).max(0.0);
                 if held.scroll > max_scroll {
                     held.scroll = max_scroll;
-                    let clamped = lay_window(&window.title, held, size, ppp, tokens, chrome, text);
+                    let clamped = lay_window(&window.title, held, size, ppp, tokens, styles, text);
                     held.scene.reconcile(clamped.build.clone(), Fades::NONE);
                     renderer.apply(widget, &held.scene.patch()).map_err(|why| why.to_string())?;
                     held.laid = Some(clamped);
@@ -667,7 +667,7 @@ pub struct Paint<'a> {
     pub focus: Option<Hit>,
 }
 
-pub type LayFn = fn(&Paint<'_>, (f32, f32), f32, &Tokens, &ChromeStyle, &dyn TextMeasure) -> Laid;
+pub type LayFn = fn(&Paint<'_>, (f32, f32), f32, &Tokens, &FamilyStyles, &dyn TextMeasure) -> Laid;
 
 static LAY_HOOK: std::sync::OnceLock<LayFn> = std::sync::OnceLock::new();
 
@@ -675,9 +675,9 @@ pub fn register_lay(f: LayFn) {
     let _ = LAY_HOOK.set(f);
 }
 
-fn lay_window(fallback_title: &str, held: &Held, size: (f32, f32), ppp: f32, tokens: &Tokens, chrome: &ChromeStyle, text: &dyn TextMeasure) -> Laid {
+fn lay_window(fallback_title: &str, held: &Held, size: (f32, f32), ppp: f32, tokens: &Tokens, styles: &FamilyStyles, text: &dyn TextMeasure) -> Laid {
     let f = LAY_HOOK.get().expect("production detail painter was not registered; call app_details_ui::install()");
-    f(&Paint { title: fallback_title, hour: held.hour, kind: &held.kind, scroll: held.scroll, focus: held.focus }, size, ppp, tokens, chrome, text)
+    f(&Paint { title: fallback_title, hour: held.hour, kind: &held.kind, scroll: held.scroll, focus: held.focus }, size, ppp, tokens, styles, text)
 }
 
 pub fn missing_text(missing: &Missing) -> String {
