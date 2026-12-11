@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use app_base::access::Node;
 use app_details::details::research::{
-    ARTWORK_NOTE, CLOSE, Data, Effects, HEADER, Held, Hit, Laid, LoadState, RATE_DECIMALS, key, meet, progress_fraction, progress_text, stand_in_label,
+    ARTWORK_NOTE, CLOSE, Data, Effects, HEADER, Held, Hit, Laid, LoadState, RATE_DECIMALS, key, meet, progress_fraction, progress_text,
 };
 use app_details::details::reading::Missing;
 use app_details::missing::{BUSY, DASH, NOT_RECORDED, RECORDING_GAP};
@@ -319,15 +319,16 @@ impl<'a> Composer<'a> {
                 self.b.art(ak, art_rect, sprite_id, rad, opaque);
             } else {
                 let ph_style = self.tokens.type_scale.get(TypeRole::Micro);
-                let short = stand_in_label(short_label);
-                let shaped = self.text.shape(&short, &ph_style, Some(tile));
+                let shaped = self.text.shape(short_label, &ph_style, None);
                 let pk = self.next_key("res art ph");
-                self.b.text(
-                    pk,
-                    Point::new(art_rect.x0 + half(tile - shaped.width).max(0.0), widget_core::ctx::baseline(art_rect.y0, tile, &shaped)),
-                    &shaped,
-                    self.ink(ColourRole::TextSecondary),
-                );
+                if shaped.width <= tile {
+                    self.b.text(
+                        pk,
+                        Point::new(art_rect.x0 + half(tile - shaped.width), widget_core::ctx::baseline(art_rect.y0, tile, &shaped)),
+                        &shaped,
+                        self.ink(ColourRole::TextSecondary),
+                    );
+                }
             }
         }
 

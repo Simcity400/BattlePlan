@@ -211,12 +211,6 @@ fn lay(held: &Held, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn Text
 }
 
 pub const RATE_DECIMALS: u32 = 2;
-const STAND_IN_LETTERS: usize = 6;
-
-pub fn stand_in_label(label: &str) -> String {
-    label.chars().take(STAND_IN_LETTERS).collect()
-}
-
 pub fn progress_fraction(thousandths: i64) -> f32 {
     thousandths as f32 / 100_000.0
 }
