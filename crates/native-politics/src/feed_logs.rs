@@ -18,7 +18,7 @@ use replay_data::event_feed_rows::{
     decisions::Operation,
 };
 use replay_data::rows::{FeedEventRow, TableId, TagHolderRow};
-use widget_data::date::format_date_time;
+use widget_data::date::{format_date_time, format_day};
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
@@ -95,6 +95,7 @@ const FEED_FIELDS: [&str; 19] = [
 pub(crate) const APPEARANCE_FIELDS: [&str; 1] = ["cosmetic_tag"];
 pub(crate) const PARTY_FIELDS: [&str; 2] = ["is_ruling", "token"];
 pub(crate) const HISTORY_FIELDS: [&str; 5] = ["generation", "read_hour", "coverage", "events", "script_refusals"];
+const CHOICE_HISTORY_FIELDS: [&str; 6] = ["generation", "read_hour", "coverage", "events", "script_refusals", "script_tokens"];
 
 const OWN: usize = HOLDER_TABLES.len();
 const APPEARANCE: usize = OWN + 1;
@@ -116,7 +117,7 @@ const CHOICE_INPUTS: [Input; 4] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     Input { table: TableId::FeedEvents, columns: &FEED_FIELDS, keyed: false },
-    Input { table: TableId::EventFeedHistory, columns: &HISTORY_FIELDS, keyed: true },
+    Input { table: TableId::EventFeedHistory, columns: &CHOICE_HISTORY_FIELDS, keyed: true },
 ];
 
 pub static DECISIONS: Descriptor = Descriptor {
@@ -151,7 +152,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 6,
+    version: 7,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every pending event the recording saw fire for a country, born at its firing; the option chosen is its child row, linked by the game's instance of the pending event",
@@ -173,10 +174,10 @@ pub static CHOICES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour whose feed events are not complete, or that no session recorded, is dark: the log places it as a gap, and an event still awaiting a choice has its choice not recorded from then until its next recorded event; an option chosen for an event fired before the stretch is begun as its own occurrence, saying so; an event the recording never saw the game hold for a choice has its choice not recorded naming why; when an event definition, title, description or option text is absent, ambiguous or uses unexpanded scripted text, the cell is partial or not recorded naming why",
+    missing: "An hour whose feed events are not complete, or that no session recorded, is dark: the log places it as a gap, and an event still awaiting a choice has its choice not recorded from then until its next recorded event; an event still awaiting when a session joins the one before it goes on in the joining session when the game it took up still holds the same pending event, and is not recorded, naming the join, when it does not; an option chosen for an event fired before the branch is begun as its own occurrence, saying so; an event the recording never saw the game hold for a choice has its choice not recorded naming why; when an event definition, title, description or option text is absent, ambiguous or uses unexpanded scripted text, the cell is partial or not recorded naming why",
 };
 
-pub static CHOICES_DATASET: StreamDataset = StreamDataset { descriptor: &CHOICES, inputs: &CHOICE_INPUTS, kind: Kind::Log, seed: Seed::RunStart, open: open_choices };
+pub static CHOICES_DATASET: StreamDataset = StreamDataset { descriptor: &CHOICES, inputs: &CHOICE_INPUTS, kind: Kind::Log, seed: Seed::BranchStart, open: open_choices };
 
 pub mod decision {
     pub const DATE: usize = 0;
@@ -667,6 +668,7 @@ pub(crate) struct HistoryReader {
     coverage: usize,
     events: usize,
     script_refusals: usize,
+    script_tokens: usize,
 }
 
 pub(crate) struct DecodedHistory {
@@ -685,7 +687,12 @@ impl HistoryReader {
             coverage: fold::column(TableId::EventFeedHistory, "coverage"),
             events: fold::column(TableId::EventFeedHistory, "events"),
             script_refusals: fold::column(TableId::EventFeedHistory, "script_refusals"),
+            script_tokens: fold::column(TableId::EventFeedHistory, "script_tokens"),
         }
+    }
+
+    fn tokens<'h>(&self, history: &In<'h>) -> &'h [u8] {
+        history.find(0).and_then(|row| history.text(self.script_tokens, row)).unwrap_or_default()
     }
 
     fn decode_pack(&self, history: &In<'_>) -> Result<DecodedHistory, &'static str> {
@@ -999,6 +1006,7 @@ pub struct FeedLog {
     next: u64,
     first: Option<i32>,
     dark: Option<i32>,
+    joined: Option<dataset::fold::Seam>,
     told: Scalars,
     keyed: Keyed,
 }
@@ -1328,6 +1336,7 @@ impl FeedLog {
             next: 0,
             first: None,
             dark: None,
+            joined: None,
             told: Scalars::default(),
             keyed: Keyed::default(),
         }
@@ -1338,6 +1347,11 @@ impl FeedLog {
             w.u64(self.next);
             w.opt(&self.first, |w, first| w.i64(i64::from(*first)));
             w.opt(&self.dark, |w, dark| w.i64(i64::from(*dark)));
+            w.opt(&self.joined, |w, seam| {
+                w.i64(i64::from(seam.last));
+                w.i64(i64::from(seam.first));
+                w.i64(i64::from(seam.handed));
+            });
         })
     }
 
@@ -1354,6 +1368,7 @@ impl FeedLog {
         self.next = 0;
         self.first = None;
         self.dark = None;
+        self.joined = None;
     }
 
     fn read(&self, rows: &In<'_>, at: u32, key: u128) -> Option<Edge> {
@@ -1756,6 +1771,7 @@ impl FeedLog {
     fn settle(&mut self) {
         let which = self.which;
         let touched: Vec<u64> = self.occurrences.iter().filter(|(_, o)| o.touched).map(|(&id, _)| id).collect();
+        let mut ended_any = false;
         for id in touched {
             let Some(occurrence) = self.occurrences.get_mut(&id) else { continue };
             occurrence.touched = false;
@@ -1785,10 +1801,21 @@ impl FeedLog {
             };
             self.keyed.set(&RowKey::new(id.to_string()), named);
             let children = std::mem::take(&mut occurrence.children);
+            let born = occurrence.born;
+            let ended = which == Which::Choices && matches!(occurrence.card_status, Some(CardStatus::Completed | CardStatus::TimedOut));
             match occurrence.index.take() {
                 Some(index) => self.out.born(Birth { id, index, cells, children }),
-                None => self.out.amend(Amendment { index: Vec::new(), born: occurrence.born, id, cells, children }),
+                None => self.out.amend(Amendment { index: Vec::new(), born, id, cells, children }),
             }
+            if ended {
+                self.occurrences.remove(&id);
+                self.out.close(born, id);
+                ended_any = true;
+            }
+        }
+        if ended_any {
+            let occurrences = &self.occurrences;
+            self.open.retain(|_, id| occurrences.contains_key(id));
         }
     }
 }
@@ -1835,6 +1862,9 @@ impl FeedLog {
             Ok(pack) => pack.coverage != EventFeedCoverage::Complete || pack.script_refusals != 0,
             Err(_) => true,
         };
+        if let (false, Ok(pack), Some(seam)) = (lost, &pack, self.joined) {
+            self.take_up(seam, self.history.tokens(history), pack);
+        }
         let mut answered = std::collections::HashSet::new();
         for event in pack.iter().flat_map(|pack| &pack.events) {
             let Some(script) = event.script else { continue };
@@ -1881,6 +1911,61 @@ impl FeedLog {
     }
 }
 
+impl FeedLog {
+    fn take_up(&mut self, seam: dataset::fold::Seam, tokens: &[u8], pack: &DecodedHistory) {
+        let mut sampled: Option<HashMap<u32, (i32, &[u8])>> = None;
+        let mut held = None;
+        for event in &pack.events {
+            let Some(script) = event.script else { continue };
+            match script.change {
+                Some(EventFeedScriptChange::PendingBaseline) => sampled = Some(HashMap::new()),
+                Some(EventFeedScriptChange::PendingStored { due_hour }) => {
+                    if let (Some(sampled), Some(instance)) = (sampled.as_mut(), script.instance) {
+                        let start = script.token_start as usize;
+                        let token = tokens.get(start..start.saturating_add(script.token_len as usize)).unwrap_or_default();
+                        sampled.insert(instance, (due_hour, token));
+                    }
+                }
+                Some(EventFeedScriptChange::PendingReady) => held = sampled.take(),
+                _ => {}
+            }
+        }
+        let Some(held) = held else { return };
+        self.joined = None;
+        let why = ended_unseen(seam);
+        let open: Vec<((u64, u64), u64)> = self.open.iter().map(|(&key, &id)| (key, id)).collect();
+        for ((generation, instance), id) in open {
+            let Some(occurrence) = self.occurrences.get_mut(&id).filter(|o| o.card_status == Some(CardStatus::Active)) else { continue };
+            let still = u32::try_from(instance).ok().and_then(|instance| held.get(&instance)).is_some_and(|&(due, token)| {
+                occurrence.cells[choice::EXPIRES] == int(i64::from(due)) && (token.is_empty() || occurrence.token.as_deref().is_none_or(|own| own.as_bytes() == token))
+            });
+            if still {
+                if generation != pack.generation {
+                    self.open.remove(&(generation, instance));
+                    self.open.insert((pack.generation, instance), id);
+                }
+                if occurrence.unread.as_deref().is_some_and(|why| why != OPENED_BEFORE) {
+                    occurrence.unread = None;
+                    occurrence.touched = true;
+                }
+            } else if occurrence.unread.is_none() {
+                occurrence.unread = Some(why.clone());
+                occurrence.touched = true;
+            }
+        }
+    }
+}
+
+fn ended_unseen(seam: dataset::fold::Seam) -> String {
+    if seam.missed() {
+        format!("Answered or expired in the hours not recorded between {} and {}", format_day(seam.last.saturating_add(1)), format_day(seam.first.saturating_sub(1)))
+    } else if seam.same_hour() {
+        format!("Answered or expired in the hour of the load on {}, or while the game was paused there", format_day(seam.first))
+    } else {
+        format!("Answered or expired while the game was paused on {}", format_day(seam.first))
+    }
+}
+
 impl Stream for FeedLog {
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
@@ -1890,7 +1975,10 @@ impl Stream for FeedLog {
         self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
-            self.reset();
+            match self.which {
+                Which::Decisions => self.reset(),
+                Which::Choices => self.holding = Holding::default(),
+            }
         }
         self.first.get_or_insert(at.hour);
         self.holding.update(&at.input(0), &at.input(1));
@@ -1918,7 +2006,6 @@ impl Stream for FeedLog {
             if self.seen.contains_key(&key) {
                 continue;
             }
-            self.seen.insert(key, ());
             if events.number(kind_col, slot) == Some(i64::from(FeedEventRow::READ_INCOMPLETE)) {
                 if events.number(coverage_col, slot) != Some(complete_code)
                     && let Some(read) = events.number(read_col, slot).and_then(|r| i32::try_from(r).ok())
@@ -1932,6 +2019,7 @@ impl Stream for FeedLog {
             if edge.read < first || !self.wanted(edge.kind) {
                 continue;
             }
+            self.seen.insert(key, ());
             edges.push(edge);
         }
         let mut history_cache = None;
@@ -1979,10 +2067,13 @@ impl Stream for FeedLog {
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the feed log's loose fields are not one record".to_owned());
         };
-        let (next, first, dark) = handover::read("feed log's fields", bytes, |r| Ok((r.u64()?, r.opt(i32_of)?, r.opt(i32_of)?)))?;
+        let (next, first, dark, joined) = handover::read("feed log's fields", bytes, |r| {
+            Ok((r.u64()?, r.opt(i32_of)?, r.opt(i32_of)?, r.opt(|r| Ok(dataset::fold::Seam { last: i32_of(r)?, first: i32_of(r)?, handed: i32_of(r)? }))?))
+        })?;
         self.next = next;
         self.first = first;
         self.dark = dark;
+        self.joined = joined;
         self.told.import();
         self.out.import(handover::LOG, records)?;
         self.seen.import(SEEN, records, unit_of)?;
@@ -2016,6 +2107,10 @@ impl Stream for FeedLog {
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {
+        if self.which != Which::Choices {
+            return;
+        }
+        self.joined = Some(seam);
         if seam.missed() {
             return;
         }
