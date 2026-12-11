@@ -69,7 +69,7 @@ pub fn chosen(options: &Options, state: &State) -> Result<State, String> {
 }
 
 fn states(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    tipped(&LOOK, TIPS, options, &chosen(options, state)?, population, beside, hour)
+    tipped(&LOOK, TIPS, options, &chosen(options, state).map_err(views::not_recorded)?, population, beside, hour)
 }
 
 pub static TABLE: View = View {

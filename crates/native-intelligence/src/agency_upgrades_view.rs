@@ -148,26 +148,26 @@ fn held_levels(seen: &Seen) -> Vec<Value> {
 fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<UpgradesModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let t = &state.table;
     let c = Column(state);
     let at = |key: &str| c.at(key);
     let rows: Vec<usize> = (0..t.len()).filter(|&i| t.rows()[i].key.as_str().split_once('#').map_or(t.rows()[i].key.as_str(), |(tag, _)| tag) == tag).collect();
-    let status = at("status")?;
-    let i = rows.iter().copied().find(|&i| matches!(t.cell(i, status), Cell::Empty)).or_else(|| rows.first().copied()).ok_or_else(|| NO_AGENCY.to_owned())?;
+    let status = at("status").map_err(views::not_recorded)?;
+    let i = rows.iter().copied().find(|&i| matches!(t.cell(i, status), Cell::Empty)).or_else(|| rows.first().copied()).ok_or_else(|| NO_AGENCY.to_owned()).map_err(views::not_recorded)?;
     let slot = t.rows()[i].key.as_str().rsplit_once('#').map_or("", |(_, slot)| slot).to_owned();
     let created = matches!(t.cell(i, status), Cell::Empty);
-    let defense = at("defense")?;
-    let work_key = t.cell(i, at(UPGRADE_KEY)?);
+    let defense = at("defense").map_err(views::not_recorded)?;
+    let work_key = t.cell(i, at(UPGRADE_KEY).map_err(views::not_recorded)?);
     let lead = Lead {
-        flag: t.cell(i, at(ART.key)?).art().cloned(),
-        name: text(t.cell(i, at("agency")?)),
-        sub: text(t.cell(i, at(NAME.key)?)),
+        flag: t.cell(i, at(ART.key).map_err(views::not_recorded)?).art().cloned(),
+        name: text(t.cell(i, at("agency").map_err(views::not_recorded)?)),
+        sub: text(t.cell(i, at(NAME.key).map_err(views::not_recorded)?)),
         status: (!created).then(|| raw(NOT_CREATED)),
         figures: vec![
             Figure { label: t.columns()[defense].label.clone(), value: t.cell(i, defense).clone(), of: None, format: Format::Amount, compact: false },
-            Figure { label: Arc::from(OPERATIVES), value: t.cell(i, at("active")?).clone(), of: Some(t.cell(i, at("maximum")?).clone()), format: Format::Integer, compact: true },
+            Figure { label: Arc::from(OPERATIVES), value: t.cell(i, at("active").map_err(views::not_recorded)?).clone(), of: Some(t.cell(i, at("maximum").map_err(views::not_recorded)?).clone()), format: Format::Integer, compact: true },
         ],
         work: match work_key {
             Cell::Text(TextValue::NotRecorded(why)) => Some(why.clone()),
@@ -186,7 +186,7 @@ fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
                     }
                 }
                 Ok(levels) => {
-                    for ((b, u), seen) in levels_of(levels, &slot)? {
+                    for ((b, u), seen) in levels_of(levels, &slot).map_err(views::not_recorded)? {
                         let upgrade = defined.upgrade(&b, &u);
                         let held = held_levels(&seen);
                         upgrade.levels = upgrade.levels.max(u32::try_from(held.len()).unwrap_or(u32::MAX));
@@ -197,13 +197,13 @@ fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
                     }
                 }
             }
-            if let (Some(b), Some(u)) = (known(t.cell(i, at(UPGRADE_BRANCH)?)), known(work_key)) {
-                let level = value(t.cell(i, at(UPGRADE_LEVEL)?));
+            if let (Some(b), Some(u)) = (known(t.cell(i, at(UPGRADE_BRANCH).map_err(views::not_recorded)?)), known(work_key)) {
+                let level = value(t.cell(i, at(UPGRADE_LEVEL).map_err(views::not_recorded)?));
                 let target = level.exact().and_then(|n| u32::try_from(n.trunc()).ok());
                 let started = starts.remove(&(b.to_owned(), u.to_owned())).filter(|(n, _)| Some(*n) == target).map_or_else(|| Value::NotRecorded(reason(NO_START)), |(_, started)| started);
                 let upgrade = defined.upgrade(b, u);
                 upgrade.levels = upgrade.levels.max(target.unwrap_or(0));
-                upgrade.work = Some(Work { level, done: value(t.cell(i, at(UPGRADE_PROGRESS)?)), cost: value(t.cell(i, at(UPGRADE_COST)?)), left: value(t.cell(i, at(UPGRADE_DAYS_LEFT)?)), started, unit: Arc::from(DAYS) });
+                upgrade.work = Some(Work { level, done: value(t.cell(i, at(UPGRADE_PROGRESS).map_err(views::not_recorded)?)), cost: value(t.cell(i, at(UPGRADE_COST).map_err(views::not_recorded)?)), left: value(t.cell(i, at(UPGRADE_DAYS_LEFT).map_err(views::not_recorded)?)), started, unit: Arc::from(DAYS) });
             }
             Ok(defined.branches)
         }

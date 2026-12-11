@@ -100,13 +100,13 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
         Followed::Absent(why) => return Err(views::choices::not_here(&FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
     };
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let t = &state.table;
-    let owner = t.column(FACTION.key).ok_or(MISSING)?;
-    let name_col = t.column(NAME.key).ok_or(MISSING)?;
-    let progress_col = t.column(PROGRESS.key).ok_or(MISSING)?;
-    let state_col = t.column(STATE.key).ok_or(MISSING)?;
+    let owner = t.column(FACTION.key).ok_or(MISSING).map_err(views::not_recorded)?;
+    let name_col = t.column(NAME.key).ok_or(MISSING).map_err(views::not_recorded)?;
+    let progress_col = t.column(PROGRESS.key).ok_or(MISSING).map_err(views::not_recorded)?;
+    let state_col = t.column(STATE.key).ok_or(MISSING).map_err(views::not_recorded)?;
     let art_col = t.column(ART.key);
     let term_col = t.column(TERM.key);
     let desc_col = t.column(DESCRIPTION.key);

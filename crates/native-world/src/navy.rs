@@ -124,7 +124,7 @@ fn with_classes(table: &Table, beside: &Beside<'_>) -> Table {
 
 fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let population = widget_models::bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
     widget_models::bars::project_population(&views::common::followed(race_bind(options), options, beside), &with_classes(&state.table, beside), &population, hour).map_err(views::not_built)

@@ -410,11 +410,11 @@ fn with_drill(model: Valid<BarsModel>, r: &Read2<'_>, keys: &[Arc<str>]) -> Resu
     model.spec.0.drill = Some(drillable(r, keys));
     let hidden = model.spec.0.hidden.to_vec();
     model.spec.0.total = Some(total(r, &hidden));
-    Valid::new(model).map_err(|e| e.to_string()).map_err(views::Blocked::from)
+    Valid::new(model).map_err(|e| e.to_string()).map_err(views::not_recorded)
 }
 
 fn bars(w: &'static Widget, mix: bool, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    let produced = Produced::read(models(beside)?, hour)?;
+    let produced = Produced::read(models(beside).map_err(views::not_recorded)?, hour).map_err(views::not_recorded)?;
     let mut r = read(w, options, &produced, beside)?;
     periodic(&mut r, options, state, beside);
     let paint_of = |country: usize| labelled(beside, &produced, country).1;
@@ -438,7 +438,7 @@ fn bars(w: &'static Widget, mix: bool, options: &Options, state: &State, populat
     let (readout, readout_note) = secondary.unwrap_or_default();
     let bind = Bind { unit: Some(Arc::clone(&r.unit)), format: Some(Format::Integer), detail: Some(Arc::from(DETAIL)), own_parts, part_art, kept: Some(kept), facts, readout, readout_note, ..bind };
     let Population { refused, unplaced, breakdown } = population.clone();
-    let model = widget_models::bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_models::bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())?;
+    let model = widget_models::bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_models::bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string()).map_err(views::not_recorded)?;
     with_drill(model, &r, &keys)
 }
 
@@ -513,7 +513,7 @@ fn per_unit(f: &produced_tree::Figures) -> Value {
 }
 
 fn table(w: &'static Widget, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    let produced = Produced::read(models(beside)?, hour)?;
+    let produced = Produced::read(models(beside).map_err(views::not_recorded)?, hour).map_err(views::not_recorded)?;
     let mut r = read(w, options, &produced, beside)?;
     let w = belongs(w, options, beside);
     periodic(&mut r, options, state, beside);
@@ -559,7 +559,7 @@ fn table(w: &'static Widget, options: &Options, state: &State, population: &Popu
     };
     let state = State::new(t);
     let model = views::table::table(look, options, &state, population, beside, hour)?;
-    Valid::new(model.into_model().drilled(drillable(&r, &keys), total(&r, &[]))).map_err(|e| e.to_string()).map_err(views::Blocked::from)
+    Valid::new(model.into_model().drilled(drillable(&r, &keys), total(&r, &[]))).map_err(|e| e.to_string()).map_err(views::not_recorded)
 }
 
 fn lines_look(options: &Options, unit: &str) -> Look {
@@ -635,19 +635,19 @@ fn lines_of(w: &Widget, options: &Options, beside: &Beside<'_>) -> Result<Lines,
 
 fn project_lines(w: &'static Widget, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let to = belongs(w, options, beside);
-    totals_kept(to, options, slice, hour)?;
+    totals_kept(to, options, slice, hour).map_err(views::not_recorded)?;
     let model = series::chart(&lines_look(options, to.unit), &lines_of(to, options, beside)?, slice, hour)?;
     if std::ptr::eq(to, w) {
         return Ok(model);
     }
     let mut model = model.into_model();
     model.spec.0.moved = Some(Arc::from(to.kind));
-    Valid::new(model).map_err(|e| e.to_string()).map_err(views::Blocked::from)
+    Valid::new(model).map_err(|e| e.to_string()).map_err(views::not_recorded)
 }
 
 fn step_lines(w: &'static Widget, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let to = belongs(w, options, beside);
-    totals_kept(to, options, slice, hour)?;
+    totals_kept(to, options, slice, hour).map_err(views::not_recorded)?;
     series::step(&lines_look(options, to.unit), &lines_of(to, options, beside)?, slice, model, gains, hour)
 }
 
