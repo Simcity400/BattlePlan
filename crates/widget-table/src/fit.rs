@@ -620,6 +620,10 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
         if total(&sized) > width {
             rank.set(0.0);
         }
+        while total(&sized) > width {
+            let Some(at) = sized.iter().position(|&(c, _)| model.look(c).kind == Kind::Icons && Some(c) != sorted) else { break };
+            hidden.push(sized.remove(at).0);
+        }
         let country = crate::choices::country_column(model);
         if total(&sized) > width {
             for (c, w) in &mut sized {

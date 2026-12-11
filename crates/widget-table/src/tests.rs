@@ -4048,3 +4048,30 @@ fn a_categorys_dot_is_its_slots_colour_and_no_two_rows_show_colours_alike() {
         assert!(drawn[n + 1..].iter().all(|&b| kit.tokens.series.apart(a, b)), "two rows of one table show colours alike: {drawn:?}");
     }
 }
+
+
+#[test]
+fn a_pictures_column_gives_way_before_a_sorted_heading_is_clipped() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let art = t.icons("art", "Artwork").pinned().unsortable().fixed().id();
+    let item = t.who("item", "Spent On").pinned().id();
+    let spent = t.figure("spent", "Spent", Format::Integer).unit("PP").bars().id();
+    let share = t.figure_as("share", "Share", Format::Share, Kind::Share).id();
+    t.sort(spent, Direction::Descending);
+    let icon = |n: &str| vec![crate::model::Icon { art: Art::new(format!("icon:{n}"), n), name: Text::new(n).unwrap(), count: None }];
+    for (k, n, v, parent) in [("daily", "Daily Costs", 1618, None), ("dec", "Decisions", 800, None), ("d1", "Eliminate the Opposition", 300, Some("dec"))] {
+        let r = t.row(k).icons(art, icon(n)).who(item, Who::named(n).paint(Paint::Series(1))).value(spent, known(v)).value(share, Value::known(Fixed::new(3900, 4).unwrap()));
+        if let Some(p) = parent {
+            r.parent(p);
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    for w in [280.0, 240.0, 220.0] {
+        let l = draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout;
+        assert_eq!(l.max_scroll_x, 0.0, "at {w} px the table scrolls while its pictures could give way");
+        let head = l.heads.iter().find(|h| h.column == spent.index()).unwrap();
+        assert_eq!(glyphs(&head.text), "Spent", "at {w} px the sorted heading is cut");
+        assert!(l.fit.cols.iter().any(|c| c.column == item.index()), "at {w} px the names are kept");
+    }
+}
