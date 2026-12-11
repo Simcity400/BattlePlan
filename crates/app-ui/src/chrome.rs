@@ -495,7 +495,7 @@ impl Chrome {
         }
         self.kept = None;
         if let Some(text) = &self.measure {
-            crate::menu::measure_with(&self.ctx, Arc::clone(text));
+            crate::menu::measure_with(&self.ctx, Arc::new(widget_core::ctx::Pilled(Arc::clone(text), widget_core::ctx::PillLook::of(&self.kit.tokens))));
         }
         let mut access_acts = Vec::new();
         if let Some(area) = self.area {
@@ -763,7 +763,7 @@ impl Chrome {
         let kit = self.kit.clone();
         let mut acts = Vec::new();
         if let Some(text) = &self.measure {
-            crate::menu::measure_with(&self.ctx, Arc::clone(text));
+            crate::menu::measure_with(&self.ctx, Arc::new(widget_core::ctx::Pilled(Arc::clone(text), widget_core::ctx::PillLook::of(&self.kit.tokens))));
         }
         let overlay = &mut self.overlay;
         let mut central = screen;

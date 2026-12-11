@@ -164,7 +164,7 @@ pub(crate) fn with_zoom_cache_locked<R>(f: impl FnOnce() -> R) -> R {
 
 fn bodied<'a>(zoomed: Option<&'a Arc<Zoomed>>, zoom: f32, factor: f32, cx: &Ctx<'a>) -> Ctx<'a> {
     match zoomed.filter(|z| z.factor == factor && z.zoom == zoom && z.revision == cx.revision) {
-        Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, ..*cx },
+        Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, text: cx.text.restyled(&z.tokens), ..*cx },
         None => *cx,
     }
 }
@@ -198,7 +198,7 @@ fn fit_rules(cx: &Ctx<'_>) -> crate::natural::Rules {
 
 fn within<'a>(zoomed: &'a Option<Arc<Zoomed>>, cx: &Ctx<'a>) -> Ctx<'a> {
     match zoomed {
-        Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, ..*cx },
+        Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, text: cx.text.restyled(&z.tokens), ..*cx },
         None => *cx,
     }
 }

@@ -369,6 +369,18 @@ impl<'a> Measure<'a> {
     }
 }
 
+pub struct Pilled(pub std::sync::Arc<dyn TextMeasure + Send + Sync>, pub PillLook);
+
+impl TextMeasure for Pilled {
+    fn shape(&self, text: &str, style: &TypeStyle, max_width: Option<f32>) -> ShapedText {
+        Measure { inner: &*self.0, look: self.1 }.shape(text, style, max_width)
+    }
+
+    fn width(&self, text: &str, style: &TypeStyle) -> f32 {
+        Measure { inner: &*self.0, look: self.1 }.width(text, style)
+    }
+}
+
 impl TextMeasure for Measure<'_> {
     fn shape(&self, text: &str, style: &TypeStyle, max_width: Option<f32>) -> ShapedText {
         Measure::shape(self, text, style, max_width)
