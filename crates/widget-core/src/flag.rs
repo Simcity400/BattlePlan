@@ -70,12 +70,8 @@ pub fn art_in(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: 
             None
         }
         None if sprite.is_none() && art.why_missing().is_none() => Some((Arc::clone(&art.handle), size)),
-        None if art.why_missing().is_none() => {
-            stand_in(b, tokens, styles, key, rect);
-            None
-        }
         None => {
-            not_recorded(b, tokens, styles, key, rect);
+            not_recorded(b, tokens, styles, key, rect, art.why_missing().is_some());
             None
         }
     }
@@ -92,12 +88,8 @@ pub fn emblem(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: 
             None
         }
         None if sprite.is_none() && art.why_missing().is_none() => Some((Arc::clone(&art.handle), size)),
-        None if art.why_missing().is_none() => {
-            stand_in(b, tokens, styles, key, snapped(rect));
-            None
-        }
         None => {
-            not_recorded(b, tokens, styles, key, snapped(rect));
+            not_recorded(b, tokens, styles, key, snapped(rect), art.why_missing().is_some());
             None
         }
     }
@@ -122,17 +114,14 @@ pub fn placeholder(tokens: &Tokens, frame: &FrameStyle, missing: &MissingStyle, 
     Placeholder { hatch, edge: tokens.colour(ColourRole::Missing).into(), edge_width: tokens.stroke.get(StrokeRole::Hairline) }
 }
 
-pub fn stand_in(b: &mut SceneBuilder, tokens: &Tokens, styles: &FamilyStyles, key: Key, rect: Rect) {
+pub fn not_recorded(b: &mut SceneBuilder, tokens: &Tokens, styles: &FamilyStyles, key: Key, rect: Rect, recorded: bool) {
     let rect = snapped(rect);
     let shown = placeholder(tokens, &styles.frame, &styles.missing, rect.height());
-    b.rect(key.child("stand-in"), rect, &RectStyle::fill(shown.hatch.ground).radius(shown.hatch.radius).stroke(shown.edge_width, shown.edge));
-}
-
-pub fn not_recorded(b: &mut SceneBuilder, tokens: &Tokens, styles: &FamilyStyles, key: Key, rect: Rect) {
-    let rect = snapped(rect);
-    let shown = placeholder(tokens, &styles.frame, &styles.missing, rect.height());
-    b.hatch(key.child("missing"), rect, &shown.hatch);
-    b.rect(key.child("missing edge"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(shown.hatch.radius).stroke(shown.edge_width, shown.edge));
+    if recorded {
+        b.hatch(key.child("missing"), rect, &shown.hatch);
+    }
+    let (edge, ground) = if recorded { ("missing edge", Color::TRANSPARENT) } else { ("stand-in", shown.hatch.ground) };
+    b.rect(key.child(edge), rect, &RectStyle::fill(ground).radius(shown.hatch.radius).stroke(shown.edge_width, shown.edge));
 }
 
 #[cfg(test)]
