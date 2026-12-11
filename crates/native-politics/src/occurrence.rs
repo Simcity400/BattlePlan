@@ -96,22 +96,23 @@ pub(crate) struct DecisionScope {
 }
 
 pub(crate) fn decision_key(hour: i32, decision: DecisionScope) -> NameKey {
+    key(hour, &decision_title(decision))
+}
+
+pub(crate) fn decision_title(decision: DecisionScope) -> Occurrence {
     let country = |slot: Option<u32>, why: &str| slot.map_or_else(|| Holds::Unproven(Arc::from(why)), Holds::Country);
     let scope = |holds: Holds, at: u32, from: u32| OccurrenceScope { holds, root: at, from, prev: at, names: None };
-    let highlighted = || scope(Holds::Unproven(Arc::from(DECISION_STATE)), 2, 2);
+    let highlighted = |at: u32| scope(Holds::Unproven(Arc::from(DECISION_STATE)), at, at);
     let owner = country(decision.actor, NO_ACTOR);
     let target = match decision.aim {
-        Aim::Untargeted if decision.highlights => {
-            let state = OccurrenceScope { holds: Holds::Unproven(Arc::from(DECISION_STATE)), root: 1, from: 1, prev: 1, names: None };
-            return key(hour, &Occurrence { scopes: vec![scope(owner, 0, 1), state] });
-        }
-        Aim::Untargeted => return key(hour, &Occurrence { scopes: vec![scope(owner, 0, 0)] }),
+        Aim::Untargeted if decision.highlights => return Occurrence { scopes: vec![scope(owner, 0, 1), highlighted(1)] },
+        Aim::Untargeted => return Occurrence { scopes: vec![scope(owner, 0, 0)] },
         Aim::Unkept => Holds::Unproven(Arc::from(NO_AIM)),
         Aim::Country(target) => country(target, NO_TARGET),
         Aim::State(state) => Holds::State(state),
     };
-    let scopes = if decision.highlights { vec![scope(owner, 0, 1), scope(target, 1, 2), highlighted()] } else { vec![scope(owner, 0, 1), scope(target, 1, 1)] };
-    key(hour, &Occurrence { scopes })
+    let scopes = if decision.highlights { vec![scope(owner, 0, 1), scope(target, 1, 2), highlighted(2)] } else { vec![scope(owner, 0, 1), scope(target, 1, 1)] };
+    Occurrence { scopes }
 }
 
 pub(crate) fn unscoped_key(hour: i32) -> NameKey {
@@ -119,8 +120,12 @@ pub(crate) fn unscoped_key(hour: i32) -> NameKey {
 }
 
 pub(crate) fn country_key(hour: i32, slot: Option<u32>) -> NameKey {
+    key(hour, &country(slot))
+}
+
+pub(crate) fn country(slot: Option<u32>) -> Occurrence {
     let holds = slot.map_or_else(|| Holds::Unproven(Arc::from(NO_ACTOR)), Holds::Country);
-    key(hour, &Occurrence { scopes: vec![OccurrenceScope { holds, root: 0, from: 0, prev: 0, names: None }] })
+    Occurrence { scopes: vec![OccurrenceScope { holds, root: 0, from: 0, prev: 0, names: None }] }
 }
 
 fn key(hour: i32, occurrence: &Occurrence) -> NameKey {

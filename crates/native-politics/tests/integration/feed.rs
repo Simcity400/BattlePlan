@@ -928,7 +928,7 @@ fn politics_feed_records_decision_failed_aborted_lifecycle_and_window_art() {
         recording: camp.recording.clone(),
         stretches: camp.stretches.clone(),
         span: camp.span,
-        facts: Facts { names: Arc::new(Names::with_source(Arc::new(Tagged))), scripted: Arc::new(dataset::Scripted::with_source(Arc::new(AtTheHour))), ..camp.facts.clone() },
+        facts: Facts { names: Arc::new(Names::with_source(Arc::new(Tagged))), scripted: Arc::new(dataset::Scripted::with_source(Arc::new(AtTheHour))), ..camp.facts },
         witnessed: BTreeMap::new(),
     };
     let mut baked = dataset_fixtures::log(&tagged, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));

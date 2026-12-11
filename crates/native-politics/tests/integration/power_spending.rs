@@ -595,6 +595,8 @@ impl Decrees {
             "synth_dec_rally" => Some("Rally the [ROOT.GetAdjective] Youth"),
             "synth_dec_toll" => Some("Levy a Toll on [FROM.GetNameDef]"),
             "synth_dec_sweep" => Some("Sweep [FROM.GetName]"),
+            "synth_cat_works" => Some("[ROOT.GetAdjective] Works"),
+            "synth_focus_charter_title" => Some("The [ROOT.GetAdjective] Charter"),
             _ => None,
         }
     }
@@ -627,6 +629,9 @@ struct InScopes;
 
 impl ScriptedSource for InScopes {
     fn expand(&self, scope: Scope<'_>, hour: i32, key: &str, text: &str) -> Result<String, String> {
+        if let Scope::Tag(tag) = scope {
+            return Ok(text.replace("[ROOT.GetAdjective]", &format!("tag {tag} at hour {hour}")));
+        }
         let Scope::Occurrence(fired) = scope else { return Err(format!("{key} was not given an occurrence")) };
         let name = |link: u32| match &fired.scopes.get(link as usize).ok_or("a link outside the graph")?.holds {
             Holds::Country(slot) => Ok(format!("slot {slot} at hour {hour}")),
@@ -658,6 +663,7 @@ fn a_decision_paid_for_is_named_in_its_country_and_recorded_target() {
                 PowerItemRow { item_key: b"synth_dec_rally".to_vec(), ..item(0, 1, PowerCurrency::Political, PowerCause::Decision) },
                 PowerItemRow { item_key: b"synth_dec_toll".to_vec(), target_country: Some(200), ..item(0, 2, PowerCurrency::Political, PowerCause::TargetedDecision) },
                 PowerItemRow { item_key: b"synth_dec_sweep".to_vec(), ..item(0, 3, PowerCurrency::Political, PowerCause::TargetedDecision) },
+                PowerItemRow { item_key: b"synth_focus_charter".to_vec(), ..item(0, 4, PowerCurrency::Political, PowerCause::Focus) },
             ],
         );
         snapshot(s, TableId::PowerSpendCoverage, &[cov(0, true, true, PowerSpendCoverageRow::KNOWN)]);
@@ -676,7 +682,7 @@ fn a_decision_paid_for_is_named_in_its_country_and_recorded_target() {
             latest_sequence: Some(u64::from(ordinal)),
             latest_ordinal: Some(0),
         };
-        snapshot(s, TableId::PowerSpendPayments, &if ordinal == 1 { vec![paid(1), paid(2), paid(3)] } else { Vec::new() });
+        snapshot(s, TableId::PowerSpendPayments, &if ordinal == 1 { vec![paid(1), paid(2), paid(3), paid(4)] } else { Vec::new() });
         snapshot(s, TableId::PowerSpendDays, &Vec::<PowerSpendDayRow>::new());
         snapshot(s, TableId::PowerSpendGains, &Vec::<PowerSpendGainRow>::new());
     });
@@ -698,6 +704,13 @@ fn a_decision_paid_for_is_named_in_its_country_and_recorded_target() {
         names.iter().any(|name| matches!(name, TextValue::Partial { text, .. } if text.as_str() == "Sweep \u{2039}name\u{203a}")),
         "a target this record does not keep stays a part not recorded: {names:?}"
     );
+    let named = |key: &str| match cell(&spent[&2], key, NAME.key) {
+        Cell::Text(text) => text.text().map(|text| text.as_str().to_owned()),
+        _ => None,
+    };
+    assert_eq!(named("KRR#0/decisions/decision:synth_cat_works").as_deref(), Some("slot 0 at hour 1 Works"), "a decision category is named for the country that paid");
+    let focus = rows_of_owner(&spent[&2], "KRR#0").into_iter().find(|key| key.starts_with("KRR#0/focus/")).expect("focus row");
+    assert_eq!(named(focus).as_deref(), Some("The tag KRR at hour 1 Charter"), "a focus is named in the country that paid, as the focus table names it");
 }
 
 #[test]
