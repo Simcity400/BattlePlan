@@ -13,6 +13,11 @@ use crate::missing::RECORDING_GAP;
 use widget_core::date::{format_date_time, game_date};
 
 pub const SEARCH: &str = "Find A Campaign";
+pub const SEARCH_SHORT: &str = "Find";
+
+pub fn search_hint(room: f32, width_of: impl Fn(&str) -> f32) -> &'static str {
+    if width_of(SEARCH) <= room { SEARCH } else { SEARCH_SHORT }
+}
 pub const TIMELINE: &str = "Campaign Timeline";
 pub const NO_CAMPAIGN: &str = "No Campaign Open";
 pub const NO_LIBRARY_FOLDER: &str = "No Recordings Folder";
@@ -141,9 +146,19 @@ pub fn header_country_popover_id(role: Role) -> egui::Id {
 
 pub use app_base::ui_types::A11y;
 
-pub fn sidebar_widths() -> (f32, f32) {
+pub fn sidebar_widths(factor: f32) -> (f32, f32) {
     let widths = app_state::settings::SIDEBAR_WIDTHS;
-    (f32::from(*widths.start()), f32::from(*widths.end()))
+    let grown = sidebar_growth(factor);
+    (f32::from(*widths.start()) * grown, f32::from(*widths.end()) * grown)
+}
+
+pub fn sidebar_growth(factor: f32) -> f32 {
+    factor.max(1.0)
+}
+
+pub fn sidebar_width(setting: u16, dragged: Option<f32>, factor: f32, room: f32) -> f32 {
+    let (least, most) = sidebar_widths(factor);
+    dragged.unwrap_or(f32::from(setting) * sidebar_growth(factor)).clamp(least, most).min(room.max(0.0))
 }
 
 pub use app_base::ui_types::Out;
@@ -531,8 +546,10 @@ impl Chrome {
         let scroll_by = std::mem::take(&mut self.scroll_by);
         let scroll_to = self.scroll_to.take();
         let mut scroll = 0.0;
-        let sidebar_setting = shown.app.settings().value().sidebar;
-        let model = self.model.take().unwrap_or_else(|| frame_model(&self.ctx, shown, &FrameInputs { float: crate::frame::Float::Docked, width: f32::from(sidebar_setting.width), search: "", narrow: false, motion: &self.frame.motion }));
+        let settings = shown.app.settings().value();
+        let factor = settings.typography.factor();
+        let width = sidebar_width(settings.sidebar.width, None, factor, screen.width());
+        let model = self.model.take().unwrap_or_else(|| frame_model(&self.ctx, shown, &FrameInputs { float: crate::frame::Float::Docked, width, range: sidebar_widths(factor), search: "", narrow: false, motion: &self.frame.motion }));
         let main = self.frame.laid.as_ref().map_or(screen, |laid| crate::frame::input::egui_rect(laid.main));
         let shell_frame = &mut self.frame;
         let overlay = &mut self.overlay;
@@ -1236,10 +1253,9 @@ fn peek_id() -> egui::Id {
     egui::Id::new("sidebar peek")
 }
 
-fn peeking(ctx: &egui::Context, kit: &Kit, screen: egui::Rect, preferred: f32) -> bool {
+fn peeking(ctx: &egui::Context, kit: &Kit, screen: egui::Rect, width: f32) -> bool {
     let c = &kit.c;
-    let (least, most) = sidebar_widths();
-    let panel = egui::Rect::from_min_size(screen.min, egui::vec2(preferred.clamp(least, most).min(screen.width()), screen.height()));
+    let panel = egui::Rect::from_min_size(screen.min, egui::vec2(width, screen.height()));
     let edge = egui::Rect::from_min_size(screen.min, egui::vec2(c.peek_edge, screen.height()));
     let now = ctx.input(|input| input.time);
     let pointer = ctx.pointer_hover_pos();
@@ -1312,13 +1328,14 @@ pub(crate) fn search_field(ui: &mut egui::Ui, kit: &Kit, rect: egui::Rect, searc
     }
     let holds_query = !search.is_empty();
     let field_rect = egui::Rect::from_min_max(rect.min, egui::pos2(kbd.left() - kit.space(SpaceRole::Xs), rect.bottom()));
+    let hint = search_hint(field_rect.width(), |text| ui.ctx().fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), kit.font(c.nav_font), egui::Color32::PLACEHOLDER).size().x));
     let field = ui.put(
         field_rect,
         egui::TextEdit::singleline(search)
             .id(id)
             .event_filter(egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: holds_query, ..egui::EventFilter::default() })
             .frame(egui::Frame::NONE)
-            .hint_text(kit.text(SEARCH, c.nav_font, c.quiet_ink))
+            .hint_text(kit.text(hint, c.nav_font, c.quiet_ink))
             .font(kit.font(c.nav_font))
             .text_color(kit.ink(c.row_ink))
             .vertical_align(Align::Center)
@@ -1637,6 +1654,7 @@ fn aircraft_chip(shown: &Shown<'_>) -> Option<crate::frame::AircraftChip> {
 pub(crate) struct FrameInputs<'a> {
     pub float: crate::frame::Float,
     pub width: f32,
+    pub range: (f32, f32),
     pub search: &'a str,
     pub narrow: bool,
     pub motion: &'a crate::frame::motion::Motion,
@@ -1664,12 +1682,12 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
     let app = shown.app;
     let sidebar = app.settings().value().sidebar;
     let narrow = screen.width() < c.shell_narrow_below;
-    let preferred = crate::frame::input::dragged_width(ctx).unwrap_or(f32::from(sidebar.width));
-    let (least, most) = sidebar_widths();
+    let dragged = crate::frame::input::dragged_width(ctx);
+    let factor = app.settings().value().typography.factor();
     let room = if narrow { screen.width() } else { screen.width() - c.min_content_width };
-    let width = preferred.clamp(least, most).min(room.max(0.0));
+    let width = sidebar_width(sidebar.width, dragged, factor, room);
     let over = narrow && crate::frame::input::sidebar_over(ctx);
-    let peek = !narrow && !sidebar.shown && peeking(ctx, kit, screen, preferred);
+    let peek = !narrow && !sidebar.shown && peeking(ctx, kit, screen, sidebar_width(sidebar.width, dragged, factor, screen.width()));
     let sample = app.sample();
     let goals = crate::frame::motion::Goals {
         side: if !narrow && sidebar.shown { 1.0 } else { 0.0 },
@@ -1693,7 +1711,7 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
     } else {
         Float::Docked
     };
-    frame_model(ctx, shown, &FrameInputs { float, width, search, narrow, motion: &frame.motion })
+    frame_model(ctx, shown, &FrameInputs { float, width, range: sidebar_widths(factor), search, narrow, motion: &frame.motion })
 }
 
 fn page_actions(app: &app_state::app::App) -> crate::frame::PageActions {
@@ -1744,6 +1762,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
     };
     let side = (shown_by > 0.0).then(|| Side {
         width: inputs.width,
+        range: inputs.range,
         shown: shown_by,
         float: inputs.float,
         campaign,

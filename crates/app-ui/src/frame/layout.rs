@@ -1057,6 +1057,7 @@ mod tests {
     fn side(width: f32, float: Float, pages: usize, library: usize, location: Location) -> Side {
         Side {
             width,
+            range: (200.0, 400.0),
             shown: 1.0,
             float,
             campaign: Some(CampaignChip { title: SPAIN.into(), mods: Some("1 Mod".into()), flag: Some(Art::missing("SPR", "a test flag")) }),
@@ -1447,6 +1448,29 @@ mod tests {
         }
         assert_eq!(narrow.folded.as_slice(), &all[1..], "at 800 px only Map Settings stays; every other tool folds into More Map Tools");
         assert!(narrow.find(Ctl::Tool(Tool::Settings)).is_some());
+    }
+
+    #[test]
+    fn at_every_font_size_the_sidebar_holds_find_a_campaign_whole_and_a_cramped_one_says_find() {
+        let c = chrome();
+        let size_range = app_state::settings::TEXT_SIZE;
+        for size in (size_range.start().round() as u8)..=(size_range.end().round() as u8) {
+            let factor = f32::from(size) / f32::from(app_state::settings::Typography::default().size);
+            let typography = scene_style::Typography { interface: factor, display: factor, diagnostics: factor, ..scene_style::Typography::default() };
+            let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE).typed(typography);
+            let width_of = |text: &str| Mono.width(text, &tokens.type_scale.get(c.nav_font));
+            let keycap = c.keycap_menu_min_width + tokens.space.xs;
+            let mut m = model(Location::Analytics, 3, 3, false);
+            let setting = app_state::settings::Settings::default().sidebar.width;
+            m.side.as_mut().expect("a sidebar").width = crate::chrome::sidebar_width(setting, None, factor, 1920.0 - c.min_content_width);
+            let l = lay_out(&m, (1920.0, 1080.0), &tokens, &c, &Mono, &Scroll::default(), true);
+            let field = l.slot(Slot::Search).expect("the search field").width() - keycap;
+            assert!(field >= width_of(crate::chrome::SEARCH), "{size} px: the field holds {} px of the {} px Find A Campaign needs", field, width_of(crate::chrome::SEARCH));
+            assert_eq!(crate::chrome::search_hint(field, width_of), crate::chrome::SEARCH, "{size} px");
+            let cramped = width_of(crate::chrome::SEARCH) - 1.0;
+            assert_eq!(crate::chrome::search_hint(cramped, width_of), crate::chrome::SEARCH_SHORT, "{size} px: a field too narrow for the whole placeholder says Find, never a cut word");
+            assert!(crate::chrome::sidebar_width(setting, None, factor, 150.0) <= 150.0, "the sidebar never takes more than the window's room");
+        }
     }
 
     #[test]

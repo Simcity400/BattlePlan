@@ -186,7 +186,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
         Ctl::Update => Named::button(String::new()),
         Ctl::Rail => Named::button(crate::chrome::RESIZE_SIDEBAR).with(|n| {
             n.role = Role::Splitter;
-            n.numeric = laid.side.map(|side| (f64::from(side.width()), f64::from(crate::chrome::sidebar_widths().0), f64::from(crate::chrome::sidebar_widths().1)));
+            n.numeric = laid.side.zip(side).map(|(shown, side)| (f64::from(shown.width()), f64::from(side.range.0), f64::from(side.range.1)));
         }),
         Ctl::Collapse => Named::button(collapse_name(model, laid)),
         Ctl::Scrim => Named::button(CLOSE_SIDEBAR).with(|n| n.role = Role::GenericContainer),
@@ -1324,9 +1324,12 @@ fn library_line(ui: &mut egui::Ui, model: &Model, at: usize, response: &egui::Re
 
 fn rail_input(ui: &mut egui::Ui, laid: &Laid, kit: &Kit, response: &egui::Response, acts: &mut Vec<Act>, app_ref: &app_state::app::App) {
     let Some(side) = laid.side else { return };
-    let (least, most) = crate::chrome::sidebar_widths();
+    let factor = app_ref.settings().value().typography.factor();
+    let (least, most) = crate::chrome::sidebar_widths(factor);
+    let grown = crate::chrome::sidebar_growth(factor);
     let commit = |acts: &mut Vec<Act>, wanted: f32| {
-        let wanted = wanted.clamp(least, most).round() as u16;
+        let widths = app_state::settings::SIDEBAR_WIDTHS;
+        let wanted = (wanted / grown).round().clamp(f32::from(*widths.start()), f32::from(*widths.end())) as u16;
         if wanted != app_ref.settings().value().sidebar.width {
             acts.push(crate::chrome::changed_settings(app_ref, |settings| settings.sidebar.width = wanted));
         }
@@ -1342,7 +1345,7 @@ fn rail_input(ui: &mut egui::Ui, laid: &Laid, kit: &Kit, response: &egui::Respon
         commit(acts, wanted);
     }
     if response.double_clicked() {
-        commit(acts, f32::from(app_state::settings::Settings::default().sidebar.width));
+        commit(acts, f32::from(app_state::settings::Settings::default().sidebar.width) * grown);
     }
     if response.clicked() {
         response.request_focus();

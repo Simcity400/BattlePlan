@@ -151,6 +151,7 @@ pub struct CampaignChip {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Side {
     pub width: f32,
+    pub range: (f32, f32),
     pub shown: f32,
     pub float: Float,
     pub campaign: Option<CampaignChip>,
