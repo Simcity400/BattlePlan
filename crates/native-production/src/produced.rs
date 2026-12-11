@@ -6,6 +6,7 @@ use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
+use dataset::uncounted::Uncounted;
 use dataset::categories::{Category, Factory};
 use dataset::definitions::Definitions;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Shape};
@@ -198,6 +199,7 @@ const POINTS: u8 = handover::OWN + 1;
 const HOLDERS: u8 = handover::OWN + 2;
 const BANK: u8 = handover::OWN + 3;
 const RUN_FIRST: u8 = BANK + Banked::<(u32, u32), 2>::PARTS;
+const UNCOUNTED: u8 = RUN_FIRST + 1;
 
 fn counts(reading: &Reading) -> [i64; 2] {
     match reading {
@@ -281,6 +283,7 @@ pub struct Produced {
     points: Kept<u64, Points>,
     holders: Kept<u32, (i32, Vec<u32>)>,
     bank: Banked<(u32, u32), 2>,
+    uncounted: Uncounted,
     run_first: Option<i32>,
     last: Option<i32>,
     told_first: handover::Scalars,
@@ -317,6 +320,7 @@ impl Produced {
             points: Kept::new(),
             holders: Kept::new(),
             bank: Banked::default(),
+            uncounted: Uncounted::new(),
             run_first: None,
             last: None,
             told_first: handover::Scalars::default(),
@@ -641,11 +645,12 @@ impl Stream for Produced {
             }
         }
         if self.measure == Measure::Total {
+            let missed: Option<Arc<str>> = self.bank.missed().then(|| Arc::from(self.uncounted.reason().unwrap_or_else(|| MISSED_AT_LOAD.to_owned())));
             for (key, point) in current {
-                match point {
-                    Point::Held(Reading::Value(value)) if self.bank.missed() => self.out.set(key, Reading::AtLeast(value, Arc::from(MISSED_AT_LOAD))),
-                    Point::Held(reading) => self.out.set(key, reading),
-                    Point::Absent => self.out.gone(key),
+                match (point, &missed) {
+                    (Point::Held(Reading::Value(value)), Some(why)) => self.out.set(key, Reading::AtLeast(value, why.clone())),
+                    (Point::Held(reading), _) => self.out.set(key, reading),
+                    (Point::Absent, _) => self.out.gone(key),
                 }
             }
             self.settle();
@@ -715,6 +720,7 @@ impl Stream for Produced {
             && self.points.export(POINTS, out, put_points)
             && self.holders.export(HOLDERS, out, put_holder)
             && self.bank.export(BANK, out)
+            && self.uncounted.export(UNCOUNTED, out)
             && {
                 out(handover::key(RUN_FIRST, 0), &self.first_bytes());
                 true
@@ -722,13 +728,14 @@ impl Stream for Produced {
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SERIES, READS, POINTS, HOLDERS, BANK, BANK + 1, BANK + 2, RUN_FIRST])?;
+        handover::claimed(records, &[handover::SERIES, READS, POINTS, HOLDERS, BANK, BANK + 1, BANK + 2, RUN_FIRST, UNCOUNTED, UNCOUNTED + 1])?;
         self.out.import(handover::SERIES, records)?;
         self.reads.import(READS, records, unit_of)?;
         self.points.import(POINTS, records, points_of)?;
         self.holders.import(HOLDERS, records, holder_of)?;
         self.import_first(records)?;
         self.bank.import(BANK, records)?;
+        self.uncounted.import(UNCOUNTED, records)?;
         self.rebuild_indexes();
         Ok(())
     }
@@ -739,7 +746,8 @@ impl Stream for Produced {
 
     fn joined(&mut self, seam: dataset::fold::Seam) {
         if self.measure == Measure::Total {
-            self.bank.joined(seam.missed());
+            let lost = self.uncounted.restarted(seam, self.bank.is_stale());
+            self.bank.joined(lost);
         }
     }
 
@@ -749,8 +757,9 @@ impl Stream for Produced {
         let points = self.points.changed(POINTS, out, put_points);
         let holders = self.holders.changed(HOLDERS, out, put_holder);
         let bank = self.bank.changed(BANK, out);
+        let uncounted = self.uncounted.changed(UNCOUNTED, out);
         let first = self.told_first.changed(handover::key(RUN_FIRST, 0), self.first_bytes(), out);
-        series && reads && points && holders && bank && first
+        series && reads && points && holders && bank && uncounted && first
     }
 
     fn reach(&self) -> Option<u32> {
@@ -760,16 +769,18 @@ impl Stream for Produced {
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(RUN_FIRST, 0), &self.first_bytes());
         self.bank.export_kept(BANK, out)
+            && self.uncounted.export_packed(UNCOUNTED, out)
             && self.points.export_by_key_where(POINTS, out, put_points, |_, points| points.last().is_some_and(|&(hour, _)| self.inherited(hour)))
             && self.holders.export_by_key_where(HOLDERS, out, put_holder, |_, &(from, _)| self.inherited(from))
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[BANK, BANK + 1, BANK + 2, POINTS, HOLDERS, RUN_FIRST])?;
+        handover::claimed(records, &[BANK, BANK + 1, BANK + 2, POINTS, HOLDERS, RUN_FIRST, UNCOUNTED, UNCOUNTED + 1])?;
         self.import_first(records)?;
         self.points.import_by_key(POINTS, records, points_of)?;
         self.holders.import_by_key(HOLDERS, records, holder_of)?;
         self.bank.import_kept(BANK, records)?;
+        self.uncounted.import_packed(UNCOUNTED, records)?;
         self.rebuild_indexes();
         Ok(())
     }
@@ -777,11 +788,12 @@ impl Stream for Produced {
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let first = self.told_first.changed(handover::key(RUN_FIRST, 0), self.first_bytes(), out);
         let bank = self.bank.changed_kept(BANK, out);
+        let uncounted = self.uncounted.changed_packed(UNCOUNTED, out);
         let next = self.cutoff();
         let prev = std::mem::replace(&mut self.kept_cutoff, next);
         let points = self.points.changed_by_key_where(POINTS, out, put_points, |_, points| points.last().is_some_and(|&(hour, _)| next.is_some_and(|c| hour < c)));
         let holders = self.holders.changed_by_key_where(HOLDERS, out, put_holder, |_, &(from, _)| next.is_some_and(|c| from < c));
-        if !(first && bank && points && holders) {
+        if !(first && bank && uncounted && points && holders) {
             return false;
         }
         if self.measure == Measure::Total {
@@ -822,5 +834,6 @@ impl Produced {
         self.points.settle();
         self.holders.settle();
         self.bank.settle();
+        self.uncounted.settle();
     }
 }

@@ -413,7 +413,7 @@ fn produced_models_carry_across_a_load() {
     assert_eq!((tank.units.value, tank.name.as_deref(), tank.type_name.as_deref()), (Some(5), Some("Keqqa Tank Mk 2"), Some("Zeqq Tanks")), "and keeps its names though this run's definitions no longer hold it");
     let rocket = at_nine.models.iter().find(|model| model.rocket && model.variant == ROCKET).unwrap();
     assert_eq!(rocket.units.value, Some(10), "rocket site output carries on too");
-    assert_eq!(at_nine.units_total.reason, None, "an unbroken join is exact");
+    assert_eq!(at_nine.units_total.reason, Some(ProducedUnknown::MissedAtLoad), "a run that starts the hour after its parent's last misses the update its first read follows, so the carried total is a lower bound");
 
     let missed = total(&states(&loaded_models(true), &produced::QUERY), 9);
     assert_eq!((missed.units_total.value, missed.units_total.reason), (Some(90 + 4 + 9), Some(ProducedUnknown::MissedAtLoad)), "hours missed at the load make the carried total a lower bound");
@@ -444,11 +444,17 @@ fn produced_models_handed_the_parents_reading_of_the_load_hour_count_it() {
     });
     let campaign = Campaign { recording, stretches: vec![(0, 0, 4), (1, 4, 9)], span: Span::new(0, 9).unwrap(), facts: facts(), witnessed: BTreeMap::new() };
     let instance = produced::QUERY.descriptor.instance(produced::QUERY.descriptor.defaults());
-    let units = |handed: i32| {
-        let state = dataset_fixtures::across_a_load(&campaign, Registration::Chain(&produced::QUERY), &instance, (0, 0), (1, 4, 9), handed).state.expect("a table");
-        let snapshot = produced::read_country_snapshot(&state, "KQA#0", 9, false).unwrap().unwrap();
-        evaluate_produced(&snapshot, None, ProducedMeasure::Total, false, None).units_total.value
+    let at = |handed: i32| dataset_fixtures::across_a_load(&campaign, Registration::Chain(&produced::QUERY), &instance, (0, 0), (1, 4, 9), handed).state.expect("a table");
+    let units = |state: &State| {
+        let snapshot = produced::read_country_snapshot(state, "KQA#0", 9, false).unwrap().unwrap();
+        let total = evaluate_produced(&snapshot, None, ProducedMeasure::Total, false, None).units_total;
+        (total.value, total.reason)
     };
-    assert_eq!(units(4), Some(100), "handed the parent's reading of the hour of the load, the branch counts every hour an unbroken run would");
-    assert_eq!(units(3), Some(90), "handed the hour before, the units the parent counted in the hour of the load are lost, as the run counts again from zero");
+    let flags = |state: &State| state.table.cell(state.table.position(&widget_data::model::RowKey::from("C/KQA#0")).unwrap(), state.table.column(produced::FLAGS.key).unwrap()).value().cloned();
+    let (taken, before) = (at(4), at(3));
+    assert_eq!(units(&taken), (Some(100), None), "handed the parent's reading of the hour of the load, the branch counts every hour an unbroken run would");
+    assert_eq!(units(&before), (Some(90), Some(ProducedUnknown::MissedAtLoad)), "handed the hour before, the run counts again from zero and misses what the parent counted in the hour of the load, so the total is a lower bound");
+    let load_hour = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", widget_data::date::format_day(4));
+    assert!(matches!(flags(&before), Some(widget_data::Value::Partial { reason, .. }) if reason.as_str() == load_hour), "the country row names that load: {:?}", flags(&before));
+    assert!(matches!(flags(&taken), Some(widget_data::Value::Known(_))), "and says nothing when nothing was missed");
 }

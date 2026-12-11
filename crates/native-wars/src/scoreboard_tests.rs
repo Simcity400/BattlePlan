@@ -223,10 +223,17 @@ fn loaded(missed: bool) -> Campaign {
 fn the_scoreboard_s_equipment_produced_carries_across_a_load() {
     let registration = Registration::Chain(&crate::scoreboard::DATASET);
     let produced = |campaign: Campaign, hour: i32| cell(&dataset_fixtures::states(&campaign, registration, &defaults(registration))[&hour], "KQA#0", "produced").cloned();
-    assert_eq!([4, 9].map(|hour| produced(loaded(false), hour)), [Some(known(50)), Some(known(100))], "the recorder counts production again from zero after a load, and the branch's total so far is carried on");
-    let at_least = Value::partial(Fixed::from(90), dataset::rows::reason(crate::scoreboard::MISSED_AT_LOAD), widget_data::Bound::AtLeast);
-    assert_eq!(produced(loaded(true), 9), Some(Cell::Value(at_least)), "hours missed at the load make the carried total a lower bound");
-    assert_eq!(produced(loaded(false), 7), Some(known(80)), "each hour of the new run adds to the carried total");
+    let at_least = |total: i64, why: &str| Some(Cell::Value(Value::partial(Fixed::from(total), dataset::rows::reason(why), widget_data::Bound::AtLeast)));
+    let day = widget_data::date::format_day;
+    let first_hour = format!("May miss anything in an hour read only in part on {}", day(5));
+    assert_eq!(
+        [4, 9].map(|hour| produced(loaded(false), hour)),
+        [Some(known(50)), at_least(100, &first_hour)],
+        "the branch's total so far is carried on, and a run that starts the hour after its parent's last misses the update its first read follows"
+    );
+    let missed = format!("May miss anything in an hour not recorded on {}; {first_hour}", day(4));
+    assert_eq!(produced(loaded(true), 9), at_least(90, &missed), "hours missed at the load make the carried total a lower bound naming them");
+    assert_eq!(produced(loaded(false), 7), at_least(80, &first_hour), "each hour of the new run adds to the carried total");
 }
 
 #[test]
@@ -245,5 +252,10 @@ fn the_scoreboard_handed_the_parents_reading_of_the_load_hour_counts_it() {
         cell(&state, "KQA#0", "produced").cloned()
     };
     assert_eq!(produced(4), Some(known(100)), "handed the parent's reading of the hour of the load, the branch counts every hour an unbroken run would");
-    assert_eq!(produced(3), Some(known(90)), "handed the hour before, what the parent counted in the hour of the load is lost, as the run counts again from zero");
+    let load_hour = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", widget_data::date::format_day(4));
+    assert_eq!(
+        produced(3),
+        Some(Cell::Value(Value::partial(Fixed::from(90), dataset::rows::reason(&load_hour), widget_data::Bound::AtLeast))),
+        "handed the hour before, the run counts again from zero and misses what the parent counted in the hour of the load, so the total is a lower bound naming that load"
+    );
 }

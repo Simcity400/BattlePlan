@@ -136,6 +136,21 @@ impl Uncounted {
         self.seam.insert(0, (seam.last, seam.first, seam.handed));
     }
 
+    pub fn restarted(&mut self, seam: Seam, stale: bool) -> bool {
+        self.joined(seam);
+        if stale {
+            self.read_in_part(seam.last);
+        }
+        for hour in seam.last.saturating_add(1)..seam.first {
+            self.gap(hour);
+        }
+        let lost = !seam.load_hour_taken_up();
+        if lost {
+            self.missed(seam.first);
+        }
+        lost || stale
+    }
+
     /// The ledger could not be counted at this hour of a run.
     pub fn missed(&mut self, hour: i32) -> bool {
         let cause = match self.seam.get(&0).map(|&(last, first, handed)| Seam { last, first, handed }) {
@@ -338,6 +353,27 @@ mod tests {
             gaps.gap(hour);
         }
         assert_eq!(gaps.reason().as_deref(), Some("May miss anything in 30 hours not recorded between 3 Jan 1940 and 4 Jan 1940"));
+    }
+
+    #[test]
+    fn a_run_that_counts_again_from_its_first_read_misses_its_first_hour_unless_it_was_handed_the_parents_reading_of_it() {
+        let load = at(1940, 1, 3, 3);
+        let mut taken = Uncounted::new();
+        assert!(!taken.restarted(Seam { last: load, first: load, handed: load }, false));
+        assert_eq!(taken.reason(), None, "handed the parent's reading of the hour of the load, the run misses nothing");
+        let mut fallback = Uncounted::new();
+        assert!(fallback.restarted(Seam { last: load, first: load, handed: load - 1 }, false));
+        assert_eq!(fallback.reason().as_deref(), Some("May miss anything in the hour of the load on 3 Jan 1940, or done while the game was paused there"), "handed the hour before, the run misses the hour of the load");
+        let mut late = Uncounted::new();
+        assert!(late.restarted(Seam { last: load - 3, first: load, handed: load - 1 }, false));
+        assert_eq!(
+            late.reason().as_deref(),
+            Some("May miss anything in 2 hours not recorded on 3 Jan 1940; May miss anything in an hour read only in part on 3 Jan 1940"),
+            "a run that starts after hours no session read misses those and the update its first read follows"
+        );
+        let mut stale = Uncounted::new();
+        assert!(stale.restarted(Seam { last: load, first: load, handed: load }, true));
+        assert_eq!(stale.reason().as_deref(), Some("May miss anything in an hour read only in part on 3 Jan 1940"), "a parent whose last read was not whole leaves that hour uncounted");
     }
 
     #[test]
