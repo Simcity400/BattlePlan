@@ -15,7 +15,7 @@ use widget_models::timeline::{Since, TimelineBuilder, TimelineDelta, TimelineMod
 pub const ALL_CATEGORIES: &str = "All Categories";
 
 use crate::ideas::{
-    CAT_NAME_AT, CAT_ORDER_AT, CAT_PARENT_AT, CAT_SEATS_AT, CAT_SLOT_AT, CAT_SLOT_NAME_AT, CATEGORIES, IDEAS, KIND_AT, NAME_AT, NAMES, NAMES_ART_AT, NAMES_CATEGORY_KEY_AT, NAMES_SLOT_KEY_AT,
+    CAT_NAME_AT, CAT_NOTE_AT, CAT_ORDER_AT, CAT_PARENT_AT, CAT_SEATS_AT, CAT_SLOT_AT, CAT_SLOT_NAME_AT, CATEGORIES, IDEAS, KIND_AT, NAME_AT, NAMES, NAMES_ART_AT, NAMES_CATEGORY_KEY_AT, NAMES_SLOT_KEY_AT,
     advisor_character_id, is_spirit, run_idea, run_slot,
 };
 
@@ -317,8 +317,8 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, sho
         Shown::Slotted => {
             let picks = views::choices::any(options, beside, &CATEGORIES_OPTION)?;
             let mut count = 0;
-            for (key, name) in categories(&picks) {
-                count += slot_lanes(&mut b, &names, tag, (picks.state, &key, name), &held, dark_now, options.toggle(ICONS.name));
+            for (key, name, note) in categories(&picks) {
+                count += slot_lanes(&mut b, &names, tag, (picks.state, &key, name, note), &held, dark_now, options.toggle(ICONS.name));
             }
             if count == 0 {
                 b.empty(Text::new(NO_IDEAS).map_err(|e| e.to_string()).map_err(views::not_recorded)?);
@@ -406,9 +406,9 @@ fn order_of(cell: Option<&Cell>) -> i64 {
     }
 }
 
-fn categories(picks: &views::choices::Picks<'_>) -> Vec<(String, TextValue)> {
+fn categories(picks: &views::choices::Picks<'_>) -> Vec<(String, TextValue, Option<TextValue>)> {
     let table = &picks.state.table;
-    let mut out: Vec<(i64, usize, String, TextValue)> = picks
+    let mut out: Vec<(i64, usize, String, TextValue, Option<TextValue>)> = picks
         .rows
         .iter()
         .filter_map(|&at| {
@@ -417,11 +417,12 @@ fn categories(picks: &views::choices::Picks<'_>) -> Vec<(String, TextValue)> {
                 Some(Cell::Text(text)) => text.clone(),
                 _ => return None,
             };
-            Some((order_of(row.cells.get(CAT_ORDER_AT)), at, row.key.as_str().to_owned(), name))
+            let note = row.cells.get(CAT_NOTE_AT).and_then(Cell::text).cloned();
+            Some((order_of(row.cells.get(CAT_ORDER_AT)), at, row.key.as_str().to_owned(), name, note))
         })
         .collect();
     out.sort_by_key(|(order, at, ..)| (*order, *at));
-    out.into_iter().map(|(_, _, key, name)| (key, name)).collect()
+    out.into_iter().map(|(_, _, key, name, note)| (key, name, note)).collect()
 }
 
 fn category_slots(state: &State, category: &str) -> Vec<CategorySlot> {
@@ -455,13 +456,16 @@ fn category_slots(state: &State, category: &str) -> Vec<CategorySlot> {
     slots
 }
 
-fn slot_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, (state, category, label): (&State, &str, TextValue), held: &[Held], dark_now: bool, icons: bool) -> usize {
+fn slot_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, (state, category, label, note): (&State, &str, TextValue, Option<TextValue>), held: &[Held], dark_now: bool, icons: bool) -> usize {
     let slots = category_slots(state, category);
     if slots.is_empty() {
         return 0;
     }
     let group = format!("category:{category}");
-    b.group(&group, label).opens(true);
+    let heading = b.group(&group, label).opens(true);
+    if let Some(note) = note {
+        heading.note(note);
+    }
     let mut by_slot: BTreeMap<String, Vec<Held>> = BTreeMap::new();
     for h in held {
         let Some(slot_key) = names.key_text(tag, h.idea, h.character, NAMES_SLOT_KEY_AT) else { continue };
