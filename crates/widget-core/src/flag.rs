@@ -160,7 +160,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod sized_tests {
     use super::*;
     use scene_marks::ArtId;
     use widget_data::art::ArtLook;
