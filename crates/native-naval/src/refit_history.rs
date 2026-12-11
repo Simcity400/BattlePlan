@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::categories;
@@ -183,6 +183,7 @@ pub struct RefitHistory {
     shown: Shown<(u64, u64)>,
     lines: Kept<u64, Line>,
     keyed: Keyed,
+    named: HashMap<NameKey, Vec<Cell>>,
     cols: Cols,
     first_hour: Option<i32>,
     stale: Vec<String>,
@@ -274,6 +275,7 @@ impl RefitHistory {
             shown: Shown::new(columns.collect()),
             lines: Kept::new(),
             keyed: Keyed::default(),
+            named: HashMap::new(),
             cols: Cols {
                 archetype: c(TableId::VariantDefinitions, "archetype_token"),
                 literal: c(TableId::LexicalTokens, "literal"),
@@ -475,8 +477,9 @@ impl RefitHistory {
         self.shown.populate(Population { refused, unplaced, breakdown: None });
     }
 
-    fn named_cells(&self, key: &NameKey) -> Vec<Cell> {
-        name_cells(&self.names, &self.definitions, key).unwrap_or_else(unnamed_cells)
+    fn named_cells(&mut self, key: &NameKey) -> Vec<Cell> {
+        let (names, definitions) = (&self.names, &self.definitions);
+        self.named.entry(key.clone()).or_insert_with(|| name_cells(names, definitions, key).unwrap_or_else(unnamed_cells)).clone()
     }
 
     fn refuse(&mut self, why: &str) {

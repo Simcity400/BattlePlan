@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::categories;
@@ -212,6 +212,7 @@ pub struct Conversions {
     shown: Shown<(u32, u64, u64, u8, u64)>,
     runs: Kept<(i32, u64, u32), Run>,
     keyed: Keyed,
+    named: HashMap<NameKey, Vec<Cell>>,
     cols: Cols,
     first_hour: Option<i32>,
     stale: Option<String>,
@@ -290,6 +291,7 @@ impl Conversions {
             shown: Shown::new(columns.collect()),
             runs: Kept::new(),
             keyed: Keyed::default(),
+            named: HashMap::new(),
             cols: Cols {
                 archetype: c(TableId::VariantDefinitions, "archetype_token"),
                 literal: c(TableId::LexicalTokens, "literal"),
@@ -351,7 +353,7 @@ impl Conversions {
                 (None, Some(state)) => (Source::Unread, state.refusal().map(Arc::from)),
                 (None, None) => (Source::Unread, Some(Arc::from(NO_ROW))),
             };
-            let latest = found.and_then(|slot| sources.number(c.latest, slot)).and_then(|h| i32::try_from(h).ok()).unwrap_or(at.hour);
+            let latest = found.and_then(|slot| sources.number(c.latest, slot)).and_then(|h| i32::try_from(h).ok()).unwrap_or(since);
             let missed = self.runs.get(&(since, line, ordinal)).is_some_and(|run| run.missed);
             let run = Run {
                 country: output.number(c.country, row).map_or(0, |v| v as u32),
@@ -432,7 +434,8 @@ impl Conversions {
             };
             let key = format!("{}/t{archetype}/v{target}/l{line}/{}", country.key.as_str(), source.key());
             let mut cells = vec![country.cells[3].clone()];
-            cells.extend(name_cells(&self.names, &self.definitions, &name_key).unwrap_or_else(unnamed_cells));
+            let (names, definitions) = (&self.names, &self.definitions);
+            cells.extend(self.named.entry(name_key.clone()).or_insert_with(|| name_cells(names, definitions, &name_key).unwrap_or_else(unnamed_cells)).iter().cloned());
             cells.extend([Cell::Value(spent), Cell::Value(units), Cell::Value(factories)]);
             let (code, design) = source.id();
             rows.push(((slot, target, line, code, design), RowKey::new(key), cells, name_key));
