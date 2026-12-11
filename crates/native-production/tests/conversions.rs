@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
-use dataset_fixtures::states;
+use dataset_fixtures::{hands_over, keyed_states, states};
 use native_production::conversions;
 use replay_data::rows::{
     ConversionSource, CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, OutputPurpose, ProductionLineConversionRow, ProductionLineOutputRow, ProductionLineRow, Recorded, TableId, TagNameRow,
@@ -11,7 +11,7 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use widget_data::model::{Cell, Paint, RowKey};
-use widget_data::{Fixed, Text, TextValue, Value};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 const KRR: u32 = 100;
 const OLD: u64 = 1001;
@@ -143,4 +143,68 @@ fn a_recording_without_conversion_sources_shows_one_unread_row_per_line() {
     assert!(why(cell(h3, unread, "from")).is_some_and(|why| why.ends_with("at this hour")), "{:?}", cell(h3, unread, "from"));
     assert_eq!(cell(h3, unread, "ic"), &ic(400_000), "the line's whole Converted IC, not split by source");
     assert!(h3.table.position(&RowKey::from(FROM_OLD)).is_none());
+}
+
+fn instance() -> dataset::Instance {
+    conversions::CONVERSIONS.instance(conversions::CONVERSIONS.defaults())
+}
+
+#[test]
+fn conversions_hand_over_at_any_hour_and_read_back_from_their_stored_form() {
+    for sources in [true, false] {
+        let campaign = campaign(sources);
+        hands_over(&campaign, Registration::Chain(&conversions::DATASET), &instance()).unwrap();
+        dataset_fixtures::shapes::property(&campaign, Registration::Chain(&conversions::DATASET), &instance(), 16).unwrap();
+    }
+}
+
+#[test]
+fn the_reader_names_each_conversion_as_the_fold_does_from_name_keys_that_hold_no_name() {
+    for sources in [true, false] {
+        let named = campaign(sources);
+        let plain = Campaign { facts: Facts { names: Arc::new(Names::default()), ..named.facts.clone() }, ..campaign(sources) };
+        let localised = keyed_states(&named, Registration::Chain(&conversions::DATASET), &instance());
+        let unnamed = keyed_states(&plain, Registration::Chain(&conversions::DATASET), &instance());
+        for ((hour, state, keys), (_, _, plain_keys)) in localised.iter().zip(&unnamed) {
+            assert_eq!(keys, plain_keys, "hour {hour}: a row's name key does not depend on the recording's localisation");
+            assert_eq!(keys.len(), state.table.rows().len(), "hour {hour}: every row has a name key");
+            for row in state.table.rows() {
+                let Some(dataset::keyed::Named::Cells(cells)) = conversions::named(&named.facts, "", keys.get(row.key.as_str()), *hour) else { panic!("hour {hour}: row {} is not named", row.key.as_str()) };
+                let held: Vec<&Cell> = conversions::NAMED_COLUMNS.iter().map(|column| &row.cells[state.table.column(column).unwrap()]).collect();
+                assert_eq!(cells.iter().collect::<Vec<_>>(), held, "hour {hour}: row {} is named on read as the fold names it", row.key.as_str());
+            }
+        }
+    }
+}
+
+fn loaded(missed: bool) -> Campaign {
+    let recorded = dataset::testing::recording_runs(&[(0, 5), (5, 3)], |s, run, ordinal| {
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR)]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..Default::default() }]);
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: TANKS, literal: b"zq_tank".to_vec() }]);
+        let design = |id, name: &str| VariantDefinitionRow { id, equipment_token: TANKS, archetype_token: TANKS, creator_link: KRR, display_name: name.as_bytes().to_vec(), ..Default::default() };
+        snapshot(s, TableId::VariantDefinitions, &[design(OLD, "Zeqq Tank Mk1"), design(NEW, "Zeqq Tank Mk2")]);
+        snapshot(s, TableId::ProductionLines, &[ProductionLineRow { handle: 501, country: KRR, variant: NEW, active_factories: 5, ..Default::default() }]);
+        let (since, hour) = (if run == 0 { 0 } else { 5 }, i64::from(ordinal));
+        snapshot(s, TableId::ProductionLineOutput, &[ProductionLineOutputRow { since_hour: since, ..output(501, 0, hour + 1, 100_000 * (hour + 1), false) }]);
+        snapshot(s, TableId::ProductionLineConversions, &[source(501, 0, Some(OLD), since + ordinal as i32)]);
+    });
+    let last = if missed { 3 } else { 4 };
+    Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, last), (1, 5, 7)], span: Span::new(0, 7).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn a_line_converting_across_a_load_counts_on_and_is_at_least_what_was_recorded_when_the_load_missed_hours() {
+    let key = "KRR#0/t7/v1003/l501/v1001";
+    let whole = states(&loaded(false), Registration::Chain(&conversions::DATASET), &instance());
+    assert_eq!(cell(&whole[&7], key, "units"), &Cell::Value(Value::known(Fixed::integer(8))), "the units before the load are kept and the new run's are added");
+    assert_eq!(cell(&whole[&7], key, "ic"), &ic(800_000));
+    let missed = states(&loaded(true), Registration::Chain(&conversions::DATASET), &instance());
+    let at_least = |raw: i128, scale: u8| Cell::Value(Value::partial(Fixed::new(raw, scale).unwrap(), dataset::rows::reason(conversions::MISSED_AT_LOAD), Bound::AtLeast));
+    assert_eq!(cell(&missed[&3], key, "units"), &Cell::Value(Value::known(Fixed::integer(4))), "before the load nothing was missed");
+    assert_eq!(cell(&missed[&7], key, "units"), &at_least(7, 0), "the hour the recording missed at the load makes the units a lower bound");
+    assert_eq!(cell(&missed[&7], key, "ic"), &at_least(700_000, 5));
+    hands_over(&loaded(true), Registration::Chain(&conversions::DATASET), &instance()).unwrap();
 }

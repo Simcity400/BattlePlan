@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use dataset_fixtures::{states};
+use dataset_fixtures::{hands_over, keyed_states, states};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
@@ -13,7 +13,7 @@ use replay_data::rows::{
 use timeline::Span;
 use views::{OptionValue, Program, View};
 use widget_data::model::{Cell, Paint, RowKey};
-use widget_data::{Fixed, Text, TextValue, Value};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 use widget_data::format::{FormatOptions, format_text, format_value};
 use widget_models::table::{TableCell, TableModel, TipFigure};
 
@@ -443,4 +443,79 @@ fn refit_history_keeps_each_line_and_the_designs_it_refitted_from_after_it_ends(
     let single = "MNN#1/t7/v1001/r502";
     assert!(shown(cell(h5, single, "from")).is_some_and(|from| from.contains("Zeqq Cutter")), "a line with one source names it on the line");
     assert_eq!(cell(h5, single, "ic"), &Cell::Value(Value::known(Fixed::new(7_000, 5).unwrap())));
+}
+
+fn refit_instance() -> dataset::Instance {
+    refit_history::REFIT_HISTORY.instance(refit_history::REFIT_HISTORY.defaults())
+}
+
+#[test]
+fn refit_history_hands_over_at_any_hour_and_reads_back_from_its_stored_form() {
+    hands_over(&refit_campaign(), Registration::Chain(&refit_history::DATASET), &refit_instance()).unwrap();
+    dataset_fixtures::shapes::property(&refit_campaign(), Registration::Chain(&refit_history::DATASET), &refit_instance(), 16).unwrap();
+}
+
+#[test]
+fn the_reader_names_each_refit_as_the_fold_does_from_name_keys_that_hold_no_name() {
+    let named = refit_campaign();
+    let plain = Campaign { facts: Facts { names: Arc::new(Names::default()), ..named.facts.clone() }, ..refit_campaign() };
+    let localised = keyed_states(&named, Registration::Chain(&refit_history::DATASET), &refit_instance());
+    let unnamed = keyed_states(&plain, Registration::Chain(&refit_history::DATASET), &refit_instance());
+    for ((hour, state, keys), (_, _, plain_keys)) in localised.iter().zip(&unnamed) {
+        assert_eq!(keys, plain_keys, "hour {hour}: a row's name key does not depend on the recording's localisation");
+        assert_eq!(keys.len(), state.table.rows().len(), "hour {hour}: every row has a name key");
+        for row in state.table.rows() {
+            let Some(dataset::keyed::Named::Cells(cells)) = refit_history::named(&named.facts, "", keys.get(row.key.as_str()), *hour) else { panic!("hour {hour}: row {} is not named", row.key.as_str()) };
+            let held: Vec<&Cell> = refit_history::NAMED_COLUMNS.iter().map(|column| &row.cells[state.table.column(column).unwrap()]).collect();
+            assert_eq!(cells.iter().collect::<Vec<_>>(), held, "hour {hour}: row {} is named on read as the fold names it", row.key.as_str());
+        }
+    }
+}
+
+fn loaded_refit(missed: bool) -> Campaign {
+    let recorded = dataset::testing::recording_runs(&[(0, 5), (5, 3)], |s, run, ordinal| {
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR)]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..Default::default() }]);
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 7, literal: b"zq_hull".to_vec() }]);
+        let design = |id, name: &str| VariantDefinitionRow { id, equipment_token: 7, archetype_token: 7, creator_link: KRR, display_name: name.as_bytes().to_vec(), ..Default::default() };
+        snapshot(s, TableId::VariantDefinitions, &[design(SLOOP, "Zeqq Sloop"), design(LANCER, "Zeqq Lancer")]);
+        snapshot(s, TableId::ShipModels, &[model(11, SLOOP, None)]);
+        snapshot(s, TableId::ProductionLines, &[line(501, KRR, LANCER, 3, 400_000)]);
+        snapshot(s, TableId::NavalRefitProgress, &[NavalRefitProgressRow { line: 501, progress_raw: 1 }]);
+        snapshot(s, TableId::NavalRefitShips, &[NavalRefitShipRow { ship: 11, line: 501 }]);
+        let units = i64::from(ordinal) + 1;
+        snapshot(
+            s,
+            TableId::ProductionLineOutput,
+            &[ProductionLineOutputRow {
+                line: 501,
+                country: KRR,
+                variant: LANCER,
+                units,
+                exact: true,
+                since_hour: if run == 0 { 0 } else { 5 },
+                spent_raw: Recorded::Value(Some(100_000 * units)),
+                purpose: Recorded::Value(OutputPurpose::Refit.raw()),
+                ..Default::default()
+            }],
+        );
+    });
+    let last = if missed { 3 } else { 4 };
+    Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, last), (1, 5, 7)], span: Span::new(0, 7).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn a_refit_line_across_a_load_counts_on_and_is_at_least_what_was_recorded_when_the_load_missed_hours() {
+    let line = "KRR#0/t7/v1002/r501";
+    let whole_run = states(&loaded_refit(false), Registration::Chain(&refit_history::DATASET), &refit_instance());
+    assert_eq!(cell(&whole_run[&7], line, "refitted"), &whole(8), "the ships refitted before the load are kept and the new run's are added");
+    assert_eq!(cell(&whole_run[&7], line, "ic"), &Cell::Value(Value::known(Fixed::new(800_000, 5).unwrap())));
+    let missed = states(&loaded_refit(true), Registration::Chain(&refit_history::DATASET), &refit_instance());
+    let at_least = |raw: i128, scale: u8| Cell::Value(Value::partial(Fixed::new(raw, scale).unwrap(), dataset::rows::reason(refit_history::MISSED_AT_LOAD), Bound::AtLeast));
+    assert_eq!(cell(&missed[&3], line, "refitted"), &whole(4), "before the load nothing was missed");
+    assert_eq!(cell(&missed[&7], line, "refitted"), &at_least(7, 0), "the hour the recording missed at the load makes the refits a lower bound");
+    assert_eq!(cell(&missed[&7], line, "ic"), &at_least(700_000, 5));
+    hands_over(&loaded_refit(true), Registration::Chain(&refit_history::DATASET), &refit_instance()).unwrap();
 }

@@ -1,17 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use dataset::definitions::Definitions;
 use dataset::categories;
+use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
-use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, Input, Seed, Stored};
+use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seam, Seed, Stored};
+use dataset::handover::{self, Kept, Scalars};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{ConversionSource, OutputPurpose, TableId};
-use widget_data::model::{Cell, Column, RowKey};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
 
-use crate::designs::equipment_type;
+use crate::organisations::spell_token;
 use crate::spending::{DEFINITIONS_INPUT, stirred};
 use crate::tree::ic;
 
@@ -29,7 +31,7 @@ pub const COLUMNS: [ColumnSpec; 13] = [COUNTRY, categories::FACTORY, categories:
 
 pub static CONVERSIONS: Descriptor = Descriptor {
     name: "production.conversions",
-    version: 1,
+    version: 2,
     title: "Equipment conversions",
     shape: Shape::Table,
     key: "TAG#slot/t<archetype token>/v<design converted to>/l<line handle>/<source> for each design a line of the country converted from since the branch began, where <source> is v<design converted from>, none when the line had no equipment in stock to convert from, or unread when the recording does not name it; the type and design parts match production.spending's keys",
@@ -37,7 +39,7 @@ pub static CONVERSIONS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while who holds each tag or CountryLinks is not known. Rows are kept from the branch's start, after their line ends. While ProductionLineOutput is not complete the rows hold their last reading and the table says why. A source the recording does not name, including every source in a recording made before ProductionLineConversions, is not recorded with its reason, and its line's conversions are one row. IC the recording does not hold is not recorded; IC counted only since an observation began after the branch's start is at least its amount, with that date. Units with an inexact history are not recorded. A line whose country has no recorded link, or no slot holds it, is counted as not placed",
+    missing: "The hour is refused, naming why, while who holds each tag or CountryLinks is not known. Rows are kept from the branch's start, after their line ends. While ProductionLineOutput is not complete the rows hold their last reading and the table says why. A source the recording does not name, including every source in a recording made before ProductionLineConversions, is not recorded with its reason, and its line's conversions are one row. IC the recording does not hold is not recorded; IC counted only since an observation began after the branch's start is at least its amount, with that date. Units with an inexact history are not recorded. A line converting at a load after which the recording missed hours counts its IC and units as at least what was recorded. A line whose country has no recorded link, or no slot holds it, is counted as not placed",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -85,7 +87,22 @@ pub const INEXACT: &str = "Inexact output history";
 pub const ENDED: &str = "The line has ended";
 pub const EARLIER: &str = "Shown on the line's current source";
 pub const NO_ROW: &str = "This conversion's output was not recorded";
+pub const MISSED_AT_LOAD: &str = "Conversions in hours the recording missed at a load are not counted";
 const TOO_LARGE: &str = "The figure is too large to show";
+const TYPE_MISSING: &str = "Equipment type not recorded";
+const TYPE_UNNAMED: &str = "This equipment type's name was not recorded";
+const UNNAMED: &str = "This recording does not hold the name of this conversion's design or type";
+
+const RUNS: u8 = handover::OWN;
+const SCALARS: u8 = handover::OWN + 1;
+
+const DESIGN: u8 = 0;
+const NO_STOCK: u8 = 1;
+const UNREAD: u8 = 2;
+const TYPE_SPELT: u8 = 0;
+const TYPE_REFUSED: u8 = 1;
+
+pub const NAMED_COLUMNS: [&str; 9] = ["factory", "category", "category-art", "category-key", "type", "from", "from-art", "to", "to-art"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Source {
@@ -102,9 +119,26 @@ impl Source {
             Self::Unread => "unread".to_owned(),
         }
     }
+
+    fn id(self) -> (u8, u64) {
+        match self {
+            Self::Design(design) => (DESIGN, design),
+            Self::NoStock => (NO_STOCK, 0),
+            Self::Unread => (UNREAD, 0),
+        }
+    }
+
+    fn of(code: u8, design: u64) -> Result<Source, CodecError> {
+        match code {
+            DESIGN => Ok(Self::Design(design)),
+            NO_STOCK => Ok(Self::NoStock),
+            UNREAD => Ok(Self::Unread),
+            other => Err(CodecError::BadTag(other)),
+        }
+    }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Run {
     country: u32,
     target: u64,
@@ -115,6 +149,32 @@ struct Run {
     unread: Option<Arc<str>>,
     latest: i32,
     ended: bool,
+    missed: bool,
+}
+
+fn put_run(run: &Run, w: &mut Writer) {
+    let (code, design) = run.source.id();
+    w.u64(u64::from(run.country));
+    w.u64(run.target);
+    w.opt(&run.units, |w, v| w.i64(*v));
+    w.opt(&run.spent, |w, v| w.i64(*v));
+    w.bool(run.exact);
+    w.u8(code);
+    w.u64(design);
+    w.opt(&run.unread, |w, why| w.str(why));
+    w.i64(i64::from(run.latest));
+    w.bool(run.ended);
+    w.bool(run.missed);
+}
+
+fn run_of(r: &mut Reader<'_>) -> Result<Run, CodecError> {
+    let country = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+    let target = r.u64()?;
+    let (units, spent, exact) = (r.opt(|r| r.i64())?, r.opt(|r| r.i64())?, r.bool()?);
+    let source = Source::of(r.u8()?, r.u64()?)?;
+    let unread = r.opt(|r| r.str())?;
+    let latest = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
+    Ok(Run { country, target, units, spent, exact, source, unread, latest, ended: r.bool()?, missed: r.bool()? })
 }
 
 #[derive(Default)]
@@ -124,6 +184,7 @@ struct Sum {
     exact: bool,
     since: i32,
     ended: bool,
+    missed: bool,
     unread: Option<Arc<str>>,
 }
 
@@ -146,13 +207,72 @@ struct Cols {
 
 pub struct Conversions {
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
     designs: Designs,
-    shown: Shown<(u32, u64, u64, Source)>,
-    runs: BTreeMap<(i32, u64, u32), Run>,
+    shown: Shown<(u32, u64, u64, u8, u64)>,
+    runs: Kept<(i32, u64, u32), Run>,
+    keyed: Keyed,
     cols: Cols,
     first_hour: Option<i32>,
     stale: Option<String>,
     refused: bool,
+    told: Scalars,
+}
+
+fn type_key(lexical: &In<'_>, literal: usize, token: u32) -> NameKey {
+    let refused = |why: &str| NameKey::List(vec![NameKey::Code(TYPE_REFUSED), NameKey::Recorded(Arc::from(why))]);
+    if token == 0 {
+        return refused(TYPE_MISSING);
+    }
+    match spell_token(lexical, literal, token) {
+        Ok(Some(spelled)) => NameKey::List(vec![NameKey::Code(TYPE_SPELT), NameKey::Spelling(Arc::from(spelled))]),
+        Ok(None) => refused(TYPE_UNNAMED),
+        Err(why) => refused(&why),
+    }
+}
+
+fn from_key(source: Source, design: Option<NameKey>, unread: Option<&str>) -> NameKey {
+    match (source, design) {
+        (Source::Design(_), Some(design)) => design,
+        (Source::NoStock, _) => NameKey::Code(NO_STOCK),
+        _ => NameKey::List(vec![NameKey::Code(UNREAD), NameKey::Recorded(Arc::from(unread.unwrap_or(ConversionSource::UNREADABLE)))]),
+    }
+}
+
+fn name_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<Vec<Cell>> {
+    let [to, from, kind] = key.list() else { return None };
+    let to = designs::design_of_key(names, definitions, to)?;
+    let (from, from_art) = match (from, from.list()) {
+        (NameKey::Code(NO_STOCK), _) => (Cell::Text(TextValue::NotApplicable(reason(ConversionSource::NO_STOCK))), Cell::Empty),
+        (_, [NameKey::Code(UNREAD), NameKey::Recorded(why)]) => (Cell::Text(TextValue::NotRecorded(reason(why))), Cell::Empty),
+        (design, _) => {
+            let design = designs::design_of_key(names, definitions, design)?;
+            (design.name_cell(), design.art_cell())
+        }
+    };
+    let kind = match kind.list() {
+        [NameKey::Code(TYPE_SPELT), NameKey::Spelling(spelling)] => names.text(spelling),
+        [NameKey::Code(TYPE_REFUSED), NameKey::Recorded(why)] => TextValue::NotRecorded(reason(why)),
+        _ => return None,
+    };
+    let mut cells = Vec::with_capacity(NAMED_COLUMNS.len());
+    cells.extend(to.category_cells(names));
+    cells.extend([Cell::Text(kind), from, from_art, to.name_cell(), to.art_cell()]);
+    Some(cells)
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    name_cells(&facts.names, &facts.definitions, key?).map(Named::Cells)
+}
+
+fn unnamed_cells() -> Vec<Cell> {
+    NAMED_COLUMNS
+        .iter()
+        .map(|key| match COLUMNS.iter().find(|spec| spec.key == *key).map(|spec| spec.kind) {
+            Some(CellKind::Text) => Cell::Text(TextValue::NotRecorded(reason(UNNAMED))),
+            _ => Cell::Empty,
+        })
+        .collect()
 }
 
 impl Conversions {
@@ -164,10 +284,12 @@ impl Conversions {
             _ => Column::new(spec.key, spec.label),
         });
         Self {
-            designs: Designs::new(Arc::clone(&names), definitions, FIRST),
+            designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             names,
+            definitions,
             shown: Shown::new(columns.collect()),
-            runs: BTreeMap::new(),
+            runs: Kept::new(),
+            keyed: Keyed::default(),
             cols: Cols {
                 archetype: c(TableId::VariantDefinitions, "archetype_token"),
                 literal: c(TableId::LexicalTokens, "literal"),
@@ -187,7 +309,21 @@ impl Conversions {
             first_hour: None,
             stale: None,
             refused: false,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.opt(&self.first_hour, |w, hour| w.i64(i64::from(*hour)));
+            w.opt(&self.stale, |w, why| w.str(why));
+            w.bool(self.refused);
+        })
+    }
+
+    fn settle_kept(&mut self) {
+        self.runs.settle();
+        self.keyed.settle();
     }
 
     fn read(&mut self, at: &Hour<'_>) {
@@ -199,6 +335,7 @@ impl Conversions {
         self.stale = None;
         let unread: Option<Arc<str>> = (!sources.complete()).then(|| Arc::from(sources.refusal()));
         let c = &self.cols;
+        let mut read = Vec::new();
         for (row, key) in output.rows() {
             if output.number(c.purpose, row) != Some(i64::from(OutputPurpose::Converted.raw())) {
                 continue;
@@ -215,20 +352,25 @@ impl Conversions {
                 (None, None) => (Source::Unread, Some(Arc::from(NO_ROW))),
             };
             let latest = found.and_then(|slot| sources.number(c.latest, slot)).and_then(|h| i32::try_from(h).ok()).unwrap_or(at.hour);
-            self.runs.insert(
-                (since, line, ordinal),
-                Run {
-                    country: output.number(c.country, row).map_or(0, |v| v as u32),
-                    target: output.number(c.variant, row).map_or(0, |v| v as u64),
-                    units: output.number(c.units, row),
-                    spent: output.number(c.spent, row),
-                    exact: output.number(c.exact, row).is_some_and(|v| v != 0),
-                    source,
-                    unread: why,
-                    latest,
-                    ended: output.number(c.ended, row).is_some_and(|v| v != 0),
-                },
-            );
+            let missed = self.runs.get(&(since, line, ordinal)).is_some_and(|run| run.missed);
+            let run = Run {
+                country: output.number(c.country, row).map_or(0, |v| v as u32),
+                target: output.number(c.variant, row).map_or(0, |v| v as u64),
+                units: output.number(c.units, row),
+                spent: output.number(c.spent, row),
+                exact: output.number(c.exact, row).is_some_and(|v| v != 0),
+                source,
+                unread: why,
+                latest,
+                ended: output.number(c.ended, row).is_some_and(|v| v != 0),
+                missed,
+            };
+            read.push(((since, line, ordinal), run));
+        }
+        for (key, run) in read {
+            if self.runs.get(&key) != Some(&run) {
+                self.runs.insert(key, run);
+            }
         }
     }
 
@@ -239,7 +381,7 @@ impl Conversions {
         let mut sums: BTreeMap<(u32, u64, u64, Source), Sum> = BTreeMap::new();
         let mut current: BTreeMap<u64, (i32, Source)> = BTreeMap::new();
         let mut unplaced: BTreeSet<u64> = BTreeSet::new();
-        for (&(since, line, _), run) in &self.runs {
+        for (&(since, line, _), run) in self.runs.iter() {
             let Some(slot) = self.designs.slot(at, run.country).ok().filter(|&slot| holders.country(slot).is_some()) else {
                 unplaced.insert(line);
                 continue;
@@ -250,26 +392,25 @@ impl Conversions {
             sum.exact &= run.exact;
             sum.since = sum.since.min(since);
             sum.ended = run.ended;
+            sum.missed |= run.missed;
             sum.unread = sum.unread.take().or_else(|| run.unread.clone());
             let now = current.entry(line).or_insert((run.latest, run.source));
             if run.latest > now.0 {
                 *now = (run.latest, run.source);
             }
         }
-        self.shown.clear();
+        let mut rows: Vec<((u32, u64, u64, u8, u64), RowKey, Vec<Cell>, NameKey)> = Vec::new();
         for ((slot, target, line, source), sum) in sums {
             let Some(country) = holders.country(slot) else { continue };
             let archetype = archetypes.find(u128::from(target)).and_then(|row| archetypes.number(self.cols.archetype, row)).and_then(|t| u32::try_from(t).ok()).unwrap_or(0);
-            let to = self.designs.design(at, holders, target);
-            let (from, from_art) = match source {
-                Source::Design(design) => {
-                    let design = self.designs.design(at, holders, design);
-                    (design.name_cell(), design.art_cell())
-                }
-                Source::NoStock => (Cell::Text(TextValue::NotApplicable(reason(ConversionSource::NO_STOCK))), Cell::Empty),
-                Source::Unread => (Cell::Text(TextValue::NotRecorded(reason(sum.unread.as_deref().unwrap_or(ConversionSource::UNREADABLE)))), Cell::Empty),
+            let (_, to) = self.designs.design_keyed(at, holders, target);
+            let design = match source {
+                Source::Design(design) => Some(self.designs.design_keyed(at, holders, design).1),
+                Source::NoStock | Source::Unread => None,
             };
+            let name_key = NameKey::List(vec![to, from_key(source, design, sum.unread.as_deref()), type_key(&lexical, self.cols.literal, archetype)]);
             let partial = |value: Value| match value {
+                Value::Known(fixed) if sum.missed => Value::partial(fixed.get(), reason(MISSED_AT_LOAD), Bound::AtLeast),
                 Value::Known(fixed) if sum.since > first => Value::partial(fixed.get(), reason(&counted_since(sum.since)), Bound::AtLeast),
                 value => value,
             };
@@ -291,18 +432,19 @@ impl Conversions {
             };
             let key = format!("{}/t{archetype}/v{target}/l{line}/{}", country.key.as_str(), source.key());
             let mut cells = vec![country.cells[3].clone()];
-            cells.extend(to.category_cells(&self.names));
-            cells.extend([
-                Cell::Text(equipment_type(&self.names, &lexical, self.cols.literal, archetype)),
-                from,
-                from_art,
-                to.name_cell(),
-                to.art_cell(),
-                Cell::Value(spent),
-                Cell::Value(units),
-                Cell::Value(factories),
-            ]);
-            self.shown.set((slot, target, line, source), RowKey::new(key), cells);
+            cells.extend(name_cells(&self.names, &self.definitions, &name_key).unwrap_or_else(unnamed_cells));
+            cells.extend([Cell::Value(spent), Cell::Value(units), Cell::Value(factories)]);
+            let (code, design) = source.id();
+            rows.push(((slot, target, line, code, design), RowKey::new(key), cells, name_key));
+        }
+        self.shown.clear();
+        let kept: BTreeSet<String> = rows.iter().map(|(_, row, ..)| row.as_str().to_owned()).collect();
+        self.keyed.retain(|row| kept.contains(row));
+        for (id, row, cells, name_key) in rows {
+            if self.keyed.get(&row) != Some(&name_key) {
+                self.keyed.set(&row, name_key);
+            }
+            self.shown.set(id, row, cells);
         }
         let unplaced = u32::try_from(unplaced.len()).unwrap_or(u32::MAX);
         let mut why: Vec<String> = Vec::new();
@@ -365,14 +507,17 @@ impl Fold for Conversions {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.settle_kept();
         self.shown.take(out)
     }
 
     fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.settle_kept();
         self.shown.take_changed(out)
     }
 
     fn settle(&mut self) -> bool {
+        self.settle_kept();
         self.shown.settle()
     }
 
@@ -394,5 +539,56 @@ impl Fold for Conversions {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
+    }
+
+    fn joined(&mut self, seam: Seam) {
+        if seam.missed() {
+            let open: Vec<((i32, u64, u32), Run)> = self.runs.iter().filter(|(_, run)| !run.ended && !run.missed).map(|(&key, run)| (key, Run { missed: true, ..run.clone() })).collect();
+            for (key, run) in open {
+                self.runs.insert(key, run);
+            }
+        }
+        self.refused = true;
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.runs.export(RUNS, out, put_run) && self.keyed.export(out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SHOWN, handover::KEYS, RUNS, SCALARS])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the conversions' loose fields are not one record".to_owned());
+        };
+        let (first_hour, stale, refused) = handover::read("conversions' fields", bytes, |r| {
+            let first = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
+            let stale = r.opt(|r| Ok(r.str()?.to_string()))?;
+            Ok((first, stale, r.bool()?))
+        })?;
+        self.first_hour = first_hour;
+        self.stale = stale;
+        self.refused = refused;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.runs.import(RUNS, records, run_of)?;
+        self.keyed.import(records)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let own = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let runs = self.runs.changed(RUNS, out, put_run);
+        let keyed = self.keyed.changed(out);
+        own && shown && runs && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }

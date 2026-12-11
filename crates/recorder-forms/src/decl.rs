@@ -35,6 +35,7 @@ pub const NOT_LIVE_CLOCK_CHANGES: &str = "Pause and speed changes are read from 
 
 const CATEGORY_DISPLAY: &[&str] = &["factory", "category", "category-key"];
 const SPENDING_DISPLAY: &[&str] = &["factory", "category", "category-key", "reworks"];
+const REWORKED_DISPLAY: &[&str] = &["factory", "category", "category-key", "type", "from", "to"];
 
 pub const DECLS: &[Decl] = &[
     decl("wars.casualty-totals", Shape::Points, Carry::None, &[]),
@@ -64,6 +65,8 @@ pub const DECLS: &[Decl] = &[
     decl("production.produced-types", Shape::Points, Carry::None, &["factory", "category", "category-key", "type-key"]),
     decl("production.produced-models", Shape::Points, Carry::None, &["type-name", "factory", "category", "category-key", "type-key", "reworks"]),
     decl("production.lines", Shape::Points, Carry::None, CATEGORY_DISPLAY),
+    decl("production.conversions", Shape::Points, Carry::None, REWORKED_DISPLAY),
+    decl("naval.refit-history", Shape::Points, Carry::None, REWORKED_DISPLAY),
     decl("naval.sunk-classes", Shape::Total, Carry::None, &[]),
     walked("players.apm", Shape::Total, Carry::Local, NOT_LIVE_APM),
     walked("players.player-apm", Shape::Total, Carry::Local, NOT_LIVE_APM),
