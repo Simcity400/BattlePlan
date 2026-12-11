@@ -2787,7 +2787,12 @@ fn a_legend_never_takes_the_plot_and_its_overflow_can_be_reached() {
     assert!(rect.height() <= f32::midpoint(body.height(), 0.0) && l.plot.y1 <= body.y1 && l.plot.height() > 0.0, "legend {rect:?} plot {:?}", l.plot);
     let more = hits.iter().find_map(|(t, r)| matches!(t, ChartTarget::LegendMore).then_some(*r)).expect("an entry that reaches the hidden ones");
     let first = hits.iter().find_map(|(t, _)| if let ChartTarget::Legend(k) = t { Some(k.clone()) } else { None });
-    let rel = Input::Release { at: more.centre(), over: Some(widget_core::Hit { target: ChartTarget::LegendMore, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
+    let stops = TimeChart::stops(&m, l);
+    assert_eq!(stops.last().map(|(t, r)| (t.clone(), *r)), Some((ChartTarget::LegendMore, more)), "the keys are keyboard stops in reading order, ending on the overflow");
+    assert!(stops.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count() == hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count(), "every drawn key is a stop");
+    let tip = TimeChart::tooltip(&m, l, &ChartTarget::LegendMore, Some(more)).expect("the overflow names what it folds");
+    assert!(tip.rows.iter().any(|r| r.label.contains("A country with a long name")) || tip.title.contains("More"), "{tip:?}");
+    let rel =Input::Release { at: more.centre(), over: Some(widget_core::Hit { target: ChartTarget::LegendMore, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
     let (s, _) = TimeChart::reduce(&m, l, &ChartState::default(), &rel, &kit.cx());
     let d = draw(&kit, &m, None, &s, body.width(), body.height());
     let shown = d.layout.legend.as_ref().unwrap().2.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count();

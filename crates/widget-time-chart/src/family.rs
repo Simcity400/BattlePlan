@@ -91,6 +91,10 @@ impl Family for TimeChart {
         model.spec().moved.as_deref()
     }
 
+    fn stops(_: &TimeChartModel, layout: &ChartLayout) -> Vec<(ChartTarget, Rect)> {
+        layout.legend.as_ref().map(|(_, _, hits)| hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_) | ChartTarget::LegendMore | ChartTarget::Unread)).cloned().collect()).unwrap_or_default()
+    }
+
     fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget, posed: Option<Rect>) -> Option<Tooltip> {
         if layout.months.is_some() || layout.panels.is_some() {
             return tooltip(model, layout, target);

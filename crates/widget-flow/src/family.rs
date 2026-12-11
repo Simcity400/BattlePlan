@@ -126,6 +126,10 @@ impl Family for Flow {
         layout::drawn(layout)
     }
 
+    fn stops(_: &FlowModel, layout: &FlowLayout) -> Vec<(FlowTarget, Rect)> {
+        layout.fixed.legend_stops.clone()
+    }
+
     fn tooltip(model: &FlowModel, layout: &FlowLayout, target: &FlowTarget, posed: Option<Rect>) -> Option<Tooltip> {
         tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }

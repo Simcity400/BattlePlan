@@ -138,6 +138,10 @@ impl Family for Timeline {
         layout.drawn()
     }
 
+    fn stops(_: &TimelineModel, layout: &TimelineLayout) -> Vec<(TimelineTarget, Rect)> {
+        layout.legend_stops.clone()
+    }
+
     fn tooltip(model: &TimelineModel, layout: &TimelineLayout, target: &TimelineTarget, posed: Option<Rect>) -> Option<Tooltip> {
         let mut tip = tooltip(model, layout, target)?;
         if let (Some(r), TimelineTarget::Run(..) | TimelineTarget::Gap(..) | TimelineTarget::Blank(..)) = (posed, target) {

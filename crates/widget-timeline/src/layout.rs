@@ -264,6 +264,7 @@ pub struct TimelineLayout {
     pub axis_step: Option<(i32, widget_core::date_axis::Step)>,
     pub gaps: Decor,
     pub legend: Option<(Rect, Vec<LegendEntry>, Stamp)>,
+    pub legend_stops: Vec<(TimelineTarget, Rect)>,
     pub playhead: Decor,
     pub chip: Option<Rect>,
     pub focus: Decor,
@@ -714,7 +715,8 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     });
     let empty = lines.is_empty().then(|| Decor::keep(empty_marks(), empty_b));
     let focus = Decor::keep(focus_marks(&ctx, &lines, &vis, whole, scroll), focus_b);
-    TimelineLayout { body, hour: model.hour, origin, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, lines, vis, extent, scroll, whole, placed, index, axis, gaps, legend, playhead, chip: chip_rect, focus, empty, geo, natural }
+    let legend_stops = legend.as_ref().map(|(r, e, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, None, geo.placed, cx), |id| TimelineTarget::Legend(RowKey(id)))).unwrap_or_default();
+    TimelineLayout { legend_stops, body, hour: model.hour, origin, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, lines, vis, extent, scroll, whole, placed, index, axis, gaps, legend, playhead, chip: chip_rect, focus, empty, geo, natural }
 }
 
 struct Context<'a, 'c> {

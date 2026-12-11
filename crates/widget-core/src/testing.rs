@@ -917,6 +917,60 @@ mod tests {
         }
     }
 
+    struct Keyed;
+
+    impl Family for Keyed {
+        type Model = ();
+        type State = ();
+        type Layout = ();
+        type Target = u8;
+        type Hover = ();
+
+        fn layout(_: &(), _: Option<&()>, _: &(), _: Rect, _: &Ctx<'_>) {}
+
+        fn marks(_: &(), _: &(), _: &(), _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+        fn reduce(_: &(), _: &(), _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+            ((), Vec::new())
+        }
+
+        fn pointed(_: &(), _: &(), _: &()) -> Option<u8> {
+            None
+        }
+
+        fn tooltip(_: &(), _: &(), target: &u8, at: Option<Rect>) -> Option<Tooltip> {
+            Some(Tooltip::new(format!("+{target} More: Bombers, Fighters"), None, Vec::new(), at.unwrap_or_default()))
+        }
+
+        fn stops(_: &(), _: &()) -> Vec<(u8, Rect)> {
+            vec![(2, Rect::new(10.0, 40.0, 60.0, 56.0))]
+        }
+
+        fn drawn(_: &(), _: &()) -> Vec<crate::fact::Drawn> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_body_stop_reached_by_tab_shows_its_hover_so_folded_keys_are_named_without_a_pointer() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let mut panel: Panel<Keyed> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (400.0, 200.0));
+        panel.set_body(Body::Picture);
+        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        assert!(panel.tooltip().is_none(), "nothing is pointed or reached yet");
+        while panel.keyed() != Some(crate::frame::KeyStop::Body(0)) {
+            assert!(panel.tab(false), "Tab reaches the body's stop after the panel and its header");
+        }
+        let tip = panel.tooltip().expect("the reached stop shows its hover");
+        assert_eq!(tip.title, "+2 More: Bombers, Fighters");
+        assert_eq!(tip.anchor, Rect::new(10.0, 40.0, 60.0, 56.0), "anchored on the stop");
+    }
+
     #[test]
     fn live_zoom_factors_are_never_evicted_and_die_with_their_last_panel() {
         bare_frame();

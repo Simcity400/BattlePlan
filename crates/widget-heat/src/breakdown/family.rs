@@ -193,6 +193,13 @@ impl Family for Breakdown {
         s
     }
 
+    fn stops(_: &BreakdownModel, layout: &BreakdownLayout) -> Vec<(Piece, Rect)> {
+        layout.picture.iter().filter_map(|m| match m {
+            crate::breakdown::layout::Mark::Area { piece: piece @ Piece::Legend(_), rect } => Some((piece.clone(), *rect)),
+            _ => None,
+        }).collect()
+    }
+
     fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece, posed: Option<Rect>) -> Option<Tooltip> {
         let tip = tooltip(model, layout, target)?;
         let anchor = match (model.spec.0.form, layout.dial) {

@@ -1122,6 +1122,11 @@ impl<F: Family> Panel<F> {
             return Some(Tooltip::new(note.to_string(), None, Vec::new(), rect));
         }
         let (model, layout) = self.shown()?;
+        if let Some(KeyStop::Body(at)) = self.keyed
+            && let Some((target, rect)) = F::stops(model, layout).into_iter().nth(usize::from(at))
+        {
+            return F::tooltip(model, layout, &target, Some(rect)).map(|tip| Tooltip { pinned: F::pinned(&self.state, &target), ..tip });
+        }
         let target = F::pointed(model, &self.state, layout)?;
         let tip = F::tooltip(model, layout, &target, self.posed(&target))?;
         Some(Tooltip { pinned: F::pinned(&self.state, &target), ..tip })
