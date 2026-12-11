@@ -262,9 +262,12 @@ impl Columns {
 
         let total = (body.width() - st.node_bar_width - st.node_bar_width).max(0.0);
         let ribbon_min = if centred { st.ribbon_centred_min_span } else { st.ribbon_min_span }.max((body.width() * st.ribbon_min_ratio).round());
+        let sides = usize::from(!left_indices.is_empty()) + usize::from(!right_indices.is_empty());
+        let spare = widget_core::fit::Spare::beside(total, st.label_width_max * sides as f32, cx).shared(sides);
         let side_slot = |has: bool, want: f32| {
             if has {
-                Slot { min: st.label_width_min, desired: want.ceil().max(st.label_width_min), max: st.label_width_max, priority: Priority::Primary, grow: false }
+                let max = { let mut spare = spare; spare.grow(st.label_width_max, Some(want), total) };
+                Slot { min: st.label_width_min, desired: want.ceil().max(st.label_width_min), max, priority: Priority::Primary, grow: false }
             } else {
                 Slot { min: 0.0, desired: 0.0, max: 0.0, priority: Priority::Primary, grow: false }
             }

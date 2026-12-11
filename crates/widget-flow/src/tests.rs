@@ -400,6 +400,27 @@ fn a_lone_link_reads_as_one_row_and_each_node_more_takes_more_room_up_to_the_nod
 }
 
 #[test]
+fn a_long_node_name_is_whole_in_a_wide_frame_and_cut_after_a_word_in_a_tile() {
+    let kit = Kit::new();
+    let long = "Federal Republic of the Antilles Trading Partners";
+    let mut b = FlowBuilder::bipartite(10, "Units", Format::Integer);
+    b.headers("Exporters", "Importers");
+    b.node("a", Side::Left, Who::named(long));
+    b.node("b", Side::Left, Who::named("Turkey"));
+    b.node("c", Side::Right, Who::named("Soviet Union"));
+    b.edge("a", "c", known(40));
+    b.edge("b", "c", known(8));
+    let m = b.build().unwrap().into_model();
+    let name_of = |w: f32| {
+        let d = draw(&kit, &m, w, 400.0);
+        let p = placed(&d.layout, &node("a"));
+        p.marks.iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()) } else { None }).find(|t| t.starts_with("Federal")).unwrap_or_default()
+    };
+    assert_eq!(name_of(1600.0), long, "a wide frame has room for the whole name while the ribbons keep their reading width");
+    assert!(name_of(520.0).ends_with('\u{2026}'), "a tile keeps its label cap and cuts the name");
+}
+
+#[test]
 fn every_missing_state_the_reading_can_report_changes_the_scene_and_a_partial_one_draws_plain() {
     let kit = Kit::new();
     let one = |hol: Value, total: Option<Value>, name: TextValue| {

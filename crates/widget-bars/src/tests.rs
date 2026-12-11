@@ -696,6 +696,23 @@ fn layout_of(kit: &Kit, m: &BarsModel, next: Option<&BarsModel>, w: f32, h: f32)
     Bars::layout(m, next, &BarsState::default(), canvas(kit, w, h), &kit.cx())
 }
 
+#[test]
+fn split_names_grow_whole_in_a_wide_frame_while_the_bars_keep_their_reading_width_and_a_tile_keeps_its_cap() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let st = &kit.styles.bars;
+    let long = "Regional Defense Council of Aragon";
+    let mut b = BarsBuilder::opponents(1, "Equipment Destroyed", Format::Integer);
+    b.pair_row("r", Some((who(long, 1), known(1))), Some(("N", who("Nationalist Spain", 2), known(98))));
+    let m = b.build().unwrap();
+    let need = cx.text.width(long, &cx.ty(st.name_font));
+    let wide = layout_of(&kit, &m, None, 1600.0, 300.0).geo;
+    assert!(wide.name_w >= need && wide.right_name_w >= need, "both sides show the longest name whole: {} and {} for {need}", wide.name_w, wide.right_name_w);
+    assert!(wide.right_name_x - wide.name_x - wide.name_w >= kit.styles.frame.plot_keep_width, "while the bars between keep their reading width");
+    let tile = layout_of(&kit, &m, None, 540.0, 200.0).geo;
+    assert!(tile.name_w <= st.split_name_max, "a tile keeps its name cap: {}", tile.name_w);
+}
+
 fn bar_rects(p: &crate::Placed) -> Vec<scene_marks::Tween<Rect>> {
     p.marks.iter().filter_map(|m| if let Mark::Bar { rect, .. } = m { Some(*rect) } else { None }).collect()
 }

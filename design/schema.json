@@ -301,6 +301,7 @@
    "fitKeptCount",
    "fitSpreadRatio",
    "fitTypeTitleRatio",
+   "plotKeepWidth",
    "iconGlyphSize",
    "iconOpacity",
    "iconMark",
@@ -1024,7 +1025,6 @@
   "heatLanes": [
    "nameWidth",
    "nameWidthCompact",
-   "plotKeepWidth",
    "wideMin",
    "mediumMin",
    "compressedMin",
@@ -1165,7 +1165,6 @@
    "outcomeMaxRatio",
    "outcomeMinWidth",
    "outcomeGap",
-   "plotKeepWidth",
    "indent",
    "chevronWidth",
    "chevronGap",

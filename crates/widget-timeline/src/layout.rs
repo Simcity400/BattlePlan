@@ -468,15 +468,10 @@ fn geometry_for(full: Rect, compact: bool, any_outcome: bool, (legend_entries, p
     let outcome_cap = (w * st.outcome_max_ratio).floor();
     let outcome_std = if has_outcome { st.outcome_width.min(outcome_cap) } else { 0.0 };
     let gaps = st.plot_gap + if has_outcome { st.outcome_gap } else { 0.0 };
-    let mut spare = if compact { 0.0 } else { (w - st.plot_keep_width - label_std - outcome_std - gaps).max(0.0) };
-    let mut more = |desired: Option<f32>, standard: f32, cap: f32| {
-        let wanted = desired.map_or(0.0, |d| (d.ceil() - standard).max(0.0)).min((cap - standard).max(0.0)).min(spare);
-        spare -= wanted;
-        wanted
-    };
-    let label_more = more(desired_label, label_std, label_cap);
-    let outcome_more = if has_outcome { more(desired_outcome, outcome_std, outcome_cap) } else { 0.0 };
-    let (label_w, outcome_w) = (label_std + label_more, outcome_std + outcome_more);
+    let mut spare = widget_core::fit::Spare::beside(if compact { 0.0 } else { w }, label_std + outcome_std + gaps, cx);
+    let label_w = spare.grow(label_std, desired_label, label_cap);
+    let outcome_w = if has_outcome { spare.grow(outcome_std, desired_outcome, outcome_cap) } else { outcome_std };
+    let (label_more, outcome_more) = (label_w - label_std, outcome_w - outcome_std);
     let plot0 = body.x0 + label_w + st.plot_gap;
     let plot1 = (body.x1 - if has_outcome { outcome_w + st.outcome_gap } else { 0.0 }).max(plot0 + st.plot_min);
     let outcome = has_outcome.then(|| (plot1 + st.outcome_gap, body.x1));

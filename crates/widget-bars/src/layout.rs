@@ -1712,6 +1712,15 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
             let side = if narrow { st.split_name_narrow } else { clamp(ratio(st.split_name_ratio), st.split_name_min, st.split_name_max) };
             let val = if narrow { st.split_value_narrow } else { st.split_value };
             let half = f32::midpoint(st.centre_gap, 0.0).round();
+            let standard = 2.0 * (media_w + media_gap + side + st.split_gap + val) + st.centre_gap;
+            let mut spare = widget_core::fit::Spare::beside(right - left - rank_w, standard, cx).shared(2);
+            let side = if narrow {
+                side
+            } else {
+                let named = |c: Option<usize>| (0..shown).filter_map(move |i| cell(t, i, c).text().and_then(TextValue::text).map(|s| s.as_str()));
+                let widest = widget_core::fit::sample_widest(named(cols.name).chain(named(cols.opp_name)), sample, st.name_font, cx);
+                spare.grow(side, (widest > 0.0).then(|| widest + st.ordered_name_pad), f32::INFINITY).round()
+            };
             g.name_w = side;
             g.plot_left = name_x + side + st.split_gap;
             g.plot_right = (g.centre - half - val).max(g.plot_left + st.split_min_plot);

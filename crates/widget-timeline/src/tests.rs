@@ -105,7 +105,7 @@ fn a_wide_frame_gives_long_lane_labels_and_outcomes_the_room_they_need_while_a_t
     let outcome_w = cx.text.width(outcome, &cx.ty(st.outcome_font));
     assert!(wide.label.1 - wide.label.0 >= sub_w, "a wide frame shows the lane's whole line: {:?} for {sub_w}", wide.label);
     assert!(wide.outcome.is_some_and(|o| o.1 - o.0 >= outcome_w), "and its whole outcome: {:?} for {outcome_w}", wide.outcome);
-    assert!(wide.plot.1 - wide.plot.0 >= st.plot_keep_width, "while the plot keeps its reading width: {:?}", wide.plot);
+    assert!(wide.plot.1 - wide.plot.0 >= kit.styles.frame.plot_keep_width, "while the plot keeps its reading width: {:?}", wide.plot);
     let tile = draw(&kit, &m, 540.0, 300.0).layout.geo;
     assert!(tile.label.1 - tile.label.0 <= st.label_width, "a tile keeps its label column: {:?}", tile.label);
 }

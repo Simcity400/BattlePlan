@@ -52,6 +52,28 @@ pub fn sample_widest_with<T>(
     widest
 }
 
+/// The width a body can give its label columns past their standard widths: what is left once those columns and the
+/// plot beside them, at its reading width `frame.plotKeepWidth`, are placed. Each column grows toward the text it
+/// wants and takes its growth out of what is left, so a tile keeps its columns and a wide frame shows names whole.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spare(f32);
+
+impl Spare {
+    pub fn beside(width: f32, standard: f32, cx: &Ctx<'_>) -> Self {
+        Spare((width - standard - cx.styles.frame.plot_keep_width).max(0.0))
+    }
+
+    pub fn shared(self, columns: usize) -> Self {
+        Spare(self.0 / columns.max(1) as f32)
+    }
+
+    pub fn grow(&mut self, standard: f32, wanted: Option<f32>, cap: f32) -> f32 {
+        let more = wanted.map_or(0.0, |w| (w.ceil() - standard).max(0.0)).min((cap - standard).max(0.0)).min(self.0);
+        self.0 -= more;
+        standard + more
+    }
+}
+
 pub fn allocate(available: f32, slots: &[Slot]) -> Vec<f32> {
     if slots.is_empty() {
         return Vec::new();

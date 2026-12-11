@@ -307,7 +307,7 @@ fn a_narrow_lane_name_shows_whole_or_cut_after_a_whole_word_and_never_inside_one
         let t: String = t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect();
         assert!(names.contains(&t.as_str()), "a wide frame has room for every lane's whole name: {t:?}");
     }
-    assert!(wide.layout.geo.plot.width() >= kit.styles.heat_lanes.plot_keep_width, "and its plot keeps its reading width");
+    assert!(wide.layout.geo.plot.width() >= kit.styles.frame.plot_keep_width, "and its plot keeps its reading width");
     assert_eq!(tile, body(520.0, 220.0).x0 + kit.styles.heat_lanes.name_width, "a tile keeps its name column");
 }
 
