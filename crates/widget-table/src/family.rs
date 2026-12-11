@@ -474,9 +474,6 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         if look.hidden || matches!(look.kind, Kind::Mark | Kind::Action) {
             continue;
         }
-        if !l.fit.cols.iter().any(|c| c.column == column) && (model.idle(column) || model.unheld(column).is_some()) {
-            continue;
-        }
         if model.columns()[column].label.is_empty() && look.kind != Kind::Date {
             continue;
         }
@@ -529,6 +526,14 @@ pub fn drawn(model: &TableModel, l: &TableLayout) -> Vec<Drawn> {
                 if let Mark::Shown { field, shown } = m {
                     out.push(Drawn { subject: subject.clone(), fact: field.name(key), shown: *shown });
                 }
+            }
+        }
+        let Some(row) = p.row else { continue };
+        let said_elsewhere = l.fit.folded.iter().chain(l.fit.hidden.iter().filter(|&&c| model.idle(c)));
+        for &column in said_elsewhere {
+            let key = &model.columns()[column].key;
+            for item in facts::compose(model, row, column, None).items() {
+                out.push(Drawn { subject: subject.clone(), fact: item.field.name(key), shown: item.shown() });
             }
         }
     }

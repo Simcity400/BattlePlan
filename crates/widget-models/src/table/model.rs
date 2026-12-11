@@ -823,7 +823,8 @@ impl TableCell {
             }
         }
         match self {
-            TableCell::Figure(f) => unread(&f.value),
+            TableCell::Figure(f) if f.of.as_ref().is_none_or(|of| unread(of).is_some()) && f.tips.is_empty() && f.note.is_none() && f.prefix.is_none() => unread(&f.value),
+            TableCell::Figure(_) => None,
             TableCell::Text(TextValue::NotRecorded(reason), _) => Some(reason),
             TableCell::Status(s) => match &s.word {
                 TextValue::NotRecorded(reason) => Some(reason),
@@ -1067,7 +1068,7 @@ impl TableModel {
 
     /// A group heading: a parent row that holds no reading of its own beside its name, such as a category of designs.
     pub fn heading(&self, row: usize) -> bool {
-        self.rows.info(row).branch && (INFO + 2..self.columns().len()).all(|c| self.look(c).kind.decorative() || !self.rows.cell(row, c).applies())
+        self.rows.info(row).branch && (INFO + 1..self.columns().len()).all(|c| matches!(self.look(c).kind, Kind::Who) || self.look(c).kind.decorative() || !self.rows.cell(row, c).applies())
     }
 
     fn readings(&self, column: usize) -> impl Iterator<Item = &TableCell> {

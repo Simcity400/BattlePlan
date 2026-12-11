@@ -39,6 +39,7 @@ pub struct Fit {
     pub content: f32,
     pub pinned_w: f32,
     pub hidden: Vec<usize>,
+    pub folded: Vec<usize>,
     pub squeezed: bool,
     pub terse: bool,
     pub natural: f32,
@@ -467,16 +468,17 @@ pub fn fit(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorted
     Fit { terse: true, ..fit_in(model, (width - terse).max(0.0), sorted, placed, choices, cx) }
 }
 
-/// The chosen columns the table lays out, and apart from them the columns where nothing applies to any row, which it hides and counts with those hidden for room.
-/// A column holding no recorded reading for any row is in neither: the foot says it once (ADR 1397).
-pub(crate) fn kept(model: &TableModel, choices: &Choices) -> (Vec<usize>, Vec<usize>) {
-    let chosen = choices.visible(model);
-    let identity = chosen.first().copied();
+/// The chosen columns the table lays out; apart from them, the columns where nothing applies to any row, which it hides and counts with those hidden for room,
+/// and the columns holding no recorded reading for any row, which the foot says once (ADR 1397). The table's own first column and a column that may not hide are always laid out,
+/// whatever order the widget's choices give.
+pub(crate) fn kept(model: &TableModel, choices: &Choices) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
     let mut idle = Vec::new();
-    let kept = chosen
+    let mut folded = Vec::new();
+    let kept = choices
+        .visible(model)
         .into_iter()
         .filter(|&c| {
-            if Some(c) == identity {
+            if c == crate::model::INFO + 1 || !model.look(c).hideable {
                 return true;
             }
             if model.idle(c) {
@@ -487,16 +489,17 @@ pub(crate) fn kept(model: &TableModel, choices: &Choices) -> (Vec<usize>, Vec<us
             for reason in &reasons {
                 widget_core::missing::met_as(&model.columns()[c].label, reason.as_str(), reason.cause(), Some(model.hour));
             }
+            folded.push(c);
             false
         })
         .collect();
-    (kept, idle)
+    (kept, idle, folded)
 }
 
 fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize], choices: &Choices, cx: &Ctx<'_>) -> Fit {
     let st = &cx.styles.table;
     let (rank_w, markers) = rank_width(model, choices, cx);
-    let (candidates, idle) = kept(model, choices);
+    let (candidates, idle, folded) = kept(model, choices);
     let identity = candidates.first().copied();
     let tree = candidates.iter().copied().find(|&c| model.look(c).kind != Kind::Mark);
     let lanes = tree_lanes(model, placed, st);
@@ -718,5 +721,5 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
         cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, names: names(c) && !flags_only.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) });
         x += width;
     }
-    Fit { cols, rank_w, markers, content: x, pinned_w, hidden, squeezed, terse: false, natural, room: width }
+    Fit { cols, rank_w, markers, content: x, pinned_w, hidden, folded, squeezed, terse: false, natural, room: width }
 }

@@ -149,7 +149,7 @@ impl CellCx<'_, '_> {
             _ => self.shape(&f.drawn, st.figure_font, None).width,
         };
         if right - left < need {
-            let beside = end && right < self.x1 - 0.5;
+            let beside = end && right < self.x1;
             if f.look == Look::Pending || !beside {
                 return self.missing_in_cell(f);
             }

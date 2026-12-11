@@ -641,8 +641,12 @@ fn a_reading_that_does_not_apply_says_its_columns_word_and_a_column_holding_noth
     assert!(!laid.contains(&column("Soft Attack")) && !d.layout.fit.hidden.contains(&column("Soft Attack")), "a column the recording holds for no row is not drawn as dashes");
     let foot = TableFamily::foot(&m, &state, &kit.cx()).scope.unwrap();
     assert!(foot.text.ends_with("Soft Attack Not Recorded") && foot.note.as_deref() == Some(unheld), "the foot says it once, with the reason on its hover: {foot:?}");
-    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("b"))).map(|t| t.rows.iter().map(|r| r.label.clone()).collect::<Vec<_>>()).unwrap_or_default();
-    assert!(!tip.iter().any(|l| l == "Cooldown" || l == "Soft Attack"), "and no row's hover repeats them: {tip:?}");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("b"))).expect("a row with hidden columns has a card");
+    assert!(tip.rows.iter().any(|r| r.label == "Soft Attack" && r.value == TipValue::NotRecorded(unheld.into())), "a row's hover still gives a folded column's state and reason, as it does any hidden column's: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Cooldown" && matches!(&r.value, TipValue::NotApplicable(why) if why.as_str() == "Not on cooldown")), "and a hidden column's that does not apply: {:?}", tip.rows);
+    let reading = TableFamily::drawn(&m, &d.layout);
+    let said = |fact: &str| reading.iter().find(|x| &*x.subject == "b" && x.fact == fact).map(|x| x.shown);
+    assert_eq!((said("soft"), said("cooldown")), (Some(widget_core::Shown::Missing), Some(widget_core::Shown::Withheld)), "and the host's reading still reports each cell in its state");
 }
 
 #[test]
@@ -1821,11 +1825,12 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     let reading = TableFamily::drawn(&m, &d.layout);
     let shown = |fact: &str| reading.iter().find(|x| &*x.subject == "A" && x.fact == fact).map(|x| x.shown);
     assert!(p.cells().all(|c| c.column != army.index()) && !texts(p).iter().any(|t| t.contains("42")), "a column declared not recorded never draws a supplied figure, nor a column of dashes");
-    assert_eq!(shown("army"), None);
+    assert_eq!(shown("army"), Some(widget_core::Shown::Missing), "and the reading still shows it as missing");
     assert_eq!(exact_text(&m, 0, army.index()), "Not recorded");
     let foot = TableFamily::foot(&m, &TableState::default(), &kit.cx()).scope.unwrap();
     assert_eq!((foot.text.as_str(), foot.note.as_deref()), ("1 Row \u{b7} Army Not Recorded", Some("Army not read")), "the foot says it once, with its typed reason");
-    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).expect("a row with a partial value has a card");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).expect("a row with a missing value has a card");
+    assert!(tip.rows.iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())), "the tooltip keeps the typed reason for the recording details");
     assert_eq!(cell_of(p, navy.index()).spoken, "7");
     assert_eq!(exact_text(&m, 0, navy.index()), "7");
     assert_eq!(shown("navy"), Some(widget_core::Shown::Exact), "a partial column's figures are plain numbers");
@@ -1860,8 +1865,8 @@ fn an_absent_flags_cell_keeps_its_reason_and_only_decorative_cells_may_be_blank(
     t.row("r").who(who, Who::named("Arvenia"));
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 200.0));
-    let p = &d.layout.placed[0];
-    assert_eq!(cell_of(p, allies.index()).spoken, "Not recorded");
+    let foot = TableFamily::foot(&m, &TableState::default(), &kit.cx()).scope.unwrap();
+    assert_eq!((foot.text.as_str(), foot.note.as_deref()), ("1 Row \u{b7} Allies Not Recorded", Some("Alliances unread")), "a list the recording holds for no row is said once in the foot with its reason");
     assert!(TableFamily::drawn(&m, &d.layout).iter().any(|x| &*x.subject == "r" && x.fact == "allies" && x.shown == widget_core::Shown::Missing), "and is shown as missing");
     assert_eq!(exact_text(&m, 0, allies.index()), "Not recorded");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r"))).expect("a row with a missing list has a card");
