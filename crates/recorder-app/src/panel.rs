@@ -1,6 +1,10 @@
 use std::time::Duration;
 
 pub const WIDTH: f64 = 360.0;
+
+pub fn width(type_factor: f32) -> f64 {
+    WIDTH * f64::from(type_factor.max(1.0))
+}
 pub const OPENING_HEIGHT: f64 = 120.0;
 const MARGIN: f64 = 12.0;
 const REOPEN_GUARD: Duration = Duration::from_millis(400);

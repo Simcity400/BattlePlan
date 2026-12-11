@@ -140,11 +140,18 @@ pub struct Hooks<'a> {
     pub reduced: bool,
     pub alert: Option<MarkPainter<'a>>,
     pub busy: Option<BusyPainter<'a>>,
+    pub face: Face,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Face {
+    Failures,
+    Warnings,
 }
 
 impl Hooks<'static> {
     pub fn plain() -> Self {
-        Self { tip: &plain_tip, disclosure: Disclosure::Inline, reduced: false, alert: None, busy: None }
+        Self { tip: &plain_tip, disclosure: Disclosure::Inline, reduced: false, alert: None, busy: None, face: Face::Failures }
     }
 }
 
@@ -254,11 +261,15 @@ fn label(ui: &mut Ui, text: RichText, sense: Sense, wrap: bool) -> Response {
 }
 
 pub fn reason_on_face<'a>(status: &Status<'a>) -> Option<&'a str> {
-    status.reason.filter(|_| status.tone == Tone::Error)
+    reason_shown(status, Face::Failures)
 }
 
-fn reason_line(ui: &mut Ui, look: &Look<'_>, status: &Status<'_>) {
-    if let Some(reason) = reason_on_face(status) {
+fn reason_shown<'a>(status: &Status<'a>, face: Face) -> Option<&'a str> {
+    status.reason.filter(|_| status.tone == Tone::Error || (face == Face::Warnings && status.tone == Tone::Warning))
+}
+
+fn reason_line(ui: &mut Ui, look: &Look<'_>, status: &Status<'_>, face: Face) {
+    if let Some(reason) = reason_shown(status, face) {
         let text = look.text(ui, reason, TypeRole::Label, look.ink(look.c.quiet_ink));
         let line = label(ui, text, Sense::hover(), true);
         line.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, reason));
@@ -288,7 +299,7 @@ fn title(ui: &mut Ui, look: &Look<'_>, status: &Status<'_>, role: TypeRole, wrap
             node.set_description(reason);
         }
     });
-    if let Some(reason) = status.reason.filter(|_| reason_on_face(status).is_none()) {
+    if let Some(reason) = status.reason.filter(|_| reason_shown(status, hooks.face).is_none()) {
         let _ = (hooks.tip)(response, reason);
     }
 }
@@ -350,9 +361,9 @@ fn column(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, hooks: &Hoo
         ui.scope(|ui| {
             ui.set_max_width(width);
             title(ui, look, status, c.empty_title_font, true, hooks);
-            if reason_on_face(status).is_some() {
+            if reason_shown(status, hooks.face).is_some() {
                 ui.add_space(c.popover_gap);
-                reason_line(ui, look, status);
+                reason_line(ui, look, status, hooks.face);
             }
         });
         if let Some(quantity) = status.quantity {
@@ -411,7 +422,7 @@ fn inline(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, hooks: &Hoo
                     ui.label(look.text(ui, quantity, TypeRole::Label, look.ink(c.quiet_ink)));
                 }
             });
-            reason_line(ui, look, status);
+            reason_line(ui, look, status, hooks.face);
             if status.action.is_some() || status.details.is_some() {
                 ui.horizontal(|ui| controls(ui, look, id, status, Size::Small, hooks, &mut out));
             }
@@ -488,6 +499,16 @@ mod tests {
             run(&ctx, Vec::new(), &busy, layout, &Hooks::plain());
             let (_, nodes) = run(&ctx, Vec::new(), &busy, layout, &Hooks::plain());
             assert!(find(&nodes, "BattlePlan is reading the recording again.").is_none(), "{layout:?}: a state that is not a failure keeps its reason for hover");
+        }
+        let warned = Status::new(Tone::Warning, "Falling Behind").reason("The newest hours aren’t written yet.");
+        let glance = Hooks { face: Face::Warnings, ..Hooks::plain() };
+        for layout in [Layout::Card, Layout::Inline] {
+            run(&ctx, Vec::new(), &warned, layout, &Hooks::plain());
+            assert!(find(&run(&ctx, Vec::new(), &warned, layout, &Hooks::plain()).1, "The newest hours aren’t written yet.").is_none(), "{layout:?}: a warning keeps its reason for hover by default");
+            run(&ctx, Vec::new(), &warned, layout, &glance);
+            assert!(find(&run(&ctx, Vec::new(), &warned, layout, &glance).1, "The newest hours aren’t written yet.").is_some(), "{layout:?}: a host read at a glance puts a warning's reason on its face");
+            run(&ctx, Vec::new(), &busy, layout, &glance);
+            assert!(find(&run(&ctx, Vec::new(), &busy, layout, &glance).1, "BattlePlan is reading the recording again.").is_none(), "{layout:?}: and a busy state still keeps it for hover");
         }
         let host = Hooks { disclosure: Disclosure::Host, ..Hooks::plain() };
         run(&ctx, Vec::new(), &shown, Layout::Inline, &host);

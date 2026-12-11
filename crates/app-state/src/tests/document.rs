@@ -50,6 +50,10 @@ fn a_persisted_document_keeps_the_newest_value_and_never_sticks() {
             }
             if let Save::Failed { value, disk, .. } = slot.state() {
                 assert_ne!(value, disk, "a failure that matches the disk is nothing failed: {slot:?}");
+                assert!(slot.failures() > 0, "a failed document counts its failed writes: {slot:?}");
+            }
+            if let Save::Saved { .. } = slot.state() {
+                assert_eq!(slot.failures(), 0, "a saved document has nothing failed to count: {slot:?}");
             }
         },
     }
@@ -61,15 +65,18 @@ fn a_failed_write_keeps_the_value_for_retry_and_a_newer_value_supersedes_it() {
     let mut slot = Persisted::loaded(notes(0));
     let [SaveEffect::Write { token: first, .. }] = slot.step(SaveEvent::Change(notes(1))).effects()[..] else { panic!() };
     assert_eq!(slot.step(SaveEvent::Change(notes(2))), Outcome::none());
+    assert_eq!((slot.failures(), slot.retrying()), (0, false), "a first write is not a retry");
     let rewrite = slot.step(SaveEvent::NotWritten(first, "full".into())).effects();
     let [SaveEffect::Write { token: second, ref document }] = rewrite[..] else { panic!("{rewrite:?}") };
     assert_eq!(document.0, notes(2));
+    assert_eq!((slot.failures(), slot.retrying()), (1, true), "the newer value written after a failure is writing again");
     slot.step(SaveEvent::NotWritten(second, "full".into()));
-    assert_eq!((slot.status(), slot.value()), (WriteStatus::Failed, &notes(2)));
+    assert_eq!((slot.status(), slot.value(), slot.failures()), (WriteStatus::Failed, &notes(2), 2));
     assert_eq!(slot.step(SaveEvent::Written(first)), Outcome::Ignored(Ignored::Stale));
     let [SaveEffect::Write { token: third, .. }] = slot.step(SaveEvent::Retry).effects()[..] else { panic!() };
+    assert!(slot.retrying(), "a retry in flight shows as one");
     slot.step(SaveEvent::Written(third));
-    assert_eq!(slot.status(), WriteStatus::Saved);
+    assert_eq!((slot.status(), slot.failures(), slot.retrying()), (WriteStatus::Saved, 0, false), "a write that lands clears the count");
 }
 
 #[test]

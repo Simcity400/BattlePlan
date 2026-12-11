@@ -51,24 +51,24 @@ pub fn art_in(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: 
     let white = Color::rgba(u8::MAX, u8::MAX, u8::MAX, (tone.opacity.clamp(0.0, 1.0) * f32::from(u8::MAX)).round() as u8);
     let edged = RectStyle::fill(Color::TRANSPARENT).stroke(edge, tokens.colour(styles.frame.art_edge).into());
     match sprite.filter(|&sprite| !atlas.placeholder(sprite)) {
-        Some(sprite) => {
-            match atlas.look(sprite) {
-                Some(seen) => {
-                    let fitted = contained(rect, seen.size);
-                    let lifted = lift(seen.luminance, panel_luminance(tokens), scene_style::mark_floor()).unwrap_or(0.0);
-                    let radius = radius.min(f32::midpoint(fitted.height(), 0.0));
-                    b.art_toned(key, fitted, sprite, radius, white, lifted, tone.grey);
-                    if seen.opaque {
-                        b.rect(key.child("edge"), fitted, &edged.radius(radius));
-                    }
+        Some(sprite) => match atlas.look(sprite) {
+            Some(seen) => {
+                let fitted = contained(rect, seen.size);
+                let lifted = lift(seen.luminance, panel_luminance(tokens), scene_style::mark_floor()).unwrap_or(0.0);
+                let radius = radius.min(f32::midpoint(fitted.height(), 0.0));
+                b.art_toned(key, fitted, sprite, radius, white, lifted, tone.grey);
+                if seen.opaque {
+                    b.rect(key.child("edge"), fitted, &edged.radius(radius));
                 }
-                None => {
-                    b.art_toned(key, rect, sprite, radius, white, 0.0, tone.grey);
-                    b.rect(key.child("edge"), rect, &edged.radius(radius));
-                }
+                let [width, height] = pixels(fitted);
+                (seen.size[0] < width || seen.size[1] < height).then(|| (Arc::clone(&art.handle), size))
             }
-            None
-        }
+            None => {
+                b.art_toned(key, rect, sprite, radius, white, 0.0, tone.grey);
+                b.rect(key.child("edge"), rect, &edged.radius(radius));
+                None
+            }
+        },
         None if sprite.is_none() && art.why_missing().is_none() => Some((Arc::clone(&art.handle), size)),
         None => {
             not_recorded(b, tokens, styles, key, rect, art.why_missing().is_some());
@@ -156,5 +156,38 @@ mod tests {
         };
         assert_eq!(drawn(&Art::new("flag:ZQA", "ZQA")), (true, false), "art the installation could not give draws the stand-in, not the hatch that means the recording lacks it");
         assert_eq!(drawn(&super::missing("ZQA")), (false, true), "art the recording does not hold keeps the hatch");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scene_marks::ArtId;
+    use widget_data::art::ArtLook;
+
+    struct Held([u32; 2]);
+
+    impl ArtAtlas for Held {
+        fn sprite(&self, _: &str, _: ArtSize) -> Option<ArtId> {
+            Some(ArtId(7))
+        }
+
+        fn look(&self, _: ArtId) -> Option<ArtLook> {
+            let [width, height] = self.0;
+            ArtLook::of(self.0, &vec![200; (width * height * 4) as usize])
+        }
+    }
+
+    #[test]
+    fn art_drawn_larger_than_the_sprite_held_asks_for_its_drawn_size_and_smaller_art_takes_what_is_held() {
+        let scale = scene_style::Scale::ONE;
+        let (tokens, styles) = (Tokens::resolve(scene_style::Theme::dark(), scale), FamilyStyles::at(scale));
+        let atlas = Held([20, 13]);
+        let look = Look { tokens: &tokens, styles: &styles, atlas: &atlas };
+        let art = Art::new("flag:KES", "KES");
+        let drawn = |w: f32, h: f32| flag(&mut SceneBuilder::new(), &look, Key::of("flag"), Rect::from_size(0.0, 0.0, w, h), &art);
+        assert_eq!(drawn(40.0, 26.0), Some((Arc::clone(&art.handle), [40, 26])), "a card's flag asks for a sprite at the size it is drawn, never only stretching the row's");
+        assert_eq!(drawn(20.0, 13.0), None, "a flag the held sprite already fills asks for nothing");
+        assert_eq!(drawn(14.0, 9.0), None, "nor does a smaller one");
     }
 }

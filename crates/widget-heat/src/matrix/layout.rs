@@ -569,7 +569,7 @@ fn legend_of(model: &MatrixModel, census: &Census, series: &Dealt<Arc<str>>, cx:
         entries.push(Entry::key(facts::OWN, Sample::Own));
     }
     if census.none {
-        entries.push(Entry::key(facts::NONE, Sample::Outline(cx.ink(st.track_ground))));
+        entries.push(Entry::key(facts::NONE, Sample::Outline(cx.ink(st.empty_mark))));
     }
     if census.seen.not_applicable {
         entries.push(Entry::key(facts::NOT_APPLICABLE, Sample::Blank));

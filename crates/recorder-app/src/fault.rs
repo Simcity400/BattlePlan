@@ -74,6 +74,10 @@ pub enum Fix {
     Refresh,
     ShowFiles,
     Dismiss,
+    OpenSettings,
+    Download,
+    Restart,
+    Switch,
 }
 
 impl Fix {
@@ -86,6 +90,10 @@ impl Fix {
             Fix::Refresh => "Refresh Recordings",
             Fix::ShowFiles => "Show Files",
             Fix::Dismiss => "Dismiss",
+            Fix::OpenSettings => "Open Settings",
+            Fix::Download => "Download",
+            Fix::Restart => "Restart To Update",
+            Fix::Switch => "Restart To Switch",
         }
     }
 }

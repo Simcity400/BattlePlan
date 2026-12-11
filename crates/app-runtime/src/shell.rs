@@ -7251,7 +7251,7 @@ impl Shell {
     fn export_shown(&mut self) -> (Option<(egui::TextureId, [u32; 2])>, Option<(u64, f64)>) {
         use app_state::export::Exporting;
         let configuring = match self.app.export().state() {
-            Exporting::Configuring { job, preview, .. } => Some((job.clone(), matches!(preview, app_state::export::Preview::Shown | app_state::export::Preview::Whole))),
+            Exporting::Configuring { job, preview, .. } => Some((job.clone(), !matches!(preview, app_state::export::Preview::Failed(_)))),
             Exporting::Running { .. } | Exporting::Saving { .. } | Exporting::Done { .. } | Exporting::Failed { .. } | Exporting::Cancelled { .. } => {
                 let kept = self.export_texture.as_ref().map(|(_, texture, size)| (texture.id(), *size));
                 return (kept, self.export_counts);

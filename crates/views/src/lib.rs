@@ -28,7 +28,7 @@ use widget_models::bars::{BarsModel, Bind};
 use widget_data::model::Valid;
 
 pub use dataset;
-pub use options::{Choices, CountryScope, Drilled, Follow, FollowIn, Followed, Is, Look, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
+pub use options::{Choices, CountryScope, Drilled, Follow, FollowIn, Followed, Is, Lead, Look, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
 pub use window::{Base, Gain, LogAsk, Scope, Slice, Window};
 
 pub const MEASURE: &str = "Measure";
@@ -378,8 +378,9 @@ impl View {
         let choose = self.choose?;
         let set = |spec: &OptionSpec| options.row(spec.name).is_some() || !options.rows(spec.name).is_empty();
         let follows = |spec: &OptionSpec| spec.kind.choices().is_some_and(|choices| choices.unset.follows());
+        let leads = |spec: &OptionSpec| spec.kind.choices().is_some_and(|choices| matches!(choices.unset, Unset::Lead(_))) && options.country(common::COUNTRY.name).is_some();
         let open = match self.options.iter().find(|spec| spec.name == choose.option) {
-            Some(spec) if spec.kind.choices().is_some() => !set(spec),
+            Some(spec) if spec.kind.choices().is_some() => !set(spec) && !leads(spec),
             _ => options.country(choose.option).is_none() && !self.options.iter().any(|spec| follows(spec) && set(spec)),
         };
         open.then_some(choose)
