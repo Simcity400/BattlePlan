@@ -208,6 +208,7 @@ pub(crate) fn next_hour(presented: Hour, ahead: &[Hour], made: impl Fn(Hour) -> 
 struct Hover {
     rows: AtHead,
     prepared: Option<&'static [TableId]>,
+    prepared_frame: Option<usize>,
     worker: Option<Worker>,
     posted: Option<(Key, usize)>,
     texts: std::collections::VecDeque<Made>,
@@ -220,7 +221,7 @@ impl Hover {
     fn new(family: Family) -> Self {
         let rows = AtHead::with(family.name(), &[], Pace::Step);
         let rows = if family == Family::Capture { rows } else { rows.keeps_its_answer() };
-        Self { rows, prepared: None, worker: None, posted: None, texts: Default::default(), loading: Loading::default(), pending: None, asked: false }
+        Self { rows, prepared: None, prepared_frame: None, worker: None, posted: None, texts: Default::default(), loading: Loading::default(), pending: None, asked: false }
     }
 
     fn take(&mut self) {
@@ -302,7 +303,7 @@ impl HoverRows {
         self.presented = at;
     }
 
-    pub(crate) fn prepare(&mut self, family: Family, head: Head<'_>, tables: &'static [TableId]) {
+    pub(crate) fn prepare(&mut self, family: Family, head: Head<'_>, tables: &'static [TableId], prepare: Option<Arc<dyn Prepare>>) {
         if tables.is_empty() {
             return;
         }
@@ -311,8 +312,23 @@ impl HoverRows {
             let needs: Vec<Need> = tables.iter().copied().map(Need::every).collect();
             hover.rows.declare(&needs);
             hover.prepared = Some(tables);
+            hover.prepared_frame = None;
         }
         hover.rows.keep(head);
+        if let Some(prepare) = prepare
+            && let Some(frame) = hover.rows.frame(head)
+            && !frame.tables[TableId::WeatherProvinces.index()].is_not_declared()
+        {
+            let at = id(&frame);
+            if hover.prepared_frame != Some(at) {
+                hover.prepared_frame = Some(at);
+                let scope = job_priority::context();
+                let _ = std::thread::Builder::new().name(format!("{} prepare", family.name())).spawn(move || {
+                    viewer_runtime::worker_priority::background_priority();
+                    job_priority::with_context(scope, || prepare.prepare(&frame));
+                });
+            }
+        }
     }
 
     pub(crate) fn ask(&mut self, family: Family, head: Head<'_>, key: Key, make: impl FnOnce(&Caches) -> Job) -> Option<Arc<Tooltip>> {

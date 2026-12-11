@@ -4778,7 +4778,15 @@ impl Viewer {
             && let Some(head) = self.rows_head()
         {
             let mode = self.shown_mode().clone();
-            self.hover_rows.prepare(hover_rows::Family::Province, &head, picker::mode_hover_tables(&mode));
+            let prepare = matches!(
+                mode,
+                viewer_map_modes::map_mode::MapMode::Stock(
+                    viewer_map_modes::map_mode::Stock::Default
+                        | viewer_map_modes::map_mode::Stock::States
+                )
+            )
+            .then(|| Arc::clone(&*document.counter_content.province_hover) as Arc<dyn hover_rows::Prepare>);
+            self.hover_rows.prepare(hover_rows::Family::Province, &head, picker::mode_hover_tables(&mode), prepare);
             self.combat_rows.prepare(&head, &mode);
         }
         let mut full_map_upload_busy = false;
