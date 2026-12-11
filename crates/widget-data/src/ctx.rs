@@ -22,9 +22,17 @@ pub fn collected_key(into: &str, option: &str, key: &str) -> String {
 }
 
 pub fn word_ends(text: &str) -> Vec<usize> {
+    let lettered = |end: usize| text[..end].split(|c: char| c.is_whitespace() || c == '-').any(|w| w.chars().find(|c| c.is_alphanumeric()).is_some_and(char::is_alphabetic));
+    ends(text).into_iter().filter(|&end| lettered(end)).collect()
+}
+
+pub fn first_end(text: &str) -> Option<usize> {
+    ends(text).first().copied()
+}
+
+fn ends(text: &str) -> Vec<usize> {
     let kept = |end: usize| text[..end].trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':' | '.' | '\u{2026}' | '\u{b7}' | '-' | '\u{2013}' | '\u{2014}' | '/' | '&' | '+' | '(')).len();
-    let lettered = |end: usize| text[..end].split(|c: char| c.is_whitespace() || c == '-').any(|w| w.chars().next().is_some_and(char::is_alphabetic));
-    let mut ends: Vec<usize> = text.char_indices().filter(|&(_, c)| c.is_whitespace() || c == '-').map(|(i, _)| kept(i)).filter(|&end| end > 0 && lettered(end)).collect();
+    let mut ends: Vec<usize> = text.char_indices().filter(|&(_, c)| c.is_whitespace() || c == '-').map(|(i, _)| kept(i)).filter(|&end| end > 0).collect();
     ends.dedup();
     ends
 }
@@ -96,7 +104,8 @@ impl<'a> Ctx<'a> {
         }
         let ends = word_ends(text);
         let fits = ends.partition_point(|&end| self.text.width(&format!("{}\u{2026}", &text[..end]), &style) <= max_width);
-        fits.checked_sub(1).and_then(|n| whole(&format!("{}\u{2026}", &text[..ends[n]])))
+        let cut = |end: usize| whole(&format!("{}\u{2026}", &text[..end]));
+        fits.checked_sub(1).and_then(|n| cut(ends[n])).or_else(|| first_end(text).filter(|&end| ends.first().is_none_or(|&e| end < e)).and_then(cut))
     }
 
     pub fn fit_beside(&self, text: &str, role: TypeRole, max_width: f32, flag: bool) -> Option<ShapedText> {

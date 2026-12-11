@@ -135,12 +135,20 @@ fn first_word(name: &str) -> (&str, bool) {
     widget_core::ctx::word_ends(name).first().map_or((name, false), |&end| (&name[..end], true))
 }
 
+fn plain_word(name: &str) -> (&str, bool) {
+    widget_core::ctx::first_end(name).map_or((name, false), |end| (&name[..end], true))
+}
+
 fn least_name_width(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
+    least_name(model, column, placed, first_word, cx)
+}
+
+fn least_name(model: &TableModel, column: usize, placed: &[usize], word: fn(&str) -> (&str, bool), cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let name = |i: usize| match model.rows.cell(i, column) {
-        TableCell::Text(tv, _) => tv.text().map(|t| first_word(t.as_str())),
-        TableCell::Who(w) => w.name.text().map(|t| first_word(t.as_str())),
-        TableCell::Status(s) => s.word.text().map(|t| first_word(t.as_str())),
+        TableCell::Text(tv, _) => tv.text().map(|t| word(t.as_str())),
+        TableCell::Who(w) => w.name.text().map(|t| word(t.as_str())),
+        TableCell::Status(s) => s.word.text().map(|t| word(t.as_str())),
         _ => None,
     };
     let mut lengths: Vec<(usize, usize)> = placed.iter().filter_map(|&i| name(i).map(|(w, cut)| (i, w.len() + usize::from(cut)))).filter(|&(_, n)| n > 0).collect();
@@ -669,6 +677,11 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
                 *w = (*w - lead).max(st.slim_width.max(least_head(model, *c, sorted, cx)).min(*w)).ceil();
                 bare.push(*c);
             }
+        }
+        if total(&sized) > width {
+            let over = total(&sized) - width;
+            let numbered: Vec<Option<f32>> = sized.iter().map(|&(c, _)| (shrinks(c) && names(c) && Some(c) != country).then(|| st.slim_width.max(least_name(model, c, placed, plain_word, cx) + lane(c)).max(least_head(model, c, sorted, cx)))).collect();
+            squeezed |= give_way(&mut sized, &numbered, over);
         }
         if total(&sized) > width {
             for (c, w) in &mut sized {

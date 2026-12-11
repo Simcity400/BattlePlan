@@ -191,7 +191,8 @@ mod tests {
         let short = |name: &str, room: &str| cx.fit_words(name, TypeRole::Body, cx.text.width(room, &cx.ty(TypeRole::Body))).map(|t| glyph_text(&t));
         assert_eq!(short("Vessin-Marrowfen Harbour", "Vessin-Marrow"), Some("Vessin\u{2026}".to_owned()), "a hyphen ends a word, so a joined name shortens after its first part");
         assert_eq!(short("6 Brigada de Vessin", "6 Brigada de"), Some("6 Brigada\u{2026}".to_owned()), "a name keeps a word that begins with a letter, never its number alone");
-        assert_eq!(short("6 Brigada de Vessin", "6 Briga"), None, "a name too narrow for its first lettered word is not drawn");
+        assert_eq!(short("6 Brigada de Vessin", "6 Briga"), Some("6\u{2026}".to_owned()), "a name too narrow for its first lettered word keeps its first word rather than nothing");
+        assert_eq!(short("60ya 'Vessinskaya' Lancers", "60ya 'Vessinskaya' L"), Some("60ya 'Vessinskaya'\u{2026}".to_owned()), "a quoted word is a lettered word");
         assert_eq!(short("1st Vessin Lancers", "1st Vessin La"), Some("1st Vessin\u{2026}".to_owned()));
         assert_eq!(short("Vessin 1.0% \u{b7} Marrowfen 98%", "Vessin 1.0% \u{b7} Marr"), Some("Vessin 1.0%\u{2026}".to_owned()), "a figure keeps its unit when the words after it are cut");
         assert_eq!(short("Rifles & Field Guns", "Rifles & Fie"), Some("Rifles\u{2026}".to_owned()), "a cut never ends on a joining sign");

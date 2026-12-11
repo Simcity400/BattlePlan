@@ -4293,6 +4293,18 @@ fn a_log_keeps_what_each_row_is_beside_its_date() {
         let l = draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout;
         assert!(l.fit.cols.iter().any(|c| c.column == battle.index()), "at {w} px the log shows its dates without what happened: {:?}", l.fit.cols.iter().map(|c| c.column).collect::<Vec<_>>());
     }
+    let mut t = TableBuilder::log(1000, Some(64));
+    let date = t.date("date", "Date").id();
+    let unit = t.who("unit", "Division").id();
+    let place = t.text("place", "Place").id();
+    for (k, at, name) in [("a", 900, "60ya 'Vessinskaya' Gornostrelkovaya Diviziya"), ("b", 880, "Marrowfen Lancers")] {
+        t.row(k).at(date, at).who(unit, Who::named(name)).label(place, "Vessin");
+    }
+    let m = t.build().unwrap().into_model();
+    for w in (240..=300).step_by(10).map(|w| w as f32) {
+        let l = draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout;
+        assert_eq!(l.max_scroll_x, 0.0, "at {w} px the log scrolls sideways while its names can still shorten to their first word");
+    }
 }
 
 #[test]
