@@ -86,6 +86,36 @@ pub fn across_a_load(campaign: &Campaign, registration: Registration, instance: 
     AtLoad { state: fold.table(), series: population.state.into_iter().filter(|(key, held)| *key != RECORDED && *held != Held::Absent).collect() }
 }
 
+pub fn read_again_at_a_load(campaign: &Campaign, registration: Registration, instance: &Instance, (run, first): (u32, i32), load: i32, last: i32) {
+    let mut unbroken = feed::Folding::open(registration, instance, campaign);
+    let mut holders = dataset::fold::Holders::default();
+    let mut cursor = campaign.recording.cursor(run, registration.inputs());
+    let mut shown = Vec::new();
+    let mut carried = false;
+    for hour in first..=last {
+        unbroken.hour(&cursor.at(hour, hour == first), &mut holders, registration, &campaign.facts.identities, hour);
+        if hour >= load - 1 && hour <= load {
+            shown.push(unbroken.table().expect("a fold that reads its totals again is a chain"));
+        }
+        if hour == load {
+            carried = unbroken.export(&mut |_, _| {});
+        }
+    }
+    assert!(shown[0] != shown[1], "{instance}: nothing changes in the hour of the load at {load}, so handing either hour proves nothing");
+    if !carried {
+        let mut fresh = feed::Folding::open(registration, instance, campaign);
+        let mut holders = dataset::fold::Holders::default();
+        let mut cursor = campaign.recording.cursor(run, registration.inputs());
+        for hour in load..=last {
+            fresh.hour(&cursor.at(hour, hour == load), &mut holders, registration, &campaign.facts.identities, hour);
+        }
+        assert_eq!(fresh.table(), unbroken.table(), "{instance} hands nothing over a load, so a run that starts at the load at {load} reads at {last} what an unbroken run holds");
+        return;
+    }
+    let [before, taken_up] = [load - 1, load].map(|handed| across_a_load(campaign, registration, instance, (run, first), (run, load, last), handed).state.expect("a table"));
+    assert_eq!(before, taken_up, "{instance}: handed the hour before the load at {load}, the table at {last} is not the one handed the hour of the load, so the run loses that hour");
+}
+
 pub fn folded(campaign: &Campaign, registration: Registration, instance: &Instance) -> shapes::Hours {
     shapes::fold(campaign, registration, instance, &campaign.stretches, campaign.hours())
 }

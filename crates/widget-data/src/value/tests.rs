@@ -380,3 +380,14 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_relabelled_text_keeps_its_state_and_a_text_with_no_words_keeps_its_own() {
+    let known = TextValue::Known(Text::new("Kestrel Union").unwrap());
+    assert_eq!(known.relabelled("Kestrel Union (Exiles)".into()), TextValue::Known(Text::new("Kestrel Union (Exiles)").unwrap()));
+    let partial = TextValue::Partial { text: Text::new("Kestrel").unwrap(), reason: reason("name read in part"), bound: Bound::Partial };
+    assert_eq!(partial.relabelled("Kestrel Union".into()), TextValue::Partial { text: Text::new("Kestrel Union").unwrap(), reason: reason("name read in part"), bound: Bound::Partial }, "a partial name stays partial with its reason");
+    let missing = TextValue::NotRecorded(reason("no name"));
+    assert_eq!(missing.relabelled("Anything".into()), missing, "a name not recorded is never given one");
+    assert_eq!(known.relabelled(String::new()), known, "words that make no text leave the label as it was");
+}

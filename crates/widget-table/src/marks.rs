@@ -423,6 +423,7 @@ fn subject_art(out: &mut Out<TableTarget>, key: Key, rect: Rect, art: &widget_co
             }
         }
         None if sprite.is_none() && art.why_missing().is_none() => out.want_art(&art.handle, size),
+        None if art.why_missing().is_none() => widget_core::art::stand_in(out, key, rect, cx),
         None => widget_core::art::not_recorded(out, key, rect, cx),
     }
 }

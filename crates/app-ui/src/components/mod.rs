@@ -795,7 +795,7 @@ fn text_tooltip_in(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, anc
     let max_width = c.text_tooltip_max_width.min((viewport.width() - c.text_tooltip_edge - c.text_tooltip_edge).max(c.text_tooltip_min_width));
     let pad_y = if compact { c.text_tooltip_compact_pad_y } else { c.text_tooltip_pad_y };
     let on = kit.floating();
-    let shape = crate::menu::Surface { id, label: "", order: egui::Order::Tooltip, padding: Vec2::new(c.text_tooltip_pad_x, pad_y), width: None, min_width: 0.0, max_height: None, interactable: false, scrim: false, radius: Some(c.overlay_radius), elevation: None };
+    let shape = crate::menu::Surface { id, label: "", order: egui::Order::Tooltip, padding: Vec2::new(c.text_tooltip_pad_x, pad_y), width: None, min_width: 0.0, max_height: None, interactable: false, scrim: false, radius: Some(c.overlay_radius), elevation: Some(c.tooltip_elevation) };
     let scope = PopoverScope::opened(held.is_none(), false);
     let place = |size: Vec2| tooltip_origin(c, anchor, surface, size, viewport);
     let _ = crate::menu::surface(ctx, &on, &shape, scope, opacity, place, |m| {
@@ -846,7 +846,7 @@ pub fn status(ui: &mut Ui, kit: &Kit, id: egui::Id, shown: &Status<'_>, layout: 
     let tip = |response: Response, text: &str| reason_tip(response, kit, text);
     let alert = |painter: &egui::Painter, rect: egui::Rect, ink: Color32| icons::paint(painter, rect, Icon::Alert, ink);
     let busy = |ui: &Ui, rect: egui::Rect| turning_arc(ui, kit, rect);
-    let hooks = chrome_controls::status::Hooks { tip: &tip, disclosure, reduced: kit.reduced, alert: Some(&alert), busy: Some(&busy) };
+    let hooks = chrome_controls::status::Hooks { tip: &tip, disclosure, reduced: kit.reduced, alert: Some(&alert), busy: Some(&busy), face: chrome_controls::status::Face::Failures };
     chrome_controls::status::status(ui, chrome_controls::status::Theme { chrome: &kit.c, frame: &kit.frame, tokens: &kit.tokens }, id, shown, layout, &hooks)
 }
 
@@ -1163,6 +1163,24 @@ fn tip_value(c: &ChromeStyle, value: &TipValue, tone: Tone) -> (String, TypeRole
     }
 }
 
+fn causes(reason: &str) -> Vec<&str> {
+    const JOINS: &[&str] = &["; ", ". "];
+    let kept = |join: &str| join.strip_prefix('.').map_or(usize::default(), |_| '.'.len_utf8());
+    let mut out = Vec::new();
+    let mut rest = reason;
+    loop {
+        let next = JOINS
+            .iter()
+            .filter_map(|join| rest.match_indices(join).map(|(at, _)| at).find(|&at| rest[at + join.len()..].chars().next().is_some_and(char::is_uppercase)).map(|at| (at, at + kept(join), at + join.len())))
+            .min();
+        let Some((_, end, resume)) = next else { break };
+        out.push(&rest[..end]);
+        rest = &rest[resume..];
+    }
+    out.push(rest);
+    out
+}
+
 fn said(why: &Why) -> &str {
     chrome_controls::status::short_reason(why.reason.as_str()).filter(|&reason| reason != widget_core::value::NO_VALUE).unwrap_or(why.state.words())
 }
@@ -1192,7 +1210,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         interactable: false,
         scrim: false,
         radius: Some(c.tooltip_radius),
-        elevation: None,
+        elevation: Some(c.tooltip_elevation),
     };
     let place = |size: Vec2| tooltip_origin_above(c, pointer, anchor, within, size, viewport);
     let inner = (c.tooltip_max_width - c.tooltip_pad_x - c.tooltip_pad_x).max(0.0);
@@ -1253,9 +1271,13 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                     let row = match line {
                         Line::Row(row) => row,
                         Line::Why(why) => {
-                            let words = said(why);
-                            let wide = taffy::Size { width: taffy::prelude::length(natural(words, TypeRole::Label).min(inner)), height: taffy::prelude::auto() };
-                            m.boxed(taffy::Style { size: wide, ..crate::menu::build::column(0.0) }, |m| m.wrapped(words, TypeRole::Label, c.overlay_quiet_ink));
+                            let sentences = causes(said(why));
+                            let wide = taffy::Size { width: taffy::prelude::length(sentences.iter().map(|sentence| natural(sentence, TypeRole::Label)).fold(0.0, f32::max).min(inner)), height: taffy::prelude::auto() };
+                            m.boxed(taffy::Style { size: wide, ..crate::menu::build::column(c.tooltip_mark_gap) }, |m| {
+                                for sentence in &sentences {
+                                    m.wrapped(sentence, TypeRole::Label, c.overlay_quiet_ink);
+                                }
+                            });
                             continue;
                         }
                     };
@@ -1509,6 +1531,23 @@ mod tests {
         let sheet = crate::menu::sheets(&ctx).into_iter().find(|sheet| sheet.id == egui::Id::new("narrow card")).expect("the narrow card is drawn");
         let reason = sheet.laid.items.iter().find(|placed| matches!(&placed.kind, crate::menu::Kind::Text { text, .. } if text == gap)).expect("the reason is drawn");
         assert!(reason.rect.y1 <= sheet.laid.size.1, "a reason that wraps in a narrow card stays inside it: {:?} in {:?}", reason.rect, sheet.laid.size);
+
+        let (paused, partial) = ("May miss anything done while the game was paused at 4 loads", "May miss anything in an hour read only in part");
+        let causes = Tooltip::new("Heavy Tank", Some(43_000), vec![widget_core::TipRow::new("IC Lost", TipValue::Partial { figure: "880".into(), reason: why(&format!("{paused}; {partial}")) })], tip.anchor);
+        for frame in 6..9 {
+            let raw = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("causes card"), &causes, anchor, screen, Some(egui::pos2(300.0, 315.0))));
+            out.textures_delta.clear();
+        }
+        let sheet = crate::menu::sheets(&ctx).into_iter().find(|sheet| sheet.id == egui::Id::new("causes card")).expect("the causes card is drawn");
+        assert_eq!(sheet.elevation, Some(kit.c.tooltip_elevation), "a hover card lifts by the tooltip's own, tighter elevation");
+        let reach = |role| tokens.elevation.get(role).iter().map(|layer| layer.y + layer.blur + layer.spread).fold(0.0, f32::max);
+        assert!(reach(kit.c.tooltip_elevation) < reach(scene_style::ElevationRole::Overlay), "a tooltip's shadow reaches less far than a menu's");
+        let line_of = |words: &str| sheet.laid.items.iter().find(|placed| matches!(&placed.kind, crate::menu::Kind::Text { text, .. } if text == words)).map(|placed| placed.rect);
+        let (first, second) = (line_of(paused).expect("the first cause is its own line"), line_of(partial).expect("the second cause is its own line"));
+        assert!(second.y0 >= first.y1, "each cause of a coverage reason starts its own line: {first:?} {second:?}");
+        assert_eq!(super::causes("Hours were not recorded. An hour was read in part."), ["Hours were not recorded.", "An hour was read in part."], "causes joined as sentences part the same way");
+        assert_eq!(super::causes("Part of this period was not recorded; its orders are left out."), ["Part of this period was not recorded; its orders are left out."], "one sentence stays whole");
     }
 
     #[test]

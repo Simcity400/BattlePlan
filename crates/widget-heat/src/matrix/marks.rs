@@ -237,7 +237,7 @@ fn cell_style(look: &CellLook, l: &MatrixLayout, radius: f32, cx: &Ctx<'_>) -> O
         CellLook::Fill(colour) => Some(RectStyle::fill(*colour).radius(radius)),
         CellLook::Track => Some(RectStyle::fill(cx.ink(st.track_ground)).radius(radius)),
         CellLook::Missing => Some(RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius)),
-        CellLook::Empty => Some(RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), cx.ink(st.track_ground))),
+        CellLook::Empty => Some(RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), cx.ink(st.empty_mark))),
         CellLook::Own | CellLook::Nothing => None,
     }
 }

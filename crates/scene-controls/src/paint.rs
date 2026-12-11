@@ -32,7 +32,11 @@ fn faded(color: Color, opacity: f32) -> Color {
 
 impl Paint<'_> {
     pub fn ink(&self, role: ColourRole) -> Color {
-        faded(self.tokens.colour(role).into(), self.opacity)
+        self.layered(&[role])
+    }
+
+    fn layered(&self, roles: &[ColourRole]) -> Color {
+        roles.iter().map(|role| self.tokens.colour(*role)).reduce(|under, over| over.over(under)).map_or(Color::TRANSPARENT, |colour| faded(colour.into(), self.opacity))
     }
 
     fn held(self, live: Live) -> Self {
@@ -79,7 +83,8 @@ pub fn switch(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, value: 
     let shown = p.held(live);
     let round = f32::midpoint(rect.height(), 0.0);
     let style = if value == Toggle::On {
-        RectStyle::fill(shown.ink(c.switch_on_band))
+        let band = if live.active() { shown.layered(&[c.switch_on_band, c.button_hover_band]) } else { shown.ink(c.switch_on_band) };
+        RectStyle::fill(band)
     } else {
         let band = if live.active() { c.button_hover_band } else { c.switch_band };
         RectStyle::fill(shown.ink(band)).stroke(p.line(), shown.ink(c.switch_line))
@@ -223,14 +228,15 @@ pub fn row(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, selected: 
     }
 }
 
-pub fn field(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, refused: bool, focused: bool) {
+pub fn field(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, refused: bool, focused: bool, hovered: bool) {
     let c = p.c;
     let (width, line) = match (refused, focused) {
         (true, _) => (c.focus_stroke, c.negative_ink),
         (false, true) => (c.focus_stroke, c.focus_line),
         (false, false) => (c.control_stroke, c.control_line),
     };
-    b.rect(key, rect, &RectStyle::fill(p.ink(c.button_band)).radius(p.chip()).stroke(width * p.scale, p.ink(line)));
+    let band = if hovered && !focused { c.button_hover_band } else { c.button_band };
+    b.rect(key, rect, &RectStyle::fill(p.ink(band)).radius(p.chip()).stroke(width * p.scale, p.ink(line)));
 }
 
 pub fn search(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, holding: bool, live: Live) {
@@ -320,4 +326,33 @@ pub fn keycap_field(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, r
     let c = p.c;
     let line = if refused { c.negative_ink } else { c.focus_line };
     b.rect(key, rect, &RectStyle::fill(p.ink(c.button_band)).radius(p.chip()).stroke(c.focus_stroke * p.scale, p.ink(line)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drawn(paint: impl FnOnce(&mut SceneBuilder, &Paint<'_>)) -> String {
+        let scale = scene_style::Scale::ONE;
+        let tokens = Tokens::resolve(scene_style::Theme::dark(), scale);
+        let c = scene_style::FamilyStyles::at(scale).chrome;
+        let p = Paint { c: &c, tokens: &tokens, scale: 1.0, opacity: 1.0 };
+        let mut b = SceneBuilder::new();
+        paint(&mut b, &p);
+        format!("{:?}", b.finish())
+    }
+
+    #[test]
+    fn a_switch_that_is_on_and_a_field_show_the_hover_every_actionable_control_shows() {
+        let rect = Rect::new(0.0, 0.0, 40.0, 22.0);
+        let hovered = Live { hovered: true, ..Live::default() };
+        for value in [Toggle::On, Toggle::Off] {
+            let rest = drawn(|b, p| switch(b, p, Key::of("switch"), rect, value, Live::default()));
+            assert_ne!(rest, drawn(|b, p| switch(b, p, Key::of("switch"), rect, value, hovered)), "{value:?}: a hovered switch looks hovered");
+            let held = drawn(|b, p| switch(b, p, Key::of("switch"), rect, value, Live { held: true, ..Live::default() }));
+            assert_eq!(held, drawn(|b, p| switch(b, p, Key::of("switch"), rect, value, Live { held: true, ..hovered })), "{value:?}: a held one does not answer the pointer");
+        }
+        let field = |hovered| drawn(|b, p| super::field(b, p, Key::of("field"), rect, false, false, hovered));
+        assert_ne!(field(false), field(true), "a hovered field looks hovered");
+    }
 }

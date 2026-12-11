@@ -571,6 +571,8 @@ fn a_focus_card_shows_dated_completions_then_undated_ones_under_their_own_headin
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("done:1"))).unwrap();
     assert!(tip.rows.iter().all(|r| r.label != "Picture"), "{:?}", tip.rows);
     assert!(tip.rows.iter().any(|r| r.label == "Date" && matches!(&r.value, TipValue::NotRecorded(w) if w == "Already complete when first read")), "{:?}", tip.rows);
+    let dated = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("done:0"))).unwrap();
+    assert_eq!(dated.hour, Some(HOUR - 720), "a row whose date is drawn beside it still gets the card's one fact more: its exact hour");
     let current = placed(&d.layout, "current:armament");
     assert_eq!(current.spoken.printed, "38 days left");
     assert!(current.spoken.spoken.contains("45.71%"), "the progress is spoken exactly: {}", current.spoken.spoken);

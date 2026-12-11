@@ -1694,11 +1694,12 @@ fn equipment_losses_carry_across_a_load() {
 
     let rifles = |state: &State| state.table.cell(state.table.position(&RowKey::new("KQA#0/destruction-land_combat/t41/v11")).expect("the rifle row"), state.table.column(losses::IC.key).unwrap()).value().cloned().unwrap();
     let carried_rifles = rifles(&carried[&9]);
-    assert!(matches!(&carried_rifles, Value::Partial { value, bound: Bound::Partial, .. } if *value == Fixed::new(30_000_000, 5).unwrap()), "the recorder counts production again from zero after a load; 100 rifles lost are priced at the 300 IC the branch spent on 100, not at this run's 4 IC each, and the hour the run missed leaves that average partial, never at least: {carried_rifles:?}");
+    let average = |why: &str| format!("{why}. This average cost may leave out what was produced in those hours");
+    assert!(matches!(&carried_rifles, Value::Partial { value, bound: Bound::Partial, reason } if *value == Fixed::new(30_000_000, 5).unwrap() && reason.as_str() == average(&in_part)), "the recorder counts production again from zero after a load; 100 rifles lost are priced at the 300 IC the branch spent on 100, not at this run's 4 IC each, and the hour the run missed leaves that average partial, never at least, naming that hour: {carried_rifles:?}");
     let ships = |state: &State| state.table.cell(state.table.position(&RowKey::new("KQA#0/sunk-ships/t43/v14")).expect("the ship row"), state.table.column(losses::IC.key).unwrap()).value().cloned().unwrap();
     assert_eq!(ships(&carried[&9]), lower(6_000_000, &in_part), "at least 2 ships never produced are priced at the 30 IC build cost the branch first recorded, before the load, not the 50 IC this run reads");
     let partly = rifles(&missed[&9]);
-    assert!(matches!(&partly, Value::Partial { value, bound: Bound::Partial, .. } if *value == Fixed::new(28_000_000, 5).unwrap()), "production in hours missed at the load leaves the average partial: {partly:?}");
+    assert!(matches!(&partly, Value::Partial { value, bound: Bound::Partial, reason } if *value == Fixed::new(28_000_000, 5).unwrap() && reason.as_str() == average(&unread)), "production in hours missed at the load leaves the average partial, naming those hours: {partly:?}");
 }
 
 fn loaded_production(missed: bool) -> Campaign {

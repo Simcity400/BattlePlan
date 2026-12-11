@@ -176,7 +176,15 @@ fn a_missing_cell_is_the_neutral_ground_and_never_the_lowest_ramp_colour() {
     assert!(matches!(cells[3].look, CellLook::Ramp { .. }));
     assert!(d.layout.legend.states.iter().any(|e| e.label == widget_core::missing::NOT_RECORDED), "a hatched cell is keyed");
     let keyed = |label: &str| d.layout.legend.entries.iter().find(|e| e.label == label).map(|e| e.look);
-    assert_eq!((keyed(crate::matrix::facts::NONE), keyed(crate::matrix::facts::NOT_APPLICABLE)), (Some(crate::legend::Sample::Outline(kit.cx().ink(kit.cx().styles.heat_matrix.track_ground))), Some(crate::legend::Sample::Blank)), "none and not applicable are each keyed in their own words");
+    assert_eq!((keyed(crate::matrix::facts::NONE), keyed(crate::matrix::facts::NOT_APPLICABLE)), (Some(crate::legend::Sample::Outline(kit.cx().ink(kit.cx().styles.heat_matrix.empty_mark))), Some(crate::legend::Sample::Blank)), "none and not applicable are each keyed in their own words");
+    for mode in [scene_style::Mode::Light, scene_style::Mode::Dark] {
+        let tokens = scene_style::Tokens::resolve(&scene_style::Theme::built_in(mode), scene_style::Scale::ONE);
+        let st = scene_style::FamilyStyles::at(scene_style::Scale::ONE).heat_matrix;
+        let panel = tokens.colour(scene_style::ColourRole::GlassPanel).over(tokens.colour(scene_style::ColourRole::SurfaceCanvas));
+        let line = tokens.colour(st.empty_mark).over(panel);
+        let ratio = scene_style::contrast_ratio(line.srgb, panel.srgb);
+        assert!(ratio >= scene_style::mark_floor(), "{mode:?}: a None cell's outline clears the marks gate against the panel, {ratio:.2}:1");
+    }
     assert!(!d.layout.legend.entries.iter().any(|e| e.label == crate::matrix::facts::OWN), "no Self key without a Self cell");
 }
 

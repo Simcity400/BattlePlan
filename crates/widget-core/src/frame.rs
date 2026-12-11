@@ -119,7 +119,7 @@ fn scoped<T: Hash + Clone>(out: &mut Out<T>, scope: &Scope, rect: Rect, cx: &Ctx
     let mut end = rect.x0 + t.width;
     if let Some(k) = key {
         let x = if t.width > 0.0 { end + f.foot_word_gap } else { rect.x0 };
-        out.b.text(Key::of(("frame", "scope", "key")), Point::new(x.round(), baseline(rect.y0, rect.height(), &k)), &k, cx.ink(f.foot_ink));
+        foot_word(Key::of(("frame", "scope", "key")), Point::new(x.round(), baseline(rect.y0, rect.height(), &k)), &k, cx, out);
         end = x + k.width;
     }
     if dot {
@@ -358,6 +358,7 @@ pub struct FrameImpl {
     pub marks: fn(&FrameContent, &FrameLayout, Option<FrameControl>, bool, bool, &Ctx<'_>, &mut Out<()>),
     pub ring: fn(&FrameLayout, KeyStop, Option<Rect>, &Ctx<'_>, &mut Out<()>),
     pub tag: fn(Key, Rect, &str, &Ctx<'_>, &mut Out<()>),
+    pub foot_word: fn(Key, Point, &ShapedText, &Ctx<'_>, &mut Out<()>),
     pub rail: fn(Key, (Rect, Rect), &Ctx<'_>, &mut Out<()>),
 }
 
@@ -387,6 +388,11 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
 pub fn tag<T: Hash + Clone>(key: Key, rect: Rect, tag: &str, cx: &Ctx<'_>, out: &mut Out<T>) {
     let f = FRAME_IMPL.get().expect("widget frame implementation was not registered; call widget_frame::install()");
     out.with_frame_out(|frame_out| (f.tag)(key, rect, tag, cx, frame_out));
+}
+
+pub fn foot_word<T: Hash + Clone>(key: Key, at: Point, text: &ShapedText, cx: &Ctx<'_>, out: &mut Out<T>) {
+    let f = FRAME_IMPL.get().expect("widget frame implementation was not registered; call widget_frame::install()");
+    out.with_frame_out(|frame_out| (f.foot_word)(key, at, text, cx, frame_out));
 }
 
 pub fn rail<T: Hash + Clone>(key: Key, (rail, chrome): ((Rect, Rect), scene_marks::Stamp), cx: &Ctx<'_>, out: &mut Out<T>) {

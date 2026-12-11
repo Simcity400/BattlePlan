@@ -1189,6 +1189,14 @@
    "opacity": "hoverMarkOpacity"
   },
   "trackGround": "bar-track",
+  "emptyMark": {
+   "role": "text-tertiary",
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
+  },
   "ownMark": "text-tertiary",
   "partialMark": "warning"
  },
@@ -2086,6 +2094,7 @@
   "exportHeadHeight": 50,
   "exportFootHeight": 60,
   "exportFormWidth": 440,
+  "exportPreviewMinWidth": 360,
   "exportPreviewPad": 22,
   "exportGroupGap": 16,
   "exportRowMinHeight": 44,
@@ -3155,6 +3164,7 @@
   "settingsModalHeaderHeight": 48,
   "settingsModalHeaderPadX": 20,
   "modalElevation": "elevation-modal",
+  "tooltipElevation": "elevation-tip",
   "settingsNavWidth": 248,
   "settingsNavCompactWidth": 184,
   "settingsNavPad": 12,

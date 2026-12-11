@@ -412,6 +412,10 @@ fn topped(model: &TableModel, state: &TableState) -> bool {
 fn partial_reasons(cell: &TableCell) -> Vec<&widget_core::Reason> {
     match cell {
         TableCell::Text(widget_core::TextValue::Partial { reason, .. }, _) => vec![reason],
+        TableCell::Who(who) => match &who.name {
+            widget_core::TextValue::Partial { reason, .. } => vec![reason],
+            _ => Vec::new(),
+        },
         _ => cell
             .shown_values()
             .filter_map(|v| match v {

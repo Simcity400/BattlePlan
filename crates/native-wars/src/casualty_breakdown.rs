@@ -1286,15 +1286,6 @@ fn resolve_owner(t: &Table, owner_col: usize, part_col: usize, last_col: Option<
     }
 }
 
-fn with_label(original: &TextValue, shown: String) -> TextValue {
-    let Ok(text) = Text::new(shown) else { return original.clone() };
-    match original {
-        TextValue::Known(_) => TextValue::Known(text),
-        TextValue::Partial { reason: why, bound, .. } => TextValue::Partial { text, reason: why.clone(), bound: *bound },
-        other => other.clone(),
-    }
-}
-
 fn sort_key(value: &Value) -> (u8, i128) {
     match value.measured() {
         Some(fixed) => (0, -fixed.trunc()),
@@ -1368,7 +1359,7 @@ pub fn war_names(mut wars: Vec<WarNaming>) -> Vec<TextValue> {
             }
         }
     }
-    names.iter().zip(shown).map(|(name, text)| text.map_or_else(|| name.clone(), |text| with_label(name, text))).collect()
+    names.iter().zip(shown).map(|(name, text)| text.map_or_else(|| name.clone(), |text| name.relabelled(text))).collect()
 }
 
 pub fn finish_names(columns: &[Column], rows: &mut [(RowKey, Vec<Cell>)]) {
@@ -1592,7 +1583,7 @@ fn by_war(tag: &str, state: &State, pairs: &Pairs) -> Result<Parts, views::Block
         let entries: Vec<LabelEntry<'_>> = (0..war.children.len()).map(|i| LabelEntry { label: base_labels[i].as_str(), departed_date: dates[i].as_deref(), fallback_suffix: ordinals[i].as_str() }).collect();
         let labels = disambiguate_labels(&entries);
         for (child, label) in war.children.into_iter().zip(labels) {
-            let name = with_label(&child.name, label.clone());
+            let name = child.name.relabelled(label.clone());
             let who = match child.paint {
                 Some(Paint::Role(_)) | None => Who::unpainted(name),
                 Some(paint) => Who::new(name, paint),

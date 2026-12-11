@@ -122,27 +122,80 @@ pub(super) fn uncovered(clip: egui::Rect, bounds: egui::Rect, cover: egui::Rect)
     sides.into_iter().filter(|side| side.is_positive()).max_by(|a, b| a.intersect(shown).area().total_cmp(&b.intersect(shown).area())).filter(|side| side.intersect(shown).is_positive()).unwrap_or(egui::Rect::NOTHING)
 }
 
-pub fn cover(ctx: &egui::Context) {
+pub fn cover(ctx: &egui::Context, scrim: egui::Color32) {
     let shown = sheets(ctx);
     if shown.is_empty() {
         return;
     }
-    let viewport = ctx.content_rect();
+    let keep = 1.0 - f32::from(scrim.a()) / f32::from(u8::MAX);
     let mut layers = vec![egui::LayerId::background()];
     layers.extend(ctx.memory(|memory| memory.layer_ids().filter(|layer| *layer != egui::LayerId::background()).collect::<Vec<_>>()));
     ctx.graphics_mut(|graphics| {
         for (at, sheet) in shown.iter().enumerate() {
-            let over = if sheet.scrim.is_some() { viewport } else { super::egui_rect(sheet.rect()) };
+            let over = super::egui_rect(sheet.rect());
+            let dim = sheet.scrim.is_some();
             let above: Vec<egui::LayerId> = shown[at..].iter().map(|later| later.layer).collect();
             for layer in layers.iter().filter(|layer| layer.order <= sheet.layer.order && !above.contains(layer)) {
                 let Some(list) = graphics.get_mut(*layer) else { continue };
                 let clips: Vec<egui::Rect> = list.all_entries().map(|clipped| uncovered(clipped.clip_rect, clipped.shape.visual_bounding_rect(), over)).collect();
                 for (index, clip) in clips.into_iter().enumerate() {
-                    list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| clipped.clip_rect = clip);
+                    list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| {
+                        clipped.clip_rect = clip;
+                        if dim {
+                            darken(&mut clipped.shape, keep);
+                        }
+                    });
                 }
             }
         }
     });
+}
+
+fn darkened(colour: egui::Color32, keep: f32) -> egui::Color32 {
+    let [r, g, b, a] = colour.to_array();
+    let scaled = |channel: u8| (f32::from(channel) * keep).round() as u8;
+    egui::Color32::from_rgba_premultiplied(scaled(r), scaled(g), scaled(b), a)
+}
+
+fn darken(shape: &mut egui::Shape, keep: f32) {
+    use egui::epaint::ColorMode;
+    let dim = |colour: &mut egui::Color32| *colour = darkened(*colour, keep);
+    let dim_mode = |mode: &mut ColorMode| {
+        if let ColorMode::Solid(colour) = mode {
+            *colour = darkened(*colour, keep);
+        }
+    };
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter_mut().for_each(|shape| darken(shape, keep)),
+        egui::Shape::Circle(circle) => {
+            dim(&mut circle.fill);
+            dim(&mut circle.stroke.color);
+        }
+        egui::Shape::Ellipse(ellipse) => {
+            dim(&mut ellipse.fill);
+            dim(&mut ellipse.stroke.color);
+        }
+        egui::Shape::LineSegment { stroke, .. } => dim(&mut stroke.color),
+        egui::Shape::Path(path) => {
+            dim(&mut path.fill);
+            dim_mode(&mut path.stroke.color);
+        }
+        egui::Shape::Rect(rect) => {
+            dim(&mut rect.fill);
+            dim(&mut rect.stroke.color);
+        }
+        egui::Shape::Text(text) => text.opacity_factor *= keep,
+        egui::Shape::Mesh(mesh) => std::sync::Arc::make_mut(mesh).vertices.iter_mut().for_each(|vertex| dim(&mut vertex.color)),
+        egui::Shape::QuadraticBezier(curve) => {
+            dim(&mut curve.fill);
+            dim_mode(&mut curve.stroke.color);
+        }
+        egui::Shape::CubicBezier(curve) => {
+            dim(&mut curve.fill);
+            dim_mode(&mut curve.stroke.color);
+        }
+        egui::Shape::Noop | egui::Shape::Callback(_) => {}
+    }
 }
 
 fn spot_id() -> Id {
