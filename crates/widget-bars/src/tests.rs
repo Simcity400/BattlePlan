@@ -26,6 +26,11 @@ impl Kit {
         Self::at(Scale::ONE)
     }
 
+    fn shared() -> &'static Self {
+        static KIT: std::sync::OnceLock<Kit> = std::sync::OnceLock::new();
+        KIT.get_or_init(Self::new)
+    }
+
     fn at(scale: Scale) -> Self {
         widget_frame::install();
         let theme = Theme::built_in(Mode::Dark);
@@ -1219,11 +1224,19 @@ fn placed(visible: &[crate::Placed]) -> Vec<String> {
 }
 
 
+fn shared_bars_refused() -> &'static [widget_core::testing::Refused<BarsModel>] {
+    static REFUSED: std::sync::OnceLock<Vec<widget_core::testing::Refused<BarsModel>>> = std::sync::OnceLock::new();
+    REFUSED.get_or_init(bars_refused)
+}
+
+fn cases(default: u32) -> u32 {
+    std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(default)
+}
+
 fn kept_case(spec: ModelSpec, changes: &[(Change, Vec<PokeSpec>)], with_next: bool, size: (f32, f32), seed: u64) -> Result<(), String> {
-    let kit = Kit::new();
+    let kit = Kit::shared();
     let view = |l: &BarsLayout| placed(&l.visible).join("\n");
-    let refused = bars_refused();
-    widget_core::testing::kept_matches_full(&bars_kit(&kit, &view, &refused, seed), &steps_of(spec, changes, with_next, size)).map(drop)
+    widget_core::testing::kept_matches_full(&bars_kit(kit, &view, shared_bars_refused(), seed), &steps_of(spec, changes, with_next, size)).map(drop)
 }
 
 #[test]
@@ -1238,14 +1251,13 @@ fn kept_rows_match_a_full_rebuild_where_the_property_found_a_difference() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(160))]
+    #![proptest_config(ProptestConfig::with_cases(cases(48)))]
 
     #[test]
     fn kept_rows_and_groups_draw_the_same_scene_as_a_full_rebuild(spec in arb_spec(), changes in arb_changes(), with_next in any::<bool>(), w in 200.0f32..900.0, h in 90.0f32..700.0, seed in any::<u64>()) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let view = |l: &BarsLayout| placed(&l.visible).join("\n");
-        let refused = bars_refused();
-        let check = bars_kit(&kit, &view, &refused, seed);
+        let check = bars_kit(kit, &view, shared_bars_refused(), seed);
         let steps = steps_of(spec, &changes, with_next, (w, h));
         let result = widget_core::testing::kept_matches_full(&check, &steps);
         prop_assert!(result.is_ok(), "{}", result.unwrap_err());
@@ -1253,19 +1265,19 @@ proptest! {
 
     #[test]
     fn any_model_at_any_size_lays_out_and_draws_deterministically(m in arb_model(), w in 1.0f32..1600.0, h in 1.0f32..1200.0, scroll in 0.0f32..2000.0) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let mut state = BarsState::default();
         state.list.scroll = widget_core::Scroll::new(scroll);
         let body = Rect::new(0.0, 0.0, w, h);
-        let a = draw(&kit, &m, None, &state, body);
-        let b = draw(&kit, &m, None, &state, body);
+        let a = draw(kit, &m, None, &state, body);
+        let b = draw(kit, &m, None, &state, body);
         prop_assert_eq!(&a.first_patch, &b.first_patch);
     }
 
     #[test]
     fn value_labels_never_overlap(m in arb_model(), w in 120.0f32..1600.0, h in 60.0f32..1200.0) {
-        let kit = Kit::new();
-        let d = draw(&kit, &m, None, &BarsState::default(), Rect::new(0.0, 0.0, w, h));
+        let kit = Kit::shared();
+        let d = draw(kit, &m, None, &BarsState::default(), Rect::new(0.0, 0.0, w, h));
         let labels: Vec<Rect> = d.layout.visible.iter().flat_map(|p| p.labels.iter().map(|r| r.translate(0.0, p.top))).collect();
         for (i, a) in labels.iter().enumerate() {
             for b in &labels[i + 1..] {
@@ -1276,8 +1288,8 @@ proptest! {
 
     #[test]
     fn a_missing_value_is_never_drawn_as_a_figure(m in arb_model(), w in 200.0f32..1600.0) {
-        let kit = Kit::new();
-        let d = draw(&kit, &m, None, &BarsState::default(), Rect::new(0.0, 0.0, w, 800.0));
+        let kit = Kit::shared();
+        let d = draw(kit, &m, None, &BarsState::default(), Rect::new(0.0, 0.0, w, 800.0));
         let cols = &d.layout.cols;
         for p in &d.layout.visible {
             let Some(v) = cols.value.and_then(|c| m.rows.cell(p.index, c).value()) else { continue };

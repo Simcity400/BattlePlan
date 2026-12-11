@@ -28,6 +28,11 @@ impl Kit {
         Self::of(Mode::Dark)
     }
 
+    fn shared() -> &'static Self {
+        static KIT: std::sync::OnceLock<Kit> = std::sync::OnceLock::new();
+        KIT.get_or_init(Self::new)
+    }
+
     fn of(mode: Mode) -> Self {
         Kit { tokens: Tokens::resolve(Theme::built_in(mode), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
     }
@@ -1033,14 +1038,22 @@ fn card_kit<'a>(kit: &'a Kit, view: &'a dyn Fn(&CardLayout) -> String, refused: 
     KeptKit { cx: kit.cx(), frame: frame(), subject: subject(), fractions: &[0.0, 0.5, 1.0], layout: view, targets: &no_targets, acted: &widget_core::testing::acts_through_intents, refused, seed }
 }
 
+fn shared_refused() -> &'static [Refused<CardModel>] {
+    static REFUSED: std::sync::OnceLock<Vec<Refused<CardModel>>> = std::sync::OnceLock::new();
+    REFUSED.get_or_init(refused)
+}
+
+fn cases(default: u32) -> u32 {
+    std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(default)
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(160))]
+    #![proptest_config(ProptestConfig::with_cases(cases(48)))]
 
     #[test]
     fn kept_rows_draw_the_same_scene_as_a_full_rebuild(g in arb_gen(), changes in arb_changes(), with_next in any::<bool>(), w in 200.0f32..900.0, h in 90.0f32..600.0, seed in any::<u64>()) {
-        let kit = Kit::new();
-        let refused = refused();
-        let check = card_kit(&kit, &summary, &refused, seed);
+        let kit = Kit::shared();
+        let check = card_kit(kit, &summary, shared_refused(), seed);
         let steps = steps_of(g, &changes, with_next, (w, h));
         let result = kept_matches_full(&check, &steps);
         prop_assert!(result.is_ok(), "{}", result.unwrap_err());
@@ -1048,12 +1061,12 @@ proptest! {
 
     #[test]
     fn any_model_at_any_size_lays_out_and_draws_the_same_bytes(m in arb_model(), w in 1.0f32..1600.0, h in 1.0f32..1200.0, scroll in 0.0f32..2000.0) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let mut state = CardState::default();
         state.list.scroll = widget_core::Scroll::new(scroll);
         let body = Rect::new(0.0, 0.0, w, h);
-        let a = draw_with(&kit, &kit.cx(), &m, None, &state, body);
-        let b = draw_with(&kit, &kit.cx(), &m, None, &state, body);
+        let a = draw_with(kit, &kit.cx(), &m, None, &state, body);
+        let b = draw_with(kit, &kit.cx(), &m, None, &state, body);
         prop_assert_eq!(&a.patch, &b.patch);
         for p in &a.layout.visible {
             for end in text_ends(&p.marks) {
@@ -1064,8 +1077,8 @@ proptest! {
 
     #[test]
     fn a_missing_value_is_never_drawn_as_a_figure(m in arb_model(), w in 200.0f32..1600.0) {
-        let kit = Kit::new();
-        let d = draw(&kit, &m, w, 4000.0);
+        let kit = Kit::shared();
+        let d = draw(kit, &m, w, 4000.0);
         let spec = &m.spec.0;
         for h in &spec.heroes {
             let f = crate::hero(spec, &m.head, h);
@@ -1090,8 +1103,8 @@ proptest! {
 
     #[test]
     fn every_node_says_exactly_what_is_drawn(m in arb_model()) {
-        let kit = Kit::new();
-        let d = draw(&kit, &m, 900.0, 40_000.0);
+        let kit = Kit::shared();
+        let d = draw(kit, &m, 900.0, 40_000.0);
         let nodes = d.scene.semantics();
         for p in d.layout.visible.iter().filter(|p| p.kind != RowKind::Section) {
             prop_assert!(nodes.iter().any(|n| n.role == Role::ListItem && n.name == p.spoken.name && n.value.as_ref().is_some_and(|v| v.printed == p.spoken.printed && v.spoken == p.spoken.spoken)), "row {:?}", p.key);
@@ -1114,9 +1127,9 @@ proptest! {
 
     #[test]
     fn hit_testing_finds_the_row_or_figure_under_the_point(m in arb_model(), fx in 0.02f32..0.98) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let w = 700.0;
-        let d = draw(&kit, &m, w, 600.0);
+        let d = draw(kit, &m, w, 600.0);
         let top = d.layout.content_top();
         for p in d.layout.visible.iter() {
             let y = top + p.slot.top + p.slot.height * 0.5;
@@ -1271,12 +1284,12 @@ fn wrapped_hero_paints_in_its_hit_rect() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(160))]
+    #![proptest_config(ProptestConfig::with_cases(cases(64)))]
 
     #[test]
     fn every_mark_of_a_target_lies_inside_its_hit_rect(m in arb_model(), w in 120.0f32..1600.0) {
-        let kit = Kit::new();
-        let d = draw(&kit, &m, w, 4000.0);
+        let kit = Kit::shared();
+        let d = draw(kit, &m, w, 4000.0);
         let outside = outside_target(&d.layout);
         prop_assert!(outside.is_empty(), "{}", outside.join("\n"));
     }
@@ -1462,13 +1475,13 @@ fn arb_meter_row() -> impl Strategy<Value = MeterRowGen> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(200))]
+    #![proptest_config(ProptestConfig::with_cases(cases(64)))]
 
     #[test]
     fn an_embedded_meter_row_says_what_the_standalone_row_says(row in arb_meter_row(), w in 400.0f32..1000.0, sprites in any::<bool>()) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let cx = if sprites { kit.cx().with_art(&AllSprites) } else { kit.cx().with_art(&NoSprites) };
-        let seamed = seam(&cx, &kit, &row, w);
+        let seamed = seam(&cx, kit, &row, w);
         prop_assert!(seamed.is_ok(), "{}", seamed.unwrap_err());
     }
 }

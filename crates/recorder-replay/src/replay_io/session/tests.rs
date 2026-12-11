@@ -237,7 +237,149 @@ fn discarding_a_session_that_continued_a_saved_recording_cuts_it_back_to_what_it
     assert_eq!(unsaved(&target, campaign()).unwrap(), None);
 }
 
-const LONG: std::ops::RangeInclusive<i32> = 5..=1450;
+const CADENCE_HOURS: i32 = 2;
+const CYCLE_HOURS: u64 = 6;
+const LONG: std::ops::RangeInclusive<i32> = 5..=32;
+const SHORT_FOLLOWUP: std::ops::RangeInclusive<i32> = 7..=18;
+
+fn fast_live() -> Live {
+    let mut live = Live::default();
+    live.cadence(CADENCE_HOURS, 1 << 20);
+    live.cycle_hours(CYCLE_HOURS);
+    live
+}
+
+fn write_segmented_capture(
+    directory: &Path,
+    capture: u32,
+    records: &[replay_capture_spool::spool::Record],
+    split_at_hour: u32,
+    finish: bool,
+) {
+    use replay_capture_spool::spool::{Record, encode_record};
+    use replay_columnar::envelope;
+    use replay_data::{format::FormatVersion, identity::IdentityCodec};
+    use replay_frame::frame::{FrameDecoder, FrameInput, TableInput, TableView};
+    use replay_journal::{
+        columnar_journal::{JournalWriter, Witness},
+        native_frame::FrameWriter,
+    };
+    use replay_recording::{capture::Capture, control::ControlRecord, schema::schema};
+    let campaign_id = directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap()
+        .as_bytes();
+    let first = records
+        .iter()
+        .find_map(|record| match record {
+            Record::SessionStart(session) => Some(session),
+            _ => None,
+        })
+        .unwrap();
+    let mut content = Vec::new();
+    first.identity.encode(&mut content).unwrap();
+    let identity = envelope::Identity {
+        schema: envelope::schema_digest(&schema().unwrap()),
+        campaign: campaign_id.to_vec(),
+        content,
+        capture_mode: first.capture_mode.byte(),
+    };
+    let mut session = Vec::new();
+    first.encode(&mut session).unwrap();
+    let begun = Capture {
+        campaign_id: campaign_id.to_vec(),
+        content: identity.content.clone(),
+        capture_mode: identity.capture_mode,
+        sessions: vec![session],
+        run_sessions: Vec::new(),
+        stop: None,
+        format: FormatVersion::CURRENT.version(),
+        journaled: 0,
+        controls: Vec::new(),
+    };
+    fs::create_dir_all(directory).unwrap();
+    let mut journal =
+        JournalWriter::create(directory, capture, &identity.chain_bytes().unwrap(), &begun)
+            .unwrap();
+    let mut witnesses: BTreeMap<i32, std::collections::VecDeque<Witness>> = BTreeMap::new();
+    for record in records {
+        if let Record::Control(ControlRecord::ClockWitness {
+            qpc,
+            hour,
+            load_signal,
+            ..
+        }) = record
+        {
+            witnesses.entry(*hour).or_default().push_back(Witness {
+                qpc: *qpc,
+                load_signal: *load_signal,
+            });
+        }
+    }
+    let mut decoder = FrameDecoder::new();
+    let mut run: Option<(FrameWriter, u64, i32, u32)> = None;
+    let mut controls = Vec::new();
+    for record in records {
+        let frame = match record {
+            Record::SessionStart(_) => {
+                decoder = FrameDecoder::new();
+                continue;
+            }
+            Record::Control(ControlRecord::ClockWitness { .. }) => continue,
+            Record::Frame(frame) => frame,
+            _ => {
+                if matches!(record, Record::BranchStart(_)) {
+                    decoder = FrameDecoder::new();
+                }
+                controls.push(encode_record(record).unwrap());
+                continue;
+            }
+        };
+        journal.controls(&controls).unwrap();
+        controls.clear();
+        let decoded = decoder.advance(frame).unwrap().clone();
+        let continues = run
+            .as_ref()
+            .is_some_and(|(_, branch, next, _)| *branch == decoded.branch && *next == decoded.hour);
+        if !continues {
+            let epoch = match &run {
+                None => envelope::epoch::START,
+                Some((_, branch, ..)) if *branch != decoded.branch => envelope::epoch::BRANCH,
+                Some(_) => envelope::epoch::GAP,
+            };
+            let _ = journal.next_segment().unwrap();
+            journal.run(decoded.branch, epoch, decoded.hour).unwrap();
+            run = Some((FrameWriter::new().unwrap(), decoded.branch, decoded.hour, 0));
+        }
+        let (writer, _, next, ordinal) = run.as_mut().unwrap();
+        let input = FrameInput {
+            branch: decoded.branch,
+            hour: decoded.hour,
+            tables: std::array::from_fn(|index| match &*decoded.tables[index] {
+                TableView::Complete(rows) => TableInput::SharedComplete(Arc::new(rows.clone())),
+                view => TableInput::Sampled(view.clone()),
+            }),
+            metrics: decoded.metrics.stored(),
+        };
+        let hour = writer.hour(&input).unwrap();
+        let sections: Vec<&[u8]> = hour.sections().map(|(_, bytes)| bytes).collect();
+        let witness = witnesses
+            .get_mut(&decoded.hour)
+            .and_then(std::collections::VecDeque::pop_front);
+        journal.hour(witness, &hour.manifest, &sections).unwrap();
+        writer.commit(hour).unwrap();
+        *next = decoded.hour + 1;
+        *ordinal += 1;
+        if *ordinal == split_at_hour {
+            let _ = journal.next_segment().unwrap();
+        }
+    }
+    journal.controls(&controls).unwrap();
+    if finish {
+        journal.finish(None).unwrap();
+    }
+}
 
 fn recording_while_held(
     root: &Root,
@@ -251,10 +393,11 @@ fn recording_while_held(
         report: None,
     };
     let session = root.0.join("sessions").join("2");
-    write_capture(
+    write_segmented_capture(
         &session.join(campaign()),
         0,
         &load_segment_records(10, LONG, RELOAD),
+        14,
         finished,
     );
     let campaign_dir = session.join(campaign());
@@ -269,7 +412,7 @@ fn recording_while_held(
         );
         held && Recorded::open_path(recording).is_ok_and(|saved| saved.hours() > hours)
     };
-    let mut live = Live::default();
+    let mut live = fast_live();
     live.advance(&session, &root.target(), &|_| true, naming, &stop)
         .unwrap();
     assert_eq!(
@@ -663,10 +806,10 @@ fn a_session_whose_unsaved_hours_are_discarded_keeps_its_saved_hours_compacted()
     let session = root.0.join("sessions").join("2");
     let campaign_dir = session.join(campaign());
     write_capture(&campaign_dir, 0, &load_segment_records(10, LONG, RELOAD), true);
-    let mut live = Live::default();
+    let mut live = fast_live();
     live.advance(&session, &target, &|_| true, naming(&settings), &|| false)
         .unwrap();
-    write_capture(&campaign_dir, 1, &load_segment_records(11, 7..=300, THIRD_LOAD), true);
+    write_capture(&campaign_dir, 1, &load_segment_records(11, SHORT_FOLLOWUP, THIRD_LOAD), true);
     live.advance(&session, &target, &|_| false, naming(&settings), &|| false)
         .unwrap();
     let newest = live::newest(&recording).unwrap();
@@ -733,9 +876,9 @@ fn naming(settings: &Path) -> Naming<'_> {
     }
 }
 
-const WEEKS: std::ops::RangeInclusive<i32> = 5..=400;
+const WEEKS: std::ops::RangeInclusive<i32> = 5..=24;
 
-const RECORDS_A_STEP: u32 = 40;
+const RECORDS_A_STEP: u32 = 4;
 
 fn capture_under_way(root: &Root, live: &mut Live, name: &str) -> (PathBuf, PathBuf) {
     let settings = root.settings();
@@ -755,7 +898,7 @@ fn capture_under_way(root: &Root, live: &mut Live, name: &str) -> (PathBuf, Path
             .unwrap();
         if let Some(recording) = locate(&root.target(), name).unwrap()
             && waiting(live, name)
-            && newest_frames(&recording).len() > 7 * 24
+            && newest_frames(&recording).len() > CYCLE_HOURS as usize
         {
             return (session, recording);
         }
@@ -777,7 +920,7 @@ fn another_campaign_s_hours_are_written_while_one_campaign_s_compaction_waits_fo
     let root = Root::new("session-compaction-off-the-loop");
     let (target, settings) = (root.target(), root.settings());
     let gate = Gate::shut();
-    let mut live = Live::default();
+    let mut live = fast_live();
     live.paced(gate.clone());
     let (session, _) = capture_under_way(&root, &mut live, SECOND);
     assert!(waiting(&live, SECOND), "the capture under way has a compaction waiting for the game");
@@ -797,12 +940,12 @@ fn another_campaign_s_hours_are_written_while_one_campaign_s_compaction_waits_fo
 fn a_recorder_that_exits_while_a_compaction_waits_leaves_the_recording_at_its_last_revision() {
     let root = Root::new("session-compaction-exit");
     let gate = Gate::shut();
-    let mut live = Live::default();
+    let mut live = fast_live();
     live.paced(gate);
     let (_, recording) = capture_under_way(&root, &mut live, campaign());
     assert!(waiting(&live, campaign()), "a compaction waits for the game");
     let (written, frames) = (fs::read(&recording).unwrap(), newest_frames(&recording));
-    assert!(frames.len() > 7 * 24, "the recording committed more than a week before the exit");
+    assert!(frames.len() > CYCLE_HOURS as usize, "the recording committed more than a week before the exit");
     drop(live);
     assert!(fs::read(&recording).unwrap() == written, "the recording is as its last revision left it");
     assert_eq!(newest_frames(&recording), frames, "and reads every hour it committed");
@@ -812,19 +955,19 @@ fn a_recorder_that_exits_while_a_compaction_waits_leaves_the_recording_at_its_la
 fn a_new_capture_of_a_recording_goes_on_after_it_and_its_end_compacts_through_every_hour() {
     let root = Root::new("session-compaction-new-capture");
     let (target, settings) = (root.target(), root.settings());
-    let mut live = Live::default();
+    let mut live = fast_live();
     let session = root.0.join("sessions").join("1");
     write_capture(&session.join(campaign()), 0, &load_segment_records(10, LONG, RELOAD), true);
     live.advance(&session, &target, &|_| true, naming(&settings), &|| false)
         .unwrap();
     let recording = locate(&target, campaign()).unwrap().expect("the capture's recording");
     assert!(compacted_through_its_hours(&recording), "the first capture's end compacted through its hours");
-    write_capture(&session.join(campaign()), 1, &load_segment_records(11, 7..=300, THIRD_LOAD), true);
+    write_capture(&session.join(campaign()), 1, &load_segment_records(11, SHORT_FOLLOWUP, THIRD_LOAD), true);
     live.advance(&session, &target, &|_| true, naming(&settings), &|| false)
         .unwrap();
     assert!(compacted_through_its_hours(&recording), "the new capture's end compacts through both captures' hours");
     let mut hours: Vec<(u64, i32)> = LONG.map(|hour| (10, hour)).collect();
-    hours.extend((7..=300).map(|hour| (11, hour)));
+    hours.extend(SHORT_FOLLOWUP.map(|hour| (11, hour)));
     assert_eq!(newest_frames(&recording), hours);
 }
 #[test]

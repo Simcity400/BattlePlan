@@ -12278,7 +12278,6 @@ dependencies = [
  "engagement-fold",
  "engine-executable",
  "engine-native-land",
- "recorder-derive",
  "recorder-derive-framework",
  "recording-format",
  "replay",

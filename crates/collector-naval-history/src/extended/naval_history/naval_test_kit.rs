@@ -810,10 +810,14 @@ fn oob_root_fields_in_one_copy_log_the_per_field_spans() {
         memory: SliceMemory<'a>,
         address: Option<usize>,
         copies: RefCell<usize>,
+        recorded: Option<RefCell<Vec<(usize, usize)>>>,
     }
     impl Memory for Fault<'_> {
         fn copy(&self, address: usize, output: &mut [u8]) -> bool {
             *self.copies.borrow_mut() += 1;
+            if let Some(recorded) = &self.recorded {
+                recorded.borrow_mut().push((address, output.len()));
+            }
             let Some(end) = address.checked_add(output.len()) else {
                 return false;
             };
@@ -885,6 +889,55 @@ fn oob_root_fields_in_one_copy_log_the_per_field_spans() {
         spans.sort();
         spans
     };
+    let small = Capacities {
+        rows: [16; super::N],
+        theatre_names: 1024,
+        sunk_names: 64,
+        orders_sources: 16,
+        wing_sources: 16,
+        roster_scratch: 16,
+        rail_levels: 0,
+    };
+    let make_job = || {
+        let mut job = NavalJob {
+            log: collector_raw::raw::RawLog::new(256, 4096),
+            wing_sources: Vec::with_capacity(16),
+            oob_theatres: Vec::with_capacity(16),
+            oob_theatre_positions: Vec::with_capacity(16),
+            roster: engine_native::ccountry::RosterSnapshot::try_with_capacity(16)
+                .map_err(collector_memory::terminal::io)
+                .unwrap_or_default(),
+            roots: Vec::with_capacity(16),
+            ..Default::default()
+        };
+        job.update_capacity_charge();
+        job
+    };
+    let wings = wing_census(&memory(&bytes));
+    let seed_wings = |job: &mut NavalJob| {
+        job.theatres_active = wings.theatres_active;
+        job.wing_sources.clear();
+        let len = wings.naval_membership_outcome.len();
+        job.wing_sources
+            .extend_from_slice(&wings.naval_memberships[..len]);
+        job.wing_outcome = Some(wings.naval_membership_outcome);
+        job.wing_required = wings.required_memberships;
+    };
+    let ctx = NavalCopyContext {
+        hour: 0,
+        force_full: true,
+        base: BASE,
+        game_state: GAME_STATE,
+    };
+    let mut registry = make_job();
+    let mut reference = make_job();
+    let mut census_job = make_job();
+    let decode_small = |job: &NavalJob| {
+        let mut captured = Captured::with_capacities(&small);
+        super::decode_naval_payload(&mut captured, BASE, job, &mut [0u64; 9]);
+        decoded(&captured)
+    };
+
     let backlink = OOB_MEMBER + corders_group_member::GROUP;
     let objects = [
         (OOB_GROUP, corders_group::SIZE),
@@ -894,36 +947,103 @@ fn oob_root_fields_in_one_copy_log_the_per_field_spans() {
         (OOB_UNIT, 0x20),
         (backlink, 8),
     ];
-    let faults = std::iter::once(None).chain(
-        objects
+    let probe = Fault {
+        memory: memory(&bytes),
+        address: None,
+        copies: RefCell::new(0),
+        recorded: Some(RefCell::new(Vec::new())),
+    };
+    OOB_PER_FIELD.set(true);
+    registry.clear();
+    seed_wings(&mut registry);
+    assert!(super::copy_naval_refresh(&probe, ctx, &mut registry).raw_ok);
+    OOB_PER_FIELD.set(false);
+    let mut fault_set = std::collections::BTreeSet::new();
+    let recorded = probe.recorded.unwrap().into_inner();
+    for &(addr, len) in &recorded {
+        if len == 0 {
+            continue;
+        }
+        let end = addr + len;
+        if objects
             .iter()
-            .flat_map(|&(object, size)| (object..object + size).map(Some)),
-    );
+            .any(|&(obj, size)| addr < obj + size && obj < end)
+        {
+            fault_set.insert(addr);
+            fault_set.insert(end - 1);
+        }
+    }
+    let mut group_covered = vec![false; corders_group::SIZE];
+    for &(addr, len) in &recorded {
+        let start = addr.max(OOB_GROUP);
+        let end = (addr + len).min(OOB_GROUP + corders_group::SIZE);
+        for byte in start..end {
+            group_covered[byte - OOB_GROUP] = true;
+        }
+    }
+    let mut offset = 0;
+    while offset < corders_group::SIZE {
+        if group_covered[offset] {
+            offset += 1;
+            continue;
+        }
+        let start = offset;
+        while offset < corders_group::SIZE && !group_covered[offset] {
+            offset += 1;
+        }
+        let end = offset - 1;
+        fault_set.insert(OOB_GROUP + start);
+        fault_set.insert(OOB_GROUP + (start + end) / 2);
+        fault_set.insert(OOB_GROUP + end);
+    }
+    for &(object, size) in &objects {
+        fault_set.insert(object);
+        fault_set.insert(object + size - 1);
+    }
+    let faults = std::iter::once(None).chain(fault_set.into_iter().map(Some));
     let mut copies = [0; 2];
+    let mut roots = vec![corders_group::Root::default(); 8];
     for fault in faults {
         let memory = Fault {
             memory: memory(&bytes),
             address: fault,
             copies: RefCell::new(0),
+            recorded: None,
         };
-        let direct = direct(&memory);
-        let (gathered, report, _) = split(&memory);
+        let direct = collect(&memory, &small);
+        OOB_PER_FIELD.set(false);
+        registry.clear();
+        seed_wings(&mut registry);
+        *memory.copies.borrow_mut() = 0;
+        let report = super::copy_naval_refresh(&memory, ctx, &mut registry);
+        copies[0] += *memory.copies.borrow();
         assert!(report.raw_ok, "fault {fault:x?}");
-        let mut roots = vec![corders_group::Root::default(); 8];
-        if matches!(
-            corders_group::walk_roots(&memory, BASE, &mut roots),
-            Outcome::Rows { .. }
-        ) {
-            assert_matches_direct(&gathered, &direct);
+        let gathered = decode_small(&registry);
+        let outcome = corders_group::walk_roots(&memory, BASE, &mut roots);
+        census_job.clear();
+        seed_wings(&mut census_job);
+        census_job.capture_roots(&roots[..outcome.len().min(roots.len())], outcome);
+        assert!(super::copy_naval_refresh(&memory, ctx, &mut census_job).raw_ok);
+        assert_eq!(&decode_small(&census_job), &gathered, "census {outcome:?}");
+        match outcome {
+            Outcome::Rows { len } => {
+                assert_eq!(census_job.roots_len, Some(len));
+                assert!(census_job.log.spans.len() < registry.log.spans.len());
+                assert_matches_direct(&gathered, &direct);
+            }
+            _ => {
+                assert_eq!(census_job.roots_len, None);
+                assert!(census_job.log.spans.len() < registry.log.spans.len());
+            }
         }
         OOB_PER_FIELD.set(true);
+        reference.clear();
+        seed_wings(&mut reference);
         *memory.copies.borrow_mut() = 0;
-        let (per_field, _, reference) = split_registry(&memory);
+        assert!(super::copy_naval_refresh(&memory, ctx, &mut reference).raw_ok);
         copies[1] += *memory.copies.borrow();
         OOB_PER_FIELD.set(false);
-        *memory.copies.borrow_mut() = 0;
-        let (_, _, registry) = split_registry(&memory);
-        copies[0] += *memory.copies.borrow();
+        let per_field = decode_small(&reference);
         assert_eq!(gathered, per_field, "fault {fault:x?}");
         assert_eq!(spans(&registry), spans(&reference), "fault {fault:x?}");
         if fault.is_none() {

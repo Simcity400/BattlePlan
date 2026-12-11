@@ -133,12 +133,18 @@ const MAX_CACHED_BYTES: usize = 6 << 20;
 struct CachedImages {
     tick: u64,
     bytes: usize,
+    max_bytes: usize,
     entries: HashMap<Name, (u64, Arc<[u8]>)>,
 }
 
 impl Default for CachedImages {
     fn default() -> Self {
-        Self { tick: 0, bytes: 0, entries: HashMap::new() }
+        Self {
+            tick: 0,
+            bytes: 0,
+            max_bytes: MAX_CACHED_BYTES,
+            entries: HashMap::new(),
+        }
     }
 }
 
@@ -159,7 +165,7 @@ impl CachedImages {
             self.bytes = self.bytes.saturating_sub(old.1.len());
         }
         self.bytes = self.bytes.saturating_add(size);
-        while self.entries.len() > 1 && self.bytes > MAX_CACHED_BYTES {
+        while self.entries.len() > 1 && self.bytes > self.max_bytes {
             let Some(oldest) = self.entries.iter().filter(|(k, _)| **k != name).min_by_key(|(_, (used, _))| *used).map(|(k, _)| *k) else { break };
             if let Some((_, evicted)) = self.entries.remove(&oldest) {
                 self.bytes = self.bytes.saturating_sub(evicted.len());
@@ -190,6 +196,18 @@ impl Table {
         Self {
             folder: Some(folder.to_owned()),
             ..Self::new(base)
+        }
+    }
+
+    #[cfg(test)]
+    fn kept_in_with_cap(base: &str, folder: &Path, max_bytes: usize) -> Self {
+        Self {
+            base: base.to_owned(),
+            images: RwLock::new(CachedImages {
+                max_bytes,
+                ..CachedImages::default()
+            }),
+            folder: Some(folder.to_owned()),
         }
     }
 

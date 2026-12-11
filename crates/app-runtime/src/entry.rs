@@ -38,17 +38,27 @@ pub(crate) fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders
         crate::io::hold_instance(&chosen.config().map_err(|error| error.to_string())?)?;
     }
     let entered = platform::enter(chosen).map_err(|error| error.to_string())?;
-    shader_pipeline::cache::persist_in(entered);
+    let shader_cache = std::env::var_os("BATTLEPLAN_TEST_SHADER_CACHE")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute());
+    if let Some(ref dir) = shader_cache {
+        let shared = entered.clone().with_cache(dir);
+        shader_pipeline::cache::persist_in(&shared);
+    } else {
+        shader_pipeline::cache::persist_in(entered);
+    }
     let data = entered.cache().map_err(|error| error.to_string())?;
     let config = entered.config().map_err(|error| error.to_string())?;
     let content_cache = dashboard_core::config::Config::content_cache_dir_in(entered).map_err(|error| error.to_string())?;
     let explicit_data = args::isolated_data(args.data.as_deref(), &platform::Folders::from_env());
     #[cfg(target_os = "linux")]
     if explicit_data {
+        let driver_shaders = shader_cache.as_deref().unwrap_or(&data).join("driver-shaders");
         for variable in ["MESA_SHADER_CACHE_DIR", "__GL_SHADER_DISK_CACHE_PATH"] {
             if std::env::var_os(variable).is_none() {
                 // SAFETY: folders() runs on the main thread before the frame thread, the shared pool or the graphics driver exist, so no other thread reads the environment while it is written.
-                unsafe { std::env::set_var(variable, data.join("driver-shaders")) };
+                unsafe { std::env::set_var(variable, &driver_shaders) };
             }
         }
     }

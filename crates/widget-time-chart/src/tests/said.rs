@@ -195,7 +195,7 @@ proptest! {
         let m = built(form, format, &lines);
         prop_assume!(m.is_some());
         let m = m.unwrap();
-        let held = said_as_drawn(&Kit::new(), &m, H1936 + at.min(60));
+        let held = said_as_drawn(Kit::shared(), &m, H1936 + at.min(60));
         prop_assert!(held.is_ok(), "{:?}", held);
     }
 }

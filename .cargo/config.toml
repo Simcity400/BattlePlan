@@ -2,5 +2,8 @@
 linker = "lld-link"
 rustflags = ["-C", "link-arg=/Brepro"]
 
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+
 [env]
 RUST_MIN_STACK = "33554432"

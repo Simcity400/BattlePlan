@@ -56,6 +56,21 @@ fn undrawn(what: &str, why: &app_capture::capture::CaptureError) -> String {
     format!("{what} {}: {plain}.", crate::dashboard::UNDRAWN)
 }
 
+fn text_system() -> TextSystem {
+    if std::env::var_os("BATTLEPLAN_BUNDLED_FONTS").is_some_and(|v| !v.is_empty()) {
+        TextSystem::bundled_only()
+    } else {
+        TextSystem::new()
+    }
+}
+
+fn pipeline_cache_dir(fallback: &Path) -> PathBuf {
+    std::env::var_os("BATTLEPLAN_TEST_SHADER_CACHE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| fallback.to_path_buf())
+}
+
 pub fn load_ramps(renderer: &mut Renderer, tokens: &scene_style::Tokens) {
     for kind in [scene_style::RampKind::Sequential, scene_style::RampKind::Diverging] {
         renderer.set_ramp(widget_core::paint::ramp_id(kind), tokens.ramp(kind));
@@ -1247,7 +1262,7 @@ impl Shell {
             crate::style::built_in(settings, look.mode)
         });
         let styled = crate::style::styled(&theme, ppp)?.typed(look.typography);
-        let text = Arc::new(dashboard_base::stamps::span("fonts: text system", TextSystem::new));
+        let text = Arc::new(dashboard_base::stamps::span("fonts: text system", text_system));
         if look.families.iter().any(Option::is_some) {
             text.choose(look.families.clone());
         }
@@ -1346,7 +1361,7 @@ impl Shell {
         }
         let recorder_settings = folders.recorder_settings.clone();
         pool.run(move || Done::Flags(crate::library_controls::flags(&recorder_settings)), |why| Done::Flags(Err(why)));
-        let pipeline_cache_bytes = std::fs::read(folders.data.join(crate::gpu_startup::PIPELINE_CACHE_FILE)).ok();
+        let pipeline_cache_bytes = std::fs::read(pipeline_cache_dir(&folders.data).join(crate::gpu_startup::PIPELINE_CACHE_FILE)).ok();
         let dev = match (&overrides.dev_styles, &overrides.dev_theme) {
             (None, None) => None,
             (design, theme) => Some(crate::dev_styles::DevStyles::start(design.clone(), theme.clone(), Arc::clone(&wake))?),
@@ -1470,7 +1485,7 @@ impl Shell {
         };
         let gpu_to_record = prepared_gpu.filter(|prep| crate::gpu_startup::needs_record(prep, &adapter_info));
         let cache_writer = if pipeline_to_save.is_some() || gpu_to_record.is_some() {
-            let cache_dir = folders.data.clone();
+            let cache_dir = pipeline_cache_dir(&folders.data);
             let format = gpu.format;
             let info = adapter_info;
             std::thread::Builder::new()
@@ -1912,6 +1927,26 @@ impl Shell {
             return (Turn::Idle, FrameOutput { exit: self.exit, platform: None });
         }
         (Turn::Drawn, self.frame(input, Some(texture)))
+    }
+
+    pub fn turn_without_draw(&mut self, input: FrameInput, window: &Window) -> (Turn, FrameOutput) {
+        if let Some(why) = self.gpu.lost() {
+            return (Turn::DeviceLost, self.lost_turn(input, why));
+        }
+        if !window.visible() {
+            self.hidden(input);
+            return (Turn::Hidden, FrameOutput { exit: self.exit, platform: None });
+        }
+        self.saw(window);
+        if !self.wants_frame(&input) {
+            self.rest(input);
+            return (Turn::Idle, FrameOutput { exit: self.exit, platform: None });
+        }
+        let output = self.frame(input, None);
+        self.prewarmed.clear();
+        self.prewarmed_art = None;
+        self.first_frame_drawn = true;
+        (Turn::Hidden, output)
     }
 
     fn saw(&mut self, window: &Window) {
@@ -7671,7 +7706,7 @@ impl Shell {
                 content_reader_layers::release_playback_caches();
                 shader_pipeline::artwork::release_caches();
                 if pictured && !self.map.is_open() {
-                    let cache_path = self.folders.data.join(crate::gpu_startup::PIPELINE_CACHE_FILE);
+                    let cache_path = pipeline_cache_dir(&self.folders.data).join(crate::gpu_startup::PIPELINE_CACHE_FILE);
                     self.gpu_recycle.start(teardown, self.gpu.format, cache_path, Arc::clone(&self.wake));
                 } else {
                     self.gpu_recycle.run_teardown(teardown);

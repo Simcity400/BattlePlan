@@ -1027,30 +1027,55 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(ci.install_linux_shader_compiler(root / "cache", out, (url, digest, "dxc/lib/libdxcompiler.so")), 0)
             self.assertEqual((root / "cache" / "libdxcompiler.so").read_bytes(), b"shared object")
 
-    def test_windows_stages_dxc_beside_each_test_binary_of_the_shards_crates_that_load_it(self):
+    def test_windows_sets_dxc_dir_env_for_shards_that_load_it_without_listing(self):
         workspace = crates(**{"shader-pipeline": [], "renderer": ["shader-pipeline"], "consumer": ["fixture"], "other": []})
         workspace["fixture"] = ci.Crate("fixture", "crates/fixture", frozenset({"renderer"}), frozenset())
         pipeline = ci.load_pipeline(PIPELINE.replace('name = "test"', 'name = "rust-test"'))
         job = next(job for job in pipeline.jobs if job.name == "rust-test")
-        unit = lambda binary: Path("target", "debug", "build", binary.split("::")[0], binary.replace("::", "-"), "out")
         with tempfile.TemporaryDirectory() as folder, patch.object(ci.sys, "platform", "win32"):
             runner = ci.Runner(Path(folder), {}, workspace)
-            def ran(command, log, listing=False):
+            seen = []
+            def ran(command, log, extra_env=None):
                 Path(log).touch()
-                if not listing:
-                    return 0
-                self.assertEqual(command[-4:], ["--list-type", "binaries-only", "--message-format", "json"])
-                binaries = [binary for name in shard for binary in (name, f"{name}::scene")]
-                return 0, ci.json.dumps({"rust-build-meta": {}, "rust-binaries": {
-                    binary: {"binary-id": binary, "binary-path": str(unit(binary) / "test.exe")} for binary in binaries}})
+                seen.append((command, extra_env))
+                return 0
 
-            with patch.object(ci, "stage_shader_compiler", return_value=0) as stage, patch.object(runner, "execute", side_effect=ran):
-                for shard, loading in [(["shader-pipeline"], ["shader-pipeline"]), (["other", "fixture"], ["fixture"]), (["consumer"], [])]:
+            with patch.object(ci, "fetch_shader_compiler", return_value=0) as fetch, patch.object(runner, "execute", side_effect=ran):
+                for shard, expects_dxc in [(["shader-pipeline"], True), (["other", "fixture"], True), (["consumer"], False)]:
                     with self.subTest(shard=shard):
-                        stage.reset_mock()
+                        fetch.reset_mock()
+                        seen.clear()
                         self.assertEqual(runner.run(ci.Decision(job, "run", crates=shard)).state, "pass")
-                        folders = sorted(unit(binary) for name in loading for binary in (name, f"{name}::scene"))
-                        self.assertEqual(stage.call_args.args[0] if stage.called else [], folders)
+                        self.assertEqual(len(seen), 1, "runs nextest once without a binaries-only listing pass")
+                        self.assertEqual(fetch.called, expects_dxc)
+                        if expects_dxc:
+                            self.assertIn(ci.SHADER_COMPILER_ENV, seen[0][1])
+                        else:
+                            self.assertIsNone(seen[0][1])
+
+    def test_windows_and_linux_cover_every_workspace_crate_without_duplicating_portable_ones(self):
+        pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
+        workspace = ci.crates_from_manifests(ROOT)
+        os_specific = ci.os_specific_crates(ROOT, workspace)
+        linux = ci.platform_crates(workspace, pipeline.platforms["linux"], pipeline.platforms, os_specific)
+        windows = ci.platform_crates(workspace, pipeline.platforms["windows"], pipeline.platforms, os_specific)
+        self.assertEqual(linux | windows, set(workspace), "every workspace crate is covered by Linux or Windows")
+        self.assertEqual(linux & windows, linux & os_specific, "only OS-conditional Linux crates run on both platforms")
+        self.assertGreater(len(linux - windows), 100, "pure OS-agnostic Linux crates are not duplicated on Windows")
+        self.assertIn("app-shell", linux & windows)
+        self.assertIn("platform", linux & windows)
+        self.assertIn("collector-capture", windows - linux)
+
+    def test_matrix_legs_sets_needs_nextest_only_for_nextest_jobs(self):
+        pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
+        decisions = [ci.Decision(job, "run", crates=["app-shell"]) if job.kind == "crates" else ci.Decision(job, "run")
+                     for job in pipeline.jobs]
+        workspace = ci.crates_from_manifests(ROOT)
+        legs = ci.matrix_legs(pipeline, decisions, workspace, ci.committed_weights())
+        for leg in legs:
+            jobs = leg["jobs"].split()
+            wants = any(name in ("rust-test", "rust-linux") for name in jobs)
+            self.assertEqual(bool(leg.get("needs_nextest")), wants, leg["name"])
 
 
 if __name__ == "__main__":

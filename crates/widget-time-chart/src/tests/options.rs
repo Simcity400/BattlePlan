@@ -42,24 +42,24 @@ proptest! {
 
     #[test]
     fn neither_an_axis_bound_nor_a_log_axis_changes_a_value_read_out_by_hover_or_screen_reader((m, _) in arb_chart(), at in 0i32..20_000, lo in -800i64..400, span in 1i64..4_000, log in any::<bool>()) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let hover = (H1936 + at).min(m.hour());
-        let plain = said(&kit, &with(&m, |s| s.axis = crate::AxisRule { full: s.axis.full, ..crate::AxisRule::default() }), hover);
+        let plain = said(kit, &with(&m, |s| s.axis = crate::AxisRule { full: s.axis.full, ..crate::AxisRule::default() }), hover);
         let bounded = with(&m, |s| {
             s.axis.min = Some(Fixed::integer(i128::from(lo)));
             s.axis.max = Some(Fixed::integer(i128::from(lo + span)));
             s.log = log;
         });
-        prop_assert_eq!(said(&kit, &bounded, hover), plain);
+        prop_assert_eq!(said(kit, &bounded, hover), plain);
     }
 
     #[test]
     fn a_log_axis_orders_points_as_the_linear_one_does(m in positive_chart(), at in 0i32..6_000) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let hover = (H1936 + at).min(m.hour());
         let state = ChartState { hover: Some(hover), ..ChartState::default() };
-        let linear = draw(&kit, &m, None, &state, 700.0, 300.0).layout;
-        let logged = draw(&kit, &with(&m, |s| s.log = true), None, &state, 700.0, 300.0).layout;
+        let linear = draw(kit, &m, None, &state, 700.0, 300.0).layout;
+        let logged = draw(kit, &with(&m, |s| s.log = true), None, &state, 700.0, 300.0).layout;
         prop_assert_eq!(logged.scale, Scale::Log);
         let ys = |l: &ChartLayout| l.hover.as_ref().map(|h| h.dots.iter().map(|d| (d.key.clone(), l.y_px(d.value))).collect::<Vec<_>>()).unwrap_or_default();
         let (a, b) = (ys(&linear), ys(&logged));

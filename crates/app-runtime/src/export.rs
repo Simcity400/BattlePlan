@@ -1225,7 +1225,11 @@ impl Setup for Machine {
     }
 
     fn text(&mut self) -> Arc<TextSystem> {
-        Arc::new(TextSystem::new())
+        Arc::new(if std::env::var_os("BATTLEPLAN_BUNDLED_FONTS").is_some_and(|v| !v.is_empty()) {
+            TextSystem::bundled_only()
+        } else {
+            TextSystem::new()
+        })
     }
 
     fn art(&mut self, reader: &crate::io::Reader, settings: &Settings, cache: &Path) -> Option<Arc<dyn Loader>> {

@@ -108,9 +108,23 @@ pub struct Compiler {
 }
 
 impl Compiler {
-    pub fn discover() -> Result<Self, String> {
+    pub fn discover_path() -> Result<std::path::PathBuf, String> {
         let exe = std::env::current_exe().map_err(|_| MISSING_COMPILER.to_owned())?;
-        Self::at(&exe.with_file_name(dxc::LIBRARY))
+        let beside = exe.with_file_name(dxc::LIBRARY);
+        if beside.is_file() {
+            return Ok(beside);
+        }
+        if let Some(dir) = std::env::var_os("BATTLEPLAN_SHADER_COMPILER_DIR") {
+            let configured = std::path::PathBuf::from(dir).join(dxc::LIBRARY);
+            if configured.is_file() {
+                return Ok(configured);
+            }
+        }
+        Ok(beside)
+    }
+
+    pub fn discover() -> Result<Self, String> {
+        Self::at(&Self::discover_path()?)
     }
 
     pub fn at(library: &Path) -> Result<Self, String> {

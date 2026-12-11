@@ -151,7 +151,8 @@ pub struct Driver {
 
 impl Driver {
     pub fn new(shell: &Shell, size: [u32; 2], pixels_per_point: f32, woken: Woken, instance: wgpu::Instance) -> Self {
-        Driver { target: Offscreen::new(shell.gpu(), size), window: Window { minimised: false, occluded: false, size }, popout: None, woken, instance, pixels_per_point, failing: 0, drawing: true }
+        let drawing = !std::env::var_os("BATTLEPLAN_HEADLESS_NO_DRAW").is_some_and(|v| !v.is_empty());
+        Driver { target: Offscreen::new(shell.gpu(), size), window: Window { minimised: false, occluded: false, size }, popout: None, woken, instance, pixels_per_point, failing: 0, drawing }
     }
 
     pub fn resize(&mut self, shell: &Shell, size: [u32; 2]) {
@@ -179,7 +180,7 @@ impl Driver {
                 self.failing -= 1;
                 shell.turn(input, &self.window, |_| None).0
             } else if !self.drawing {
-                shell.turn(input, &self.window, |_| None).0
+                shell.turn_without_draw(input, &self.window).0
             } else {
                 shell.turn_offscreen(input, &self.window, &self.target.texture).0
             };
@@ -214,6 +215,15 @@ impl Driver {
             }
             dt = 0.0;
         }
+    }
+
+    pub fn draw_once(&mut self, shell: &mut Shell, app: &mut Vec<app_state::app::AppEvent>, events: &mut Vec<egui::Event>) -> Result<(), String> {
+        let was = self.drawing;
+        self.drawing = true;
+        self.woken.wake_now();
+        let result = self.turn(shell, 0.0, app, events);
+        self.drawing = was;
+        result
     }
 
     pub fn shot(&self, shell: &Shell) -> Result<app_capture::Shot, String> {
@@ -296,7 +306,12 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::FailJobs(jobs) => shell.fail_jobs(jobs),
             Action::Scramble(seed) => shell.scramble(seed),
             Action::Timeout(turns) => driver.failing = turns,
-            Action::Draw(on) => driver.drawing = on,
+            Action::Draw(on) => {
+                if on && !driver.drawing {
+                    driver.woken.wake_now();
+                }
+                driver.drawing = on;
+            }
             Action::FullScreen(on) => shell.set_full_screen(on.then_some(crate::shell::FullScreen::Main)),
             Action::Until { label, frames } => {
                 let mut left = frames;
@@ -357,8 +372,16 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     app.push(app_state::app::AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: *token, why: crate::map::POPOUT_STOPPED.into() }));
                 }
             }
-            Action::Shot(path) => write_shot(&shell, &driver.shot(&shell)?, &path)?,
+            Action::Shot(path) => {
+                if !driver.drawing {
+                    driver.draw_once(&mut shell, &mut app, &mut events)?;
+                }
+                write_shot(&shell, &driver.shot(&shell)?, &path)?;
+            }
             Action::PopoutShot(path) => {
+                if !driver.drawing {
+                    driver.draw_once(&mut shell, &mut app, &mut events)?;
+                }
                 let shot = driver.popout_shot(&shell)?;
                 write_shot(&shell, &shot, &path)?;
             }
@@ -389,6 +412,9 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     if !app.is_empty() || !events.is_empty() {
         driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
     }
+    if run.shot.is_some() && !driver.drawing {
+        driver.draw_once(&mut shell, &mut app, &mut events)?;
+    }
     Ok(())
     };
     let played = play().and_then(|()| measured.print(&shell));
@@ -407,6 +433,10 @@ impl Woken {
     pub fn wake(&self) -> Arc<dyn Fn() + Send + Sync> {
         let woken = Arc::clone(&self.0);
         Arc::new(move || woken.store(true, std::sync::atomic::Ordering::Release))
+    }
+
+    pub fn wake_now(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
     }
 
     pub fn take(&self) -> bool {

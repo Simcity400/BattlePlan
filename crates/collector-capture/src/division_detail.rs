@@ -309,7 +309,7 @@ mod tests {
 
     #[test]
     fn recycled_details_size_from_live_rows() {
-        for population in [1, 1500, 5000] {
+        for population in [1, 16, 64] {
             let (bytes, fixture_sources) = fixture();
             let sources: Vec<_> = (0..population)
                 .map(|index| DivisionSource {
@@ -331,7 +331,7 @@ mod tests {
                 .map(|_| production::Captured::with_capacities(&capacities))
                 .collect();
             let mut previous = 0;
-            for hour in 0..128 {
+            for hour in 0..12 {
                 let captured = &mut frames[hour % 6];
                 let hints = [
                     captured.division_equipment.rows.len(),

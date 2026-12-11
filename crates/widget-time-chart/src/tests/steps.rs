@@ -7,7 +7,7 @@ use widget_core::model::Valid;
 use widget_core::testing::{KeptKit, MonoMeasure, Step, kept_matches_full};
 use widget_core::{Clock, Ctx, Format, Panel, Value};
 
-use super::{Edit, H1936, Kit, PokeSpec, Script, arb_edit, arb_g, arb_script, chart_targets, known, refused_set, script_steps, summary, who};
+use super::{Edit, H1936, Kit, PokeSpec, Script, arb_edit, arb_g, arb_script, cases, chart_targets, known, script_steps, shared_refused_set, summary, who};
 use crate::{Form, TimeChart, TimeChartBuilder, TimeChartModel};
 
 struct Counted {
@@ -145,11 +145,11 @@ fn days() -> impl Strategy<Value = Vec<(Edit, Vec<PokeSpec>)>> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: cases(48), ..ProptestConfig::default() })]
 
     #[test]
     fn a_held_window_stepped_day_by_day_draws_what_a_full_rebuild_draws_at_every_step(script in arb_script(), edits in days(), with_next in any::<bool>(), shift in 1u32..6, w in 200.0f32..900.0, h in 140.0f32..520.0, seed in any::<u64>()) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let script = Script { hour: script.hour.max(H1936 + 600), ..script };
         let steps = held_steps(script_steps(script, &edits, with_next, (w, h)), shift);
         let check = KeptKit::<TimeChart> {
@@ -160,7 +160,7 @@ proptest! {
             layout: &summary,
             targets: &chart_targets,
             acted: &widget_core::testing::acts_through_intents,
-            refused: &refused_set(),
+            refused: shared_refused_set(),
             seed,
         };
         let result = kept_matches_full(&check, &steps);

@@ -26,7 +26,7 @@ fn the_compiler_is_the_named_library_and_nothing_else() {
             Some(format!("{} has no DxcCreateInstance", dxc::LIBRARY).as_str())
         );
     }
-    let staged = std::env::current_exe().unwrap().with_file_name(dxc::LIBRARY);
+    let staged = Compiler::discover_path().unwrap();
     let loaded = || {
         #[cfg(windows)]
         let held = libloading::os::windows::Library::open_already_loaded(&staged).is_ok();
