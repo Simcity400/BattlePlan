@@ -79,12 +79,12 @@ fn the_header_collapses_in_its_four_stages_as_it_narrows() {
     assert_eq!(stages, sorted, "stages only grow as the width falls");
     assert_eq!(stages.first(), Some(&0));
     assert_eq!(stages.last(), Some(&crate::COUNTRY_FOLDED), "at the narrowest the country folds too, before the title is cut");
-    let tight = frame::layout(&c, 240.0, 300.0, true, &cx);
+    let tight = frame::layout(&c, 260.0, 300.0, true, &cx);
     let controls: Vec<FrameControl> = tight.controls.iter().map(|p| p.control).collect();
     assert_eq!(controls, vec![FrameControl::Country, FrameControl::Time, FrameControl::Menu], "the last full stage keeps the country and time icons and moves the view into the gear");
     assert_eq!(tight.folded, vec![FrameControl::ViewMenu], "the gear offers what the header folded away");
     assert_eq!(tight.icon.unwrap().x0, k.styles.frame.tight_pad_left, "the last stage tightens left padding to 8");
-    assert_eq!(tight.controls.last().unwrap().rect.x1, 240.0 - k.styles.frame.tight_pad_right, "the last stage tightens right padding to 4");
+    assert_eq!(tight.controls.last().unwrap().rect.x1, 260.0 - k.styles.frame.tight_pad_right, "the last stage tightens right padding to 4");
     let tiny = frame::layout(&c, 200.0, 300.0, true, &cx);
     assert_eq!(tiny.controls.iter().map(|p| p.control).collect::<Vec<_>>(), vec![FrameControl::Country, FrameControl::Menu], "below 230 px the time folds into the gear too");
     assert_eq!(tiny.folded, vec![FrameControl::ViewMenu, FrameControl::Time], "the gear offers the folded time");
@@ -213,7 +213,7 @@ fn a_live_time_chip_with_no_room_for_its_words_is_a_clock_with_the_live_dot_neve
         if text.is_none() {
             folded += 1;
             let r = mark.expect("a folded time chip keeps a mark");
-            assert_eq!(r.width(), k.styles.frame.time_icon_size, "at {w} px the folded live chip is a clock, not a {}-point dot", r.width());
+            assert!(r.width() > k.styles.frame.time_icon_size && r.height() == k.styles.frame.time_icon_size, "at {w} px the folded live chip is a clock beside its dot, not a {}-point dot alone", r.width());
             let mut out: Out<()> = Out::new();
             frame::marks(&c, &l, None, false, true, &cx, &mut out);
             let (build, _) = out.finish();

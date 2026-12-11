@@ -106,7 +106,8 @@ fn country_art_size(c: &CountryChip, form: Form, cx: &Ctx<'_>) -> Option<(f32, f
 fn mark_size(mark: Mark, f: &FrameStyle) -> f32 {
     match mark {
         Mark::Dot => f.live_dot_size,
-        Mark::Glyph(_) | Mark::LiveClock => f.time_icon_size,
+        Mark::Glyph(_) => f.time_icon_size,
+        Mark::LiveClock => f.time_icon_size + f32::midpoint(f.time_gap, 0.0) + f.live_dot_size,
         Mark::Spinner => f.spinner_size,
         Mark::None => 0.0,
     }
@@ -506,7 +507,8 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
                 } else {
                     rect.x0 + f.time_pad_left
                 };
-                centred_box(x, size, size)
+                let tall = if t.mark_in(content.busy, st.time) == Mark::LiveClock { f.time_icon_size } else { size };
+                centred_box(x, size, tall)
             });
             let dated = time_date(&t, st.time);
             let text = (!label.is_empty()).then(|| cx.shape(dated.as_ref().map_or(label.as_str(), |(lead, _)| lead.as_str()), f.time_font, None));
@@ -680,10 +682,10 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                     let form = if text.is_none() { Form::Icon } else { Form::Full };
                     let mark = content.time.map(|t| t.mark_in(content.busy, form));
                     if mark == Some(Mark::LiveClock) {
-                        icons::draw(out, key.child("mark"), *r, Icon::Clock, cx.ink(f.time_mark));
+                        icons::draw(out, key.child("mark"), Rect::from_size(r.x0, r.y0, f.time_icon_size, f.time_icon_size), Icon::Clock, cx.ink(f.time_mark));
                     }
                     let dot = match mark {
-                        Some(Mark::LiveClock) => Some(Rect::from_size(r.x1 - f.live_dot_size, r.y1 - f.live_dot_size, f.live_dot_size, f.live_dot_size)),
+                        Some(Mark::LiveClock) => Some(Rect::from_size(r.x1 - f.live_dot_size, (r.centre().y - f32::midpoint(f.live_dot_size, 0.0)).round(), f.live_dot_size, f.live_dot_size)),
                         Some(Mark::Dot) => Some(*r),
                         _ => None,
                     };
