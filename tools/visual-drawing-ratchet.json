@@ -1,20 +1,4 @@
 {
-  "crates/app-base/src/access.rs": {
-    "egui::Ui": 8
-  },
-  "crates/app-base/src/shield_flag.rs": {
-    "egui::Painter": 1
-  },
-  "crates/app-base/src/style.rs": {
-    "FamilyStyles::at": 1,
-    "styles.chrome": 1,
-    "styles.frame": 1,
-    "tokens.colour": 2,
-    "tokens.motion": 1,
-    "tokens.radius": 1,
-    "tokens.space": 3,
-    "tokens.type_scale": 1
-  },
   "crates/app-base/src/usage.rs": {
     "tokens.colour": 1
   },

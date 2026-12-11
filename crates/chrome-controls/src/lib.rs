@@ -7,6 +7,7 @@ pub mod menu;
 pub mod radio;
 pub mod segmented;
 pub mod status;
+pub mod style;
 pub mod switch;
 pub mod text;
 pub mod tip;
