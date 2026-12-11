@@ -49,6 +49,12 @@ pub const AWAITING: &str = "Awaiting choice";
 pub const EXPIRED: &str = "Expired without a choice";
 pub const NO_OPTIONS: &str = "The event offers no choice";
 pub const UNSEEN: &str = "The recording does not show whether this event waited for a choice";
+pub const STOPPED: &str = "The recording stopped following this event before it was answered or expired";
+pub const UNSEEN_END: &str = "The recording did not see this event answered or expire";
+
+pub fn past_due(due: i64, hour: i64) -> bool {
+    due.div_euclid(24) < hour.div_euclid(24)
+}
 pub const NO_OPTION: &str = "The chosen option was not recorded";
 pub const NO_PLACE: &str = "No target state";
 pub const PLACE_NOT_RECORDED: &str = "Target state not recorded";
@@ -1788,6 +1794,40 @@ impl FeedLog {
 }
 
 impl FeedLog {
+    fn lose_track(&mut self, why: &str, lost: impl Fn(u64) -> bool) {
+        if self.which != Which::Choices {
+            return;
+        }
+        let awaiting: Vec<u64> = self
+            .open
+            .iter()
+            .filter(|&(&(generation, _), id)| lost(generation) && self.occurrences.get(id).is_some_and(|o| o.card_status == Some(CardStatus::Active) && o.unread.is_none()))
+            .map(|(_, &id)| id)
+            .collect();
+        for id in awaiting {
+            if let Some(occurrence) = self.occurrences.get_mut(&id) {
+                occurrence.unread = Some(why.to_owned());
+                occurrence.touched = true;
+            }
+        }
+        self.settle();
+    }
+
+    fn overdue(&mut self, hour: i32) {
+        let lost: Vec<u64> = self
+            .occurrences
+            .iter()
+            .filter(|(_, o)| o.card_status == Some(CardStatus::Active) && o.unread.is_none() && matches!(o.cells[choice::EXPIRES], Cell::Int(due) if past_due(due, i64::from(hour))))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in lost {
+            if let Some(occurrence) = self.occurrences.get_mut(&id) {
+                occurrence.unread = Some(UNSEEN_END.to_owned());
+                occurrence.touched = true;
+            }
+        }
+    }
+
     fn pending(&mut self, hour: i32, history: &In<'_>) {
         if history.complete() && history.touched().is_empty() && !(history.whole && !history.resumed) {
             return;
@@ -1852,6 +1892,8 @@ impl Stream for FeedLog {
         self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
+            let world = self.history.decode_pack(&at.input(CHOICE_HISTORY)).ok().map(|pack| pack.generation);
+            self.lose_track(STOPPED, |generation| Some(generation) != world);
             self.reset();
         }
         self.first.get_or_insert(at.hour);
@@ -1902,12 +1944,14 @@ impl Stream for FeedLog {
         }
         if self.which == Which::Choices {
             self.pending(at.hour, &at.input(CHOICE_HISTORY));
+            self.overdue(at.hour);
         }
         self.settle();
     }
 
     fn gap(&mut self, hour: i32, reason: &str) {
         self.out.begin(hour);
+        self.lose_track(&format!("Feed events were not recorded from {}", format_date_time(hour)), |_| true);
         self.reset();
         self.out.dark(Dark::Gap(Arc::from(reason)));
     }

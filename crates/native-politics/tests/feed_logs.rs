@@ -231,13 +231,15 @@ fn feed(hour: u32) -> Vec<FeedEventRow> {
         ],
         3 => vec![FeedEventRow { option: Some(1), instance: Some(FLOOD), ..edge(4, h, feed_logs::EVENT_OPTION, KRR, MNN, "synth_event_flood") }],
         5 => vec![FeedEventRow { opener: Some(1), ..edge(5, h, feed_logs::COMPLETED, KRR, 0, "synth_dec_bridge") }, FeedEventRow { instance: Some(COMET), ..edge(6, h, feed_logs::NEWS_EVENT, 0, KRR, "synth_news_comet") }],
-        11 => vec![FeedEventRow { opener: Some(3), ..edge(7, h, feed_logs::CANCELLED, MNN, KRR, "synth_dec_border") }],
+        7 => vec![FeedEventRow { instance: Some(STRANDED), ..edge(12, h, feed_logs::SCRIPT_EVENT, KRR, MNN, "synth_event_flood") }],
+        11 => vec![FeedEventRow { generation: LOADED, opener: Some(3), ..edge(7, h, feed_logs::CANCELLED, MNN, KRR, "synth_dec_border") }],
         _ => Vec::new(),
     }
 }
 
 const FLOOD: u32 = 70;
 const COMET: u32 = 71;
+const STRANDED: u32 = 72;
 const FLOOD_DUE: i32 = 40;
 
 fn pending(sequence: u64, hour: i32, source: EventFeedSource, instance: u32, change: Option<EventFeedScriptChange>) -> EventFeedEvent {
@@ -253,7 +255,19 @@ fn pending(sequence: u64, hour: i32, source: EventFeedSource, instance: u32, cha
     }
 }
 
+const LOADED: u64 = 2;
+
 fn history(hour: u32) -> Vec<EventFeedHistoryRow> {
+    let mut packs = history_in(hour);
+    if hour >= 10 {
+        for pack in &mut packs {
+            pack.generation = LOADED;
+        }
+    }
+    packs
+}
+
+fn history_in(hour: u32) -> Vec<EventFeedHistoryRow> {
     let h = i32::try_from(hour).unwrap();
     let stored = |sequence, instance, due_hour| pending(sequence, h, EventFeedSource::ScriptState, instance, Some(EventFeedScriptChange::PendingStored { due_hour }));
     let removed = |sequence, instance| pending(sequence, h, EventFeedSource::ScriptState, instance, Some(EventFeedScriptChange::PendingRemoved));
@@ -262,6 +276,7 @@ fn history(hour: u32) -> Vec<EventFeedHistoryRow> {
         3 => vec![history_pack(h, vec![pending(4, h, EventFeedSource::EventOption, FLOOD, None), removed(102, FLOOD)])],
         5 => vec![history_pack(h, vec![stored(103, COMET, 6)])],
         6 => vec![history_pack(h, vec![removed(104, COMET)])],
+        7 => vec![history_pack(h, vec![stored(105, STRANDED, 400)])],
         2 => vec![history_pack(
             h,
             vec![
@@ -412,6 +427,14 @@ fn politics_event_choices_log_each_fired_event_with_its_chosen_option() {
     assert!(matches!(&comet.cells[choice::OPTION], Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == feed_logs::EXPIRED), "removed by the game with no option taken");
     assert_eq!((comet.cells[choice::RESOLVED].clone(), comet.cells[choice::EXPIRES].clone()), (Cell::Int(6), Cell::Int(6)));
     assert_eq!(comet.children.iter().map(|child| words(&child.cells[choice::NAME])).collect::<Vec<_>>(), [Some("News event fired".to_owned()), Some("Expired".to_owned())]);
+
+    let stranded = |page: &Page| page.rows.iter().find(|row| row.occurrence.born == 7).map(|row| row.occurrence.cells[choice::OPTION].clone());
+    assert_eq!(why(&stranded(&baked.page(7, all())).unwrap()).as_deref(), Some(feed_logs::AWAITING), "awaiting while the recording watches");
+    assert!(
+        matches!(stranded(&baked.page(12, all())), Some(Cell::Text(TextValue::NotRecorded(why))) if why.as_str().starts_with("Feed events were not recorded from")),
+        "once the recording stops reading the game, an event it never saw answered or expire is not recorded, never still awaiting: {:?}", stranded(&baked.page(12, all()))
+    );
+    assert!(feed_logs::past_due(23, 24) && !feed_logs::past_due(0, 23), "the game removes an unanswered event at its first daily check after the day it falls due");
 }
 
 const ENVOY_TITLE: &str = "[From.GetNameDef] Sends an Envoy";
@@ -740,6 +763,12 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert_eq!(widget_models::table::exact_text(&waited, row, waited.column("choice").unwrap()), feed_logs::AWAITING, "the game holds it for a choice");
     assert_eq!(tip(&waited, row, native_politics::feed_log_views::SINCE_FIRED).as_deref(), Some("Under a day"), "aged to the hour shown");
     assert_eq!(tip(&waited, row, native_politics::feed_log_views::EXPIRES), Some(format!("{} \u{b7} today", widget_data::date::format_day(6))), "and when the game lets it expire");
+    let later = shown(&CHOICES_VIEW, &waiting, labels(&campaign, 3), 30);
+    let row = comet(&later);
+    assert!(
+        matches!(later.rows().cell(row, later.column("choice").unwrap()), widget_models::table::TableCell::Text(TextValue::NotRecorded(why), _) if why.as_str() == feed_logs::UNSEEN_END),
+        "shown on a day after it fell due, an event the log never saw removed is not recorded, since the game removes it by then: {:?}", later.rows().cell(row, later.column("choice").unwrap())
+    );
     let page = choices.page(13, all());
     let ended = shown(&CHOICES_VIEW, &page, labels(&campaign, 3), 13);
     let row = comet(&ended);
