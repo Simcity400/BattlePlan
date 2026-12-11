@@ -131,6 +131,21 @@ impl Entries {
         }
     }
 
+    fn for_each_uncached(&self, mut visit: impl FnMut(&str, &str)) {
+        match self {
+            Self::Compressed(table) => table.for_each_uncached(|key, value| {
+                if let (Ok(key), Ok(value)) = (std::str::from_utf8(key), std::str::from_utf8(value)) {
+                    visit(key, value);
+                }
+            }),
+            _ => {
+                for (key, value) in self.iter() {
+                    visit(key, value);
+                }
+            }
+        }
+    }
+
     #[cfg(test)]
     fn insert(&mut self, key: String, value: String) {
         if !matches!(self, Self::Read(_)) {
@@ -170,6 +185,10 @@ impl Localisation {
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.entries.iter()
+    }
+
+    pub fn for_each_uncached(&self, visit: impl FnMut(&str, &str)) {
+        self.entries.for_each_uncached(visit);
     }
 
     pub fn keep(&self, out: &mut Vec<u8>) {

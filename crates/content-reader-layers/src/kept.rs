@@ -222,24 +222,22 @@ struct CompressedBlock {
 static KEPT_ZSTD: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("kept-table");
 
 impl CompressedBlock {
-    fn decode(&self, pool: &[u8]) -> &[u8] {
-        self.decoded.get_or_init(|| {
-            let slice = &pool[self.compressed_start as usize..self.compressed_end as usize];
-            let Ok(mut decompressor) = engine_allocation::zstd::Decompressor::new(&KEPT_ZSTD) else {
-                return Box::new([]);
-            };
-            let mut out = vec![0u8; self.uncompressed_len as usize];
-            let Ok(len) = decompressor.decompress(&mut out, slice) else {
-                return Box::new([]);
-            };
-            out.truncate(len);
-            out.into_boxed_slice()
-        })
+    fn decode_into(&self, pool: &[u8], out: &mut Vec<u8>) {
+        out.clear();
+        let slice = &pool[self.compressed_start as usize..self.compressed_end as usize];
+        let Ok(mut decompressor) = engine_allocation::zstd::Decompressor::new(&KEPT_ZSTD) else {
+            return;
+        };
+        out.resize(self.uncompressed_len as usize, 0);
+        let Ok(len) = decompressor.decompress(out, slice) else {
+            out.clear();
+            return;
+        };
+        out.truncate(len);
     }
 
-    fn slot(&self, pool: &[u8], slot: usize) -> Option<&[u8]> {
-        let bytes = self.decode(pool);
-        let data = usize::from(self.len) * 8;
+    fn slot_in<'a>(bytes: &'a [u8], len: u16, slot: usize) -> Option<&'a [u8]> {
+        let data = usize::from(len) * 8;
         let end = |at: usize| -> Option<usize> {
             let off = at.checked_mul(4)?;
             let raw = u32::from_le_bytes(bytes.get(off..off + 4)?.try_into().ok()?);
@@ -251,6 +249,18 @@ impl CompressedBlock {
         };
         let stop = end(slot)?;
         bytes.get(data.checked_add(start)?..data.checked_add(stop)?)
+    }
+
+    fn decode(&self, pool: &[u8]) -> &[u8] {
+        self.decoded.get_or_init(|| {
+            let mut out = Vec::new();
+            self.decode_into(pool, &mut out);
+            out.into_boxed_slice()
+        })
+    }
+
+    fn slot(&self, pool: &[u8], slot: usize) -> Option<&[u8]> {
+        Self::slot_in(self.decode(pool), self.len, slot)
     }
 
     fn key(&self, pool: &[u8], index: usize) -> Option<&[u8]> {
@@ -578,6 +588,76 @@ impl CompressedTable {
             long_at: 0,
         }
     }
+
+    pub fn for_each_uncached(&self, mut visit: impl FnMut(&[u8], &[u8])) {
+        struct Cursor<'a> {
+            group: &'a BlockGroup,
+            pool: &'a [u8],
+            block: usize,
+            local: usize,
+            buf: Vec<u8>,
+        }
+        impl<'a> Cursor<'a> {
+            fn new(group: &'a BlockGroup, pool: &'a [u8]) -> Self {
+                let mut cursor = Self { group, pool, block: 0, local: 0, buf: Vec::new() };
+                cursor.load_block();
+                cursor
+            }
+            fn load_block(&mut self) {
+                if let Some(block) = self.group.blocks.get(self.block) {
+                    if let Some(cached) = block.decoded.get() {
+                        self.buf.clear();
+                        self.buf.extend_from_slice(cached);
+                    } else {
+                        block.decode_into(self.pool, &mut self.buf);
+                    }
+                } else {
+                    self.buf.clear();
+                }
+            }
+            fn current(&self) -> Option<(&[u8], &[u8])> {
+                let block = self.group.blocks.get(self.block)?;
+                let key = CompressedBlock::slot_in(&self.buf, block.len, 2 * self.local)?;
+                let value = CompressedBlock::slot_in(&self.buf, block.len, 2 * self.local + 1)?;
+                Some((key, value))
+            }
+            fn advance(&mut self) {
+                let Some(block) = self.group.blocks.get(self.block) else {
+                    return;
+                };
+                self.local += 1;
+                if self.local >= usize::from(block.len) {
+                    self.block += 1;
+                    self.local = 0;
+                    self.load_block();
+                }
+            }
+        }
+        let mut short = Cursor::new(&self.0.short, &self.0.compressed_pool);
+        let mut long = Cursor::new(&self.0.long, &self.0.compressed_pool);
+        loop {
+            match (short.current(), long.current()) {
+                (Some(s), Some(l)) => {
+                    if s.0 <= l.0 {
+                        visit(s.0, s.1);
+                        short.advance();
+                    } else {
+                        visit(l.0, l.1);
+                        long.advance();
+                    }
+                }
+                (Some(s), None) => {
+                    visit(s.0, s.1);
+                    short.advance();
+                }
+                (None, Some(l)) => {
+                    visit(l.0, l.1);
+                    long.advance();
+                }
+                (None, None) => break,
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -645,6 +725,15 @@ mod tests {
         let raw_bytes: usize = entries.iter().map(|(k, v)| k.len() + v.len()).sum();
         assert!(table.compressed_bytes() < raw_bytes, "compressed table shrinks repeated strings");
         assert_eq!(table.decoded_blocks(), (0, 0));
+
+        let mut streamed: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        table.for_each_uncached(|k, v| streamed.push((k.to_vec(), v.to_vec())));
+        assert_eq!(streamed.len(), entries.len());
+        for ((k, v), (ek, ev)) in streamed.iter().zip(entries.iter()) {
+            assert_eq!(k.as_slice(), ek.as_bytes());
+            assert_eq!(v.as_slice(), ev.as_bytes());
+        }
+        assert_eq!(table.decoded_blocks(), (0, 0), "uncached walk leaves every block compressed");
 
         assert_eq!(table.get(b"KEY_0001"), Some(entries[1].1.as_bytes()));
         assert_eq!(table.get(b"KEY_0254"), Some(entries[254].1.as_bytes()));

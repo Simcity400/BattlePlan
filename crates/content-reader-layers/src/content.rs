@@ -1924,7 +1924,7 @@ impl ResolvedLayer {
         Ok(facts
             .layer()
             .find(path)?
-            .map(|(real, file)| (real.clone(), file)))
+            .map(|(real, file)| (real.to_vec(), file)))
     }
 
     fn fact_listing_refusal(&self, prefix: &[u8], suffixes: &[String]) -> Option<io::Error> {
@@ -1986,8 +1986,7 @@ impl ResolvedLayer {
             .as_ref()
             .and_then(|facts| facts.layer().paths().ok())
             .into_iter()
-            .flatten()
-            .map(Vec::as_slice);
+            .flatten();
         facts.chain(self.files.keys().map(AsRef::as_ref))
     }
 
@@ -4610,6 +4609,10 @@ impl ResolvedLayers {
         }
     }
 
+    pub fn all_carried(&self) -> bool {
+        !self.layers.is_empty() && self.layers.iter().all(|layer| layer.facts.is_some())
+    }
+
     pub fn presentation(&self) -> &ResolvedLayers {
         self.presentation.as_deref().unwrap_or(self)
     }
@@ -5159,7 +5162,7 @@ fn listed_files(
         && let Ok(carried) = facts.layer().paths()
     {
         for path in carried {
-            admit(path.clone())?;
+            admit(path.to_vec())?;
         }
     }
     match &layer.source {

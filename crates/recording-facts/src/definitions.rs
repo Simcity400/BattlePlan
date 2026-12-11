@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use content_reader_defines::defines::Defines;
 use content_reader_focus::focus::{Database as FocusDatabase, Focuses};
@@ -18,7 +18,7 @@ use content_reader_politics::faction_templates::{Catalog as FactionTemplates, Fa
 use content_reader_politics::faction_upgrades::Catalog as FactionUpgrades;
 use content_reader_script::localization_binding::BoundLocalization;
 use content_reader_politics::idea_names::{self, CountryLook, IdeaCountry};
-use content_reader_politics::ideas::{Idea, IdeaCategory as AuthoredCategory, IdeaContent, IdeaTags};
+use content_reader_politics::ideas::{CharacterCatalogue, Idea, IdeaCatalogue, IdeaCategory as AuthoredCategory, IdeaContent, IdeaTags};
 use content_reader_politics::names::NameLists;
 use content_reader_script::sub_units::{SubUnit as UnitIndex, SubUnits};
 use content_reader_country_names::country_names::{CountryNames, NamingAppearance, NamingRows, naming_operands};
@@ -44,8 +44,14 @@ use engine_executable::executable_tables::{self, Tables};
 
 type Loaded<T> = OnceLock<Result<T, String>>;
 
-fn loaded<T>(held: &Loaded<T>, load: impl FnOnce() -> Result<T, String>) -> Result<&T, String> {
-    held.get_or_init(load).as_ref().map_err(Clone::clone)
+fn loaded<'a, T>(from: &dyn Holder, held: &'a Loaded<T>, load: impl FnOnce() -> Result<T, String>) -> Result<&'a T, String> {
+    held.get_or_init(|| {
+        let result = load();
+        from.release_if_unheld();
+        result
+    })
+    .as_ref()
+    .map_err(Clone::clone)
 }
 
 fn text_of(bytes: &[u8], what: &str) -> Result<String, String> {
@@ -56,13 +62,11 @@ pub trait Holder {
     fn layers(&self) -> Result<&ResolvedLayers, String>;
     fn tables(&self) -> Option<Tables>;
     fn localisation(&self) -> Result<&Localisation, String>;
-    fn idea_tags(&self) -> Result<&IdeaTags, String> {
-        Ok(&self.ideas()?.tags)
-    }
-    fn ideas(&self) -> Result<&IdeaContent, String>;
-    fn characters(&self) -> Result<&Characters, String>;
-    fn names(&self) -> Result<&NameLists, String>;
-    fn events(&self) -> Result<&LazyEvents, String>;
+    fn idea_tags(&self) -> Result<&IdeaTags, String>;
+    fn ideas(&self) -> Result<Arc<IdeaCatalogue>, String>;
+    fn characters(&self) -> Result<Arc<CharacterCatalogue>, String>;
+    fn names(&self) -> Result<Arc<NameLists>, String>;
+    fn events(&self) -> Result<Arc<LazyEvents>, String>;
     fn refused(&self, _why: &str, _token: &str) {}
     fn release_if_unheld(&self) {}
 }
@@ -271,7 +275,7 @@ pub struct Decoded {
 
 impl Decoded {
     pub fn agency_upgrades(&self, from: &dyn Holder) -> Result<Vec<dataset::definitions::AgencyUpgradeBranch>, String> {
-        loaded(&self.agency_upgrades, || {
+        loaded(from, &self.agency_upgrades, || {
             let layers = from.layers()?;
             let read = scripted(from, || content_reader_military::intelligence::read_agency_upgrades(layers))?
                 .map_err(|error| format!("The recording's agency upgrade definitions are unreadable: {error}"))?;
@@ -299,7 +303,7 @@ impl Decoded {
     }
 
     pub fn factory_buildings(&self, from: &dyn Holder) -> Result<Vec<dataset::definitions::FactoryBuilding>, String> {
-        loaded(&self.factory_buildings, || {
+        loaded(from, &self.factory_buildings, || {
             let buildings = self.buildings(from)?;
             Ok(buildings
                 .declaration_order
@@ -328,7 +332,7 @@ impl Decoded {
     }
 
     pub fn doctrines(&self, from: &dyn Holder) -> Result<&Doctrines, String> {
-        loaded(&self.doctrines, || {
+        loaded(from, &self.doctrines, || {
             let layers = from.layers()?;
             scripted(from, || content_reader_military::doctrines::read(layers))?.map_err(|error| format!("The recording's doctrine definitions are unreadable: {error}"))
         })
@@ -377,7 +381,7 @@ impl Decoded {
     }
 
     pub fn technologies(&self, from: &dyn Holder) -> Result<&Technologies, String> {
-        loaded(&self.technologies, || {
+        loaded(from, &self.technologies, || {
             let layers = from.layers()?;
             scripted(from, || Technologies::read(layers))?
         })
@@ -407,14 +411,14 @@ impl Decoded {
     }
 
     pub fn defines(&self, from: &dyn Holder) -> Result<&Defines, String> {
-        loaded(&self.defines, || {
+        loaded(from, &self.defines, || {
             let layers = from.layers()?;
             scoped(from, || content_reader_defines::defines::for_layers(layers)).map_err(|error| format!("The recording's defines are unreadable: {error}"))
         })
     }
 
     pub fn leaders(&self, from: &dyn Holder) -> Result<&Leaders<String>, String> {
-        loaded(&self.leaders, || {
+        loaded(from, &self.leaders, || {
             let layers = from.layers()?;
             let terrain = self.terrains(from).ok();
             let terrain = |name: &str| terrain?.categories.iter().find(|category| category.name.eq_ignore_ascii_case(name.as_bytes())).and_then(|category| String::from_utf8(category.name.clone()).ok());
@@ -423,7 +427,7 @@ impl Decoded {
     }
 
     pub fn decisions(&self, from: &dyn Holder) -> Result<&Arc<Decisions>, String> {
-        loaded(&self.decisions, || {
+        loaded(from, &self.decisions, || {
             let layers = from.layers()?;
             scripted(from, || content_reader_politics::decisions::read_shared(layers))?.map_err(|error| format!("The recording's decisions are unreadable: {error}"))
         })
@@ -431,14 +435,14 @@ impl Decoded {
 
     pub fn focuses_in(&self, from: &dyn Holder, continuous: bool) -> Result<&Focuses, String> {
         if continuous {
-            loaded(&self.continuous_focuses, || {
+            loaded(from, &self.continuous_focuses, || {
                 let layers = from.layers()?;
                 scripted(from, || content_reader_focus::focus::read_database(layers, FocusDatabase::Continuous))?
                     .map(|(focuses, _)| focuses)
                     .map_err(|error| format!("The recording's continuous focuses are unreadable: {error}"))
             })
         } else {
-            loaded(&self.focuses, || {
+            loaded(from, &self.focuses, || {
                 let layers = from.layers()?;
                 scripted(from, || content_reader_focus::focus::read_national(layers))?
                     .map(|(focuses, _)| focuses)
@@ -448,16 +452,14 @@ impl Decoded {
     }
 
     pub fn sprites(&self, from: &dyn Holder) -> Result<&SpriteSet, String> {
-        loaded(&self.sprites, || {
+        loaded(from, &self.sprites, || {
             let layers = from.layers()?;
-            let result = scoped(from, || content_reader_gfx::gfx::read(layers)).map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"));
-            from.release_if_unheld();
-            result
+            scoped(from, || content_reader_gfx::gfx::read(layers)).map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"))
         })
     }
 
     pub fn equipment(&self, from: &dyn Holder) -> Result<&Arc<Equipment>, String> {
-        loaded(&self.equipment, || {
+        loaded(from, &self.equipment, || {
             let layers = from.layers()?;
             let db = scripted(from, || Equipment::shared_complete(layers))?.map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))?;
             if let Some(why) = &db.lost {
@@ -468,14 +470,14 @@ impl Decoded {
     }
 
     pub fn sub_units(&self, from: &dyn Holder) -> Result<&SubUnits, String> {
-        loaded(&self.sub_units, || {
+        loaded(from, &self.sub_units, || {
             let layers = from.layers()?;
             scripted(from, || content_reader_key_names::unit_leader::sub_units(layers))?.map_err(|error| format!("The recording's sub-unit definitions are unreadable: {error}"))
         })
     }
 
     fn sub_unit_needs(&self, from: &dyn Holder) -> Result<&SubUnitNeeds, String> {
-        loaded(&self.sub_unit_needs, || {
+        loaded(from, &self.sub_unit_needs, || {
             let layers = from.layers()?;
             let equipment = self.equipment(from)?;
             scripted(from, || SubUnitNeeds::read(layers, equipment))?.map_err(|error| format!("The recording's sub-unit equipment needs are unreadable: {error}"))
@@ -483,7 +485,7 @@ impl Decoded {
     }
 
     fn naval_orders(&self, from: &dyn Holder) -> Result<&BTreeMap<String, u32>, String> {
-        loaded(&self.naval_orders, || {
+        loaded(from, &self.naval_orders, || {
             let units = self.sub_units(from)?;
             if let Some(gap) = units.gap() {
                 return Err(format!("The recording's sub-unit content order is uncertain: {gap}"));
@@ -507,14 +509,14 @@ impl Decoded {
     }
 
     fn special_projects(&self, from: &dyn Holder) -> Result<&SpecialProjects, String> {
-        loaded(&self.special_projects, || {
+        loaded(from, &self.special_projects, || {
             let layers = from.layers()?;
             scripted(from, || SpecialProjects::read(layers))?.map_err(|error| format!("The recording's special project definitions are unreadable: {error}"))
         })
     }
 
     pub fn faction_upgrades(&self, from: &dyn Holder) -> Result<&Arc<FactionUpgrades>, String> {
-        loaded(&self.faction_upgrades, || {
+        loaded(from, &self.faction_upgrades, || {
             let layers = from.layers()?;
             scripted(from, || content_reader_politics::faction_upgrades::cached(layers))?.map_err(|error| format!("The recording's faction upgrade definitions are unreadable: {error}"))
         })
@@ -537,7 +539,7 @@ impl Decoded {
     }
 
     pub fn faction_template(&self, from: &dyn Holder, template: &str, token_of: &mut TokenOf<'_>) -> Result<Option<String>, String> {
-        let templates = loaded(&self.faction_templates, || {
+        let templates = loaded(from, &self.faction_templates, || {
             let layers = from.layers()?;
             scripted(from, || layers.faction_templates())?
         })?;
@@ -547,12 +549,12 @@ impl Decoded {
 
     pub fn idea(&self, from: &dyn Holder, token: &str) -> Result<Option<dataset::definitions::Idea>, String> {
         let ideas = from.ideas()?;
-        Ok(idea_of(from, ideas, token)?.map(|idea| dataset::definitions::Idea { name_key: idea.name.clone().filter(|name| !name.is_empty()), law: idea.law, slot: idea.group.clone() }))
+        Ok(idea_of(from, &ideas.ideas, token)?.map(|idea| dataset::definitions::Idea { name_key: idea.name.clone().filter(|name| !name.is_empty()), law: idea.law, slot: idea.group.clone() }))
     }
 
     pub fn idea_name(&self, from: &dyn Holder, query: dataset::definitions::IdeaNameQuery<'_>) -> Result<Option<dataset::definitions::IdeaName>, String> {
         let ideas = from.ideas()?;
-        if idea_of(from, ideas, query.token)?.is_none() {
+        if idea_of(from, &ideas.ideas, query.token)?.is_none() {
             return Ok(None);
         }
         let names = from.names()?;
@@ -564,7 +566,7 @@ impl Decoded {
             civil_war: query.civil_war.ok_or("whether the country is in a civil war is not recorded"),
         };
         let country = IdeaCountry { tag: query.tag, slot: query.slot, look: Some(look) };
-        Ok(Some(match idea_names::idea_name(ideas, names, localisation, query.token, country)? {
+        Ok(Some(match idea_names::idea_name(&ideas.ideas, &names, localisation, query.token, country)? {
             idea_names::IdeaName::Key(key) => dataset::definitions::IdeaName::Key(key),
             idea_names::IdeaName::Generated(name) => dataset::definitions::IdeaName::Generated(name),
         }))
@@ -707,7 +709,7 @@ impl Decoded {
 
     pub fn idea_icon(&self, from: &dyn Holder, token: &str, character: Option<&str>, tag: Option<&str>) -> Result<Option<IconAsset>, String> {
         let ideas = from.ideas()?;
-        let idea = idea_of(from, ideas, token)?;
+        let idea = idea_of(from, &ideas.ideas, token)?;
         let sprites = self.sprites(from)?;
         if let Some(idea) = idea {
             for name in idea.sprite_candidates(tag) {
@@ -718,7 +720,7 @@ impl Decoded {
             return Ok(None);
         }
         let characters = from.characters()?;
-        let role = advisor_of(from, characters, token).ok().flatten();
+        let role = advisor_of(from, &characters.characters, token).ok().flatten();
         let advisor = character.filter(|text| !text.is_empty()).or_else(|| role.map(|role| role.character.as_str()));
         if let Some(script_token) = advisor
             && let Some(info) = self.character_info(from, script_token)?
@@ -735,7 +737,7 @@ impl Decoded {
 
     pub fn idea_description_key(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
         let ideas = from.ideas()?;
-        let idea = idea_of(from, ideas, token)?;
+        let idea = idea_of(from, &ideas.ideas, token)?;
         let localisation = from.localisation()?;
         let base = idea.map_or(token, |idea| idea.token.as_str());
         let own = format!("{base}_desc");
@@ -753,8 +755,8 @@ impl Decoded {
 
     pub fn character_info(&self, from: &dyn Holder, script_token: &str) -> Result<Option<CharacterInfo>, String> {
         let characters = from.characters()?;
-        let name_lookup = characters.name(script_token);
-        let portrait_lookup = characters.portraits(script_token);
+        let name_lookup = characters.characters.name(script_token);
+        let portrait_lookup = characters.characters.portraits(script_token);
         if matches!((&name_lookup, &portrait_lookup), (Ok(None), Ok(None))) {
             return Ok(None);
         }
@@ -800,7 +802,7 @@ impl Decoded {
 
     pub fn advisor_character(&self, from: &dyn Holder, idea_token: &str) -> Result<Option<Advisor>, String> {
         let characters = from.characters()?;
-        advisor_of(from, characters, idea_token).map(|found| found.map(|role| Advisor { character: role.character.clone(), slot: role.slot.clone() }))
+        advisor_of(from, &characters.characters, idea_token).map(|found| found.map(|role| Advisor { character: role.character.clone(), slot: role.slot.clone() }))
     }
 
     pub fn special_project(&self, from: &dyn Holder, token: &str, tag: Option<&str>) -> Result<Option<SpecialProjectInfo>, String> {
@@ -888,7 +890,7 @@ pub const FOLDER_BY_TRIGGER: &str = "This technology's research folder is decide
 
 pub(crate) struct Recorded {
     content: Arc<crate::content::Content>,
-    decoded: Decoded,
+    decoded: RwLock<Arc<Decoded>>,
 }
 
 fn building_of(building: &BuildingType) -> Building {
@@ -940,7 +942,7 @@ impl NamingRows for LookChain<'_> {
 
 impl Decoded {
     fn read<'d, T>(&self, from: &dyn Holder, held: &'d Loaded<T>, what: &str, read: impl FnOnce(&content_reader_layers::ResolvedLayers) -> std::io::Result<T>) -> Result<&'d T, String> {
-        loaded(held, || {
+        loaded(from, held, || {
             let layers = from.layers()?;
             scripted(from, || read(layers))?.map_err(|error| format!("The recording's {what} are unreadable: {error}"))
         })
@@ -948,7 +950,9 @@ impl Decoded {
 
     fn goals(&self, from: &dyn Holder) -> Result<Arc<Goals>, String> {
         let layers = from.layers()?;
-        scripted(from, || content_reader_politics::faction_goals::cached(layers))?
+        let result = scripted(from, || content_reader_politics::faction_goals::cached(layers))?;
+        from.release_if_unheld();
+        result
     }
 
     fn regions(&self, from: &dyn Holder) -> Result<&StrategicRegions, String> {
@@ -1250,7 +1254,7 @@ impl Decoded {
 
     pub fn air_archetype_order(&self, from: &dyn Holder, archetype: &str) -> Result<Option<u32>, String> {
         use content_reader_key_names::unit_leader::AirWings as _;
-        let orders = loaded(&self.air_orders, || {
+        let orders = loaded(from, &self.air_orders, || {
             let units = self.sub_units(from)?;
             if let Some(gap) = units.gap() {
                 return Err(format!("The recording's sub-unit content order is uncertain: {gap}"));
@@ -1421,7 +1425,7 @@ impl Decoded {
     }
 
     pub fn war_goal_name_prefix(&self, from: &dyn Holder, goal_type: &str) -> Result<String, String> {
-        let names = loaded(&self.war_names, || {
+        let names = loaded(from, &self.war_names, || {
             let layers = from.layers()?;
             scripted(from, || content_reader_wargoals::wargoals::read_names(layers))?.map_err(|error| error.to_string())
         })?;
@@ -1429,7 +1433,7 @@ impl Decoded {
     }
 
     pub fn division_name_group(&self, from: &dyn Holder, group: &[u8], order: i32, ordered: bool) -> Result<String, String> {
-        let names = loaded(&self.division_names, || {
+        let names = loaded(from, &self.division_names, || {
             let layers = from.layers()?;
             scripted(from, || content_reader_division_names::division_names::read_directories::<String>(layers, &content_reader_division_names::division_names::DIRECTORIES))?
                 .map(|(database, _)| database)
@@ -1440,7 +1444,7 @@ impl Decoded {
     }
 
     pub fn province_strategic_region(&self, from: &dyn Holder, province: u32) -> Result<Option<u32>, String> {
-        let by_province = loaded(&self.province_regions, || {
+        let by_province = loaded(from, &self.province_regions, || {
             let mut by_province = BTreeMap::new();
             for (&id, region) in &self.regions(from)?.regions {
                 for province in region.native_provinces(|_| true) {
@@ -1455,7 +1459,7 @@ impl Decoded {
     }
 
     pub fn province_state(&self, from: &dyn Holder, province: u32) -> Result<Option<u32>, String> {
-        let by_province = loaded(&self.province_states, || {
+        let by_province = loaded(from, &self.province_states, || {
             let mut by_province = BTreeMap::new();
             for (&id, state) in self.states(from)?.definitions() {
                 let mut seen = std::collections::BTreeSet::new();
@@ -1474,7 +1478,7 @@ impl Decoded {
     }
 
     pub fn province_terrain(&self, from: &dyn Holder, province: u32) -> Result<Option<String>, String> {
-        let by_province = loaded(&self.province_terrains, || {
+        let by_province = loaded(from, &self.province_terrains, || {
             let layers = from.layers()?;
             scripted(from, || {
                 let (definitions, map) = content_reader_key_names::terrain::read(layers)?;
@@ -1566,7 +1570,15 @@ impl Decoded {
 
 impl Recorded {
     pub(crate) fn new(content: Arc<crate::content::Content>) -> Self {
-        Self { content, decoded: Decoded::default() }
+        Self { content, decoded: RwLock::new(Arc::new(Decoded::default())) }
+    }
+
+    fn decoded(&self) -> Arc<Decoded> {
+        Arc::clone(&self.decoded.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn clear_decoded(&self) {
+        *self.decoded.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(Decoded::default());
     }
 }
 
@@ -1610,143 +1622,143 @@ mod source {
         }
 
         fn idea(&self, token: &str) -> Result<Option<Idea>, String> {
-            self.decoded.idea(&*self.content, token)
+            self.decoded().idea(&*self.content, token)
         }
 
         fn idea_category(&self, slot: &str) -> Result<Option<String>, String> {
-            self.decoded.idea_category(&*self.content, slot)
+            self.decoded().idea_category(&*self.content, slot)
         }
 
         fn decision(&self, token: &str) -> Result<Option<Decision>, String> {
-            self.decoded.decision(&*self.content, token)
+            self.decoded().decision(&*self.content, token)
         }
 
         fn focus(&self, token: &str) -> Result<Option<Focus>, String> {
-            self.decoded.focus(&*self.content, token)
+            self.decoded().focus(&*self.content, token)
         }
 
         fn faction_template(&self, template: &str, token_of: &mut TokenOf<'_>) -> Result<Option<String>, String> {
-            self.decoded.faction_template(&*self.content, template, token_of)
+            self.decoded().faction_template(&*self.content, template, token_of)
         }
 
         fn faction_goal(&self, goal: &str, token_of: &mut TokenOf<'_>) -> Result<Option<Goal>, String> {
-            self.decoded.faction_goal(&*self.content, goal, token_of)
+            self.decoded().faction_goal(&*self.content, goal, token_of)
         }
 
         fn leader_trait(&self, ordinal: u32) -> Result<Option<LeaderTrait>, String> {
-            self.decoded.leader_trait(&*self.content, ordinal)
+            self.decoded().leader_trait(&*self.content, ordinal)
         }
 
         fn operation(&self, token: &str) -> Result<Option<Operation>, String> {
-            self.decoded.operation(&*self.content, token)
+            self.decoded().operation(&*self.content, token)
         }
 
         fn strategic_region(&self, id: u32) -> Result<Option<StrategicRegion>, String> {
-            self.decoded.strategic_region(&*self.content, id)
+            self.decoded().strategic_region(&*self.content, id)
         }
 
         fn strategic_region_empty(&self, id: u32) -> Result<bool, String> {
-            self.decoded.strategic_region_empty(&*self.content, id)
+            self.decoded().strategic_region_empty(&*self.content, id)
         }
 
         fn terrain(&self, name: &str) -> Result<Option<Terrain>, String> {
-            self.decoded.terrain(&*self.content, name)
+            self.decoded().terrain(&*self.content, name)
         }
 
         fn state(&self, id: u32) -> Result<Option<State>, String> {
-            self.decoded.state(&*self.content, id)
+            self.decoded().state(&*self.content, id)
         }
 
         fn building(&self, token: &str) -> Result<Option<Building>, String> {
-            self.decoded.building(&*self.content, token)
+            self.decoded().building(&*self.content, token)
         }
 
         fn factory_buildings(&self) -> Result<Vec<FactoryBuilding>, String> {
-            self.decoded.factory_buildings(&*self.content)
+            self.decoded().factory_buildings(&*self.content)
         }
 
         fn agency_upgrades(&self) -> Result<Vec<dataset::definitions::AgencyUpgradeBranch>, String> {
-            self.decoded.agency_upgrades(&*self.content)
+            self.decoded().agency_upgrades(&*self.content)
         }
 
         fn leader_trait_values(&self) -> Result<Vec<LeaderTraitValues>, String> {
-            self.decoded.leader_trait_values(&*self.content)
+            self.decoded().leader_trait_values(&*self.content)
         }
 
         fn leader_skill_values(&self) -> Result<Vec<LeaderSkillValues>, String> {
-            self.decoded.leader_skill_values(&*self.content)
+            self.decoded().leader_skill_values(&*self.content)
         }
 
         fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
-            self.decoded.define_fixed5(&*self.content, section, name)
+            self.decoded().define_fixed5(&*self.content, section, name)
         }
 
         fn define_i32(&self, section: &str, name: &str) -> Result<i32, String> {
-            self.decoded.define_i32(&*self.content, section, name)
+            self.decoded().define_i32(&*self.content, section, name)
         }
 
         fn define_text(&self, section: &str, name: &str) -> Result<String, String> {
-            self.decoded.define_text(&*self.content, section, name)
+            self.decoded().define_text(&*self.content, section, name)
         }
 
         fn leader_skill_cost(&self, skill: i32, category: i32) -> Result<Option<i32>, String> {
-            self.decoded.leader_skill_cost(&*self.content, skill, category)
+            self.decoded().leader_skill_cost(&*self.content, skill, category)
         }
 
         fn sprite(&self, name: &str) -> Result<Option<Sprite>, String> {
-            self.decoded.sprite(&*self.content, name)
+            self.decoded().sprite(&*self.content, name)
         }
 
         fn ideology(&self, token: &str) -> Result<Option<Ideology>, String> {
-            self.decoded.ideology(&*self.content, token)
+            self.decoded().ideology(&*self.content, token)
         }
 
         fn occupation_law(&self, token: &str) -> Result<Option<OccupationLaw>, String> {
-            self.decoded.occupation_law(&*self.content, token)
+            self.decoded().occupation_law(&*self.content, token)
         }
 
         fn power_balance(&self, token: &str) -> Result<Option<PowerBalance>, String> {
-            self.decoded.power_balance(&*self.content, token)
+            self.decoded().power_balance(&*self.content, token)
         }
 
         fn sub_unit(&self, token: &str) -> Result<Option<SubUnit>, String> {
-            self.decoded.sub_unit(&*self.content, token)
+            self.decoded().sub_unit(&*self.content, token)
         }
 
         fn sub_unit_name(&self, index: u32) -> Result<Option<String>, String> {
-            self.decoded.sub_unit_name(&*self.content, index)
+            self.decoded().sub_unit_name(&*self.content, index)
         }
 
         fn equipment_archetype(&self, token: &str) -> Result<Option<String>, String> {
-            self.decoded.equipment_archetype(&*self.content, token)
+            self.decoded().equipment_archetype(&*self.content, token)
         }
 
         fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
-            self.decoded.equipment_category(&*self.content, token)
+            self.decoded().equipment_category(&*self.content, token)
         }
 
         fn equipment_stat(&self, index: u32) -> Result<Option<dataset::definitions::EquipmentStat>, String> {
-            self.decoded.equipment_stat(&*self.content, index)
+            self.decoded().equipment_stat(&*self.content, index)
         }
 
         fn equipment_reworkable(&self, token: &str, target: ReworkTarget) -> Result<Option<bool>, String> {
-            self.decoded.equipment_reworkable(&*self.content, token, target)
+            self.decoded().equipment_reworkable(&*self.content, token, target)
         }
 
         fn equipment_rank(&self, query: &dataset::definitions::EquipmentRankQuery<'_>) -> Result<Option<dataset::definitions::EquipmentRank>, String> {
-            self.decoded.equipment_rank(&*self.content, query)
+            self.decoded().equipment_rank(&*self.content, query)
         }
 
         fn unit_category_mask(&self, name: &str) -> Result<Option<u64>, String> {
-            self.decoded.unit_category_mask(&*self.content, name)
+            self.decoded().unit_category_mask(&*self.content, name)
         }
 
         fn air_archetype_order(&self, archetype: &str) -> Result<Option<u32>, String> {
-            self.decoded.air_archetype_order(&*self.content, archetype)
+            self.decoded().air_archetype_order(&*self.content, archetype)
         }
 
         fn equipment_type_icon(&self, archetype: &str, tag: Option<&str>) -> Result<Option<String>, String> {
-            self.decoded.equipment_type_icon(&*self.content, archetype, tag)
+            self.decoded().equipment_type_icon(&*self.content, archetype, tag)
         }
 
         fn variant_icon(&self, _query: &VariantIconQuery) -> Result<Option<Picture>, String> {
@@ -1754,151 +1766,151 @@ mod source {
         }
 
         fn gui_button_tooltip(&self, window: &str, button: &str) -> Result<Option<String>, String> {
-            self.decoded.gui_button_tooltip(&*self.content, window, button)
+            self.decoded().gui_button_tooltip(&*self.content, window, button)
         }
 
         fn idea_name(&self, query: IdeaNameQuery<'_>) -> Result<Option<IdeaName>, String> {
-            self.decoded.idea_name(&*self.content, query)
+            self.decoded().idea_name(&*self.content, query)
         }
 
         fn leader_trait_name_key(&self, token: &str, tag: &str) -> Result<Option<String>, String> {
-            self.decoded.leader_trait_name_key(&*self.content, token, tag)
+            self.decoded().leader_trait_name_key(&*self.content, token, tag)
         }
 
         fn decision_name_key(&self, token: &str, tag: &str, cosmetic: &str, ruling_group: &str) -> Result<Option<String>, String> {
-            self.decoded.decision_name_key(&*self.content, token, tag, cosmetic, ruling_group)
+            self.decoded().decision_name_key(&*self.content, token, tag, cosmetic, ruling_group)
         }
 
         fn faction_goal_icon(&self, goal: &str) -> Result<Option<String>, String> {
-            self.decoded.faction_goal_icon(&*self.content, goal)
+            self.decoded().faction_goal_icon(&*self.content, goal)
         }
 
         fn gui_icon_sprite(&self, window: &str, icon: &str) -> Result<Option<String>, String> {
-            self.decoded.gui_icon_sprite(&*self.content, window, icon)
+            self.decoded().gui_icon_sprite(&*self.content, window, icon)
         }
 
         fn leader_trait_required(&self, token: &str) -> Result<Option<i32>, String> {
-            self.decoded.leader_trait_required(&*self.content, token)
+            self.decoded().leader_trait_required(&*self.content, token)
         }
 
         fn country_name_with(&self, chain: &[NamingLook], suffix: &str) -> Result<String, String> {
-            self.decoded.country_name_with(&*self.content, chain, suffix)
+            self.decoded().country_name_with(&*self.content, chain, suffix)
         }
 
         fn war_goal_name_prefix(&self, goal_type: &str) -> Result<String, String> {
-            self.decoded.war_goal_name_prefix(&*self.content, goal_type)
+            self.decoded().war_goal_name_prefix(&*self.content, goal_type)
         }
 
         fn event(&self, token: &str) -> Result<Option<Event>, String> {
-            self.decoded.event(&*self.content, token)
+            self.decoded().event(&*self.content, token)
         }
 
         fn event_hidden(&self, token: &str) -> Result<bool, String> {
-            self.decoded.event_hidden(&*self.content, token)
+            self.decoded().event_hidden(&*self.content, token)
         }
 
         fn decision_icon(&self, token: &str) -> Result<Option<String>, String> {
-            self.decoded.decision_icon(&*self.content, token)
+            self.decoded().decision_icon(&*self.content, token)
         }
 
         fn division_name_group(&self, group: &[u8], order: i32, ordered: bool) -> Result<String, String> {
-            self.decoded.division_name_group(&*self.content, group, order, ordered)
+            self.decoded().division_name_group(&*self.content, group, order, ordered)
         }
 
         fn medal(&self, ordinal: i32, token: &str) -> Result<Option<Medal>, String> {
-            self.decoded.medal(&*self.content, ordinal, token)
+            self.decoded().medal(&*self.content, ordinal, token)
         }
 
         fn define_numbers(&self, section: &str, name: &str) -> Result<Vec<f64>, String> {
-            self.decoded.define_numbers(&*self.content, section, name)
+            self.decoded().define_numbers(&*self.content, section, name)
         }
 
         fn define_fixed5_array(&self, section: &str, name: &str) -> Result<Vec<i64>, String> {
-            self.decoded.define_fixed5_array(&*self.content, section, name)
+            self.decoded().define_fixed5_array(&*self.content, section, name)
         }
 
         fn focus_details(&self, token: &str, continuous: bool, tag: Option<&str>) -> Result<Option<FocusDetails>, String> {
-            self.decoded.focus_details(&*self.content, token, continuous, tag)
+            self.decoded().focus_details(&*self.content, token, continuous, tag)
         }
 
         fn idea_categories(&self) -> Result<IdeaCategories, String> {
-            self.decoded.idea_categories(&*self.content)
+            self.decoded().idea_categories(&*self.content)
         }
 
         fn idea_category_info(&self, name: &str) -> Result<Option<IdeaCategory>, String> {
-            self.decoded.idea_category_info(&*self.content, name)
+            self.decoded().idea_category_info(&*self.content, name)
         }
 
         fn idea_icon(&self, token: &str, character: Option<&str>, tag: Option<&str>) -> Result<Option<IconAsset>, String> {
-            self.decoded.idea_icon(&*self.content, token, character, tag)
+            self.decoded().idea_icon(&*self.content, token, character, tag)
         }
 
         fn idea_description_key(&self, token: &str) -> Result<Option<String>, String> {
-            self.decoded.idea_description_key(&*self.content, token)
+            self.decoded().idea_description_key(&*self.content, token)
         }
 
         fn character_info(&self, script_token: &str) -> Result<Option<CharacterInfo>, String> {
-            self.decoded.character_info(&*self.content, script_token)
+            self.decoded().character_info(&*self.content, script_token)
         }
 
         fn advisor_character(&self, idea_token: &str) -> Result<Option<AdvisorRole>, String> {
-            self.decoded.advisor_character(&*self.content, idea_token)
+            self.decoded().advisor_character(&*self.content, idea_token)
         }
 
         fn province_strategic_region(&self, province: u32) -> Result<Option<u32>, String> {
-            self.decoded.province_strategic_region(&*self.content, province)
+            self.decoded().province_strategic_region(&*self.content, province)
         }
 
         fn province_state(&self, province: u32) -> Result<Option<u32>, String> {
-            self.decoded.province_state(&*self.content, province)
+            self.decoded().province_state(&*self.content, province)
         }
 
         fn research_folders(&self) -> Result<Vec<ResearchFolder>, String> {
-            self.decoded.research_folders(&*self.content)
+            self.decoded().research_folders(&*self.content)
         }
 
         fn technology_details(&self, token: &str, database_index: Option<u32>) -> Result<Option<TechnologyDetails>, String> {
-            self.decoded.technology_details(&*self.content, token, database_index)
+            self.decoded().technology_details(&*self.content, token, database_index)
         }
 
         fn doctrine_folders(&self) -> Result<Vec<String>, String> {
-            self.decoded.doctrine_folders(&*self.content)
+            self.decoded().doctrine_folders(&*self.content)
         }
 
         fn doctrine_folder(&self, token: &str) -> Result<Option<DoctrineFolderInfo>, String> {
-            self.decoded.doctrine_folder(&*self.content, token)
+            self.decoded().doctrine_folder(&*self.content, token)
         }
 
         fn doctrine_grand(&self, token: &str) -> Result<Option<DoctrineChoice>, String> {
-            self.decoded.doctrine_grand(&*self.content, token)
+            self.decoded().doctrine_grand(&*self.content, token)
         }
 
         fn doctrine_track_name_key(&self, grand_token: &str, track_ordinal: usize) -> Result<Option<String>, String> {
-            self.decoded.doctrine_track_name_key(&*self.content, grand_token, track_ordinal)
+            self.decoded().doctrine_track_name_key(&*self.content, grand_token, track_ordinal)
         }
 
         fn doctrine_sub(&self, token: &str) -> Result<Option<DoctrineSubInfo>, String> {
-            self.decoded.doctrine_sub(&*self.content, token)
+            self.decoded().doctrine_sub(&*self.content, token)
         }
 
         fn special_project(&self, token: &str, tag: Option<&str>) -> Result<Option<SpecialProjectInfo>, String> {
-            self.decoded.special_project(&*self.content, token, tag)
+            self.decoded().special_project(&*self.content, token, tag)
         }
 
         fn faction_goal_details(&self, goal: &str, token_of: &mut TokenOf<'_>) -> Result<Option<FactionGoalDetails>, String> {
-            self.decoded.faction_goal_details(&*self.content, goal, token_of)
+            self.decoded().faction_goal_details(&*self.content, goal, token_of)
         }
 
         fn faction_upgrade_name_key(&self, token: &str) -> Result<Option<String>, String> {
-            self.decoded.faction_upgrade_name_key(&*self.content, token)
+            self.decoded().faction_upgrade_name_key(&*self.content, token)
         }
 
         fn faction_upgrade_group_name_key(&self, token: &str) -> Result<Option<String>, String> {
-            self.decoded.faction_upgrade_group_name_key(&*self.content, token)
+            self.decoded().faction_upgrade_group_name_key(&*self.content, token)
         }
 
         fn province_terrain(&self, province: u32) -> Result<Option<String>, String> {
-            self.decoded.province_terrain(&*self.content, province)
+            self.decoded().province_terrain(&*self.content, province)
         }
 
         fn hold_caches(&self) {
@@ -1910,6 +1922,7 @@ mod source {
         }
 
         fn release_caches(&self) {
+            self.clear_decoded();
             self.content.release_caches();
         }
 

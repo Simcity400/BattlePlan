@@ -743,6 +743,8 @@ impl TextureCache {
         let entry = uploads.entry_mut(device);
         entry.icons = Arc::downgrade(&rebound.icon_textures);
         entry.terrain = Arc::downgrade(&rebound);
+        uploads.reader.terrain_ids = None;
+        uploads.predecoded = None;
         Ok(rebound)
     }
 
@@ -800,6 +802,8 @@ impl TextureCache {
         let made = SceneTextures::new_with_warnings(device, queue, assets, &sources, warnings, || {
             uploads.icons_for(device, queue)
         })?;
+        drop(sources);
+        uploads.reader.terrain_ids = None;
         viewer_runtime::load_record::count("scene textures uploaded", 1, 0);
         let entry = uploads.entry_mut(device);
         entry.icons = Arc::downgrade(&made.icon_textures);

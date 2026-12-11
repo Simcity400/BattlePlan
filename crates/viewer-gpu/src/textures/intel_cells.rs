@@ -17,7 +17,8 @@ struct CellProvince {
     pixels: u8,
 }
 
-pub struct IntelCells(map_display_data::retained::Retained<IntelComposition>);
+#[derive(Clone)]
+pub struct IntelCells(Arc<map_display_data::retained::Retained<IntelComposition>>);
 impl std::ops::Deref for IntelCells {
     type Target = IntelComposition;
     fn deref(&self) -> &IntelComposition {
@@ -34,11 +35,11 @@ pub struct IntelComposition {
 
 impl IntelCells {
     pub fn from_composition(composition: IntelComposition) -> Self {
-        Self(map_display_data::retained::Retained::new(composition))
+        Self(Arc::new(map_display_data::retained::Retained::new(composition)))
     }
 
     pub fn duplicate(&self) -> Self {
-        Self::from_composition((**self).clone())
+        self.clone()
     }
 }
 

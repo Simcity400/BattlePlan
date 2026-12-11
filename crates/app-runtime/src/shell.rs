@@ -4348,9 +4348,17 @@ impl Shell {
                 revision: self.revision,
                 compared,
             };
+            let switching_page = self.dashboard.shown().is_some_and(|shown| shown.page != content.page);
             if let Err(why) = self.dashboard.show(content, &rects, area, (arrangement.height + inset + inset) * ppp, &mut self.renderer) {
                 self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
                 return;
+            }
+            if switching_page {
+                for reader in self.readers.values() {
+                    reader.release_content_caches();
+                }
+                content_reader_layers::release_playback_caches();
+                engine_heap::purge_all();
             }
             self.dashboard.remember(&shown, followed);
         }
@@ -7969,6 +7977,12 @@ impl Shell {
                 self.redraw = true;
             }
             AppEffect::Map(surface, MapEffect::Create { token, generation, camera, showing, kept }) => {
+                for reader in self.readers.values() {
+                    reader.native().release_map_caches();
+                }
+                self.art.release_caches();
+                content_reader_layers::release_playback_caches();
+                engine_heap::purge_all();
                 let folders = self.map_folders();
                 let holder = self.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins));
                 let made = match holder.map(|reader| reader.map_source()).transpose() {
@@ -7990,14 +8004,13 @@ impl Shell {
             }
             AppEffect::Map(_, MapEffect::Configure { token, generation, camera }) => self.map.configure(token, generation, camera),
             AppEffect::Map(_, MapEffect::Destroy { token }) => {
-                let pictured = self.map.showing().is_some_and(|showing| showing.shown.is_some());
                 let Some(teardown) = self.map.destroy_async(token) else { return };
                 for reader in self.readers.values() {
                     reader.native().release_map_caches();
                 }
                 content_reader_layers::release_playback_caches();
                 shader_pipeline::artwork::release_caches();
-                if pictured && !self.map.is_open() {
+                if !self.map.is_open() {
                     let cache_path = pipeline_cache_dir(&self.folders.data).join(crate::gpu_startup::PIPELINE_CACHE_FILE);
                     self.gpu_recycle.start(teardown, self.gpu.format, cache_path, Arc::clone(&self.wake));
                 } else {

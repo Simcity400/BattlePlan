@@ -582,10 +582,10 @@ fn encode_asset_bitmaps(bitmaps: &viewer_world::map_assets::AssetBitmaps) -> Vec
 
 fn decode_asset_bitmaps(bytes: &[u8]) -> Option<viewer_world::map_assets::AssetBitmaps> {
     let mut cur = Cursor(bytes);
-    let heightmap = decode_indexed_raw(&mut cur)?;
-    let rivers = decode_indexed_rle(&mut cur)?;
-    let trees = decode_indexed_rle(&mut cur)?;
-    let perm_snow = decode_bool_bits(&mut cur)?.into_boxed_slice();
+    let heightmap = Arc::new(decode_indexed_raw(&mut cur)?);
+    let rivers = Arc::new(decode_indexed_rle(&mut cur)?);
+    let trees = Arc::new(decode_indexed_rle(&mut cur)?);
+    let perm_snow = Arc::<[bool]>::from(decode_bool_bits(&mut cur)?);
     let spawn_city = Arc::new(decode_bool_bits(&mut cur)?);
     let (atlas_slice, rest) = cur.0.split_at_checked(256)?;
     cur.0 = rest;
@@ -724,25 +724,25 @@ mod tests {
         let mut tr_pal = [[0u8; 4]; 256];
         tr_pal[0] = [0, 128, 0, 255];
         let bitmaps = viewer_world::map_assets::AssetBitmaps {
-            heightmap: IndexedImage {
+            heightmap: Arc::new(IndexedImage {
                 width: 4,
                 height: 2,
                 indices: vec![1, 2, 3, 4, 5, 6, 7, 8].into(),
                 palette: hm_pal,
-            },
-            rivers: IndexedImage {
+            }),
+            rivers: Arc::new(IndexedImage {
                 width: 4,
                 height: 2,
                 indices: vec![255, 255, 255, 0, 1, 1, 255, 255].into(),
                 palette: rv_pal,
-            },
-            trees: IndexedImage {
+            }),
+            trees: Arc::new(IndexedImage {
                 width: 4,
                 height: 2,
                 indices: vec![0, 0, 3, 3, 3, 3, 0, 2].into(),
                 palette: tr_pal,
-            },
-            perm_snow: vec![true, false, false, true, false, true, true, false].into_boxed_slice(),
+            }),
+            perm_snow: Arc::from(vec![true, false, false, true, false, true, true, false]),
             spawn_city: Arc::new(vec![false, true, false, false, true, false, false, true]),
             atlas_of_palette: std::array::from_fn(|i| (i % 16) as u8),
             terrain_ids: Arc::new(vec![0, 1, 2, 3, 4, 5, 6, 7]),
@@ -779,10 +779,10 @@ mod tests {
             full_key: key_b,
         };
         let clone_bm = || viewer_world::map_assets::AssetBitmaps {
-            heightmap: bitmaps.heightmap.clone(),
-            rivers: bitmaps.rivers.clone(),
-            trees: bitmaps.trees.clone(),
-            perm_snow: bitmaps.perm_snow.clone(),
+            heightmap: Arc::clone(&bitmaps.heightmap),
+            rivers: Arc::clone(&bitmaps.rivers),
+            trees: Arc::clone(&bitmaps.trees),
+            perm_snow: Arc::clone(&bitmaps.perm_snow),
             spawn_city: Arc::clone(&bitmaps.spawn_city),
             atlas_of_palette: bitmaps.atlas_of_palette,
             terrain_ids: Arc::clone(&bitmaps.terrain_ids),
