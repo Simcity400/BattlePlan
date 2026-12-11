@@ -295,7 +295,7 @@ fn data_run(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
         Some(opened) => opened,
         None => data::reader::open_for(&path, branch, &joins, show_hidden, Some(&instance)).map_err(|why| if why.contains(data::reader::NO_SUCH_BRANCH) { Failure::usage("branch.unknown", why).hint("`recording branches` lists the history numbers.") } else if why.contains(data::reader::NO_JOIN) { Failure::usage("join.invalid", why) } else { data::open_failure(&path, &why) })?,
     };
-    let key = (path.clone(), std::fs::metadata(&path).ok().and_then(|meta| meta.modified().ok()), branch, joins.clone(), show_hidden);
+    let key = (path.clone(), std::fs::metadata(&path).ok().and_then(|meta| meta.modified().ok()), branch, joins, show_hidden);
     let checked = [from, to].into_iter().find(|hour| !(opened.span.first()..=opened.span.last()).contains(hour)).map(|hour| data::outside(hour, opened.branch, opened.span));
     let ask = data::Ask { from, to, every: request.int("every").map(|every| u32::try_from(every.max(1)).unwrap_or(1)), columns: request.list("columns"), keys: request.list("keys"), sort: request.str("sort").map(str::to_owned), desc: request.flag("desc") };
     let head = data::Header { recording: path.display().to_string(), branch: opened.branch };
@@ -1245,7 +1245,7 @@ mod tests {
         let info = execute(&info_req, &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None }).result.unwrap();
         assert_eq!(info["analytics"]["state"], "updating", "recording info reports updating while background refresh holds the lock: {info}");
 
-        let cli_path = path.clone();
+        let cli_path = path;
         let cli_ds = ds_name.clone();
         let reader_thread = std::thread::spawn(move || {
             let req = request(&["data", "read", cli_path.to_str().unwrap(), &cli_ds, "--hour", "0"]);

@@ -658,7 +658,7 @@ struct OpeningProgress {
 enum RefreshSignal {
     Waiting,
     Progress(replay::campaign::recorded::UpdateProgress),
-    Done(std::io::Result<Result<(Recording, Reader), replay::campaign::recorded::Views>>),
+    Done(Box<std::io::Result<Result<(Recording, Reader), replay::campaign::recorded::Views>>>),
 }
 
 struct AnalyticsRefresh {
@@ -7411,7 +7411,7 @@ impl Shell {
             .name("analytics-refresh".into())
             .spawn(move || {
                 let result = io::refresh_analytics(&path, id, &joins, &control, on_waiting);
-                let _ = tx.send(RefreshSignal::Done(result));
+                let _ = tx.send(RefreshSignal::Done(Box::new(result)));
                 (wake_done)();
             })
             .ok();
@@ -8094,7 +8094,7 @@ impl Shell {
                         changed = true;
                     }
                     RefreshSignal::Done(result) => {
-                        done = Some(result);
+                        done = Some(*result);
                         break;
                     }
                 }
@@ -9288,7 +9288,7 @@ mod tests {
             .name("analytics-refresh-test".into())
             .spawn(move || {
                 let result = crate::io::refresh_analytics(&path_bg, id_bg, &app_state::session::Joins::new(), &control, || {});
-                let _ = tx.send(super::RefreshSignal::Done(result));
+                let _ = tx.send(super::RefreshSignal::Done(Box::new(result)));
             })
             .unwrap();
 
@@ -9296,7 +9296,7 @@ mod tests {
         active.insert(
             app_state::session::Role(0),
             super::AnalyticsRefresh {
-                from_revision: recording.revision.clone(),
+                from_revision: recording.revision,
                 cancel: Arc::clone(&cancel),
                 rx,
                 latest: app_base::ui_types::UpdatingRecording { quantity: String::new(), hover: None, progress: None, waiting: false },

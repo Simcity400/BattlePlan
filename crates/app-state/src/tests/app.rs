@@ -192,7 +192,7 @@ fn analytics_updated_keeps_playhead_and_clears_transient_move_without_reopen() {
         app.step(AppEvent::Campaign(role, CampaignEvent::AnalyticsUpdated { from_revision: "wrong".into(), recording: refreshed.clone() })),
         Outcome::Ignored(Ignored::Stale)
     );
-    let effects = app.step(AppEvent::Campaign(role, CampaignEvent::AnalyticsUpdated { from_revision: held.revision.clone(), recording: refreshed })).effects();
+    let effects = app.step(AppEvent::Campaign(role, CampaignEvent::AnalyticsUpdated { from_revision: held.revision, recording: refreshed })).effects();
     assert!(!effects.iter().any(|effect| matches!(effect, AppEffect::Campaign(_, CampaignEffect::Release { .. } | CampaignEffect::Open { .. }))));
     let after = app.sample().unwrap();
     assert_eq!((after.branch, after.position, after.playing), (before.branch, before.position, true));

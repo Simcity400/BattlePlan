@@ -233,21 +233,6 @@ impl Draw<'_> {
         }
     }
 
-    fn updating(&mut self, ui: &mut Ui) {
-        let Some(updating) = &self.model.updating else { return };
-        let shown = Status {
-            tone: Tone::Busy,
-            title: replay::campaign::recorded::UPDATING_RECORDING,
-            quantity: Some(&updating.quantity),
-            action: None,
-            reason: updating.hover.as_deref(),
-            details: None,
-        };
-        let hooks = Hooks { reduced: self.kit.reduced, ..Hooks::plain() };
-        let id = ui.id().with(("status", "updating recording"));
-        let _ = status::status(ui, self.kit.status_theme(), id, &shown, Layout::Inline, &hooks);
-    }
-
     fn prompt_failure(&mut self, ui: &mut Ui) {
         if let Some(failed) = self.model.prompt_failure.clone() {
             self.status(ui, "prompt failure", &failed.notice, Some(Act::Retry(failed.retry)), !self.model.prompt_busy());
@@ -255,7 +240,6 @@ impl Draw<'_> {
     }
 
     fn status_stack(&mut self, ui: &mut Ui) {
-        self.updating(ui);
         for (key, notice, again) in rows(&self.model.snapshot) {
             self.status(ui, key, &notice, again, true);
         }

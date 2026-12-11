@@ -277,7 +277,7 @@ pub enum Views {
 }
 
 pub enum Refreshed {
-    Updated { recorded: Recorded, replaced_in_place: bool },
+    Updated { recorded: Box<Recorded>, replaced_in_place: bool },
     Kept(Views),
 }
 
@@ -316,15 +316,15 @@ impl Recorded {
         match refresh_locked(path, control)? {
             RefreshOutcome::Unchanged => {
                 let recorded = Self::open_saved_from(path, None, threads, Views::Current)?;
-                Ok(Refreshed::Updated { recorded, replaced_in_place: false })
+                Ok(Refreshed::Updated { recorded: Box::new(recorded), replaced_in_place: false })
             }
             RefreshOutcome::ReplacedInPlace => {
                 let recorded = Self::open_saved_from(path, None, threads, Views::Current)?;
-                Ok(Refreshed::Updated { recorded, replaced_in_place: true })
+                Ok(Refreshed::Updated { recorded: Box::new(recorded), replaced_in_place: true })
             }
             RefreshOutcome::TempFallback(temp) => {
                 let recorded = Self::open_saved_from(path, Some(temp), threads, Views::ThisSession)?;
-                Ok(Refreshed::Updated { recorded, replaced_in_place: false })
+                Ok(Refreshed::Updated { recorded: Box::new(recorded), replaced_in_place: false })
             }
             RefreshOutcome::Kept(views) => Ok(Refreshed::Kept(views)),
         }
@@ -339,7 +339,7 @@ impl Recorded {
     ) -> io::Result<Refreshed> {
         check_cancelled(control.cancel.as_deref())?;
         let recorded = Self::open_saved_from(path, None, threads, Views::Current)?;
-        Ok(Refreshed::Updated { recorded, replaced_in_place: false })
+        Ok(Refreshed::Updated { recorded: Box::new(recorded), replaced_in_place: false })
     }
 
     fn classify_views(path: &Path, recorded: &Self) -> Views {
@@ -1462,7 +1462,7 @@ mod open_refresh_tests {
         drop(control);
 
         let (updated, replaced) = match refreshed {
-            Refreshed::Updated { recorded, replaced_in_place } => (recorded, replaced_in_place),
+            Refreshed::Updated { recorded, replaced_in_place } => (*recorded, replaced_in_place),
             Refreshed::Kept(views) => panic!("expected Updated, got Kept({views:?})"),
         };
         assert!(replaced, "background refresh must replace writable file in place even while opened_now is held");
@@ -1510,7 +1510,7 @@ mod open_refresh_tests {
         let _ = std::fs::set_permissions(&path, original_perms);
 
         let (updated, replaced) = match refreshed.expect("readonly refresh succeeds") {
-            Refreshed::Updated { recorded, replaced_in_place } => (recorded, replaced_in_place),
+            Refreshed::Updated { recorded, replaced_in_place } => (*recorded, replaced_in_place),
             Refreshed::Kept(views) => panic!("expected Updated, got Kept({views:?})"),
         };
         assert!(!replaced);
