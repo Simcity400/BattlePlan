@@ -1494,6 +1494,23 @@ fn a_flagged_line_names_its_country_and_measure_where_it_ends_when_the_frame_has
 }
 
 #[test]
+fn a_series_read_only_at_isolated_hours_keeps_its_end_label_with_its_reading_not_recorded_at_the_hour() {
+    let kit = Kit::new();
+    let play = H1936 + 400;
+    let unread = || Value::NotRecorded(reason("Stockpile not read this hour"));
+    let mut b = TimeChartBuilder::lines(H1936, play, "Stockpile", Format::Integer);
+    b.line("INF", who("Infantry Equipment", 0)).readings([(H1936, known(10)), (play, known(20))]);
+    b.line("TRK", who("Trucks", 1)).readings([(H1936 + 100, known(300)), (H1936 + 101, unread()), (H1936 + 250, known(380)), (H1936 + 251, unread())]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 900.0, 320.0);
+    let trk = d.layout.labels.iter().find(|e| e.key.as_str() == "TRK").expect("a series read only at isolated hours still ends in its label");
+    assert_eq!(glyphs(&trk.value), widget_core::missing::DASH, "its figure at the hour is not recorded, never its last reading passed off as current");
+    assert!((trk.anchor.from - 380.0).abs() < 0.5, "the label sits at its last drawn mark: {}", trk.anchor.from);
+    let tip = TimeChart::tooltip(&m, &d.layout, &ChartTarget::Label(trk.key.clone()), None).expect("its label has a hover");
+    assert_eq!(tip.title, "Trucks", "the hover names the series");
+}
+
+#[test]
 fn far_from_the_first_hour_every_hour_lands_on_its_pixel() {
     let kit = Kit::new();
     for end in [87_599, 438_000] {
