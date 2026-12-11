@@ -1056,15 +1056,6 @@
   "tileNameMinCount": 5,
   "opensRatio": 0.6666666666666666,
   "closesRatio": 0.62,
-  "shadeRatios": [
-   0,
-   0.5,
-   0.25,
-   0.7,
-   0.12,
-   0.38,
-   0.6
-  ],
   "detailNoteRatio": 0.8,
   "detailRoomRatio": 0.5,
   "detailNameMin": 96,
@@ -1075,6 +1066,7 @@
   "tileMin": 0.5,
   "tileTopRatio": 0.6,
   "ringBandRatio": 1.6,
+  "ringOneRatio": 0.95,
   "holeFillRatio": 0.82,
   "holeNameDropRatio": 0.9,
   "hoverBand": "row-hover",

@@ -4,7 +4,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use scene_marks::{Key, Point, Rect};
 
 use crate::breakdown::facts;
-use crate::breakdown::layout::{self, BreakdownLayout, Cx, Ink, Mark, Size, colour_of, dimmed, key, on_fill};
+use crate::breakdown::layout::{self, BreakdownLayout, Cx, Ink, Mark, Size, colour_of, dimmed, key};
 use crate::breakdown::level::{Colour, Piece, Shown};
 
 const START: f32 = -FRAC_PI_2;
@@ -68,13 +68,21 @@ fn spans<'a>(parts: &[&'a Shown], base: Option<f64>, from: f32, to: f32) -> Vec<
 pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anchors: &mut HashMap<Piece, Rect>) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
-    let ink = Ink::of(cx);
     let r_outer_ring = f32::midpoint(size, 0.0);
     let r1 = r_outer_ring - st.outer_width - st.outer_gap;
     let r0 = r1 * (1.0 - st.ring_thickness * st.ring_band_ratio);
     let parts: Vec<&Shown> = c.level.parts.iter().collect();
-    let inner = spans(&parts, c.level.base, START, START + TAU);
     let hover = c.hover().cloned();
+    let hole = (r0 + r0) * st.hole_fill_ratio;
+    if let Some(one) = parts.iter().find(|s| s.share.is_some_and(|share| share > f64::from(st.ring_one_ratio))) {
+        anchors.insert(one.piece.clone(), Rect::from_size(centre.x - r_outer_ring, centre.y - r_outer_ring, size, size));
+        let shown = hover.as_ref().and_then(|h| c.level.parts.iter().flat_map(|p| std::iter::once(p).chain(p.own.iter())).find(|p| p.piece == *h)).unwrap_or(one);
+        if let Some(text) = layout::share_drawn(shown) {
+            hole_text(c, centre, hole, &text, &shown.name, marks);
+        }
+        return;
+    }
+    let inner = spans(&parts, c.level.base, START, START + TAU);
     let mut labels = Vec::new();
     for (s, a0, a1) in &inner {
         let p = &s.piece;
@@ -101,7 +109,7 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
             let placed = (0..=room).flat_map(|k| [rr - k as f32, rr + k as f32]).find(|&rho| in_band(rho));
             if let Some(rho) = placed.filter(|_| arc_len >= t.width + st.segment_label_pad + st.segment_label_pad) {
                 let at = Point::new(centre.x + rho * mid.cos(), centre.y + rho * mid.sin());
-                labels.push(Mark::Text { key: key("arc label", p), origin: Point::new((at.x - half_w).round(), (at.y + f32::midpoint(t.ascent - t.descent, 0.0)).round()), ink: dimmed(on_fill(fill, cx), c.dim(p) && !lifted, cx), text: t });
+                labels.push(Mark::Text { key: key("arc label", p), origin: Point::new((at.x - half_w).round(), (at.y + f32::midpoint(t.ascent - t.descent, 0.0)).round()), ink: layout::ink_on(fill, c.dim(p) && !lifted, cx), text: t });
             }
         }
         if s.own.is_empty() {
@@ -119,25 +127,28 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
         }
     }
     marks.extend(labels);
-    let hole = (r0 + r0) * st.hole_fill_ratio;
-    let mut centred = |figure: String, name: &str| {
-        let t = cx.shape(&figure, st.hole_figure_font, Some(hole));
-        let tw = t.width;
-        let th = t.ascent + t.descent;
-        marks.push(Mark::Text { key: Key::of(("breakdown", "hole", "share")), origin: Point::new((centre.x - f32::midpoint(tw, 0.0)).round(), (centre.y - 1.0).round()), text: t, ink: ink.primary });
-        let n = cx.fit_label(name, st.hole_name_font, hole);
-        let nw = n.width;
-        marks.push(Mark::Text { key: Key::of(("breakdown", "hole", "name")), origin: Point::new((centre.x - f32::midpoint(nw, 0.0)).round(), (centre.y + th * st.hole_name_drop_ratio).round()), text: n, ink: ink.secondary });
-    };
     if let Some(h) = hover.as_ref().and_then(|h| c.level.parts.iter().flat_map(|p| std::iter::once(p).chain(p.own.iter())).find(|p| p.piece == *h)) {
         if let Some(text) = layout::share_drawn(h) {
-            centred(text, &h.name);
+            hole_text(c, centre, hole, &text, &h.name, marks);
         }
     } else if hover.is_none() && size >= st.ring_wide
         && let Some(figure) = hole_total(c).filter(|f| cx.text.width(f, &cx.ty(st.hole_figure_font)) <= hole)
     {
-        centred(figure, facts::TOTAL);
+        hole_text(c, centre, hole, &figure, facts::TOTAL, marks);
     }
+}
+
+fn hole_text(c: &Cx<'_, '_>, centre: Point, hole: f32, figure: &str, name: &str, marks: &mut Vec<Mark>) {
+    let cx = c.cx;
+    let st = &cx.styles.breakdown;
+    let ink = Ink::of(cx);
+    let t = cx.shape(figure, st.hole_figure_font, Some(hole));
+    let tw = t.width;
+    let th = t.ascent + t.descent;
+    marks.push(Mark::Text { key: Key::of(("breakdown", "hole", "share")), origin: Point::new((centre.x - f32::midpoint(tw, 0.0)).round(), (centre.y - 1.0).round()), text: t, ink: ink.primary });
+    let n = cx.fit_label(name, st.hole_name_font, hole);
+    let nw = n.width;
+    marks.push(Mark::Text { key: Key::of(("breakdown", "hole", "name")), origin: Point::new((centre.x - f32::midpoint(nw, 0.0)).round(), (centre.y + th * st.hole_name_drop_ratio).round()), text: n, ink: ink.secondary });
 }
 
 fn hole_total(c: &Cx<'_, '_>) -> Option<String> {
@@ -172,7 +183,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         crate::breakdown::detail::draw(c, &details, Rect::new(content.x0, upper.y1, content.x1, content.y1), &mut marks);
     }
     if has_parts {
-        let cols = layout::columns(c.size, c.model.spec.0.form);
+        let cols = layout::columns(c.size, c.form);
         let (list_nat_w, list_nat_h) = layout::list_natural(c, &cols);
         let others = body.height() - upper.height();
         let dial_nat = natural_dial(c);

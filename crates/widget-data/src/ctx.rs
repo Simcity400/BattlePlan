@@ -261,6 +261,10 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
     Color::rgba(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()), ch(a.a(), b.a()))
 }
 
+pub fn over(top: Color, under: Color) -> Color {
+    mix(Color::rgba(under.r(), under.g(), under.b(), u8::MAX), Color::rgba(top.r(), top.g(), top.b(), u8::MAX), f32::from(top.a()) / f32::from(u8::MAX))
+}
+
 pub fn readable_on(fill: Color, light: Color, dark: Color) -> Color {
     let srgb = |c: Color| scene_style::Srgb8 { r: c.r(), g: c.g(), b: c.b() };
     let f = srgb(fill);

@@ -57,10 +57,6 @@
   "Crosshair": "colour"
  },
  "explicit": {
-  "breakdown.shadeRatios": {
-   "list": "ratio",
-   "length": 7
-  },
   "breakdown.ringThickness": "ratio",
   "frame.panelRadius": "radius",
   "frame.panelBlur": "ratio",
@@ -937,7 +933,6 @@
    "tileNameMinCount",
    "opensRatio",
    "closesRatio",
-   "shadeRatios",
    "detailNoteRatio",
    "detailRoomRatio",
    "detailNameMin",
@@ -948,6 +943,7 @@
    "tileMin",
    "tileTopRatio",
    "ringBandRatio",
+   "ringOneRatio",
    "holeFillRatio",
    "holeNameDropRatio",
    "hoverBand",

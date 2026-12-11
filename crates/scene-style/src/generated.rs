@@ -5162,7 +5162,6 @@ pub struct BreakdownStyle {
     pub tile_name_min_count: u32,
     pub opens_ratio: f32,
     pub closes_ratio: f32,
-    pub shade_ratios: [f32; 7],
     pub detail_note_ratio: f32,
     pub detail_room_ratio: f32,
     pub detail_name_min: f32,
@@ -5173,6 +5172,7 @@ pub struct BreakdownStyle {
     pub tile_min: f32,
     pub tile_top_ratio: f32,
     pub ring_band_ratio: f32,
+    pub ring_one_ratio: f32,
     pub hole_fill_ratio: f32,
     pub hole_name_drop_ratio: f32,
     pub hover_band: ColourRole,
@@ -5272,7 +5272,6 @@ impl BreakdownStyle {
         tile_name_min_count: 5,
         opens_ratio: 0.6666666666666666,
         closes_ratio: 0.62,
-        shade_ratios: [0.0, 0.5, 0.25, 0.7, 0.12, 0.38, 0.6],
         detail_note_ratio: 0.8,
         detail_room_ratio: 0.5,
         detail_name_min: 96.0,
@@ -5283,6 +5282,7 @@ impl BreakdownStyle {
         tile_min: 0.5,
         tile_top_ratio: 0.6,
         ring_band_ratio: 1.6,
+        ring_one_ratio: 0.95,
         hole_fill_ratio: 0.82,
         hole_name_drop_ratio: 0.9,
         hover_band: ColourRole::RowHover,
@@ -5382,7 +5382,6 @@ impl BreakdownStyle {
             tile_name_min_count: d.tile_name_min_count,
             opens_ratio: d.opens_ratio,
             closes_ratio: d.closes_ratio,
-            shade_ratios: d.shade_ratios,
             detail_note_ratio: d.detail_note_ratio,
             detail_room_ratio: d.detail_room_ratio,
             detail_name_min: scale.px(d.detail_name_min),
@@ -5393,6 +5392,7 @@ impl BreakdownStyle {
             tile_min: scale.px(d.tile_min),
             tile_top_ratio: d.tile_top_ratio,
             ring_band_ratio: d.ring_band_ratio,
+            ring_one_ratio: d.ring_one_ratio,
             hole_fill_ratio: d.hole_fill_ratio,
             hole_name_drop_ratio: d.hole_name_drop_ratio,
             hover_band: d.hover_band,
@@ -5413,7 +5413,7 @@ impl BreakdownStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("breakdown", &["wideMin", "mediumMin", "compressedMin", "barHeight", "barRadius", "barGap", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "dimOpacity", "bracketHeight", "bracketGap", "rowHeight", "subRowHeight", "subIndent", "swatch", "swatchRadius", "swatchGap", "flagW", "flagH", "artGap", "valueGap", "shareWidth", "unitsGap", "nameMin", "dotSize", "dotGap", "nameFont", "openNameFont", "valueFont", "subValueFont", "shareFont", "footFont", "outsideHeight", "ringWide", "ringMedium", "ringCompressed", "ringGrowMax", "ringHeightRatio", "ringThickness", "outerWidth", "outerGap", "ringListGap", "sectorGap", "ringLift", "holeFigureFont", "holeNameFont", "mosaicGap", "mosaicChildGap", "mosaicRadius", "mosaicChildRadius", "groupHeight", "groupMinW", "groupMinH", "tilePad", "tileLineGap", "tileNameFont", "tileValueFont", "groupFont", "legendBottom", "detailGap", "detailHeadHeight", "detailRowHeight", "detailHeadFont", "detailFont", "detailFigureFont", "efficiencyWidth", "efficiencyHeight", "pairHeight", "pairBarHeight", "backSize", "openPartsCount", "smallLevelCount", "minSubRowCount", "tipPartsCount", "tileNameMinCount", "opensRatio", "closesRatio", "shadeRatios", "detailNoteRatio", "detailRoomRatio", "detailNameMin", "efficiencyGap", "pairFigureGap", "fitSlack", "hoverBandOutset", "tileMin", "tileTopRatio", "ringBandRatio", "holeFillRatio", "holeNameDropRatio", "hoverBand", "primaryInk", "secondaryInk", "tertiaryInk", "otherMark", "trackGround", "rule", "warnMark", "leftMark", "rightMark", "goodInk", "badInk", "fillInkDark", "fillInkLight"])?;
+        let t = r.family("breakdown", &["wideMin", "mediumMin", "compressedMin", "barHeight", "barRadius", "barGap", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "dimOpacity", "bracketHeight", "bracketGap", "rowHeight", "subRowHeight", "subIndent", "swatch", "swatchRadius", "swatchGap", "flagW", "flagH", "artGap", "valueGap", "shareWidth", "unitsGap", "nameMin", "dotSize", "dotGap", "nameFont", "openNameFont", "valueFont", "subValueFont", "shareFont", "footFont", "outsideHeight", "ringWide", "ringMedium", "ringCompressed", "ringGrowMax", "ringHeightRatio", "ringThickness", "outerWidth", "outerGap", "ringListGap", "sectorGap", "ringLift", "holeFigureFont", "holeNameFont", "mosaicGap", "mosaicChildGap", "mosaicRadius", "mosaicChildRadius", "groupHeight", "groupMinW", "groupMinH", "tilePad", "tileLineGap", "tileNameFont", "tileValueFont", "groupFont", "legendBottom", "detailGap", "detailHeadHeight", "detailRowHeight", "detailHeadFont", "detailFont", "detailFigureFont", "efficiencyWidth", "efficiencyHeight", "pairHeight", "pairBarHeight", "backSize", "openPartsCount", "smallLevelCount", "minSubRowCount", "tipPartsCount", "tileNameMinCount", "opensRatio", "closesRatio", "detailNoteRatio", "detailRoomRatio", "detailNameMin", "efficiencyGap", "pairFigureGap", "fitSlack", "hoverBandOutset", "tileMin", "tileTopRatio", "ringBandRatio", "ringOneRatio", "holeFillRatio", "holeNameDropRatio", "hoverBand", "primaryInk", "secondaryInk", "tertiaryInk", "otherMark", "trackGround", "rule", "warnMark", "leftMark", "rightMark", "goodInk", "badInk", "fillInkDark", "fillInkLight"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             medium_min: t.real("mediumMin")?,
@@ -5494,7 +5494,6 @@ impl BreakdownStyle {
             tile_name_min_count: t.whole("tileNameMinCount")?,
             opens_ratio: t.real("opensRatio")?,
             closes_ratio: t.real("closesRatio")?,
-            shade_ratios: t.list("shadeRatios")?,
             detail_note_ratio: t.real("detailNoteRatio")?,
             detail_room_ratio: t.real("detailRoomRatio")?,
             detail_name_min: t.real("detailNameMin")?,
@@ -5505,6 +5504,7 @@ impl BreakdownStyle {
             tile_min: t.real("tileMin")?,
             tile_top_ratio: t.real("tileTopRatio")?,
             ring_band_ratio: t.real("ringBandRatio")?,
+            ring_one_ratio: t.real("ringOneRatio")?,
             hole_fill_ratio: t.real("holeFillRatio")?,
             hole_name_drop_ratio: t.real("holeNameDropRatio")?,
             hover_band: t.colour("hoverBand")?,

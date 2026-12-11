@@ -93,10 +93,10 @@ pub fn ordered<'a>(parts: &'a [Shown]) -> Vec<&'a Shown> {
     out
 }
 
-fn tile_label(c: &Cx<'_, '_>, s: &Shown, rect: Rect, fill: scene_marks::Color, marks: &mut Vec<Mark>) -> bool {
+fn tile_label(c: &Cx<'_, '_>, s: &Shown, rect: Rect, fill: scene_marks::Color, under: scene_marks::Color, marks: &mut Vec<Mark>) -> bool {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
-    let ink = on_fill(fill, cx);
+    let ink = on_fill(layout::drawn_over(fill, c.dim(&s.piece), under, cx), cx);
     let pad = st.tile_pad;
     let room = rect.width() - pad - pad;
     let name_h = cx.ty(st.tile_name_font).line_height;
@@ -105,7 +105,7 @@ fn tile_label(c: &Cx<'_, '_>, s: &Shown, rect: Rect, fill: scene_marks::Color, m
     }
     let Some(t) = fitted(cx, &s.name, st.tile_name_font, room) else { return false };
     let p = &s.piece;
-    marks.push(text_mark(key("tile name", p), rect.x0 + pad, rect.y0 + pad * st.tile_top_ratio, name_h, t, dimmed(ink, c.dim(p), cx)));
+    marks.push(text_mark(key("tile name", p), rect.x0 + pad, rect.y0 + pad * st.tile_top_ratio, name_h, t, ink));
     let value_h = cx.ty(st.tile_value_font).line_height;
     if c.size == Size::Tiny || rect.height() < name_h + value_h + pad + pad {
         return true;
@@ -117,7 +117,7 @@ fn tile_label(c: &Cx<'_, '_>, s: &Shown, rect: Rect, fill: scene_marks::Color, m
     };
     let v = cx.shape(&line, st.tile_value_font, None);
     if v.width <= room {
-        marks.push(text_mark(key("tile value", p), rect.x0 + pad, rect.y0 + pad * st.tile_top_ratio + name_h + st.tile_line_gap, value_h, v, dimmed(ink, c.dim(p), cx)));
+        marks.push(text_mark(key("tile value", p), rect.x0 + pad, rect.y0 + pad * st.tile_top_ratio + name_h + st.tile_line_gap, value_h, v, ink));
     }
     true
 }
@@ -158,7 +158,7 @@ fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMa
         marks.push(Mark::Area { piece: p.clone(), rect: r });
         let grouped = !s.own.is_empty() && r.width() > st.group_min_w && r.height() > st.group_min_h;
         if !grouped {
-            if !tile_label(c, s, r, fill, marks) {
+            if !tile_label(c, s, r, fill, layout::ground(cx), marks) {
                 cut.push(p.clone());
             }
             continue;
@@ -169,7 +169,7 @@ fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMa
             None => s.name.clone(),
         };
         match fitted(cx, &text, st.group_font, head.width() - st.tile_pad - st.tile_pad) {
-            Some(t) => marks.push(text_mark(key("group name", p), head.x0 + st.tile_pad, head.y0, head.height(), t, dimmed(on_fill(fill, cx), c.dim(p), cx))),
+            Some(t) => marks.push(text_mark(key("group name", p), head.x0 + st.tile_pad, head.y0, head.height(), t, layout::ink_on(fill, c.dim(p), cx))),
             None => cut.push(p.clone()),
         }
         let inner = Rect::new(r.x0 + st.mosaic_gap, head.y1, r.x1 - st.mosaic_gap, r.y1 - st.mosaic_gap);
@@ -187,7 +187,7 @@ fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMa
                 marks.push(Mark::Fill { key: key("tile", q), rect: rr, colour: dimmed(f, c.dim(q), cx), radius: st.mosaic_child_radius, corners: Corners::ROUND });
                 marks.push(Mark::Own(None));
                 marks.push(Mark::Area { piece: q.clone(), rect: rr });
-                if !tile_label(c, o, rr, f, marks) && cut.last() != Some(p) {
+                if !tile_label(c, o, rr, f, layout::drawn_over(fill, c.dim(p), layout::ground(cx), cx), marks) && cut.last() != Some(p) {
                     cut.push(p.clone());
                 }
                 continue;

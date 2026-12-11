@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use scene_marks::{Color, Corners, Key, Point, Rect, ShapedText, Stamp};
 use scene_style::TypeRole;
-use widget_core::ctx::{Ctx, baseline, mix, readable_on};
+use widget_core::ctx::{Ctx, baseline, readable_on};
 use widget_core::model::RowKey;
 use widget_core::{Art, ListState, Previous, Rows, Shown as Seen, Value};
 
@@ -233,11 +233,7 @@ pub fn resolve(c: Colour, cx: &Ctx<'_>) -> Color {
 
 pub fn colour_of(s: &Shown, cx: &Ctx<'_>) -> Color {
     match s.shade {
-        Some(Shade { base, step }) => {
-            let panel: Color = cx.tokens.glass(scene_style::GlassTier::Flat, scene_style::GlassSurface::Panel).tint.into();
-            let steps = &cx.styles.breakdown.shade_ratios;
-            mix(resolve(base, cx), panel.with_alpha(1.0), steps[usize::from(step) % steps.len()])
-        }
+        Some(Shade { base, step }) => level::shades(base, Rules::of(&cx.styles.breakdown, cx.tokens), cx.tokens).get(usize::from(step)).copied().unwrap_or_else(|| resolve(Colour::Other, cx)),
         None => resolve(s.colour, cx),
     }
 }
@@ -245,6 +241,18 @@ pub fn colour_of(s: &Shown, cx: &Ctx<'_>) -> Color {
 pub fn on_fill(fill: Color, cx: &Ctx<'_>) -> Color {
     let st = &cx.styles.breakdown;
     readable_on(fill, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark))
+}
+
+pub fn ground(cx: &Ctx<'_>) -> Color {
+    cx.ink(scene_style::ColourRole::GlassPanelFlat)
+}
+
+pub fn drawn_over(fill: Color, dim: bool, under: Color, cx: &Ctx<'_>) -> Color {
+    widget_core::ctx::over(dimmed(fill, dim, cx), under)
+}
+
+pub fn ink_on(fill: Color, dim: bool, cx: &Ctx<'_>) -> Color {
+    on_fill(drawn_over(fill, dim, ground(cx), cx), cx)
 }
 
 pub fn dimmed(c: Color, on: bool, cx: &Ctx<'_>) -> Color {
@@ -284,6 +292,7 @@ pub struct Cx<'a, 'b> {
     pub cx: &'a Ctx<'b>,
     pub size: Size,
     pub level: Level,
+    pub form: Form,
 }
 
 impl Cx<'_, '_> {
@@ -335,7 +344,7 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
     let tree = Tree::of(&model.rows);
     if state.root > 0 && level::resolve(model, &tree, &state.path).depth < state.root {
         let level = level::level(model, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown, cx.tokens), tokens: cx.tokens });
-        let c = Cx { model, state, cx, size: Size::of(body, cx), level };
+        let c = Cx { model, state, cx, size: Size::of(body, cx), level, form: model.spec.0.form };
         let mut l = empty_layout(&c, body);
         l.missing_root = Some(format!("{} {NOT_IN_RECORDING}", state.root_label.as_deref().unwrap_or("This Part")));
         return l;
@@ -354,29 +363,39 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
     let room = |named: usize| Room { sub_rows: rows.max(st.min_sub_row_count as usize), small, rules: Rules { named, ..rules }, tokens: cx.tokens };
     let unhidden = (!model.spec.0.hidden.is_empty()).then(|| BreakdownModel { spec: Spec(BreakdownSpec { hidden: Vec::new(), ..model.spec.0.clone() }), ..model.clone() });
     let sizing = unhidden.as_ref().unwrap_or(model);
-    let mut named = rules.colours;
-    let mut given_up = None;
-    loop {
-        let level = level::level(sizing, &tree, &state.path, &memory, &room(named));
-        let c = Cx { model: sizing, state, cx, size, level: fit_small(level, rows, size) };
-        let laid = form_layout(&c, body);
-        let folds = |s: &&Shown| match s.piece {
-            Piece::Other { .. } => true,
-            Piece::Row(_) => s.row.is_some_and(|i| level::kind_of(&sizing.rows, i) == Kind::Part),
-            _ => false,
-        };
-        let shown = c.level.parts.iter().filter(folds).filter(|s| matches!(s.piece, Piece::Row(_))).count();
-        let cut = c.level.parts.iter().filter(folds).filter(|s| !laid.shows_whole(&s.piece)).count();
-        let other = c.level.parts.iter().any(|s| matches!(s.piece, Piece::Other { .. }));
-        let next = shown.saturating_sub(cut).max(1);
-        if cut == 0 || (cut == 1 && !other) || next >= named.min(shown) {
-            break;
+    let fit = |state: &BreakdownState| {
+        let mut named = rules.colours;
+        let mut given_up = None;
+        loop {
+            let level = level::level(sizing, &tree, &state.path, &memory, &room(named));
+            let c = Cx { model: sizing, state, cx, size, level: fit_small(level, rows, size), form: model.spec.0.form };
+            let laid = form_layout(&c, body);
+            let folds = |s: &&Shown| match s.piece {
+                Piece::Other { .. } => true,
+                Piece::Row(_) => s.row.is_some_and(|i| level::kind_of(&sizing.rows, i) == Kind::Part),
+                _ => false,
+            };
+            let shown = c.level.parts.iter().filter(folds).filter(|s| matches!(s.piece, Piece::Row(_))).count();
+            let cut = c.level.parts.iter().filter(folds).filter(|s| !laid.shows_whole(&s.piece)).count();
+            let other = c.level.parts.iter().any(|s| matches!(s.piece, Piece::Other { .. }));
+            let next = shown.saturating_sub(cut).max(1);
+            if cut == 0 || (cut == 1 && !other) || next >= named.min(shown) {
+                return (named, given_up);
+            }
+            given_up = Some(laid.natural);
+            named = next;
         }
-        given_up = Some(laid.natural);
-        named = next;
-    }
+    };
+    let (named, given_up) = fit(state);
+    let shut = if state.legend_open { fit(&BreakdownState { legend_open: false, ..state.clone() }).0 } else { named };
     let level = level::level(model, &tree, &state.path, &memory, &room(named));
-    let c = Cx { model, state, cx, size, level: fit_small(level, rows, size) };
+    let c = match outweighs(&level::level(model, &tree, &state.path, &memory, &room(shut)), model) {
+        false => Cx { model, state, cx, size, level: fit_small(level, rows, size), form: model.spec.0.form },
+        true => {
+            let every = Room { rules: Rules { every: true, ..rules }, ..room(named) };
+            Cx { model, state, cx, size, level: fit_small(level::level(model, &tree, &state.path, &memory, &every), rows, size), form: Form::Parts }
+        }
+    };
     let mut l = form_layout(&c, body);
     l.natural = given_up.unwrap_or(l.natural);
     let drilled = drilled(&c);
@@ -397,8 +416,14 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
     l
 }
 
+fn outweighs(level: &Level, model: &BreakdownModel) -> bool {
+    let named = level.parts.iter().filter(|s| s.row.is_some_and(|i| level::kind_of(&model.rows, i) == Kind::Part)).filter_map(|s| s.amount);
+    let smallest = named.fold(f64::INFINITY, f64::min);
+    level.parts.iter().any(|s| matches!(s.piece, Piece::Other { .. }) && s.amount.is_some_and(|a| a > smallest))
+}
+
 fn form_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
-    match c.model.spec.0.form {
+    match c.form {
         Form::Parts => crate::breakdown::parts::layout(c, body),
         Form::Ring => crate::breakdown::ring::layout(c, body),
         Form::Mosaic => crate::breakdown::mosaic::layout(c, body),
@@ -627,7 +652,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
     let amounts: Vec<String> = specs.iter().map(|s| c.amount_text(s.shown).drawn).collect();
     let value_w = amounts.iter().zip(&specs).filter(|(_, s)| s.shown.amount.is_some()).map(|(a, s)| cx.text.width(a, &cx.ty(if s.sub { st.sub_value_font } else { st.value_font }))).fold(0.0f32, f32::max);
     let _ = format;
-    let share_x1 = rect.x1;
+    let share_x1 = (rect.x0 + list_natural(c, cols).0).min(rect.x1);
     let share_w = if cols.share { st.share_width } else { 0.0 };
     let amount_x1 = if cols.share { share_x1 - share_w - f32::midpoint(st.value_gap, 0.0) } else { share_x1 };
     let count_label = c.model.spec.0.count_label.as_deref();
@@ -644,7 +669,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         let p = &s.shown.piece;
         marks.push(Mark::Area { piece: p.clone(), rect: Rect::new(rect.x0, 0.0, rect.x1, h) });
         if c.hover() == Some(p) {
-            marks.push(Mark::Band { key: key("band", p), rect: Rect::new(rect.x0 - st.hover_band_outset, 0.0, rect.x1 + st.hover_band_outset, h), colour: cx.ink(st.hover_band), radius: cx.radius(scene_style::RadiusRole::Control) });
+            marks.push(Mark::Band { key: key("band", p), rect: Rect::new(rect.x0 - st.hover_band_outset, 0.0, share_x1 + st.hover_band_outset, h), colour: cx.ink(st.hover_band), radius: cx.radius(scene_style::RadiusRole::Control) });
         }
         let mut x = rect.x0 + if s.sub { st.sub_indent } else { 0.0 };
         let sw = st.swatch;
@@ -658,7 +683,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         let amount = &amounts[n];
         let missing = s.shown.missing();
         let value_font = if s.sub { st.sub_value_font } else { st.value_font };
-        let mut right_edge = rect.x1;
+        let mut right_edge = share_x1;
         let mut figures: Vec<Mark> = Vec::new();
         if cols.share
             && let Some(sh) = share_drawn(s.shown).filter(|_| !missing)
@@ -790,7 +815,7 @@ pub fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     BreakdownLayout {
         body,
         size: c.size,
-        form: c.model.spec.0.form,
+        form: c.form,
         level: c.level.clone(),
         picture: Vec::new(),
         picture_stamp: Stamp::fresh(),

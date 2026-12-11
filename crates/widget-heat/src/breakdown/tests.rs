@@ -533,9 +533,9 @@ fn a_mosaic_legend_hides_a_part_or_other_from_the_tiles_and_the_foot_and_more_op
     let kit = Kit::new();
     let model = |hidden: &[&str]| {
         let mut b = BreakdownBuilder::new(1, Form::Mosaic, "Used", Format::Integer);
-        b.unit("IC").whole(known(2_100));
+        b.unit("IC").whole(known(1_214));
         for i in 0..20i64 {
-            b.part(&format!("p{i:02}"), plain(&format!("Part Number {i}")), known(200 - i * 10));
+            b.part(&format!("p{i:02}"), plain(&format!("Part Number {i}")), known(if i < 13 { 100 - 2 * i } else { 10 }));
         }
         b.hidden(&hidden.iter().map(|h| std::sync::Arc::from(*h)).collect::<Vec<_>>());
         b.build().unwrap()
@@ -543,16 +543,25 @@ fn a_mosaic_legend_hides_a_part_or_other_from_the_tiles_and_the_foot_and_more_op
     let foot = |p: &Panel<Breakdown>| p.semantics().into_iter().filter(|n| n.name == "Total").map(|n| n.value.map(|v| v.printed).unwrap_or_default()).collect::<Vec<_>>();
     let toggles = |p: &Panel<Breakdown>| p.layout().unwrap().picture.iter().filter_map(|m| match m { crate::breakdown::Mark::Toggle { name, hidden, .. } => Some((name.clone(), *hidden)), _ => None }).collect::<Vec<_>>();
     let all = panel(&kit, model(&[]), (640.0, 320.0));
-    assert_eq!(foot(&all), ["Total 2,100 IC"]);
+    let grouped = |n: i64| {
+        let digits = n.to_string();
+        let mut out = String::new();
+        for (k, ch) in digits.chars().enumerate() {
+            if k > 0 && (digits.len() - k) % 3 == 0 {
+                out.push(',');
+            }
+            out.push(ch);
+        }
+        out
+    };
+    assert_eq!(foot(&all), ["Total 1,214 IC"]);
     let other: i64 = all.layout().unwrap().level.parts.iter().filter(|s| matches!(s.piece, Piece::Other { .. })).filter_map(|s| s.value.measured()).map(|f| i64::try_from(f.approx_f64() as i128).unwrap()).sum();
     assert!(other > 0, "twenty parts fold their smallest into Other");
     let p = panel(&kit, model(&["p00"]), (640.0, 320.0));
-    assert_eq!(foot(&p), ["Total 1,900 IC"], "a hidden part leaves the total");
+    assert_eq!(foot(&p), ["Total 1,114 IC"], "a hidden part leaves the total");
     assert!(!p.layout().unwrap().anchors.get(&row("p00")).is_some_and(|r| r.width() > 0.0 && r.height() > 0.0), "and its tile");
     let p = panel(&kit, model(&[OTHER_ID]), (640.0, 320.0));
-    let left = 2_100 - other;
-    let grouped = if left >= 1_000 { format!("{},{:03}", left / 1_000, left % 1_000) } else { left.to_string() };
-    assert_eq!(foot(&p), [format!("Total {grouped} IC")], "hiding Other takes what it folds out of the total");
+    assert_eq!(foot(&p), [format!("Total {} IC", grouped(1_214 - other))], "hiding Other takes what it folds out of the total");
     assert!(toggles(&p).iter().any(|(_, hidden)| *hidden), "and Other stays in the legend, dimmed");
 
     let mut p = panel(&kit, model(&[]), (360.0, 320.0));
@@ -776,10 +785,13 @@ fn a_level_never_shows_more_colours_than_the_ramp_holds_apart_nor_repeats_one() 
     }
     b.part("b", plain("B"), known(600));
     let l = level_of(&b.build().unwrap(), &[], &[]);
-    let own = &l.parts.iter().find(|p| p.name == "A").unwrap().own;
+    let a = l.parts.iter().find(|p| p.name == "A").unwrap();
+    let own = &a.own;
+    let n = level::shades(a.colour, rules(&tokens), &tokens).len();
     let steps: Vec<u8> = own.iter().filter_map(|o| o.shade.map(|s| s.step)).collect();
-    assert_eq!(steps, [0, 1, 2, 3, 4, 5, 6], "a part's own parts take seven distinct shades");
-    assert_eq!(own.last().map(|o| (o.name.as_str(), o.colour)), Some(("Kid 0", Colour::Other)), "the smallest, one past the shades, keeps its name in Other's ink");
+    assert_eq!(steps, (0..u8::try_from(n).unwrap()).collect::<Vec<_>>(), "a part's own parts take as many distinct shades as its colour has steps apart");
+    assert!(n < 7, "fewer steps than kids, so some fold: {n}");
+    assert!(matches!(own.last().map(|o| &o.piece), Some(Piece::Other { .. })), "the rest go into Other");
 }
 
 #[test]
@@ -838,11 +850,13 @@ fn a_ring_or_mosaic_names_only_the_parts_it_can_show_whole_at_its_size() {
     let kit = Kit::new();
     let cx = kit.cx();
     let names: Vec<String> = (0..20).map(|e| format!("Land{e:02}")).collect();
-    let model = |form: Form| {
+    let model = |form: Form, steep: bool| {
         let mut b = BreakdownBuilder::new(1, form, "Held", Format::Integer);
-        b.title("Territory").unit("States").whole(known(420));
+        b.title("Territory").unit("States");
+        let held = |e: usize| if steep { 1i64 << (19 - e) } else if e < 13 { 100 - 2 * i64::try_from(e).unwrap() } else { 10 };
+        b.whole(known((0..names.len()).map(held).sum()));
         for (e, name) in names.iter().enumerate() {
-            b.part(&format!("p{e}"), Who::new(TextValue::Known(widget_core::Text::new(name.as_str()).unwrap()), Paint::Series(u8::try_from(e).unwrap())), known(40 - 2 * i64::try_from(e).unwrap()));
+            b.part(&format!("p{e}"), Who::new(TextValue::Known(widget_core::Text::new(name.as_str()).unwrap()), Paint::Series(u8::try_from(e).unwrap())), known(held(e)));
         }
         b.build().unwrap()
     };
@@ -852,10 +866,11 @@ fn a_ring_or_mosaic_names_only_the_parts_it_can_show_whole_at_its_size() {
         marks.filter_map(|m| if let crate::breakdown::layout::Mark::Text { text, .. } = m { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect()
     };
     for form in [Form::Ring, Form::Mosaic] {
-        let m = model(form);
-        let laid = |w: f32, h: f32| crate::breakdown::layout::layout(&m, None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, h), &cx);
+        let (even, steep) = (model(form, false), model(form, true));
+        let laid_from = |m: &Valid<BreakdownModel>, w: f32, h: f32| crate::breakdown::layout::layout(m, None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, h), &cx);
+        let laid = |w: f32, h: f32| laid_from(&steep, w, h);
         let named = |l: &crate::breakdown::BreakdownLayout| l.level.parts.iter().filter(|s| matches!(s.piece, Piece::Row(_))).map(|s| s.name.clone()).collect::<Vec<_>>();
-        let wide = laid(1180.0, 620.0);
+        let wide = laid_from(&even, 1180.0, 620.0);
         assert_eq!(named(&wide).len(), colours, "{form:?}: expanded names as many parts as the ramp holds apart");
         for (w, h) in [(390.0, 220.0), (260.0, 150.0)] {
             let tile = laid(w, h);
@@ -947,4 +962,156 @@ fn a_mosaic_folds_no_named_part_because_a_part_held_by_no_country_is_too_small_f
     let without = named(&territory(false));
     assert!(without.iter().all(|n| !n.starts_with("Other")), "every holder is named: {without:?}");
     assert_eq!(named(&territory(true)), without, "the part held by no country changes nothing about which named parts fold");
+}
+
+fn spent_on(form: Form) -> Valid<BreakdownModel> {
+    let mut b = BreakdownBuilder::new(1, form, "Spent", Format::Integer);
+    b.title("Spending").unit("PP").whole(known(4_099));
+    b.part("daily", plain("Daily Costs"), known(1_618));
+    for (k, (name, v)) in [("Decisions Taken", 600), ("Advisors Hired", 450), ("Laws Changed", 400), ("Focus Upkeep", 300), ("Ideas Adopted", 250), ("Generals Hired", 200), ("Missions Started", 150), ("Projects Begun", 81), ("Setup Costs", 50)].into_iter().enumerate() {
+        b.part(&format!("p{k}"), plain(name), known(v));
+    }
+    b.build().unwrap()
+}
+
+#[test]
+fn other_never_outweighs_the_smallest_part_named_beside_it_and_a_form_that_cannot_name_enough_lists_every_part() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    for form in [Form::Mosaic, Form::Ring, Form::Parts] {
+        let m = spent_on(form);
+        for (w, h) in [(1180.0, 620.0), (520.0, 240.0), (390.0, 220.0), (260.0, 150.0)] {
+            let l = crate::breakdown::layout::layout(&m, None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, h), &cx);
+            let named: Vec<f64> = l.level.parts.iter().filter(|s| matches!(s.piece, Piece::Row(_))).filter_map(|s| s.amount).collect();
+            let smallest = named.iter().copied().fold(f64::INFINITY, f64::min);
+            if let Some(other) = l.level.parts.iter().find(|s| matches!(s.piece, Piece::Other { .. })) {
+                assert!(other.amount.is_some_and(|a| a <= smallest), "{form:?} at {w}x{h}: {} holds more than the smallest named part ({smallest}): {:?}", other.name, named_rows(&l.level));
+            }
+            if l.form != form {
+                assert_eq!((l.form, named.len()), (Form::Parts, 10), "{form:?} at {w}x{h}: a form that cannot name enough parts falls back to the list of every part");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_ring_of_one_part_says_so_in_its_centre_instead_of_drawing_a_near_full_circle() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = BreakdownBuilder::new(1, Form::Ring, "Taken", Format::Integer);
+    b.title("Casualties").unit("Casualties").whole(known(92_493));
+    b.part("a", plain("Winter Campaign"), known(92_306));
+    b.part("b", plain("Spring Campaign"), known(187));
+    let m = b.build().unwrap();
+    for (w, h) in [(560.0, 300.0), (390.0, 220.0)] {
+        let l = crate::breakdown::layout::layout(&m, None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, h), &cx);
+        assert!(!l.picture.iter().any(|m| matches!(m, crate::breakdown::Mark::Sector { .. })), "at {w}x{h}: no near-full circle is drawn");
+        let hole: Vec<String> = l.picture.iter().filter_map(|m| match m {
+            crate::breakdown::Mark::Text { key, text, .. } if key.0 == scene_marks::Key::of(("breakdown", "hole", "share")).0 || key.0 == scene_marks::Key::of(("breakdown", "hole", "name")).0 => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+            _ => None,
+        }).collect();
+        assert!(hole.iter().any(|t| t.contains(">99%")) && hole.iter().any(|t| t.starts_with("Winter")), "at {w}x{h}: the centre names the part and its share: {hole:?}");
+        assert!(l.list.as_ref().is_some_and(|list| list.rows.len() == 2), "at {w}x{h}: the list still names both parts");
+    }
+}
+
+#[test]
+fn a_parts_own_parts_take_lightness_steps_of_its_colour_that_stay_apart_and_clear_the_mark_floor() {
+    let mut b = BreakdownBuilder::new(1, Form::Mosaic, "Used", Format::Integer);
+    b.whole(known(1_000));
+    b.part("a", Who::new(TextValue::Known(widget_core::Text::new("Guns").unwrap()), Paint::Series(0)), known(400));
+    for i in 0..8 {
+        b.child("a", &format!("k{i}"), plain(&format!("Kid {i}")), known(10 * (8 - i)));
+    }
+    b.part("b", Who::new(TextValue::Known(widget_core::Text::new("Tanks").unwrap()), Paint::Series(1)), known(600));
+    let m = b.build().unwrap();
+    for mode in [Mode::Dark, Mode::Light] {
+        let kit = Kit { tokens: Tokens::resolve(Theme::built_in(mode), Scale::ONE), ..Kit::new() };
+        let cx = kit.cx();
+        let tree = Tree::of(&m.rows);
+        let l = level::level(&m, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 12, small: true, rules: rules(&kit.tokens), tokens: &kit.tokens });
+        let own = &l.parts.iter().find(|p| p.name == "Guns").unwrap().own;
+        let shaded: Vec<scene_style::Srgb8> = own.iter().filter(|o| o.shade.is_some()).map(|o| {
+            let c = crate::breakdown::layout::colour_of(o, &cx);
+            scene_style::Srgb8::new(c.r(), c.g(), c.b())
+        }).collect();
+        assert!(shaded.len() >= 3, "{mode:?}: a part shows at least three of its own parts in its colour: {}", shaded.len());
+        for (n, a) in shaded.iter().enumerate() {
+            assert!(kit.tokens.marks.contrast(*a) >= scene_style::mark_floor() - 0.01, "{mode:?}: shade {n} {} clears the mark floor", a.to_hex());
+            for b in &shaded[n + 1..] {
+                assert!(scene_style::delta_e(*a, *b, scene_style::Vision::Normal) >= 6.0 - 0.01, "{mode:?}: shades {} and {} look alike", a.to_hex(), b.to_hex());
+            }
+        }
+        assert!(own.iter().skip(shaded.len()).all(|o| o.shade.is_none() && o.colour == Colour::Other || matches!(o.piece, Piece::Other { .. })), "{mode:?}: the parts past the steps are named in Other's ink");
+    }
+}
+
+#[test]
+fn a_label_on_a_dimmed_mark_is_drawn_whole_in_an_ink_that_reads_on_the_fill_actually_drawn() {
+    for mode in [Mode::Light, Mode::Dark] {
+        let kit = Kit { tokens: Tokens::resolve(Theme::built_in(mode), Scale::ONE), ..Kit::new() };
+        let cx = kit.cx();
+        let ground = cx.ink(scene_style::ColourRole::GlassPanelFlat);
+        for form in [Form::Parts, Form::Ring, Form::Mosaic] {
+            let mut b = BreakdownBuilder::new(1, form, "Held", Format::Integer);
+            b.title("Territory").unit("States").whole(known(1_000));
+            for (k, v) in [400, 300, 200, 100].into_iter().enumerate() {
+                b.part(&format!("p{k}"), Who::new(TextValue::Known(widget_core::Text::new(["Arvenia", "Belmar", "Cordia", "Dravia"][k]).unwrap()), Paint::Series(u8::try_from(k).unwrap())), known(v));
+            }
+            let mut m = (*b.build().unwrap()).clone();
+            m.spec.0.labels = true;
+            let m = Valid::new(m).unwrap();
+            let mut state = BreakdownState::default();
+            state.list.hover = Some(row("p3"));
+            let l = crate::breakdown::layout::layout(&m, None, &state, scene_marks::Rect::new(0.0, 0.0, 640.0, 320.0), &cx);
+            let fills: Vec<(scene_marks::Rect, scene_marks::Color)> = l.picture.iter().filter_map(|m| match m {
+                crate::breakdown::Mark::Fill { rect, colour, .. } if colour.a() < u8::MAX => Some((*rect, *colour)),
+                _ => None,
+            }).collect();
+            let mut checked = 0;
+            for m in &l.picture {
+                let crate::breakdown::Mark::Text { key, ink, origin, .. } = m else { continue };
+                let dimmed_label = (0..3).any(|k| [*key == crate::breakdown::layout::key("segment label", &row(&format!("p{k}"))), *key == crate::breakdown::layout::key("arc label", &row(&format!("p{k}"))), *key == crate::breakdown::layout::key("tile name", &row(&format!("p{k}")))].contains(&true));
+                if !dimmed_label {
+                    continue;
+                }
+                checked += 1;
+                let whole = crate::breakdown::layout::on_fill(scene_marks::Color::rgba(0, 0, 0, u8::MAX), &cx).a().min(crate::breakdown::layout::on_fill(scene_marks::Color::rgba(255, 255, 255, u8::MAX), &cx).a());
+                assert!(ink.a() >= whole, "{mode:?} {form:?}: the label is not faded with its mark ({} < {whole})", ink.a());
+                let over = |top: scene_marks::Color, under: scene_marks::Color| widget_core::ctx::mix(under, scene_marks::Color::rgba(top.r(), top.g(), top.b(), u8::MAX), f32::from(top.a()) / 255.0);
+                if let Some((_, fill)) = fills.iter().find(|(r, _)| r.contains(*origin) || r.contains(scene_marks::Point::new(origin.x + 1.0, origin.y - 1.0))) {
+                    let drawn = over(*fill, ground);
+                    let s = |c: scene_marks::Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
+                    let ratio = scene_style::contrast_ratio(s(over(*ink, drawn)), s(drawn));
+                    assert!(ratio >= 4.5, "{mode:?} {form:?}: a label over a dimmed mark reads at {ratio:.2}:1");
+                }
+            }
+            assert!(checked > 0 || form == Form::Ring, "{mode:?} {form:?}: some labels sit on dimmed marks");
+        }
+    }
+}
+
+#[test]
+fn a_rows_figures_sit_beside_its_name_however_wide_the_list() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = BreakdownBuilder::new(1, Form::Parts, "Held", Format::Integer);
+    b.title("Territory").unit("States").whole(known(100));
+    b.part("a", plain("Arvenia"), known(60));
+    b.part("b", plain("Belmar"), known(40));
+    let m = b.build().unwrap();
+    let st = &kit.styles.breakdown;
+    for w in [700.0, 1180.0] {
+        let l = crate::breakdown::layout::layout(&m, None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, 400.0), &cx);
+        let list = l.list.as_ref().unwrap();
+        for r in &list.rows {
+            let end = |kind: &'static str| r.marks.iter().find_map(|m| match m {
+                crate::breakdown::Mark::Text { key, origin, text, .. } if *key == crate::breakdown::layout::key(kind, &r.piece) => Some((origin.x, origin.x + text.width)),
+                _ => None,
+            });
+            let (name, amount) = (end("name").unwrap(), end("amount").unwrap());
+            let between = amount.0 - name.1;
+            assert!(between <= st.value_gap + cx.text.width("Arvenia", &cx.ty(st.name_font)) + 1.0, "at {w}: a figure sits {between} from its name, at the far side of the list");
+        }
+    }
 }
