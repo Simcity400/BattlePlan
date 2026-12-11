@@ -14,7 +14,7 @@ use game_model::decisions::{
 };
 use replay_data::codec::Decoder;
 use replay_data::event_feed_rows::{
-    EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScope, EventFeedScriptChange, columns as history_columns,
+    EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScope, EventFeedScriptChange, EventFeedSource, columns as history_columns,
     decisions::Operation,
 };
 use replay_data::rows::{FeedEventRow, TableId, TagHolderRow};
@@ -45,6 +45,10 @@ pub const NO_DESCRIPTION: &str = "The event has no description in the recording'
 pub const OPENED_BEFORE: &str = "The occurrence opened before its first recorded event";
 pub const NOT_AN_OCCURRENCE: &str = "Not applicable to one of the occurrence's events";
 pub const NO_CHOICE: &str = "No choice was recorded by this date";
+pub const AWAITING: &str = "Awaiting choice";
+pub const EXPIRED: &str = "Expired without a choice";
+pub const NO_OPTIONS: &str = "The event offers no choice";
+pub const UNSEEN: &str = "The recording does not show whether this event waited for a choice";
 pub const NO_OPTION: &str = "The chosen option was not recorded";
 pub const NO_PLACE: &str = "No target state";
 pub const PLACE_NOT_RECORDED: &str = "Target state not recorded";
@@ -100,10 +104,13 @@ const DECISION_INPUTS: [Input; 6] = [
     Input { table: TableId::EventFeedHistory, columns: &HISTORY_FIELDS, keyed: true },
 ];
 
-const CHOICE_INPUTS: [Input; 3] = [
+const CHOICE_HISTORY: usize = OWN + 1;
+
+const CHOICE_INPUTS: [Input; 4] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     Input { table: TableId::FeedEvents, columns: &FEED_FIELDS, keyed: false },
+    Input { table: TableId::EventFeedHistory, columns: &HISTORY_FIELDS, keyed: true },
 ];
 
 pub static DECISIONS: Descriptor = Descriptor {
@@ -138,28 +145,29 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 4,
+    version: 5,
     title: "Event choices",
     shape: Shape::Log,
-    key: "One occurrence for every country or news event the recording saw fire, born at its firing; the option chosen is its child row, linked by the recording's opener",
+    key: "One occurrence for every pending event the recording saw fire for a country, born at its firing; the option chosen is its child row, linked by the game's instance of the pending event",
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour the event fired; on a child row, the hour the option was chosen").label("Date"),
         ColumnSpec::new("event", CellKind::Text, "The event's localised title from the recording's own event definitions, or partial naming why; on a child row, what happened").label("Event"),
         ColumnSpec::new("kind", CellKind::Text, "Country event or News event").label("Kind"),
         ColumnSpec::new("receiver", CellKind::Value, "The receiving country's holder slot; not recorded naming why").label("Country"),
-        ColumnSpec::new("option", CellKind::Text, "The chosen option's localised text from the recording's own event definitions, or partial naming why; not applicable while awaiting a choice").label("Choice"),
-        ColumnSpec::new("resolved", CellKind::Value, "The game hour the option was chosen; not applicable while awaiting").label("Resolved"),
+        ColumnSpec::new("option", CellKind::Text, "The chosen option's localised text from the recording's own event definitions, or partial naming why; not applicable while the game holds the event awaiting a choice, after it expired without one, or for an event that offers none; not recorded naming why when the recording cannot tell").label("Choice"),
+        ColumnSpec::new("resolved", CellKind::Value, "The game hour the option was chosen, or the hour the game removed the event unanswered when it expired; not applicable while awaiting or for an event that offers no choice; not recorded naming why").label("Resolved"),
         ColumnSpec::new("country", CellKind::Value, "The receiving country's holder slot: the column a view filters on").indexed(),
         ColumnSpec::new("sender", CellKind::Value, "The sending country's holder slot when distinct from the receiver; not applicable when none").label("Sender"),
         ColumnSpec::new("description", CellKind::Text, "The event's localised description from the recording's own event definitions; not applicable when none; not recorded or partial naming why").label("Description"),
         ColumnSpec::new("art", CellKind::Art, "The event's picture sprite handle from the recording's event and sprite definitions; empty when absent or refused").label("Icon"),
         ColumnSpec::new("letter", CellKind::Text, "The chosen option's letter from its recorded ordinal (A for the first option); not applicable while awaiting a choice; not recorded when the ordinal was not recorded").label("Option"),
         ColumnSpec::new("token", CellKind::Text, "The event's recorded token; not recorded naming why").label("Token"),
+        ColumnSpec::new("expires", CellKind::Value, "The game hour the game's pending event falls due, from the game's pending-event registry when it fired; the game removes an unanswered event at its first daily check after that hour; not applicable for an event that offers no choice; not recorded naming why").label("Expires"),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour whose feed events are not complete, or that no session recorded, is dark: the log places it as a gap; an option chosen for an event fired before the stretch is begun as its own occurrence, saying so; when an event definition, title, description or option text is absent, ambiguous or uses unexpanded scripted text, the cell is partial or not recorded naming why",
+    missing: "An hour whose feed events are not complete, or that no session recorded, is dark: the log places it as a gap, and an event still awaiting a choice has its choice not recorded from then until its next recorded event; an option chosen for an event fired before the stretch is begun as its own occurrence, saying so; an event the recording never saw the game hold for a choice has its choice not recorded naming why; when an event definition, title, description or option text is absent, ambiguous or uses unexpanded scripted text, the cell is partial or not recorded naming why",
 };
 
 pub static CHOICES_DATASET: StreamDataset = StreamDataset { descriptor: &CHOICES, inputs: &CHOICE_INPUTS, kind: Kind::Log, seed: Seed::RunStart, open: open_choices };
@@ -194,6 +202,7 @@ pub mod choice {
     pub const ART: usize = 9;
     pub const LETTER: usize = 10;
     pub const TOKEN: usize = 11;
+    pub const EXPIRES: usize = 12;
 }
 
 fn open_decisions(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
@@ -328,7 +337,80 @@ const KEY_LOOKED: u8 = 3;
 const KEY_AWAITING: u8 = 4;
 const KEY_CHOICE: u8 = 5;
 const KEY_PLACE_UNRECORDED: u8 = 6;
+const KEY_STATE: u8 = 7;
 const CHILD_OPTION: &[&str] = &["option"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unanswered {
+    Awaiting,
+    Expired,
+    NoOptions,
+    Unseen,
+}
+
+impl Unanswered {
+    const ALL: [Self; 4] = [Self::Awaiting, Self::Expired, Self::NoOptions, Self::Unseen];
+
+    fn why(self) -> &'static str {
+        match self {
+            Self::Awaiting => AWAITING,
+            Self::Expired => EXPIRED,
+            Self::NoOptions => NO_OPTIONS,
+            Self::Unseen => UNSEEN,
+        }
+    }
+
+    fn value(self) -> TextValue {
+        match self {
+            Self::Unseen => TextValue::NotRecorded(reason(self.why())),
+            _ => TextValue::NotApplicable(reason(self.why())),
+        }
+    }
+
+    fn key(self) -> NameKey {
+        NameKey::List(vec![NameKey::Code(KEY_STATE), NameKey::Code(self as u8)])
+    }
+
+    fn hour(self) -> Cell {
+        Cell::Value(match self {
+            Self::Unseen => Value::NotRecorded(reason(self.why())),
+            _ => Value::NotApplicable(reason(self.why())),
+        })
+    }
+}
+
+fn unanswered_cells(occurrence: &mut Occurrence) {
+    let state = match occurrence.card_status {
+        Some(CardStatus::Active) => Unanswered::Awaiting,
+        Some(CardStatus::TimedOut) => Unanswered::Expired,
+        _ => return,
+    };
+    let lost = occurrence.unread.as_deref().filter(|why| *why != OPENED_BEFORE && state == Unanswered::Awaiting);
+    let key = lost.map_or_else(|| state.key(), unread_key);
+    if state == Unanswered::Awaiting {
+        occurrence.cells[choice::RESOLVED] = Cell::Value(lost.map_or_else(|| Value::NotApplicable(reason(AWAITING)), |why| Value::NotRecorded(reason(why))));
+    }
+    occurrence.cells[choice::OPTION] = Cell::Text(unanswered_value(&key).expect("a state key reads"));
+    occurrence.cells[choice::LETTER] = Cell::Text(unanswered_value(&key).expect("a state key reads"));
+    if let NameKey::List(named) = &mut occurrence.named
+        && let Some(option) = named.get_mut(1)
+    {
+        *option = key;
+    }
+}
+
+fn unread_key(why: &str) -> NameKey {
+    NameKey::List(vec![NameKey::Code(KEY_STATE), NameKey::Recorded(Arc::from(why))])
+}
+
+fn unanswered_value(key: &NameKey) -> Option<TextValue> {
+    match key.list() {
+        [NameKey::Code(KEY_AWAITING)] => Some(TextValue::NotApplicable(reason(NO_CHOICE))),
+        [NameKey::Code(KEY_STATE), NameKey::Code(code)] => Unanswered::ALL.get(usize::from(*code)).map(|state| state.value()),
+        [NameKey::Code(KEY_STATE), why] => Some(TextValue::NotRecorded(reason(why.text()?))),
+        _ => None,
+    }
+}
 
 pub fn child_columns(_: &NameKey) -> Option<&'static [&'static str]> {
     Some(CHILD_OPTION)
@@ -523,8 +605,10 @@ pub fn option_letter(ordinal: u64) -> String {
 }
 
 fn letter_cell(key: &NameKey) -> Option<Cell> {
+    if let Some(value) = unanswered_value(key) {
+        return Some(Cell::Text(value));
+    }
     Some(Cell::Text(match key.list() {
-        [NameKey::Code(KEY_AWAITING)] => TextValue::NotApplicable(reason(NO_CHOICE)),
         [_, NameKey::Code(KEY_NONE)] => TextValue::NotRecorded(reason(NO_OPTION)),
         [_, NameKey::Id(ordinal)] => text_known(&option_letter(*ordinal)),
         _ => return None,
@@ -532,8 +616,10 @@ fn letter_cell(key: &NameKey) -> Option<Cell> {
 }
 
 pub(crate) fn option_cell(definitions: &Definitions, naming: Naming<'_>, key: &NameKey) -> Option<Cell> {
+    if let Some(value) = unanswered_value(key) {
+        return Some(Cell::Text(value));
+    }
     Some(match key.list() {
-        [NameKey::Code(KEY_AWAITING)] => Cell::Text(TextValue::NotApplicable(reason(NO_CHOICE))),
         [token, ordinal] => {
             let ordinal = match ordinal {
                 NameKey::Code(KEY_NONE) => None,
@@ -1363,7 +1449,7 @@ impl FeedLog {
             }
             Which::Choices => {
                 let (recv_slot, recv_id, send_slot, send_id) = if edge.kind == EVENT_OPTION {
-                    (edge.actor_slot, edge.actor, None, None)
+                    (edge.target_slot, edge.target, None, None)
                 } else if edge.target_slot.is_some() || edge.target.is_some() {
                     (edge.target_slot, edge.target, edge.actor_slot, edge.actor)
                 } else {
@@ -1384,9 +1470,11 @@ impl FeedLog {
                 let held = occurrence::fired_ref(&fired).flatten();
                 let naming = Naming::fired(&self.names, &self.scripted, held);
                 let (name, description, art) = event_cells(&self.definitions, naming, edge.token.as_deref());
-                let awaiting = NameKey::Code(KEY_AWAITING);
-                let option = option_cell(&self.definitions, naming, &awaiting).expect("the awaiting key reads");
-                let letter = letter_cell(&awaiting).expect("the awaiting key reads");
+                let offers = edge.token.as_deref().is_none_or(|token| !matches!(self.definitions.event(token), Ok(Some(event)) if event.option_keys.is_empty()));
+                let state = if offers { Unanswered::Unseen } else { Unanswered::NoOptions };
+                let unanswered = state.key();
+                let option = option_cell(&self.definitions, naming, &unanswered).expect("a state key reads");
+                let letter = letter_cell(&unanswered).expect("a state key reads");
                 let kind = words(if edge.kind == NEWS_EVENT { "News event" } else { "Country event" });
                 (
                     vec![
@@ -1395,16 +1483,17 @@ impl FeedLog {
                         kind,
                         receiver,
                         option,
-                        absent(NO_CHOICE),
+                        state.hour(),
                         Cell::Empty,
                         sender,
                         description,
                         art,
                         letter,
                         token_cell(edge.token.as_deref()),
+                        state.hour(),
                     ],
                     slot,
-                    NameKey::List(vec![optional_text(edge.token.as_deref()), awaiting, fired]),
+                    NameKey::List(vec![optional_text(edge.token.as_deref()), unanswered, fired]),
                 )
             }
         };
@@ -1576,6 +1665,7 @@ impl FeedLog {
                         Cell::Empty,
                         blank(),
                         blank(),
+                        blank(),
                     ],
                     named: child_key,
                 });
@@ -1594,17 +1684,30 @@ impl FeedLog {
     ) {
         let generation = (edge.key >> 64) as u64;
         let sequence = edge.key as u64;
-        let opens = match self.which {
-            Which::Decisions => edge.opener.is_none(),
-            Which::Choices => matches!(edge.kind, SCRIPT_EVENT | NEWS_EVENT),
-        };
-        let id = match edge.opener.and_then(|opener| self.open.get(&(generation, opener)).copied()).filter(|_| !opens) {
-            Some(id) => id,
-            None => {
-                let id = self.birth(at, edge, !opens, appearance, parties);
-                let link = if opens { sequence } else { edge.opener.unwrap_or(sequence) };
-                self.open.insert((generation, link), id);
-                id
+        let id = match self.which {
+            Which::Decisions => {
+                let opens = edge.opener.is_none();
+                match edge.opener.and_then(|opener| self.open.get(&(generation, opener)).copied()).filter(|_| !opens) {
+                    Some(id) => id,
+                    None => {
+                        let id = self.birth(at, edge, !opens, appearance, parties);
+                        self.open.insert((generation, edge.opener.unwrap_or(sequence)), id);
+                        id
+                    }
+                }
+            }
+            Which::Choices => {
+                let pending = edge.instance.map(|instance| (generation, u64::from(instance)));
+                match pending.and_then(|pending| self.open.get(&pending).copied()) {
+                    Some(id) => id,
+                    None => {
+                        let id = self.birth(at, edge, edge.kind == EVENT_OPTION, appearance, parties);
+                        if let Some(pending) = pending {
+                            self.open.insert(pending, id);
+                        }
+                        id
+                    }
+                }
             }
         };
         let lifecycle = if self.which == Which::Decisions {
@@ -1650,6 +1753,9 @@ impl FeedLog {
         for id in touched {
             let Some(occurrence) = self.occurrences.get_mut(&id) else { continue };
             occurrence.touched = false;
+            if which == Which::Choices {
+                unanswered_cells(occurrence);
+            }
             let mut cells = occurrence.cells.clone();
             if which == Which::Decisions {
                 cells[decision::PP_COST] = cost_cell(occurrence.costs.political());
@@ -1676,6 +1782,62 @@ impl FeedLog {
             match occurrence.index.take() {
                 Some(index) => self.out.born(Birth { id, index, cells, children }),
                 None => self.out.amend(Amendment { index: Vec::new(), born: occurrence.born, id, cells, children }),
+            }
+        }
+    }
+}
+
+impl FeedLog {
+    fn pending(&mut self, hour: i32, history: &In<'_>) {
+        if history.complete() && history.touched().is_empty() && !(history.whole && !history.resumed) {
+            return;
+        }
+        let pack = self.history.decode_pack(history);
+        let lost = match &pack {
+            Ok(pack) => pack.coverage != EventFeedCoverage::Complete || pack.script_refusals != 0,
+            Err(_) => true,
+        };
+        let mut answered = std::collections::HashSet::new();
+        for event in pack.iter().flat_map(|pack| &pack.events) {
+            let Some(script) = event.script else { continue };
+            let Some(instance) = script.instance else { continue };
+            let pending = (event.generation, u64::from(instance));
+            if event.source == EventFeedSource::EventOption {
+                answered.insert(pending);
+                continue;
+            }
+            let Some(occurrence) = self.open.get(&pending).copied().and_then(|id| self.occurrences.get_mut(&id)) else { continue };
+            match script.change {
+                Some(EventFeedScriptChange::PendingStored { due_hour }) => {
+                    occurrence.cells[choice::EXPIRES] = int(i64::from(due_hour));
+                    if occurrence.card_status.is_none() {
+                        occurrence.card_status = Some(CardStatus::Active);
+                    }
+                    occurrence.touched = true;
+                }
+                Some(EventFeedScriptChange::PendingRemoved) if !answered.contains(&pending) && matches!(occurrence.card_status, None | Some(CardStatus::Active)) => {
+                    occurrence.card_status = Some(CardStatus::TimedOut);
+                    occurrence.unread = occurrence.unread.take().filter(|why| why == OPENED_BEFORE);
+                    occurrence.cells[choice::RESOLVED] = int(i64::from(event.hour));
+                    let blank = || absent(NOT_AN_OCCURRENCE);
+                    occurrence.children.push(Child {
+                        hour: event.hour,
+                        cells: vec![int(i64::from(event.hour)), words("Expired"), blank(), blank(), Cell::Text(Unanswered::Expired.value()), blank(), Cell::Empty, blank(), blank(), Cell::Empty, blank(), blank(), blank()],
+                        named: None,
+                    });
+                    occurrence.touched = true;
+                }
+                _ => {}
+            }
+        }
+        if lost {
+            let why = format!("Feed events were not recorded in full from {}", format_date_time(hour));
+            let awaiting: Vec<u64> = self.occurrences.iter().filter(|(_, o)| o.card_status == Some(CardStatus::Active) && o.unread.is_none()).map(|(&id, _)| id).collect();
+            for id in awaiting {
+                if let Some(occurrence) = self.occurrences.get_mut(&id) {
+                    occurrence.unread = Some(why.clone());
+                    occurrence.touched = true;
+                }
             }
         }
     }
@@ -1737,6 +1899,9 @@ impl Stream for FeedLog {
         let mut history_cache = None;
         for edge in edges {
             self.edge(at.hour, &edge, appearance.as_ref(), parties.as_ref(), history.as_ref(), &mut history_cache);
+        }
+        if self.which == Which::Choices {
+            self.pending(at.hour, &at.input(CHOICE_HISTORY));
         }
         self.settle();
     }
