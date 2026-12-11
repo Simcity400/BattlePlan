@@ -1214,9 +1214,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let Some(row) = mt.row_at(m.row) else { continue };
             let px = plot.x0 + (at - window.0) * px_per_hour;
             let art = row.cells[art_c].art().cloned().filter(|_| !spec.ruled);
-            let wide = art.as_ref().map_or(st.marker_icon, drawn_w);
-            let lane = lane_h >= st.marker_lane;
-            if art.is_some() && lane && px - f32::midpoint(wide, 0.0) < last_right + edge_gap
+            let wide = art.as_ref().map_or(st.marker_tick, drawn_w);
+            let lane = lane_h >= st.marker_lane && !spec.ruled;
+            if lane && px - f32::midpoint(wide, 0.0) < last_right + edge_gap
                 && let Some(at) = last_icon
             {
                 let into = &mut markers[at];

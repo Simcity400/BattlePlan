@@ -3666,8 +3666,10 @@ fn crowded_event_markers_never_overlap_their_tags_and_fold_into_one_that_names_t
         let day = i32::try_from(i).unwrap();
         b.marker(&format!("m{i}"), H1936 + 24 * (20 + day), &format!("{tag} acts")).art(Art::missing(*tag, widget_core::flag::NOT_RECORDED));
     }
+    b.marker("tick", H1936 + 24 * 21, "A plain event");
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 800.0, 320.0);
+    assert!(!d.layout.markers.iter().any(|p| p.key.as_str() == "tick"), "a bare event inside a marker's room folds into it, never drawn over its count");
     let drawn: Vec<(usize, scene_marks::Rect)> = (0..tags.len()).filter_map(|i| d.scene.painted_bounds(scene_marks::Key::of(("tc", "marker-icon", format!("m{i}").as_str())).child("art").child("tag")).map(|(r, _)| (i, r))).collect();
     assert!(!drawn.is_empty() && drawn.len() < tags.len(), "markers too close for their tags fold: {drawn:?}");
     for (n, (a, ra)) in drawn.iter().enumerate() {
@@ -3677,11 +3679,11 @@ fn crowded_event_markers_never_overlap_their_tags_and_fold_into_one_that_names_t
     }
     let shown: Vec<&crate::layout::MarkerPlace> = d.layout.markers.iter().filter(|p| p.icon.is_some()).collect();
     let folded: usize = shown.iter().map(|p| p.folded.len()).sum();
-    assert_eq!(shown.len() + folded, tags.len(), "every event is either shown or counted in the marker it folds into");
+    assert_eq!(shown.len() + folded, tags.len() + 1, "every event is either shown or counted in the marker it folds into");
     let crowded = shown.iter().find(|p| !p.folded.is_empty()).expect("a marker stands for the ones folded into it");
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Marker(crowded.key.clone())).unwrap();
     let named: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).collect();
-    for k in std::iter::once(&crowded.key).chain(&crowded.folded) {
+    for k in std::iter::once(&crowded.key).chain(&crowded.folded).filter(|k| k.as_str() != "tick") {
         let i: usize = k.as_str()[1..].parse().unwrap();
         assert!(named.iter().any(|n| n.starts_with(tags[i])), "the folded marker's hover names {}: {named:?}", tags[i]);
     }
