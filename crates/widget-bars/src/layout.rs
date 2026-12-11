@@ -1404,12 +1404,19 @@ impl HeadRow<'_, '_> {
         if short { st.swatch_short } else { st.swatch }.min(self.rect.height())
     }
 
-    fn fitting<'l>(&self, head: Option<Head>, labels: impl IntoIterator<Item = &'l str>, span: (f32, f32), short: bool) -> Option<&'l str> {
+    fn fitting<'l>(&self, head: Option<Head>, labels: &[&'l str], span: (f32, f32), short: bool) -> (Option<&'l str>, bool) {
         let (cx, st) = (self.cx, &self.cx.styles.bars);
-        let fixed = self.arrow(head).map_or(0.0, |_| cx.styles.table.sort_arrow_width) + self.swatch(short) + st.swatch_gap;
-        let room = (span.1 - span.0 - fixed).max(0.0);
         let style = cx.ty(st.head_font);
-        labels.into_iter().find(|label| !label.is_empty() && cx.text.width(label, &style) <= room)
+        let with = |swatch: bool| {
+            let fixed = self.arrow(head).map_or(0.0, |_| cx.styles.table.sort_arrow_width) + if swatch { self.swatch(short) + st.swatch_gap } else { 0.0 };
+            let room = (span.1 - span.0 - fixed).max(0.0);
+            labels.iter().copied().find(|label| !label.is_empty() && cx.text.width(label, &style) <= room)
+        };
+        match (with(true), with(false)) {
+            (Some(label), _) => (Some(label), true),
+            (None, Some(label)) => (Some(label), false),
+            (None, None) => (None, true),
+        }
     }
 
     #[expect(clippy::too_many_arguments, reason = "one head places its label, swatch and sort arrow inside its own span")]
@@ -1460,10 +1467,10 @@ fn heads(model: &BarsModel, cols: &Cols, state: &BarsState, rect: Rect, g: &Geo,
             let (left_word, right_word) = apart(left, right);
             let lv = g.plot_left - g.gap - g.gutter_left;
             let (left_span, right_span) = ((lv, g.centre - g.gap), (g.centre + g.gap, g.pair_x + g.gutter_right));
-            let left_said = row.fitting(Some(Head::Left), [left, &left_word], left_span, g.short);
-            let right_said = row.fitting(Some(Head::Right), [right, &right_word], right_span, g.short);
-            row.place(Some(Head::Left), left_said, left, left_span, true, Some((SWATCH_LEFT, g.short)), true);
-            row.place(Some(Head::Right), right_said, right, right_span, false, Some((SWATCH_RIGHT, g.short)), false);
+            let (left_said, left_swatch) = row.fitting(Some(Head::Left), &[left, &left_word], left_span, g.short);
+            let (right_said, right_swatch) = row.fitting(Some(Head::Right), &[right, &right_word], right_span, g.short);
+            row.place(Some(Head::Left), left_said, left, left_span, true, left_swatch.then_some((SWATCH_LEFT, g.short)), true);
+            row.place(Some(Head::Right), right_said, right, right_span, false, right_swatch.then_some((SWATCH_RIGHT, g.short)), false);
             if g.show_readout {
                 row.place(Some(Head::Ratio), Some(crate::ratio::RATIO), crate::ratio::RATIO, (g.readout_x, g.readout_x + g.readout_w), true, None, false);
             }

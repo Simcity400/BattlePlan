@@ -3316,3 +3316,20 @@ fn a_two_sided_row_keeps_its_names_values_and_bars_apart_at_every_width() {
         assert!(values[0].1 >= g.plot_right - 0.5 && values[1].2 <= g.right_plot_left + 0.5, "at {w} px a figure sits over its bars: {values:?} against {g:?}");
     }
 }
+
+#[test]
+fn a_narrow_butterfly_keeps_its_side_headings_before_their_swatches() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::butterfly(1, "Casualties Taken", "Casualties Dealt", Format::Integer);
+    b.name_header("Country").ordered_by(Head::Right);
+    b.sides_row("JAP", who("Imperial Japan", 0), known(103_415), known(988_152));
+    b.sides_row("SPA", who("Nationalist Spain", 1), known(92_493), known(278_235));
+    let m = b.build().unwrap();
+    for w in [300.0, 270.0, 250.0] {
+        let l = layout_of(&kit, &m, None, w, 200.0);
+        for side in [Head::Left, Head::Right] {
+            let head = l.heads.iter().find(|h| h.head == Some(side)).unwrap();
+            assert!(head.text.as_ref().is_some_and(|t| !t.glyphs.is_empty()), "at {w} px the {side:?} side shows its colour but not its name");
+        }
+    }
+}
