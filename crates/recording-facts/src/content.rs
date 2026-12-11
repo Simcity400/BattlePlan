@@ -147,6 +147,13 @@ impl Content {
         groups
     }
 
+    pub(crate) fn has_caches(&self) -> bool {
+        self.opened
+            .get()
+            .and_then(|res| res.as_ref().ok())
+            .is_some_and(|opened| opened.loading.lock().unwrap_or_else(PoisonError::into_inner).is_some())
+    }
+
     pub(crate) fn release_caches(&self) {
         if let Some(Ok(opened)) = self.opened.get() {
             if let Some(loading) = opened.loading.lock().unwrap_or_else(PoisonError::into_inner).take() {

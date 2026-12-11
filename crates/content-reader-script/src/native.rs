@@ -1313,6 +1313,7 @@ impl<'n> Reader<'n> {
         }
         self.key.fill_sparse();
         self.value.fill_sparse();
+        self.current.fill_sparse();
         let shape = dispatch(
             schema,
             &Field {
@@ -1733,6 +1734,7 @@ impl<'n> Reader<'n> {
             };
             key.fill_sparse();
             value.fill_sparse();
+            self.current.fill_sparse();
             self.value = value.clone();
             let operator = self.operator;
             let shape = dispatch(

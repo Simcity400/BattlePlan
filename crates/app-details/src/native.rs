@@ -231,6 +231,14 @@ impl Native {
         made
     }
 
+    pub fn has_content_caches(&self) -> bool {
+        self.lives
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .any(|held| held.as_ref().is_ok_and(|(_, facts)| facts.definitions.has_caches()))
+    }
+
     pub fn release_content_caches(&self) {
         for held in self.lives.lock().unwrap_or_else(PoisonError::into_inner).values() {
             if let Ok((_, facts)) = held {

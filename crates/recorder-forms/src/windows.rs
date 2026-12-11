@@ -566,8 +566,10 @@ pub fn scan_index_filtered(
         let mut answers = batch.run(None);
         (answers.take(s_births)?, answers.take(s_standings)?)
     };
-    if !matches!(births.standing, Standing::Complete) {
-        return Ok(None);
+    match &births.standing {
+        Standing::Complete => {}
+        Standing::Withheld(why) => return Err(refused(WITHHELD, format!("{} was withheld by the recorder: {why}", form.name))),
+        _ => return Ok(None),
     }
     for run in &standings.runs {
         if light(form.name, &run.stood)?.is_some()

@@ -668,6 +668,10 @@ pub trait DefinitionSource: Send + Sync {
         None
     }
 
+    fn has_caches(&self) -> bool {
+        false
+    }
+
     fn release_caches(&self) {}
 
     fn doctrine_folders(&self) -> Result<Vec<String>, String> {
@@ -1034,6 +1038,10 @@ impl Definitions {
 
     pub fn recorded_stack(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
         self.source().ok()?.recorded_stack()
+    }
+
+    pub fn has_caches(&self) -> bool {
+        self.source().is_ok_and(DefinitionSource::has_caches)
     }
 
     pub fn release_caches(&self) {

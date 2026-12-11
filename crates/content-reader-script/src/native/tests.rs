@@ -1602,7 +1602,9 @@ fn recover_declared_names_explores_mixed_unknown_dispatch_and_merges_states() {
 #[test]
 fn sparse_punctuation_scalars_and_skip_mark_bom_spans() {
     let input = b"a = > b = < c = =";
+    let mut seen_current = Vec::new();
     let read = super::read(input, Mode::KeepMark, Top::File(()), None, &mut |(), field| {
+        seen_current.push(field.current.text.clone());
         if field.keyword_is("a") {
             Shape::ListIfOpen
         } else if field.keyword_is("b") {
@@ -1611,6 +1613,7 @@ fn sparse_punctuation_scalars_and_skip_mark_bom_spans() {
             Shape::SkipIfOpen
         }
     });
+    assert_eq!(seen_current, vec![b">".to_vec(), b"<".to_vec(), b"=".to_vec()]);
     assert_eq!(read.items[0].value.scalar(), Some(&b">"[..]));
     assert_eq!(read.items[1].value.scalar(), Some(&b"<"[..]));
     assert_eq!(read.items[2].value.scalar(), Some(&b"="[..]));

@@ -302,13 +302,15 @@ impl Designs {
             for variant in candidates {
                 if let Some((_, _, old)) = self.memo.get(&variant) {
                     let old = old.clone();
-                    let (next_query, _, _, _, _) = self.query(at, holders, variant);
+                    let (next_query, token, slots, _, _) = self.query(at, holders, variant);
+                    self.index_variant(variant, token, slots);
                     if old != next_query {
                         variants.push(variant);
                     }
                 } else if let Some((_, old_name)) = self.name_memo.get(&variant) {
                     let old_name = old_name.clone();
-                    let (next_name, _, _) = self.name_query(at, holders, variant);
+                    let (next_name, token, slots) = self.name_query(at, holders, variant);
+                    self.index_variant(variant, token, slots);
                     if old_name != next_name {
                         variants.push(variant);
                     }
@@ -1243,10 +1245,14 @@ mod tests {
     #[test]
     fn design_name_invalidates_when_only_country_appearance_name_tag_changes() {
         let held = recording(1, |synthetic, hour| {
-            let tag = if hour == 0 { b"KRR".to_vec() } else { b"PQQ".to_vec() };
+            let (slot, tag) = match hour {
+                0 => (1, b"KRR".to_vec()),
+                1 => (2, b"KRR".to_vec()),
+                _ => (2, b"PQQ".to_vec()),
+            };
             snapshot(synthetic, TableId::TagNames, &["KRR", "MNN", "PQQ"].iter().zip(0..).map(|(tag, number)| TagNameRow { number, tag: tag.as_bytes().to_vec() }).collect::<Vec<_>>());
             snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN), holder("PQQ", 2, 2, PQQ)]);
-            snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: MNN, canonical_slot: 1 }]);
+            snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: MNN, canonical_slot: slot }]);
             snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 7, literal: b"zq_rifle_kit".to_vec() }]);
             snapshot(synthetic, TableId::CountryAppearance, &[CountryAppearanceRow { country: MNN, name_tag: tag, ..Default::default() }]);
             snapshot(synthetic, TableId::VariantDefinitions, &[VariantDefinitionRow {
@@ -1278,7 +1284,14 @@ mod tests {
         holders.update(&at1.input(0), &at1.input(1), at1.hour, &identities);
         let at1 = at1.lending(&holders);
         let c1 = designs.changes(&at1, false);
-        assert!(!c1.all && c1.variants == [ORIGINAL_TAG], "design_name must track slot invalidation: all={}, variants={:?}", c1.all, c1.variants);
-        assert_eq!(designs.design_name(&at1, &holders, ORIGINAL_TAG), known("Peqq pattern rifle"));
+        assert!(!c1.all && c1.variants.is_empty(), "moving slot with unchanged name keeps the name equal while re-indexing slot 2");
+        assert_eq!(designs.design_name(&at1, &holders, ORIGINAL_TAG), known("Korr pattern rifle"));
+
+        let at2 = cursor.at(2, false);
+        holders.update(&at2.input(0), &at2.input(1), at2.hour, &identities);
+        let at2 = at2.lending(&holders);
+        let c2 = designs.changes(&at2, false);
+        assert!(!c2.all && c2.variants == [ORIGINAL_TAG], "design_name must track moved slot invalidation: all={}, variants={:?}", c2.all, c2.variants);
+        assert_eq!(designs.design_name(&at2, &holders, ORIGINAL_TAG), known("Peqq pattern rifle"));
     }
 }

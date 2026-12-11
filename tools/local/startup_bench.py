@@ -131,18 +131,44 @@ def summarize_runs(runs: list[tuple[float, dict]]) -> dict:
     pictured = [
         report.get("steps", {}).get("pictured")
         for _, report in runs
-        if isinstance(report.get("steps", {}).get("pictured"), dict)
     ]
     startups = [
         report.get("steps", {}).get("startup")
         for _, report in runs
-        if isinstance(report.get("steps", {}).get("startup"), dict)
     ]
-    pic_frames = [p["frames"] for p in pictured if p.get("frames") is not None]
-    pic_pending = [p["pending"] for p in pictured if p.get("pending") is not None]
-    pic_visible = [p["visible"] for p in pictured if p.get("visible") is not None]
-    pic_pages = sorted({p["page"] for p in pictured if p.get("page") is not None})
-    startup_frames = [s["frames"] for s in startups if s.get("frames") is not None]
+    all_first_frame_present = all(
+        any(
+            s.get("name") == "first frame drawn" and s.get("msFromProcessStart") is not None
+            for s in report["timeline"].get("stamps", ())
+        )
+        for _, report in runs
+    )
+    all_widgets_ready_present = all(
+        any(
+            s.get("name") == "every visible widget at the hour" and s.get("msFromProcessStart") is not None
+            for s in report["timeline"].get("stamps", ())
+        )
+        for _, report in runs
+    )
+    all_pictured_valid = bool(runs) and all(
+        isinstance(p, dict)
+        and p.get("done") is True
+        and p.get("failed") is None
+        and isinstance(p.get("visible"), int)
+        and p["visible"] > 0
+        and p.get("pending") == 0
+        and p.get("frames") == 1
+        and isinstance(p.get("page"), str)
+        and bool(p["page"])
+        and isinstance(s, dict)
+        and s.get("frames") == 1
+        for p, s in zip(pictured, startups)
+    )
+    pic_frames = [p["frames"] for p in pictured if isinstance(p, dict) and p.get("frames") is not None]
+    pic_pending = [p["pending"] for p in pictured if isinstance(p, dict) and p.get("pending") is not None]
+    pic_visible = [p["visible"] for p in pictured if isinstance(p, dict) and p.get("visible") is not None]
+    pic_pages = sorted({p["page"] for p in pictured if isinstance(p, dict) and isinstance(p.get("page"), str)})
+    startup_frames = [s["frames"] for s in startups if isinstance(s, dict) and s.get("frames") is not None]
     return {
         "count": len(runs),
         "adapter": adapter,
@@ -152,9 +178,12 @@ def summarize_runs(runs: list[tuple[float, dict]]) -> dict:
         "firstFrameWorstMs": first_frame["atWorstMs"] if first_frame else None,
         "widgetsReadyMedianMs": widgets_ready["atMedianMs"] if widgets_ready else None,
         "widgetsReadyWorstMs": widgets_ready["atWorstMs"] if widgets_ready else None,
-        "picturedFramesWorst": max(pic_frames) if pic_frames else None,
-        "startupFramesWorst": max(startup_frames) if startup_frames else None,
-        "picturedPendingWorst": max(pic_pending) if pic_pending else None,
+        "allFirstFramePresent": all_first_frame_present,
+        "allWidgetsReadyPresent": all_widgets_ready_present,
+        "allPicturedValid": all_pictured_valid,
+        "picturedFramesWorst": max(pic_frames) if len(pic_frames) == len(runs) and pic_frames else None,
+        "startupFramesWorst": max(startup_frames) if len(startup_frames) == len(runs) and startup_frames else None,
+        "picturedPendingWorst": max(pic_pending) if len(pic_pending) == len(runs) and pic_pending else None,
         "picturedVisibleMedian": round(statistics.median(pic_visible), 1) if pic_visible else None,
         "picturedPages": pic_pages,
         "phases": phases,
@@ -243,7 +272,7 @@ def run_benchmark(exe: Path, work_dir: Path, recording_path: Path | None,
             {"until-pictured": {"name": "pictured", "seconds": 30}},
             {"startup-report": {"name": "startup"}},
         ]), encoding="utf-8")
-        scenarios.append(("relaunch_analytics", relaunch_data, rec_lib, s_relaunch_time, True, None))
+        scenarios.append(("relaunch_analytics", relaunch_data, rec_lib, s_relaunch_time, True, "overview"))
 
         all_widgets_data = work_dir / "all_widgets_data"
         shutil.copytree(relaunch_data, all_widgets_data)
@@ -296,11 +325,18 @@ def run_benchmark(exe: Path, work_dir: Path, recording_path: Path | None,
 
     def check_summary(summary: dict, is_analytics: bool, expected_page: str | None) -> bool:
         first_med = summary["firstFrameMedianMs"]
-        ok = first_med is not None and first_med <= budget_ms
+        ok = (
+            summary["count"] > 0
+            and summary["allFirstFramePresent"]
+            and first_med is not None
+            and first_med <= budget_ms
+        )
         if is_analytics:
             widgets_med = summary["widgetsReadyMedianMs"]
             ok = (
                 ok
+                and summary["allWidgetsReadyPresent"]
+                and summary["allPicturedValid"]
                 and widgets_med is not None
                 and widgets_med <= budget_ms
                 and summary["picturedFramesWorst"] == 1
@@ -344,9 +380,12 @@ def run_benchmark(exe: Path, work_dir: Path, recording_path: Path | None,
                     f"frames={summary['picturedFramesWorst']}/{summary['startupFramesWorst']}, "
                     f"pending={summary['picturedPendingWorst']}, pages={summary['picturedPages']}"
                 )
+            first_str = f"{first_med:.1f} ms" if first_med is not None else "missing"
+            worst_val = summary["firstFrameWorstMs"]
+            worst_str = f"{worst_val:.1f} ms" if worst_val is not None else "missing"
             print(
                 f"{'PASS' if sub_ok else 'FAIL'} {name} {label}: "
-                f"first frame med {first_med:.1f} ms (worst {summary['firstFrameWorstMs']:.1f} ms)"
+                f"first frame med {first_str} (worst {worst_str})"
                 f"{extra}, budget <= {budget_ms:g} ms",
                 flush=True,
             )

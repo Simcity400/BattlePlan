@@ -26,7 +26,7 @@ pub struct Reader {
     pub choices: std::collections::BTreeMap<u64, u64>,
     countries: Mutex<Option<(u64, Result<Arc<crate::header::Countries>, String>)>>,
     idea_presets: Mutex<Option<(u64, Vec<app_state::layout::PresetEntry>)>>,
-    feed_counts: Mutex<Option<(u64, Result<Option<Arc<[(Arc<str>, u64)]>>, String>)>>,
+    feed_counts: Mutex<std::collections::BTreeMap<u64, Result<Option<Arc<[(Arc<str>, u64)]>>, String>>>,
     pub unheld: Arc<unheld::Unheld>,
     native: crate::native::Native,
 }
@@ -111,6 +111,10 @@ impl Reader {
         self.native.live(branch)
     }
 
+    pub fn has_content_caches(&self) -> bool {
+        self.native.has_content_caches()
+    }
+
     pub fn release_content_caches(&self) {
         self.native.release_content_caches();
     }
@@ -143,9 +147,16 @@ impl Reader {
         self.feed_counts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .filter(|(held, _)| *held == branch)
-            .map(|(_, counts)| counts.clone())
+            .get(&branch)
+            .cloned()
+    }
+
+    pub fn record_feed_kind_counts_error(&self, branch: u64, why: String) {
+        self.feed_counts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(branch)
+            .or_insert(Err(why));
     }
 
     pub fn feed_kind_counts(&self, branch: u64) -> Result<Option<Arc<[(Arc<str>, u64)]>>, String> {
@@ -175,7 +186,10 @@ impl Reader {
                 })?;
             Ok(rows.map(|rows| native_politics::feed_view::count_occurrences(rows.iter())))
         })();
-        *self.feed_counts.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, result.clone()));
+        self.feed_counts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(branch, result.clone());
         result
     }
 }
