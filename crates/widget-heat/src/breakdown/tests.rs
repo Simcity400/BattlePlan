@@ -1015,22 +1015,40 @@ fn other_never_outweighs_the_smallest_part_named_beside_it_and_a_form_that_canno
 }
 
 #[test]
-fn a_ring_of_one_part_says_so_in_its_centre_instead_of_drawing_a_near_full_circle() {
+fn a_ring_of_one_part_is_one_whole_band_in_its_colour_naming_the_part_whole_in_its_centre() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut b = BreakdownBuilder::new(1, Form::Ring, "Taken", Format::Integer);
     b.title("Casualties").unit("Casualties").whole(known(92_493));
-    b.part("a", plain("Winter Campaign"), known(92_306));
+    b.part("a", plain("Northern Winter Campaign"), known(92_306));
     b.part("b", plain("Spring Campaign"), known(187));
     let m = b.build().unwrap();
     for (w, h) in [(560.0, 300.0), (390.0, 220.0)] {
         let l = crate::breakdown::layout::layout(&m, None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, h), &cx);
-        assert!(!l.picture.iter().any(|m| matches!(m, crate::breakdown::Mark::Sector { .. })), "at {w}x{h}: no near-full circle is drawn");
-        let hole: Vec<String> = l.picture.iter().filter_map(|m| match m {
-            crate::breakdown::Mark::Text { key, text, .. } if key.0 == scene_marks::Key::of(("breakdown", "hole", "share")).0 || key.0 == scene_marks::Key::of(("breakdown", "hole", "name")).0 => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+        let sectors: Vec<_> = l.picture.iter().filter_map(|m| match m {
+            crate::breakdown::Mark::Sector { angles, colour, .. } => Some((*angles, *colour)),
             _ => None,
         }).collect();
-        assert!(hole.iter().any(|t| t.contains(">99%")) && hole.iter().any(|t| t.starts_with("Winter")), "at {w}x{h}: the centre names the part and its share: {hole:?}");
+        let tile = l.list.as_ref().and_then(|list| list.rows.first()).and_then(|row| row.marks.iter().find_map(|m| match m {
+            crate::breakdown::Mark::Fill { colour, .. } => Some(*colour),
+            _ => None,
+        }));
+        assert_eq!(sectors.len(), 1, "at {w}x{h}: the ring is one band, not a near-full circle and a hair: {sectors:?}");
+        let ((a0, a1), colour) = sectors[0];
+        assert!((a1 - a0 - std::f32::consts::TAU).abs() < 1e-4, "at {w}x{h}: the band goes all the way round: {a0}..{a1}");
+        assert_eq!(Some(colour), tile, "at {w}x{h}: the band is drawn in the part's colour, as its key in the list");
+        let line = |key: scene_marks::Key| l.picture.iter().find_map(|m| match m {
+            crate::breakdown::Mark::Text { key: k, text, .. } if k.0 == key.0 => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+            _ => None,
+        });
+        let share = line(scene_marks::Key::of(("breakdown", "hole", "share")));
+        let name: Vec<String> = [("breakdown", "hole", "name"), ("breakdown", "hole", "name 2")].into_iter().filter_map(|k| line(scene_marks::Key::of(k))).collect();
+        assert!(share.is_some_and(|t| t.contains(">99%")), "at {w}x{h}: the centre gives the part's share");
+        if w > 500.0 {
+            assert_eq!(name, ["Northern Winter", "Campaign"], "at {w}x{h}: the centre names the part whole, on a second line where one is too short");
+        } else {
+            assert_eq!(name, ["Northern\u{2026}"], "at {w}x{h}: a centre too small for the whole name cuts it after a whole word");
+        }
         assert!(l.list.as_ref().is_some_and(|list| list.rows.len() == 2), "at {w}x{h}: the list still names both parts");
     }
 }

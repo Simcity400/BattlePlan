@@ -75,7 +75,14 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
     let hover = c.hover().cloned();
     let hole = (r0 + r0) * st.hole_fill_ratio;
     if let Some(one) = parts.iter().find(|s| s.share.is_some_and(|share| share > f64::from(st.ring_one_ratio))) {
-        anchors.insert(one.piece.clone(), Rect::from_size(centre.x - r_outer_ring, centre.y - r_outer_ring, size, size));
+        let p = &one.piece;
+        let lifted = hover.as_ref() == Some(p);
+        let lift = if lifted { st.ring_lift } else { 0.0 };
+        let fill = if one.colour == Colour::Hatch { cx.ink(cx.styles.missing.hatch_ground) } else { colour_of(one, cx) };
+        marks.push(Mark::Own(Some(p.clone())));
+        marks.push(Mark::Sector { key: key("arc", p), centre, radii: (r0 + f32::midpoint(lift, 0.0), r1 + lift), angles: (START, START + TAU), gap: 0.0, colour: dimmed(fill, c.dim(p) && !lifted, cx) });
+        marks.push(Mark::Own(None));
+        anchors.insert(p.clone(), arc_bounds(centre, r1, START, START + TAU));
         let shown = hover.as_ref().and_then(|h| c.level.parts.iter().flat_map(|p| std::iter::once(p).chain(p.own.iter())).find(|p| p.piece == *h)).unwrap_or(one);
         if let Some(text) = layout::share_drawn(shown) {
             hole_text(c, centre, hole, &text, &shown.name, marks);
@@ -145,10 +152,16 @@ fn hole_text(c: &Cx<'_, '_>, centre: Point, hole: f32, figure: &str, name: &str,
     let t = cx.shape(figure, st.hole_figure_font, Some(hole));
     let tw = t.width;
     let th = t.ascent + t.descent;
-    marks.push(Mark::Text { key: Key::of(("breakdown", "hole", "share")), origin: Point::new((centre.x - f32::midpoint(tw, 0.0)).round(), (centre.y - 1.0).round()), text: t, ink: ink.primary });
-    let n = cx.fit_label(name, st.hole_name_font, hole);
-    let nw = n.width;
-    marks.push(Mark::Text { key: Key::of(("breakdown", "hole", "name")), origin: Point::new((centre.x - f32::midpoint(nw, 0.0)).round(), (centre.y + th * st.hole_name_drop_ratio).round()), text: n, ink: ink.secondary });
+    let lines = cx.fit_entire(name, st.hole_name_font, hole).map(|n| vec![n]).unwrap_or_else(|| cx.wrap_beside(name, st.hole_name_font, hole, 2, true));
+    let lines = if lines.is_empty() { cx.fit_words(name, st.hole_name_font, hole).into_iter().collect() } else { lines };
+    let step = lines.first().map_or(0.0, |n| n.ascent + n.descent);
+    let rise = f32::midpoint(step * (lines.len().max(1) - 1) as f32, 0.0);
+    marks.push(Mark::Text { key: Key::of(("breakdown", "hole", "share")), origin: Point::new((centre.x - f32::midpoint(tw, 0.0)).round(), (centre.y - 1.0 - rise).round()), text: t, ink: ink.primary });
+    for (i, n) in lines.into_iter().enumerate() {
+        let nw = n.width;
+        let key = if i == 0 { Key::of(("breakdown", "hole", "name")) } else { Key::of(("breakdown", "hole", "name 2")) };
+        marks.push(Mark::Text { key, origin: Point::new((centre.x - f32::midpoint(nw, 0.0)).round(), (centre.y - rise + th * st.hole_name_drop_ratio + step * i as f32).round()), text: n, ink: ink.secondary });
+    }
 }
 
 fn hole_total(c: &Cx<'_, '_>) -> Option<String> {
