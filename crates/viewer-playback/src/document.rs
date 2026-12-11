@@ -236,22 +236,6 @@ fn load_sprawl(
     })
 }
 
-pub struct EarlyMap {
-    pub map: Arc<content_reader_map::map::MapData>,
-    pub strategic_regions: Arc<BTreeMap<u32, content_reader_regions::regions::StrategicRegion>>,
-    pub map_defines: MapDefines,
-    pub assets: Arc<viewer_world::scene_content::MapAssets>,
-    pub border_assets: Arc<BorderAssets>,
-    pub border_meshes: Arc<viewer_borders::borders::BorderMeshes>,
-    pub straits: Vec<StraitVertex>,
-    pub scene_textures: viewer_world::scene::TextureCache,
-    pub political_gpu: viewer_map_modes::political_gpu::Cache,
-    pub tables: Option<engine_executable::executable_tables::Tables>,
-    pub on: Arc<crate::on_reader::OnReader>,
-    pub branch: replay_data::BranchId,
-    pub hour: replay_data::Hour,
-}
-
 pub struct TreesBundle {
     pub field: TreeField,
     pub assets: TreeAssets,
@@ -1771,7 +1755,7 @@ impl Document {
         texture_quality: u8,
         visual_fallback: Option<VisualFallback<'_>>,
     ) -> io::Result<Self> {
-        Self::load_opening(path, options, allow_unverified, initial, on, visual_mods, texture_quality, visual_fallback, None, None)
+        Self::load_opening(path, options, allow_unverified, initial, on, visual_mods, texture_quality, visual_fallback, None)
     }
 
     #[expect(clippy::too_many_arguments, reason = "each argument is separate state the host lends for one draw or load")]
@@ -1786,33 +1770,7 @@ impl Document {
         visual_fallback: Option<VisualFallback<'_>>,
         prebuild_gpu: Option<ScenePrebuild>,
     ) -> io::Result<Self> {
-        Self::load_opening(path, options, allow_unverified, initial, on, visual_mods, texture_quality, visual_fallback, None, prebuild_gpu)
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "each argument is separate state the host lends for one draw or load")]
-    pub fn load_reading_progressive(
-        path: &Path,
-        on: &Arc<crate::on_reader::OnReader>,
-        options: &ResolveOptions,
-        allow_unverified: bool,
-        initial: &InitialHour,
-        visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
-        texture_quality: u8,
-        visual_fallback: Option<VisualFallback<'_>>,
-        on_early: impl FnOnce(EarlyMap) + Send + 'static,
-    ) -> io::Result<Self> {
-        Self::load_opening(
-            path,
-            options,
-            allow_unverified,
-            initial,
-            on,
-            visual_mods,
-            texture_quality,
-            visual_fallback,
-            Some(Box::new(on_early)),
-            None,
-        )
+        Self::load_opening(path, options, allow_unverified, initial, on, visual_mods, texture_quality, visual_fallback, prebuild_gpu)
     }
 
     #[expect(clippy::too_many_arguments, reason = "each argument is separate state the host lends for one draw or load")]
@@ -1825,7 +1783,6 @@ impl Document {
         visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
         texture_quality: u8,
         visual_fallback: Option<VisualFallback<'_>>,
-        mut on_early: Option<Box<dyn FnOnce(EarlyMap) + Send>>,
         mut prebuild_gpu: Option<ScenePrebuild>,
     ) -> io::Result<Self> {
         let _startup = crate::perf_log::StartupSpan::new("document").with_loaders(path);
@@ -1889,7 +1846,6 @@ impl Document {
                         visual_mods,
                         texture_quality,
                         visual_fallback,
-                        &mut on_early,
                         prebuild_gpu.take(),
                     );
                     let document = match document {
@@ -1948,7 +1904,6 @@ impl Document {
         visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
         texture_quality: u8,
         visual_fallback: Option<VisualFallback<'_>>,
-        on_early: &mut Option<Box<dyn FnOnce(EarlyMap) + Send>>,
         prebuild_gpu: Option<ScenePrebuild>,
     ) -> io::Result<Self> {
         let tables = opening.facts().ok().and_then(|pack| pack.tables().ok());
@@ -1964,7 +1919,6 @@ impl Document {
                 visual_mods,
                 texture_quality,
                 visual_fallback,
-                on_early,
                 prebuild_gpu,
             )
         })
@@ -1982,7 +1936,6 @@ impl Document {
         visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
         texture_quality: u8,
         visual_fallback: Option<VisualFallback<'_>>,
-        on_early: &mut Option<Box<dyn FnOnce(EarlyMap) + Send>>,
         prebuild_gpu: Option<ScenePrebuild>,
     ) -> io::Result<Self> {
         let _generation = content_reader_layers::content::Generation::inherit();
@@ -2104,7 +2057,6 @@ impl Document {
             visual_revision,
             fallback,
             uncovered_reads,
-            on_early,
             prebuild_gpu,
         )
     }
@@ -2126,7 +2078,6 @@ impl Document {
         visual_revision: String,
         fallback: Option<crate::visual_fallback::Built>,
         uncovered_reads: content_reader_layers::content::UncoveredReads,
-        on_early: &mut Option<Box<dyn FnOnce(EarlyMap) + Send>>,
         prebuild_gpu: Option<ScenePrebuild>,
     ) -> io::Result<Self> {
         let serial = viewer_runtime::load_record::stage("content.serial");
@@ -2348,7 +2299,7 @@ impl Document {
                     Ok(bitmaps)
                 })
             };
-            let prebuild_active = on_early.is_none() && prebuild_gpu.is_some();
+            let prebuild_active = prebuild_gpu.is_some();
             let (assets_tx, assets_rx) = prebuild_active
                 .then(|| std::sync::mpsc::sync_channel(1))
                 .unzip();
@@ -2984,125 +2935,65 @@ impl Document {
             });
             content_reader_layers::stop::check()?;
             let products_stage = viewer_runtime::load_record::stage("products");
-            let shared_textures = std::sync::OnceLock::<viewer_world::scene::TextureCache>::new();
             let prebuilt_scene_slot = Arc::new(std::sync::Mutex::new(None));
-            if let Some(send_early) = on_early.take() {
-                let on = opening;
-                let on = Arc::clone(on);
-                let early_map = Arc::clone(&map);
-                let early_regions = Arc::clone(&regions);
-                let early_political = political_gpu.clone();
-                let early_textures = &shared_textures;
-                let t_assets = h_assets.clone();
-                let t_borders_in = h_borders_in.clone();
-                let t_borders = h_borders.clone();
-                let t_initial = h_initial.clone();
-                dag.run_with_milestone(&[h_assets.id(), h_borders.id(), h_initial.id()], move || {
-                    if content_reader_layers::stop::requested() {
-                        return;
-                    }
-                    let (
-                        Ok((assets, _, sources)),
-                        Ok((border_assets, _, _)),
-                        Ok((straits, border_meshes, _)),
-                        Ok((playback, _)),
-                    ) = (
-                        t_assets.read(),
-                        t_borders_in.read(),
-                        t_borders.read(),
-                        t_initial.read(),
-                    ) else {
-                        return;
-                    };
-                    let (branch, hour) = {
-                        let playback = playback
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner());
-                        (playback.branch(), playback.hour())
-                    };
-                    let scene_textures = viewer_world::scene::TextureCache::new(
-                        viewer_world::scene_content::SceneSources {
-                            reader: sources.reader.clone(),
-                            icon_images: Vec::new(),
-                        },
-                    );
-                    let _ = early_textures.set(scene_textures.clone());
-                    send_early(EarlyMap {
-                        map: early_map,
-                        strategic_regions: early_regions,
-                        map_defines,
-                        assets: Arc::clone(assets),
-                        border_assets: Arc::clone(border_assets),
-                        border_meshes: Arc::clone(border_meshes),
-                        straits: straits.as_ref().clone(),
-                        scene_textures,
-                        political_gpu: early_political,
-                        tables,
-                        on,
-                        branch,
-                        hour,
-                    });
-                })?;
-            } else {
-                if let (
-                    Some(prebuild),
-                    Some(assets),
-                    Some(terrain_sources),
-                    Some(borders),
-                    Some(river_assets),
-                    Some(river_mesh),
-                    Some(orders),
-                    Some(frame),
-                    Some(sprites),
-                ) = (
-                    prebuild_gpu.as_ref(),
-                    assets_rx,
-                    terrain_sources_rx,
-                    borders_rx,
-                    river_assets_rx,
-                    river_mesh_rx,
-                    orders_rx,
-                    frame_assets_rx,
-                    sprites_rx,
-                ) {
-                    let prebuild = prebuild.clone();
-                    let pre_map = Arc::clone(&map);
-                    let pre_regions = Arc::clone(&regions);
-                    let pre_political = political_gpu.clone();
-                    let field = map_defines.gradient_field;
-                    let channels = viewer_world::scene::PrebuildChannels {
-                        assets,
-                        terrain_sources,
-                        borders,
-                        river_assets,
-                        river_mesh,
-                        orders,
-                        frame,
-                        sprites,
-                    };
-                    if let Ok(handle) = std::thread::Builder::new()
-                        .name("map scene prebuild".into())
-                        .spawn(move || {
-                            engine_executable::executable_tables::scope(tables, || {
-                                viewer_world::scene::PrebuiltScene::build(
-                                    prebuild.device,
-                                    &prebuild.queue,
-                                    prebuild.graphics,
-                                    &prebuild.workers,
-                                    channels,
-                                    &pre_map,
-                                    &pre_regions,
-                                    &field,
-                                    &pre_political,
-                                )
-                            })
+            if let (
+                Some(prebuild),
+                Some(assets),
+                Some(terrain_sources),
+                Some(borders),
+                Some(river_assets),
+                Some(river_mesh),
+                Some(orders),
+                Some(frame),
+                Some(sprites),
+            ) = (
+                prebuild_gpu.as_ref(),
+                assets_rx,
+                terrain_sources_rx,
+                borders_rx,
+                river_assets_rx,
+                river_mesh_rx,
+                orders_rx,
+                frame_assets_rx,
+                sprites_rx,
+            ) {
+                let prebuild = prebuild.clone();
+                let pre_map = Arc::clone(&map);
+                let pre_regions = Arc::clone(&regions);
+                let pre_political = political_gpu.clone();
+                let field = map_defines.gradient_field;
+                let channels = viewer_world::scene::PrebuildChannels {
+                    assets,
+                    terrain_sources,
+                    borders,
+                    river_assets,
+                    river_mesh,
+                    orders,
+                    frame,
+                    sprites,
+                };
+                if let Ok(handle) = std::thread::Builder::new()
+                    .name("map scene prebuild".into())
+                    .spawn(move || {
+                        engine_executable::executable_tables::scope(tables, || {
+                            viewer_world::scene::PrebuiltScene::build(
+                                prebuild.device,
+                                &prebuild.queue,
+                                prebuild.graphics,
+                                &prebuild.workers,
+                                channels,
+                                &pre_map,
+                                &pre_regions,
+                                &field,
+                                &pre_political,
+                            )
                         })
-                    {
-                        *prebuilt_scene_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
-                    }
+                    })
+                {
+                    *prebuilt_scene_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
                 }
-                dag.run()?;
             }
+            dag.run()?;
             drop(products_stage);
             content.layers.release_parsers(&[
                 "source bytes",
@@ -4062,13 +3953,7 @@ impl Document {
                 orders: order_assets,
                 political_gpu,
                 scene_textures: {
-                    let textures = match shared_textures.into_inner() {
-                        Some(textures) => {
-                            textures.set_icon_sources(scene_sources.icon_images);
-                            textures
-                        }
-                        None => viewer_world::scene::TextureCache::new(scene_sources),
-                    };
+                    let textures = viewer_world::scene::TextureCache::new(scene_sources);
                     if let Some((pre_sources, pre_warnings)) = terrain_sources {
                         textures.set_predecoded(pre_sources, pre_warnings);
                     }

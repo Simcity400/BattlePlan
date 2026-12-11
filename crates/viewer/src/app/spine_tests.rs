@@ -274,7 +274,7 @@ fn a_recorded_country_change_withholds_the_previous_campaign_texture() {
     let epoch = map(&mut viewer).entry().playhead().epoch();
     let texture = Some(eframe::egui::TextureId::User(7));
     viewer.scene_target.texture = texture;
-    viewer.scene_target.bound = Some((super::Drawer::Map, 9));
+    viewer.scene_target.bound = Some(9);
     viewer.remember_map_request();
     assert_eq!(viewer.kept_map_texture(Some(9)), texture);
 
@@ -308,7 +308,7 @@ fn a_waiting_overlay_never_repaints_a_campaign_texture_for_another_request() {
         let generation = Some(9);
         let texture = Some(eframe::egui::TextureId::User(7));
         viewer.scene_target.texture = texture;
-        viewer.scene_target.bound = Some((super::Drawer::Map, 9));
+        viewer.scene_target.bound = Some(9);
         if !dashboard {
             map(&mut viewer).anchor(2, true, 1.0, true);
             shown(map(&mut viewer), 2);

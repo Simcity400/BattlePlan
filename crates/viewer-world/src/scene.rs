@@ -746,14 +746,6 @@ impl TextureCache {
         Ok(rebound)
     }
 
-    pub fn set_icon_sources(&self, icon_images: Vec<viewer_gpu::textures::GuiSource>) {
-        let mut uploads = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        uploads.icon_sources = icon_images.into();
-        for entry in &mut uploads.entries {
-            entry.icons = std::sync::Weak::new();
-        }
-    }
-
     pub fn uploaded_icons(&self, device: &wgpu::Device) -> Option<Arc<IconTextures>> {
         let uploads = match self.0.try_lock() {
             Ok(uploads) => uploads,
@@ -1707,76 +1699,6 @@ impl Scene {
             self.bridges = Some(pass);
         }
         Ok(())
-    }
-
-    pub fn warm_pipelines(&mut self, device: &wgpu::Device) {
-        use viewer_terrain::terrain_shader::Mode;
-        use content_reader_layers::parallel::spawn;
-        let graphics = &self.graphics;
-        let high = graphics.high_gfx_shaders;
-        let (map, samples) = (self.map_size, graphics.samples);
-        let Self {
-            compiled_terrain,
-            water,
-            rivers,
-            railways,
-            trees,
-            sky,
-            sky_effect,
-            animated_text,
-            weather_effects,
-            native_map_frame,
-            sprawl,
-            map_buildings,
-            bridges,
-            unit_models,
-            aircraft,
-            trains,
-            name_pass,
-            near_name_pass,
-            ..
-        } = self;
-        let models = [
-            native_map_frame.as_mut(),
-            sprawl.as_mut(),
-            map_buildings.as_mut(),
-            bridges.as_mut(),
-            unit_models.as_mut(),
-            aircraft.as_mut().map(|(pass, ..)| pass),
-            trains.as_mut().map(|(pass, ..)| pass),
-        ];
-        let built_sky = std::thread::scope(|scope| {
-            spawn(scope, move || compiled_terrain.warm(device, &[Mode::Underwater, Mode::Receiver, Mode::Lit(high)]));
-            if graphics.water {
-                spawn(scope, move || water.warm(device, high, graphics.water_reflections));
-            }
-            if let Some(rivers) = rivers.as_mut().filter(|_| graphics.rivers) {
-                spawn(scope, move || rivers.warm(device, high));
-            }
-            if let Some(railways) = railways.as_mut().filter(|_| graphics.rails()) {
-                spawn(scope, move || railways.warm(device));
-            }
-            if let Some(trees) = trees.as_mut() {
-                spawn(scope, move || trees.warm(device, high));
-            }
-            if let Some(text) = animated_text.as_mut() {
-                spawn(scope, move || text.warm());
-            }
-            if let Some(weather) = weather_effects.as_mut() {
-                spawn(scope, move || weather.warm(device));
-            }
-            for pass in models.into_iter().flatten() {
-                spawn(scope, move || pass.warm_pipelines(device, map, samples));
-            }
-            spawn(scope, move || {
-                name_pass.warm_pages();
-                near_name_pass.warm_pages();
-            });
-            (graphics.sky && sky.is_none()).then(|| sky_pipeline(device, sky_effect, samples))
-        });
-        if let Some(built) = built_sky {
-            *sky = Some(built);
-        }
     }
 
     pub fn warm_railways(
@@ -2918,10 +2840,6 @@ impl Scene {
             Some(political) => political.show_naval(device, queue, attributes, keys),
             None => Ok(false),
         }
-    }
-
-    pub fn release_political(&mut self) {
-        self.political = None;
     }
 
     pub fn warm_map_frame_residency(
