@@ -79,12 +79,12 @@ fn the_header_collapses_in_its_four_stages_as_it_narrows() {
     assert_eq!(stages, sorted, "stages only grow as the width falls");
     assert_eq!(stages.first(), Some(&0));
     assert_eq!(stages.last(), Some(&crate::COUNTRY_FOLDED), "at the narrowest the country folds too, before the title is cut");
-    let tight = frame::layout(&c, 240.0, 300.0, true, &cx);
+    let tight = frame::layout(&c, 260.0, 300.0, true, &cx);
     let controls: Vec<FrameControl> = tight.controls.iter().map(|p| p.control).collect();
     assert_eq!(controls, vec![FrameControl::Country, FrameControl::Time, FrameControl::Menu], "the last full stage keeps the country and time icons and moves the view into the gear");
     assert_eq!(tight.folded, vec![FrameControl::ViewMenu], "the gear offers what the header folded away");
     assert_eq!(tight.icon.unwrap().x0, k.styles.frame.tight_pad_left, "the last stage tightens left padding to 8");
-    assert_eq!(tight.controls.last().unwrap().rect.x1, 240.0 - k.styles.frame.tight_pad_right, "the last stage tightens right padding to 4");
+    assert_eq!(tight.controls.last().unwrap().rect.x1, 260.0 - k.styles.frame.tight_pad_right, "the last stage tightens right padding to 4");
     let tiny = frame::layout(&c, 200.0, 300.0, true, &cx);
     assert_eq!(tiny.controls.iter().map(|p| p.control).collect::<Vec<_>>(), vec![FrameControl::Country, FrameControl::Menu], "below 230 px the time folds into the gear too");
     assert_eq!(tiny.folded, vec![FrameControl::ViewMenu, FrameControl::Time], "the gear offers the folded time");
@@ -158,7 +158,7 @@ fn the_expand_button_sits_just_left_of_the_gear_clear_of_every_chip_down_to_230_
 }
 
 #[test]
-fn the_header_keeps_its_title_whole_and_compacts_the_measure_then_the_view_before_folding_them_into_the_gear() {
+fn the_header_keeps_its_title_whole_and_folds_the_measure_into_the_gear_before_the_view_compacts() {
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
@@ -170,11 +170,9 @@ fn the_header_keeps_its_title_whole_and_compacts_the_measure_then_the_view_befor
         let view = l.controls.iter().find(|p| p.control == FrameControl::ViewMenu).map(|p| matches!(&p.look, frame::Look::Chip { text: Some(_), .. }));
         let (_, title) = l.title.as_ref().expect("a title");
         if let Some(frame::Look::Chip { text: Some(t), .. }) = l.measure.as_ref().map(|p| &p.look) {
-            assert!(!t.truncated, "at {w} px the measure is named in full or shown as its icon, never cut");
+            assert!(!t.truncated, "at {w} px the measure is named in full or folded into the gear, never cut");
         }
-        if let Some(frame::Look::Chip { text: None, glyph, chevron, .. }) = l.measure.as_ref().map(|p| &p.look) {
-            assert!(glyph.is_some() && *chevron, "at {w} px a compact measure is an icon and a chevron");
-        }
+        assert_ne!(measure, Some(false), "at {w} px the measure is never a second icon beside the gear: it is named or it is in the gear");
         if title.truncated {
             assert!(measure.is_none() && view.is_none(), "at {w} px the title is cut only once the measure and view are in the gear");
             assert!(l.icon.is_none() && l.controls.iter().all(|p| p.control == FrameControl::Menu), "at {w} px the title is cut only once the time, the icon and the country have gone too: {:?}", l.controls.iter().map(|p| p.control).collect::<Vec<_>>());
@@ -184,7 +182,7 @@ fn the_header_keeps_its_title_whole_and_compacts_the_measure_then_the_view_befor
             assert!(l.controls.iter().any(|p| p.control == FrameControl::Country), "at {w} px a country that has not folded stays in the header");
         }
         if view != Some(true) {
-            assert_ne!(measure, Some(true), "at {w} px the measure compacts before the view does");
+            assert!(measure.is_none(), "at {w} px the measure folds into the gear before the view compacts");
         }
         if view.is_none() {
             assert!(measure.is_none(), "at {w} px the measure folds into the gear before the view does");
@@ -193,12 +191,41 @@ fn the_header_keeps_its_title_whole_and_compacts_the_measure_then_the_view_befor
         assert_eq!(l.folded.contains(&FrameControl::ViewMenu), view.is_none(), "at {w} px and the view likewise");
         seen.push((measure, view));
     }
-    for want in [(Some(true), Some(true)), (Some(false), Some(true)), (Some(false), Some(false)), (None, Some(false)), (None, None)] {
+    for want in [(Some(true), Some(true)), (None, Some(true)), (None, Some(false)), (None, None)] {
         assert!(seen.contains(&want), "the header passes through {want:?} as it narrows: {seen:?}");
     }
     let compact = frame::layout(&FrameContent { title: "Army Size".into(), measure: Some("Fielded Manpower".into()), ..content() }, 340.0, 300.0, true, &cx);
-    assert!(matches!(compact.measure.as_ref().map(|p| &p.look), Some(frame::Look::Chip { text: None, glyph: Some(_), .. })), "a short title at 340 px keeps its measure as icon and chevron");
+    assert!(compact.measure.is_none() && compact.folded.contains(&FrameControl::Measure), "at 340 px the measure has no room for its name, so the gear offers it");
     assert!(!compact.title.as_ref().is_some_and(|(_, t)| t.truncated), "and its title whole");
+}
+
+#[test]
+fn a_live_time_chip_with_no_room_for_its_words_is_a_clock_with_the_live_dot_never_a_bare_dot() {
+    crate::install();
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let c = FrameContent { title: "Casualties Between Countries".into(), time: Some(TimeChip::Live { playing: true }), ..content() };
+    let mut folded = 0;
+    for w in (200..=1000).rev().step_by(20) {
+        let l = frame::layout(&c, w as f32, 300.0, true, &cx);
+        let Some(p) = l.controls.iter().find(|p| p.control == FrameControl::Time) else { continue };
+        let frame::Look::Chip { text, mark, .. } = &p.look else { panic!("the time chip is a chip") };
+        if text.is_none() {
+            folded += 1;
+            let r = mark.expect("a folded time chip keeps a mark");
+            assert!(r.width() > k.styles.frame.time_icon_size && r.height() == k.styles.frame.time_icon_size, "at {w} px the folded live chip is a clock beside its dot, not a {}-point dot alone", r.width());
+            let mut out: Out<()> = Out::new();
+            frame::marks(&c, &l, None, false, true, &cx, &mut out);
+            let (build, _) = out.finish();
+            let mut scene = Scene::new();
+            scene.reconcile(build, Fades::NONE);
+            let key = scene_marks::Key::of(("frame", FrameControl::Time));
+            assert!(scene.painted_bounds(key.child("dot")).is_some(), "at {w} px the live dot is drawn");
+            let clock = (0..4_usize).any(|i| scene.painted_bounds(key.child("mark").child(i)).is_some() || (0..4_usize).any(|j| scene.painted_bounds(key.child("mark").child(i).child(j)).is_some()));
+            assert!(clock, "at {w} px the clock is drawn with the live dot as its state");
+        }
+    }
+    assert!(folded > 0, "some width folds the live chip's words away");
 }
 
 #[test]
@@ -1422,16 +1449,18 @@ fn an_eased_mark_rides_its_row_and_trails_its_recorded_shape_by_a_nudge_that_sna
 }
 
 #[test]
-fn a_label_on_a_fill_takes_the_light_ink_whenever_it_clears_the_mark_floor() {
+fn a_label_on_a_fill_takes_the_light_ink_only_where_it_reads_as_text() {
     crate::install();
     use scene_marks::Color;
     let srgb = |c: Color| scene_style::Srgb8 { r: c.r(), g: c.g(), b: c.b() };
     let (light, dark) = (Color::rgba(255, 255, 255, 245), Color::rgba(24, 24, 27, 224));
     let mid = Color::rgba(0x4a, 0x9a, 0x4a, 255);
     let (on_light, on_dark) = (scene_style::contrast_ratio(srgb(light), srgb(mid)), scene_style::contrast_ratio(srgb(dark), srgb(mid)));
-    assert!(on_light >= scene_style::mark_floor() && on_dark > on_light, "a mid-tone fill where dark ink wins by contrast yet light ink still clears 3:1: {on_light} and {on_dark}");
-    assert_eq!(widget_core::ctx::readable_on(mid, light, dark), light, "so every bar in a row of mid-tone fills keeps the same light ink");
-    assert_eq!(widget_core::ctx::readable_on(Color::rgba(0xc8, 0xe6, 0xc8, 255), light, dark), dark, "below the floor the stronger ink wins");
+    assert!(on_light >= scene_style::mark_floor() && on_light < scene_style::text_floor() && on_dark > on_light, "a mid-tone fill where light ink clears 3:1 but not 4.5:1, and dark ink reads better: {on_light} and {on_dark}");
+    assert_eq!(widget_core::ctx::readable_on(mid, light, dark), dark, "so a label on it takes the dark ink, for a label is text");
+    let deep = Color::rgba(0x1f, 0x4f, 0x8f, 255);
+    assert_eq!(widget_core::ctx::readable_on(deep, light, dark), light, "a fill light ink reads on as text keeps it");
+    assert_eq!(widget_core::ctx::readable_on(Color::rgba(0xc8, 0xe6, 0xc8, 255), light, dark), dark, "a pale fill takes the dark ink");
 }
 
 #[test]

@@ -13,6 +13,15 @@ pub const IN_TILE: &str = "In Another Tile";
 pub const BRING_BACK: &str = "Bring Map Back";
 pub const LOADING_MAP: &str = "Loading Map";
 pub const PANE_CUT: &str = "The open game window doesn’t fit here";
+pub const EXPAND_TO_INSPECT: &str = "Expand To Inspect";
+
+fn shown_name(name: &str) -> &str {
+    if name.is_empty() { "The open game window" } else { name }
+}
+
+pub fn cut_note(name: &str) -> String {
+    if name.is_empty() { PANE_CUT.to_owned() } else { format!("{name} doesn’t fit here") }
+}
 pub const SHOW_HERE: &str = "Show Map Here";
 pub const POP_OUT: &str = "Pop Out Map";
 pub const NEXT_MONITOR: &str = "Move To Next Monitor";
@@ -113,7 +122,7 @@ struct Held {
     camera: Camera,
     shown: Option<embed::Shown>,
     loading: Option<Vec<&'static str>>,
-    pane_cut: bool,
+    pane_cut: Option<String>,
     followed: bool,
     sent: Option<dashboard_core::protocol::MapOptions>,
     moving: Option<Place>,
@@ -216,7 +225,7 @@ impl MapView {
         apply(&mut map, &camera);
         map.context().enable_accesskit();
         self.opened += 1;
-        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: None, pane_cut: false, followed: false, sent: None, moving: kept.place, placed: kept.place, access: None, ring: None, settings: settings.clone(), host });
+        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: None, pane_cut: None, followed: false, sent: None, moving: kept.place, placed: kept.place, access: None, ring: None, settings: settings.clone(), host });
         Ok(())
     }
 
@@ -337,7 +346,15 @@ impl MapView {
     }
 
     pub fn pane_cut(&self) -> bool {
-        self.held.as_ref().is_some_and(|held| held.pane_cut)
+        self.held.as_ref().is_some_and(|held| held.pane_cut.is_some())
+    }
+
+    pub fn pane_cut_note(&self) -> Option<String> {
+        self.held.as_ref()?.pane_cut.as_deref().map(cut_note)
+    }
+
+    pub fn pane_cut_foot(&self) -> Option<String> {
+        self.held.as_ref()?.pane_cut.as_deref().map(|name| format!("{} · {EXPAND_TO_INSPECT}", shown_name(name)))
     }
 
     pub fn input(&mut self, event: egui::Event) {
@@ -383,7 +400,7 @@ impl MapView {
             held.shown = output.shown;
         }
         held.loading = output.loading;
-        held.pane_cut = output.pane_cut;
+        held.pane_cut = output.pane_cut.take();
         held.ring = output.focus_ring;
         if let Some(tree) = output.platform.accesskit_update.take() {
             held.access = Some((tree, view.pixels_per_point));

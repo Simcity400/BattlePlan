@@ -179,15 +179,22 @@ mod tests {
     }
 
     #[test]
-    fn a_name_beside_a_flag_is_whole_or_not_drawn_and_any_other_name_shortens_by_words() {
+    fn names_beside_flags_are_chosen_once_for_the_set_and_any_other_name_shortens_by_words() {
+        use crate::ctx::FlagSet;
         let (tokens, styles, text) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE), MonoMeasure { em: 0.55 });
         let cx = Ctx::new(&tokens, &styles, &text, 0);
         let name = "Nationalist Spain";
         let whole = cx.text.width(name, &cx.ty(TypeRole::Body));
-        assert_eq!(cx.fit_beside(name, TypeRole::Body, whole, true).map(|t| glyph_text(&t)).as_deref(), Some(name), "a name that fits is drawn whole beside its flag");
-        assert!(cx.fit_beside(name, TypeRole::Body, whole - 1.0, true).is_none(), "a name a point too long leaves its flag alone");
-        assert!(cx.fit_name(name, TypeRole::Body, whole - 1.0, true).glyphs.is_empty());
-        assert_eq!(cx.fit_beside(name, TypeRole::Body, whole - 1.0, false).map(|t| glyph_text(&t)).as_deref(), Some("Nationalist\u{2026}"), "a name with no flag beside it shortens after a whole word");
+        let set = cx.flag_set([("Vessin", whole), (name, whole)], TypeRole::Body);
+        assert_eq!(set, FlagSet::Named, "a set whose every name fits shows them all");
+        assert_eq!(cx.fit_beside(name, TypeRole::Body, whole, true, set).map(|t| glyph_text(&t)).as_deref(), Some(name), "a name that fits is drawn whole beside its flag");
+        let set = cx.flag_set([("Vessin", whole - 1.0), (name, whole - 1.0)], TypeRole::Body);
+        assert_eq!(set, FlagSet::Bare, "one name a point too long leaves every flag in the set alone");
+        assert!(cx.fit_beside("Vessin", TypeRole::Body, whole - 1.0, true, set).is_none(), "a short name that would fit is not drawn when its set shows flags alone");
+        assert!(cx.fit_name(name, TypeRole::Body, whole - 1.0, true, set).glyphs.is_empty());
+        assert_eq!(cx.fit_beside(name, TypeRole::Body, whole - 1.0, false, set).map(|t| glyph_text(&t)).as_deref(), Some("Nationalist\u{2026}"), "a name with no flag beside it shortens after a whole word");
+        assert_eq!(cx.flag_set_wrapped([(name, cx.text.width("Nationalist", &cx.ty(TypeRole::Body)))], TypeRole::Body, 2), FlagSet::Named, "a name that wraps whole onto the lines it has counts as whole");
+        assert!(cx.wrap_beside("Vessin Marrowfen", TypeRole::Body, cx.text.width("Marrowfen", &cx.ty(TypeRole::Body)), 2, true, FlagSet::Bare).is_empty(), "a set of flags alone wraps no name");
         let short = |name: &str, room: &str| cx.fit_words(name, TypeRole::Body, cx.text.width(room, &cx.ty(TypeRole::Body))).map(|t| glyph_text(&t));
         assert_eq!(short("Vessin-Marrowfen Harbour", "Vessin-Marrow"), Some("Vessin\u{2026}".to_owned()), "a hyphen ends a word, so a joined name shortens after its first part");
         assert_eq!(short("6 Brigada de Vessin", "6 Brigada de"), Some("6 Brigada\u{2026}".to_owned()), "a name keeps a word that begins with a letter, never its number alone");

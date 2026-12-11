@@ -301,13 +301,14 @@ impl Fold for RegionalWeather {
 
 const NEUTRAL: u16 = 500;
 const PALE_BLUE: u16 = 350;
+const DEEP_BLUE: u16 = 850;
 
 pub const CODES: &[Code] = &[
     Code { value: CLEAR, key: "clear", label: "Clear", swatch: Swatch::Ramp(Ramp::Diverging, NEUTRAL) },
     Code { value: ARCTIC_WATER, key: "arctic_water", label: "Arctic Water", swatch: Swatch::Series(16) },
     Code { value: LIGHT_RAIN, key: "light_rain", label: "Light Rain", swatch: Swatch::Ramp(Ramp::Sequential, PALE_BLUE) },
     Code { value: SNOW, key: "snow", label: "Snow", swatch: Swatch::Series(14) },
-    Code { value: HEAVY_RAIN, key: "heavy_rain", label: "Heavy Rain", swatch: Swatch::Series(9) },
+    Code { value: HEAVY_RAIN, key: "heavy_rain", label: "Heavy Rain", swatch: Swatch::Ramp(Ramp::Sequential, DEEP_BLUE) },
     Code { value: SANDSTORM, key: "sandstorm", label: "Sandstorm", swatch: Swatch::Series(3) },
     Code { value: BLIZZARD, key: "blizzard", label: "Blizzard", swatch: Swatch::Series(7) },
 ];

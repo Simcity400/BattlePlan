@@ -202,7 +202,7 @@ impl Family for Breakdown {
 
     fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece, posed: Option<Rect>) -> Option<Tooltip> {
         let tip = tooltip(model, layout, target)?;
-        let anchor = match (model.spec.0.form, layout.dial) {
+        let anchor = match (layout.form, layout.dial) {
             (crate::breakdown::Form::Ring, Some(d)) if *target != Piece::Whole => d,
             _ => posed.unwrap_or(tip.anchor),
         };

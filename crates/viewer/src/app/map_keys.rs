@@ -3,7 +3,7 @@ use crate::document::Document;
 use eframe::egui;
 use viewer_combat::{
     find_view::Control as FindControl,
-    focus::{Act, Focus, Key, Stop, Target},
+    focus::{Act, Focus, Held, Key, Stop, Target},
     minimap::Control as MinimapControl,
     picker::{Control, Open},
     stack::Pane,
@@ -15,6 +15,7 @@ pub struct MapKeys {
     pub stops: Vec<Stop>,
     pub ring: bool,
     pub queued: Vec<(Target, bool)>,
+    announced: Option<String>,
     points: Option<(egui::Pos2, f32)>,
     names: Option<(usize, [u32; 2], Vec<(Control, String)>)>,
 }
@@ -51,6 +52,23 @@ pub fn key_of(key: egui::Key, modifiers: egui::Modifiers) -> Option<Key> {
         egui::Key::Escape => Key::Escape,
         _ => return None,
     })
+}
+
+fn describe(node: &mut egui::accesskit::Node, stop: &Stop) {
+    match &stop.held {
+        Some(Held::Selected(selected)) => node.set_selected(*selected),
+        Some(Held::Toggled(on)) => node.set_toggled(egui::accesskit::Toggled::from(*on)),
+        Some(Held::Unavailable(why)) => {
+            node.set_disabled();
+            if !why.is_empty() {
+                node.set_description(why.as_str());
+            }
+        }
+        None => {}
+    }
+    if let Some(shortcut) = &stop.shortcut {
+        node.set_keyboard_shortcut(shortcut.as_str());
+    }
 }
 
 fn humane(path: &str) -> String {
@@ -155,6 +173,30 @@ impl Viewer {
             .unwrap_or_else(|| super::hover_report::describe(Some(control), None).unwrap_or_default())
         };
         self.map_keys.stops = viewer_combat::focus::order(placed, window, &self.picker.stack, name);
+        let selected = self.map_mode.token();
+        let toggles = self.picker_toggles();
+        let four = self.head_rows.four_buttons(super::head_rows::head(super::live_of(&self.playhead_map)), document);
+        let mut authored = viewer_combat::picker::shortcuts(&document.combat, extent, four, super::picker::DEFAULT_SLOTS.len()).unwrap_or_default();
+        if let Ok(Some(text)) = viewer_combat::minimap::handle_shortcut(&document.combat, extent) {
+            authored.push((Control::Minimap(MinimapControl::Handle), text));
+        }
+        let shortcut = |control: &Control| {
+            let id = match control {
+                Control::Minimap(MinimapControl::Handle) => Some(crate::keys::MINIMAP.to_owned()),
+                control => super::picker::control_id(control),
+            };
+            match id.and_then(|id| self.keys.given(&id)) {
+                Some(chords) => chords.first().map(|chord| chord.game.clone()),
+                None => authored.iter().find(|(held, _)| held == control).map(|(_, text)| text.clone()),
+            }
+        };
+        for stop in &mut self.map_keys.stops {
+            if let Target::Picker(control) = &stop.target {
+                stop.held = self.picker.held(control, &selected, toggles, stop.unavailable());
+                stop.shortcut = shortcut(control);
+            }
+        }
+        self.map_keys.announced = self.picker.mode_line(&selected);
         self.map_keys.points = Some((origin, per));
         self.map_keys.focus.settle(&self.map_keys.stops);
     }
@@ -174,6 +216,7 @@ impl Viewer {
                 node.set_role(if field { Role::TextInput } else { Role::Button });
                 node.set_label(stop.name.as_str());
                 node.set_bounds(egui::accesskit::Rect { x0: f64::from(bounds.min.x), y0: f64::from(bounds.min.y), x1: f64::from(bounds.max.x), y1: f64::from(bounds.max.y) });
+                describe(node, stop);
                 node.add_action(Action::Click);
                 node.add_action(Action::Focus);
                 if matches!(stop.target, Target::Picker(Control::Slot(_))) {
@@ -184,7 +227,11 @@ impl Viewer {
                 active = Some(id);
             }
             let asked = |action| ctx.input(|input| input.has_accesskit_action_request(id, action));
-            if asked(Action::Click) {
+            if stop.unavailable() {
+                if asked(Action::Click) || asked(Action::Focus) {
+                    focus = Some(stop.target.clone());
+                }
+            } else if asked(Action::Click) {
                 pressed.push((stop.target.clone(), false));
             } else if asked(Action::ShowContextMenu) {
                 pressed.push((stop.target.clone(), true));
@@ -194,6 +241,17 @@ impl Viewer {
         }
         if let Some(active) = active {
             ctx.accesskit_node_builder(canvas, |node| node.set_active_descendant(active.accesskit_id()));
+        }
+        if let Some(line) = &self.map_keys.announced
+            && let Some(bounds) = self.map_keys.stops.first().and_then(|stop| self.map_keys.to_points(stop.rect))
+        {
+            let id = canvas.with("map mode announcement");
+            child(id, bounds);
+            ctx.accesskit_node_builder(id, |node| {
+                node.set_role(Role::Status);
+                node.set_label(line.as_str());
+                node.set_live(egui::accesskit::Live::Polite);
+            });
         }
         if let Some(target) = focus {
             self.map_keys.focus.focus(Some(target));
@@ -222,5 +280,43 @@ mod tests {
         assert_eq!(key_of(egui::Key::ArrowLeft, egui::Modifiers::SHIFT), None);
         assert_eq!(humane("button_allied_plans"), "Allied Plans");
         assert_eq!(humane("back_button"), "Back");
+    }
+
+    #[test]
+    fn each_map_control_states_its_selection_toggle_or_why_it_is_unavailable_and_its_key() {
+        use egui::accesskit::{Node, Role, Toggled};
+        use viewer_combat::focus::{Group, Held};
+        let stop = |target: Target, held: Option<Held>, shortcut: Option<&str>| Stop {
+            target,
+            rect: [0.0; 4],
+            group: Group::Modes,
+            pane: None,
+            name: "Fixture".to_owned(),
+            held,
+            shortcut: shortcut.map(str::to_owned),
+        };
+        let node = |stop: &Stop| {
+            let mut node = Node::new(Role::Button);
+            describe(&mut node, stop);
+            node
+        };
+        let selected = node(&stop(Target::Picker(Control::Slot(0)), Some(Held::Selected(true)), Some("F1")));
+        assert_eq!(selected.is_selected(), Some(true));
+        assert_eq!(selected.keyboard_shortcut(), Some("F1"));
+        assert!(!selected.is_disabled());
+        let other = node(&stop(Target::Picker(Control::Slot(1)), Some(Held::Selected(false)), None));
+        assert_eq!(other.is_selected(), Some(false), "a mode slot not chosen says so");
+        assert_eq!(other.keyboard_shortcut(), None);
+        let on = node(&stop(Target::Picker(Control::Toggle("button_fog")), Some(Held::Toggled(true)), None));
+        assert_eq!(on.toggled(), Some(Toggled::True));
+        let off = node(&stop(Target::Picker(Control::Toggle("button_radar")), Some(Held::Toggled(false)), None));
+        assert_eq!(off.toggled(), Some(Toggled::False));
+        let unavailable = node(&stop(Target::Picker(Control::Slot(2)), Some(Held::Unavailable("Not in this recording".to_owned())), None));
+        assert!(unavailable.is_disabled());
+        assert_eq!(unavailable.description(), Some("Not in this recording"), "the picker's own reason");
+        assert_eq!(unavailable.is_selected(), None);
+        let close = node(&stop(Target::Window(viewer_combat::focus::CLOSE.to_owned()), None, Some("Escape")));
+        assert_eq!(close.keyboard_shortcut(), Some("Escape"));
+        assert_eq!((close.is_selected(), close.toggled(), close.is_disabled()), (None, None, false));
     }
 }

@@ -277,6 +277,7 @@ pub(super) fn names_only_what_is_displayed(panel: &widget_core::Panel<TimeChart>
         Some(ChartTarget::MarkerGap(k)) => l.marker_gaps.iter().any(|x| &x.key == k),
         Some(ChartTarget::Gap(k)) => l.gaps.iter().any(|x| &x.key == k),
         Some(ChartTarget::Plot) => true,
+        Some(ChartTarget::Readout) => l.readout.is_some(),
     };
     if !drawn {
         return Err(format!("the pointer names {:?}, which is not drawn", s.over));

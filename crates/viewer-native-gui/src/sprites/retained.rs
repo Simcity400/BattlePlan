@@ -322,6 +322,7 @@ mod tests {
             exact: None,
             anchor: None,
             present: None,
+            zoom: None,
         };
         assert!(same_quad(&quad, &quad.clone()));
         let mut unrotated = quad.clone();

@@ -5,6 +5,7 @@ use eframe::egui;
 use std::sync::{Arc, Weak};
 use viewer_native_gui::native_gui::pointer::Input;
 use viewer_combat::picker::{self, Control, ModeButton, Open, Toggles};
+use viewer_combat::focus::Held;
 use viewer_combat::stack::{Pane, Stack};
 use viewer_map_modes::map_mode::{MapMode, Stock};
 
@@ -110,6 +111,37 @@ impl PickerState {
     pub fn mode_names(&self) -> (Vec<String>, Vec<(String, String)>) {
         self.labels.as_ref().map_or_else(Default::default, |labels| {
             (labels.slots.iter().map(|button| button.name.clone()).collect(), labels.modes.iter().map(|button| (button.token.clone(), button.name.clone())).collect())
+        })
+    }
+
+    pub fn held(&self, control: &Control, selected: &str, toggles: Toggles, dimmed: bool) -> Option<Held> {
+        let dimmed_only = || dimmed.then(|| Held::Unavailable(String::new()));
+        let labels = self.labels.as_ref();
+        let button = match control {
+            Control::Slot(slot) => labels.and_then(|labels| labels.slots.get(*slot)),
+            Control::Entry(token) => labels.and_then(|labels| labels.modes.iter().find(|button| button.token == *token)),
+            Control::Toggle(name) => {
+                return Some(match toggles.get(name) {
+                    Some(on) if !dimmed => Held::Toggled(on),
+                    _ => Held::Unavailable(String::new()),
+                });
+            }
+            _ => return dimmed_only(),
+        };
+        let Some(button) = button else { return dimmed_only() };
+        Some(match &button.unavailable {
+            Some(why) => Held::Unavailable(why.clone()),
+            None if dimmed => Held::Unavailable(String::new()),
+            None => Held::Selected(button.token == selected),
+        })
+    }
+
+    pub fn mode_line(&self, token: &str) -> Option<String> {
+        let labels = self.labels.as_ref()?;
+        let button = labels.modes.iter().chain(&labels.slots).find(|button| button.token == token)?;
+        Some(match button.unavailable.as_ref().or(button.hint.as_ref()) {
+            Some(why) => format!("Map mode: {}. {why}", button.name),
+            None => format!("Map mode: {}", button.name),
         })
     }
 
@@ -978,6 +1010,49 @@ mod tests {
             &options(true, Some("strategic_air")),
             &options(true, None)
         ));
+    }
+
+    #[test]
+    fn a_map_control_holds_the_state_the_picker_draws_and_a_mode_change_reads_its_reason() {
+        let button = |token: &str, name: &str, unavailable: Option<&str>, hint: Option<&str>| ModeButton {
+            token: token.to_owned(),
+            frame: None,
+            sprite_name: None,
+            unavailable: unavailable.map(str::to_owned),
+            name: name.to_owned(),
+            tooltip: String::new(),
+            description: String::new(),
+            hint: hint.map(str::to_owned),
+        };
+        let shown = button("first", "First", None, Some("Zoom in to see it"));
+        let refused = button("second", "Second", Some("Not in this recording"), None);
+        let state = PickerState {
+            labels: Some(PickerLabels {
+                content: Weak::new(),
+                configured: Vec::new(),
+                four_buttons: false,
+                slots: vec![shown.clone(), refused.clone()],
+                modes: vec![shown, refused, button("third", "Third", None, None)],
+                click_info: String::new(),
+                click_info_assign: String::new(),
+                all_tooltip: String::new(),
+                default_tooltip: String::new(),
+            }),
+            ..PickerState::default()
+        };
+        let toggles = Toggles { fog: Some(true), radar: Some(false), ..Toggles::default() };
+        let held = |control: Control, dimmed: bool| state.held(&control, "first", toggles, dimmed);
+        assert_eq!(held(Control::Slot(0), false), Some(Held::Selected(true)));
+        assert_eq!(held(Control::Slot(1), true), Some(Held::Unavailable("Not in this recording".to_owned())));
+        assert_eq!(held(Control::Entry("third".to_owned()), false), Some(Held::Selected(false)));
+        assert_eq!(held(Control::Toggle("button_fog"), false), Some(Held::Toggled(true)));
+        assert_eq!(held(Control::Toggle("button_radar"), false), Some(Held::Toggled(false)));
+        assert_eq!(held(Control::Toggle("day_night_toggle"), true), Some(Held::Unavailable(String::new())), "a switch the host does not offer");
+        assert_eq!(held(Control::FindView, false), None);
+        assert_eq!(held(Control::Default, true), Some(Held::Unavailable(String::new())));
+        assert_eq!(state.mode_line("first").as_deref(), Some("Map mode: First. Zoom in to see it"));
+        assert_eq!(state.mode_line("second").as_deref(), Some("Map mode: Second. Not in this recording"));
+        assert_eq!(state.mode_line("third").as_deref(), Some("Map mode: Third"));
     }
 
     #[test]

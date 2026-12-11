@@ -305,6 +305,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         paints,
         panels: Some(place),
         value_slot: (Vec::new(), 0.0),
+        readout: None,
         stamps,
     }
 }

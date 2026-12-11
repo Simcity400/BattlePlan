@@ -634,13 +634,12 @@ pub fn read_with_diagnostics(
         hasher.update_fixed(&layers.context_digest());
         hasher.update_bytes(&parameters);
         let key = hasher.finish();
-        content_reader_layers::disk_cache::load_or_build_serde(
-            layers.cache_dir().as_deref(),
+        layers.cached_serde(
             "states",
             "templates",
             1,
             key,
-            || read_templates(layers, maximum, counted),
+            |layers| read_templates(layers, maximum, counted),
         )
     }).map(|value| value.as_ref().clone())
 }

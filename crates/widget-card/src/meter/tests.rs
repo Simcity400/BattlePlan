@@ -1355,3 +1355,29 @@ fn a_pair_flag_with_no_name_beside_it_carries_its_tag_when_its_picture_fails() {
     let tagged: Vec<bool> = row.marks.iter().enumerate().filter(|(_, mk)| matches!(mk, crate::meter::row::Mark::Art { .. })).map(|(n, _)| scene.painted_bounds(key.child(n).child("tag")).is_some()).collect();
     assert_eq!(tagged, [true, false], "the overlord's flag stands without its name and carries its tag; the subject's sits beside its name and stays a plain hatch");
 }
+
+#[test]
+fn meter_rows_show_every_countrys_name_whole_or_every_flag_alone() {
+    let kit = Kit::new();
+    let flag = |tag: &str, name: &str| Who::named(name).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag));
+    let mut b = MeterBuilder::new(10, "Progress", Format::Integer);
+    b.meter("ITA", flag("ITA", "Vessin"), Value::known(Fixed::integer(4)), Value::known(Fixed::integer(10)));
+    b.meter("BOH", flag("BOH", "Grand Duchy of the Western Marches and Isles"), Value::known(Fixed::integer(6)), Value::known(Fixed::integer(10)));
+    let m = b.build().unwrap().into_model();
+    let mut bare = 0;
+    for w in [900.0, 600.0, 420.0, 330.0] {
+        let d = draw(&kit, &m, w, 300.0);
+        let said = |k: &str| -> String {
+            placed(&d.layout, k).row.marks.iter().filter_map(|mk| match mk {
+                crate::meter::row::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+                _ => None,
+            }).filter(|t| t.chars().any(char::is_alphabetic)).collect()
+        };
+        let (ita, boh) = (said("ITA"), said("BOH"));
+        assert_eq!(ita.is_empty(), boh.is_empty(), "at {w} px one row is named and another shows its flag alone: {ita:?} {boh:?}");
+        assert!(boh.is_empty() || boh == "Grand Duchy of the Western Marches and Isles", "at {w} px a name beside a flag is whole: {boh:?}");
+        assert_eq!(placed(&d.layout, "ITA").row.spoken.name, "Vessin", "at {w} px a flag shown alone still names its country to a screen reader");
+        bare += usize::from(ita.is_empty());
+    }
+    assert!(bare > 0, "a name column too narrow for the long name shows Vessin's flag alone too");
+}

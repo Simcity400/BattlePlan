@@ -206,16 +206,35 @@ pub struct MarkGround {
     every: Option<[Span; 3]>,
     floor: f64,
     lighter: bool,
+    band: (f64, f64),
+    apart: f64,
 }
 
 impl MarkGround {
     pub(crate) fn on(design: &GateDesign, mode: Mode, get: impl Fn(ColourRole) -> Colour) -> Self {
         let every = PanelSurfaces::over(&Panel::of(design, get)).ok().map(|s| s.every);
-        Self { every, floor: design.marks, lighter: mode == Mode::Dark }
+        Self { every, floor: design.marks, lighter: mode == Mode::Dark, band: design.lightness_band[mode.index()], apart: design.series_apart }
     }
 
     pub fn floored(&self, srgb: Srgb8) -> Srgb8 {
         self.every.and_then(|spans| crate::theme::solve_mark(srgb, Against::new(&spans), self.floor, self.lighter)).unwrap_or(srgb)
+    }
+
+    pub fn steps(&self, base: Srgb8) -> Vec<Srgb8> {
+        let lch = base.oklch();
+        let (lo, hi) = self.band;
+        let gap = self.apart / 100.0;
+        let count = if gap > 0.0 && hi > lo { ((hi - lo) / gap).floor() as usize + 1 } else { 1 };
+        let mut at: Vec<f64> = (0..count).map(|i| if count > 1 { lo + (hi - lo) * i as f64 / (count - 1) as f64 } else { lch.l }).collect();
+        at.sort_by(|a, b| (a - lch.l).abs().total_cmp(&(b - lch.l).abs()).then(b.total_cmp(a)));
+        let mut out: Vec<Srgb8> = Vec::with_capacity(count);
+        for l in at {
+            let step = self.floored(colour::Oklch { l, ..lch }.srgb());
+            if out.iter().all(|&o| distance(o, step, Vision::Normal) >= self.apart) {
+                out.push(step);
+            }
+        }
+        out
     }
 
     pub fn contrast(&self, srgb: Srgb8) -> f32 {

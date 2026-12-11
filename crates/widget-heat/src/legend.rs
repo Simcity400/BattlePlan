@@ -69,7 +69,12 @@ pub fn kind_of(ramp: Ramp) -> RampKind {
 }
 
 pub fn categories(all: &[crate::scale::Category], tokens: &scene_style::Tokens) -> Dealt<Arc<str>> {
-    SeriesColours::new(tokens).deal(all.iter().filter(|c| c.ramp_at().is_none()).filter_map(|c| c.paint.map(|p| (c.key.clone(), p))).collect::<Vec<_>>())
+    let held = all.iter().filter_map(|c| match c.ramp_at() {
+        Some((Ramp::Status, _)) => None,
+        Some((ramp, t)) => Some((c.key.clone(), Paint::Recorded(tokens.ramp(kind_of(ramp)).at(t).into()))),
+        None => c.paint.map(|p| (c.key.clone(), p)),
+    });
+    SeriesColours::new(tokens).deal(held.collect::<Vec<_>>())
 }
 
 pub fn category_paint(c: &crate::scale::Category, series: &Dealt<Arc<str>>) -> Option<Paint> {

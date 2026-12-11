@@ -4,7 +4,7 @@ use std::sync::Arc;
 use scene_marks::{BandEdges, Color, Key, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::RadiusRole;
 use widget_core::art::unshown;
-use widget_core::ctx::baseline;
+use widget_core::ctx::{FlagSet, baseline};
 use widget_core::fit::{Priority, Slot, allocate};
 use widget_core::model::RowKey;
 use widget_core::series::{Dealt, SeriesColours};
@@ -212,6 +212,7 @@ pub fn relayout(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, 
 
 struct Columns {
     named: bool,
+    names: (FlagSet, FlagSet),
     left: f32,
     right: f32,
     centre: f32,
@@ -227,23 +228,23 @@ impl Columns {
         let fig_style = cx.ty(st.figure_font);
         let fmt = crate::facts::format_of(model, cols);
 
-        let entry_info = |i: usize| -> (f32, f32, String, bool) {
+        let entry_info = |i: usize| -> (f32, f32, String, bool, bool) {
             let e = &plan.entries[i];
             let printed = widget_core::fact::printed_to_magnitude(&now.entries[i].figure, &fmt);
             let fig_w = cx.text.width(&figure_text(&printed), &fig_style);
             match &e.end {
                 End::Others(_) => {
                     let drawn = others_label(model, e.members.len());
-                    (0.0, fig_w, drawn, false)
+                    (0.0, fig_w, drawn, false, false)
                 }
                 End::Node(k) => {
                     let Some(j) = model.nodes.position(k) else {
-                        return (0.0, fig_w, k.as_str().to_owned(), false);
+                        return (0.0, fig_w, k.as_str().to_owned(), false, false);
                     };
                     let art = model.nodes.cell(j, cols.art).art();
                     let flag_w = if art.is_some() { st.flag_w + st.flag_gap } else { 0.0 };
                     let drawn = model.nodes.cell(j, cols.name).text().map_or_else(|| k.as_str().to_owned(), |name| name_of(name).drawn);
-                    (flag_w, fig_w, drawn, model.nodes.cell(j, cols.held).int().is_some_and(|h| h != 0))
+                    (flag_w, fig_w, drawn, model.nodes.cell(j, cols.held).int().is_some_and(|h| h != 0), art.is_some_and(Art::is_flag))
                 }
             }
         };
@@ -251,15 +252,20 @@ impl Columns {
         let (mut want_left, mut want_right) = (0.0f32, 0.0f32);
         let mut left_indices = Vec::new();
         let mut right_indices = Vec::new();
+        let mut flagged = Vec::new();
         for (i, e) in plan.entries.iter().enumerate() {
             let (want, indices) = match e.side {
                 Side::Left => (&mut want_left, &mut left_indices),
                 Side::Right => (&mut want_right, &mut right_indices),
                 Side::Centre => continue,
             };
-            let (flag_w, fig_w, drawn, held) = entry_info(i);
+            let (flag_w, fig_w, drawn, held, flag) = entry_info(i);
             let name_w = if named || matches!(plan.entries[i].end, End::Others(_)) { cx.text.width(&drawn, if held { &strong_style } else { &name_style }) } else { 0.0 };
-            *want = want.max(flag_w + fig_w + st.label_gap + st.label_gap + name_w);
+            let need = flag_w + fig_w + st.label_gap + st.label_gap + name_w;
+            *want = want.max(need);
+            if flag {
+                flagged.push((e.side, need));
+            }
             indices.push(i);
         }
 
@@ -300,7 +306,8 @@ impl Columns {
         let left = x0 + left_label;
         let right = (x0 + total + st.node_bar_width - spare - right_label).max(left + st.node_bar_width);
         let centre = (f32::midpoint(left + st.node_bar_width, right) - f32::midpoint(st.centre_bar_width, 0.0)).round();
-        Columns { named, left, right, centre, left_label, right_label }
+        let names = |side: Side, room: f32| FlagSet::all(flagged.iter().filter(|(s, _)| *s == side).all(|&(_, need)| need <= room));
+        Columns { named, names: (names(Side::Left, left_label), names(Side::Right, right_label)), left, right, centre, left_label, right_label }
     }
 
     fn bar(&self, side: Side) -> f32 {
@@ -309,6 +316,10 @@ impl Columns {
             Side::Right => self.right,
             Side::Centre => self.centre,
         }
+    }
+
+    fn names(&self, side: Side) -> FlagSet {
+        if side == Side::Right { self.names.1 } else { self.names.0 }
     }
 
     fn label_room(&self, side: Side) -> f32 {
@@ -378,6 +389,7 @@ struct Label<'a> {
     muted: bool,
     strong: bool,
     named: bool,
+    names: FlagSet,
     counted: Option<usize>,
 }
 
@@ -408,8 +420,8 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
     let name_ink = if l.muted { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
     let font = if l.strong { st.name_strong_font } else { st.name_font };
     let name = match l.counted {
-        Some(n) => cx.fit_entire(&l.name.drawn, font, name_room).or_else(|| cx.fit_entire(&format!("+{n}"), font, name_room)).unwrap_or_else(|| cx.fit_name("", font, 0.0, false)),
-        None => cx.fit_name(&l.name.drawn, font, name_room, l.art.is_some_and(widget_core::Art::is_flag)),
+        Some(n) => cx.fit_entire(&l.name.drawn, font, name_room).or_else(|| cx.fit_entire(&format!("+{n}"), font, name_room)).unwrap_or_else(|| cx.fit_name("", font, 0.0, false, FlagSet::Named)),
+        None => cx.fit_name(&l.name.drawn, font, name_room, l.art.is_some_and(widget_core::Art::is_flag), l.names),
     };
     let fig_ink = ink_of(&l.figure, cx.ink(st.figure_ink), cx);
     let name_ink = ink_of(&l.name, name_ink, cx);
@@ -576,7 +588,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
             x,
             row,
             c.columns.label_room(e.side),
-            &Label { name: name.clone(), figure: printed.clone(), amount, art, muted: muted || name.look.is_missing(), strong, named: c.columns.named || matches!(e.end, End::Others(_)), counted: matches!(e.end, End::Others(_)).then_some(e.members.len()) },
+            &Label { name: name.clone(), figure: printed.clone(), amount, art, muted: muted || name.look.is_missing(), strong, named: c.columns.named || matches!(e.end, End::Others(_)), names: c.columns.names(e.side), counted: matches!(e.end, End::Others(_)).then_some(e.members.len()) },
         );
     }
     pen.marks.push(Mark::Follow(None));

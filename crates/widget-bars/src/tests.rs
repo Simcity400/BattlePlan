@@ -3440,20 +3440,27 @@ fn flag_of(tag: &str) -> Art {
 }
 
 #[test]
-fn a_bar_row_shows_a_countrys_name_whole_or_its_flag_alone() {
+fn a_bar_column_shows_every_countrys_name_whole_or_every_flag_alone() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race(1, "Factories", Format::Integer);
     b.row("SPA", Who::named("Nationalist Spain", Paint::Series(1)).art(flag_of("SPA")), known(94));
     b.row("ITA", Who::named("Italy", Paint::Series(2)).art(flag_of("ITA")), known(257));
     b.row("INF", Who::named("Infantry Equipment", Paint::Series(3)).art(Art::new("equipment/1/sprite/x", "INF")), known(40));
     let m = b.build().unwrap();
+    let mut bare = 0;
     for w in [420.0, 300.0, 240.0, 200.0] {
         let l = layout_of(&kit, &m, None, w, 200.0);
+        let named: Vec<String> = ["SPA", "ITA"].iter().map(|key| texts(&l, key).into_iter().filter(|t| t.chars().any(char::is_alphabetic)).collect::<Vec<_>>().join(" ")).collect();
+        for n in &named {
+            assert!(n.is_empty() || ["Nationalist Spain", "Italy"].contains(&n.as_str()), "at {w} px a country's name {n:?} is cut where its flag could stand alone");
+        }
+        assert_eq!(named[0].is_empty(), named[1].is_empty(), "at {w} px one country is named and another shows its flag alone: {named:?}");
+        bare += usize::from(named.iter().all(String::is_empty));
         for key in ["SPA", "ITA"] {
-            let named = texts(&l, key).into_iter().filter(|t| t.chars().any(char::is_alphabetic)).collect::<Vec<_>>().join(" ");
-            assert!(named.is_empty() || ["Nationalist Spain", "Italy"].contains(&named.as_str()), "at {w} px a country's name {named:?} is cut where its flag could stand alone");
+            assert!(!l.placed(&RowKey::from(key)).unwrap().spoken.name.is_empty(), "at {w} px a flag shown alone still names its country to a screen reader");
         }
     }
+    assert!(bare > 0, "some width is too narrow for Nationalist Spain, so Italy's flag stands alone with it");
     let narrow = layout_of(&kit, &m, None, 200.0, 200.0);
     assert!(texts(&narrow, "INF").iter().any(|t| t.starts_with("Inf")), "a row with no flag keeps a shortened name: {:?}", texts(&narrow, "INF"));
 }
