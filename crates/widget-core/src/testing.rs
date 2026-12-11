@@ -917,6 +917,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_frame_far_wider_than_its_content_lays_its_header_body_and_foot_in_a_centred_column_and_a_filling_body_keeps_the_width() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_005);
+        let column = styles.frame.column_max_width;
+        let body_of = |width: f32, rows: u32| {
+            let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (width, 400.0));
+            panel.set_body(Body::Picture);
+            panel.set_state(rows);
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            panel.body_rect().expect("a laid body")
+        };
+        let wide = body_of(4876.0, 5);
+        assert!((wide.width() - column).abs() < 1.0 && (wide.centre().x - 2438.0).abs() < 1.0, "content with a width of its own sits in a centred column of {column}: {wide:?}");
+        let tile = body_of(1600.0, 5);
+        assert!(tile.width() > 1500.0, "a frame no wider than the column keeps its width: {tile:?}");
+        let mut fills: Panel<Echo> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (4876.0, 400.0));
+        fills.set_body(Body::Picture);
+        fills.set_model(crate::model::Valid::new(()).unwrap(), None);
+        fills.rebuild(&cx, scene_marks::Fades::NONE);
+        fills.rebuild(&cx, scene_marks::Fades::NONE);
+        assert!(fills.body_rect().is_some_and(|b| b.width() > 4800.0), "a body that fills its frame keeps the whole width");
+    }
+
     struct Keyed;
 
     impl Family for Keyed {

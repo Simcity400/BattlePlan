@@ -294,6 +294,30 @@ pub struct FrameLayout {
 }
 
 
+impl FrameLayout {
+    pub fn shifted(self, dx: f32) -> Self {
+        let by = |r: Rect| Rect::new(r.x0 + dx, r.y0, r.x1 + dx, r.y1);
+        let placed = |p: Placed| {
+            let look = match p.look {
+                Look::Chip { text, flag, chevron, mark, glyph, date } => Look::Chip { text, flag: flag.map(by), chevron, mark: mark.map(by), glyph: glyph.map(|(r, i)| (by(r), i)), date },
+                Look::Menu => Look::Menu,
+            };
+            Placed { rect: by(p.rect), hit: by(p.hit), look, ..p }
+        };
+        FrameLayout {
+            body: by(self.body),
+            grip: self.grip.map(by),
+            icon: self.icon.map(by),
+            back: self.back.map(by),
+            title: self.title.map(|(x, t)| (x + dx, t)),
+            measure: self.measure.map(placed),
+            summary: self.summary.map(|(x, t)| (x + dx, t)),
+            controls: self.controls.into_iter().map(placed).collect(),
+            ..self
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KeyStop {
     Panel,
@@ -313,6 +337,15 @@ static FRAME_IMPL: std::sync::OnceLock<FrameImpl> = std::sync::OnceLock::new();
 
 pub fn register(frame: FrameImpl) {
     let _ = FRAME_IMPL.set(frame);
+}
+
+/// The frame laid out in a centred column of `column` inside a wider panel: its header, body and foot are placed for
+/// the column, the panel's plate and header rule keep the whole width.
+pub fn layout_in(content: &FrameContent, (width, height): (f32, f32), show_summary: bool, column: Option<f32>, cx: &Ctx<'_>) -> FrameLayout {
+    match column.filter(|c| *c < width) {
+        Some(c) => FrameLayout { width, ..layout(content, c, height, show_summary, cx).shifted(f32::midpoint(width - c, 0.0).round()) },
+        None => layout(content, width, height, show_summary, cx),
+    }
 }
 
 pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx: &Ctx<'_>) -> FrameLayout {

@@ -302,6 +302,7 @@
    "fitSpreadRatio",
    "fitTypeTitleRatio",
    "plotKeepWidth",
+   "columnMaxWidth",
    "iconGlyphSize",
    "iconOpacity",
    "iconMark",

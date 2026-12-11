@@ -159,6 +159,7 @@
   "fitSpreadRatio": 1.5,
   "fitTypeTitleRatio": 1.5,
   "plotKeepWidth": 560,
+  "columnMaxWidth": 2400,
   "iconGlyphSize": 15,
   "iconOpacity": 0.8,
   "iconMark": {
