@@ -3871,6 +3871,15 @@ impl Shell {
         }
     }
 
+    fn campaign_named(&self, track: &crate::dashboard::Track, shown: &RecordingId) -> String {
+        let name = self.app.campaigns().slot(track.role).and_then(app_state::session::Slot::shown).map_or_else(|| format!("Campaign {}", track.role.0), |(recording, _)| self.app.notes().value().name(recording).to_owned());
+        if track.recording == *shown {
+            format!("{name} \u{b7} {} \u{2013} {}", widget_core::date::format_day(track.extent.first), widget_core::date::format_day(track.extent.last))
+        } else {
+            name
+        }
+    }
+
     fn compared_tracks(&self, shown: Role) -> Vec<crate::dashboard::Track> {
         let Some(compare) = self.app.compare() else { return Vec::new() };
         compare
@@ -4263,6 +4272,13 @@ impl Shell {
                 }
             }
             self.header_reads = header_reads;
+            for placement in placements.iter() {
+                let app_state::layout::Reads::Role(other) = placement.reads else { continue };
+                let Some(track) = compared.iter().find(|track| track.role == other && other != role) else { continue };
+                if let Some(presentation) = presentations.get_mut(&placement.id) {
+                    presentation.campaign = Some(self.campaign_named(track, &recording));
+                }
+            }
             let content = Content {
                 page: self.app.pages().shown().clone(),
                 placements: placements.to_vec(),

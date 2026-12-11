@@ -51,7 +51,7 @@ pub fn dropped(content: &FrameContent, l: &FrameLayout) -> Option<Scope> {
         _ => None,
     }
     .filter(|_| !says(FrameControl::Time));
-    let said: Vec<String> = measure.into_iter().chain(when).collect();
+    let said: Vec<String> = content.campaign.iter().cloned().chain(measure).chain(when).collect();
     (!said.is_empty()).then(|| Scope { text: said.join(" \u{b7} "), note: None })
 }
 
@@ -423,6 +423,10 @@ mod tests {
         assert_eq!(dropped(&content, &laid(false, false)), Some(Scope { text: "Air \u{b7} Pinned 1 Jan 1941".into(), note: None }), "and so is a pinned date folded to its icon");
         let live = FrameContent { time: Some(TimeChip::Live { playing: false }), measure: None, ..content };
         assert_eq!(dropped(&live, &laid(false, false)), None, "a live widget follows the playhead, so its folded chip says nothing new");
+        let elsewhere = FrameContent { campaign: Some("Second Campaign".into()), ..live };
+        assert_eq!(dropped(&elsewhere, &laid(true, true)), Some(Scope { text: "Second Campaign".into(), note: None }), "a widget reading a campaign the top bar does not name says which, at every width");
+        let pinned = FrameContent { time: Some(TimeChip::Pinned { hour: Some(hour) }), ..elsewhere };
+        assert_eq!(dropped(&pinned, &laid(true, false)), Some(Scope { text: "Second Campaign \u{b7} Pinned 1 Jan 1941".into(), note: None }), "the campaign leads what the foot says the header does not");
     }
 
     #[test]
