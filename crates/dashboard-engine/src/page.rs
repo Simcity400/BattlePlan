@@ -555,6 +555,10 @@ impl Page {
         &*self.widgets[widget]
     }
 
+    pub fn hosted_mut(&mut self, widget: usize) -> &mut dyn Hosted {
+        &mut *self.widgets[widget]
+    }
+
     pub fn quiet(&mut self, widget: usize, quiet: bool) {
         self.widgets[widget].quiet(quiet);
     }

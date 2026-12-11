@@ -157,6 +157,16 @@ pub trait Hosted: Send {
 
     fn set_presentation(&mut self, presentation: Presentation);
 
+    fn companion_room(&self, _gap: f32) -> Option<widget_core::natural::Reserve> {
+        None
+    }
+
+    fn set_reserve(&mut self, _reserve: Option<widget_core::natural::Reserve>) {}
+
+    fn band(&self) -> Option<Rect> {
+        None
+    }
+
     fn set_analytics_updating(&mut self, _updating: Option<(Option<String>, String)>) {}
 
     fn retune(&mut self, options: views::Options);

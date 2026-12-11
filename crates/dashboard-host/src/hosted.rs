@@ -1012,6 +1012,18 @@ where
         }
     }
 
+    fn companion_room(&self, gap: f32) -> Option<widget_core::natural::Reserve> {
+        self.panel.companion_room(gap)
+    }
+
+    fn set_reserve(&mut self, reserve: Option<widget_core::natural::Reserve>) {
+        self.panel.set_reserve(reserve);
+    }
+
+    fn band(&self) -> Option<Rect> {
+        self.panel.band()
+    }
+
     fn set_presentation(&mut self, presentation: Presentation) {
         if self.presentation != presentation {
             self.controls.present(&mut self.panel, &self.presentation, &presentation);

@@ -991,6 +991,7 @@ pub struct Shell {
     announcement: Option<String>,
     lift: Option<crate::arrange::Lift>,
     raised: Option<app_state::layout::PlacementId>,
+    reserved: Option<app_state::layout::PlacementId>,
     updates: crate::update_host::UpdateHost,
     cursor_grab: Option<bool>,
     map_cursor: egui::CursorIcon,
@@ -1692,6 +1693,7 @@ impl Shell {
             announcement: None,
             lift: None,
             raised: None,
+            reserved: None,
             updates,
             cursor_grab: None,
             map_cursor: egui::CursorIcon::Default,
@@ -4124,6 +4126,36 @@ impl Shell {
         waits
     }
 
+    fn companion(&mut self, expansion: Option<app_base::ui_types::Expansion>, gap: f32) -> Option<(app_state::layout::Placement, scene_marks::Rect)> {
+        let wanted = expansion.filter(|expansion| expansion.grow >= 1.0 && expansion.others <= 0.0).and_then(|expansion| {
+            let expanded = self.app.pages().placement(expansion.placement)?.clone();
+            let view = crate::catalogue::companion(&expanded.view)?;
+            Some((expanded, view))
+        });
+        let room = wanted.as_ref().and_then(|(expanded, _)| self.dashboard.companion_room(expanded.id, gap));
+        let id = wanted.as_ref().map(|(expanded, _)| expanded.id);
+        if let Some(old) = self.reserved.filter(|&old| Some(old) != id) {
+            self.dashboard.set_reserve(old, None);
+        }
+        if let Some(id) = id {
+            self.dashboard.set_reserve(id, room);
+        }
+        self.reserved = id;
+        let (expanded, view) = wanted?;
+        room?;
+        let band = self.dashboard.band(expanded.id)?;
+        let mut companion = self.app.pages().catalogue().placement(&view, crate::dashboard::COMPANION, None)?;
+        for (name, value) in &expanded.options {
+            if let Some(held) = companion.options.get_mut(name) {
+                held.clone_from(value);
+            }
+        }
+        companion.countries = expanded.countries.clone();
+        companion.reads = expanded.reads;
+        companion.title = crate::catalogue::find(&view).map(|shown| crate::catalogue::view_label(shown).to_owned());
+        Some((companion, band))
+    }
+
     fn dashboard_pass(&mut self, sample: &playback_clock::Sample, dt: f64) {
         let Some((role, recording, player_slot, branch)) = self
             .app
@@ -4175,6 +4207,10 @@ impl Shell {
         }
         self.raised = expansion.map(|expansion| expansion.placement);
         self.dashboard.set_solo(expansion.map(|expansion| (expansion.placement, expansion.others)), &mut self.renderer);
+        let companion = if picking { None } else { self.companion(expansion, inset * ppp) };
+        if let (Some((_, band)), Some(rects)) = (&companion, owned_rects.as_mut()) {
+            rects.insert(crate::dashboard::COMPANION, *band);
+        }
         let countries_list = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
         let player_tag = player_slot.and_then(|slot| countries_list.as_ref().and_then(|list| list.iter().find(|country| country.slot == slot).map(|country| country.tag.clone())));
         let picked = match self.app.frames() {
@@ -4204,7 +4240,11 @@ impl Shell {
         for wanted in &grouped {
             self.ask_groups(*wanted);
         }
-        let placements: std::borrow::Cow<'_, [app_state::layout::Placement]> = if picking {
+        let placements: std::borrow::Cow<'_, [app_state::layout::Placement]> = if let Some((companion, _)) = &companion {
+            let mut list = self.app.pages().placements().to_vec();
+            list.push(companion.clone());
+            std::borrow::Cow::Owned(list)
+        } else if picking {
             let mut list = self.app.pages().placements().to_vec();
             for shown in self.chrome.catalogue_previews() {
                 if let Some(preview) = self.app.pages().catalogue().placement(&shown.view, shown.placement, None) {
@@ -4287,6 +4327,12 @@ impl Shell {
                 if cut == Some(*id) {
                     presentation.counted = self.map.pane_cut_foot().map(|text| widget_core::frame::Scope { text, note: None });
                 }
+            }
+            if let Some(presentation) = presentations.get_mut(&crate::dashboard::COMPANION) {
+                presentation.pane = true;
+                presentation.expand = None;
+                presentation.expand_key = None;
+                presentation.views = None;
             }
             let first = branch.extent.first;
             let counted = self.readers.get(&role).and_then(|reader| reader.game_start(branch.id)).filter(|&start| first > start).map(|_| {
