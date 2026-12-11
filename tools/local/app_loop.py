@@ -59,14 +59,16 @@ def build_command(offline=False):
 
 
 def load_cargo_scheduler():
-    """Load tools/cargo.py in-process so rebuilds skip Python startup and git discovery while keeping the local slot lock."""
+    """Load tools/cargo.py in-process (delegating to any machine-wide installed scheduler) while keeping the local slot lock."""
     tools_dir = str(ROOT / "tools")
     if tools_dir not in sys.path:
         sys.path.insert(0, tools_dir)
     import build_state
     import cargo as cargo_tool
 
-    return cargo_tool, build_state.git_directory("--git-common-dir") / "cargo-slots"
+    slot_root = build_state.git_directory("--git-common-dir") / "cargo-slots"
+    installed = cargo_tool.load_installed(slot_root) if hasattr(cargo_tool, "load_installed") else None
+    return installed or cargo_tool, slot_root
 
 
 def decide(changed):

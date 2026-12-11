@@ -185,6 +185,27 @@ class Slots(unittest.TestCase):
             with self.subTest(light=args):
                 self.assertFalse(cargo.is_heavy_build(args))
 
+    def test_config_install_delegates_to_the_shared_scheduler_and_uninstall_removes_it(self):
+        shared = self.root / "cargo-slots"
+        directories = {"--git-common-dir": self.root, "--show-toplevel": ROOT}
+        with (
+            mock.patch.object(cargo, "git_directory", side_effect=directories.__getitem__),
+            mock.patch.dict(os.environ, {}, clear=False),
+        ):
+            os.environ.pop("BATTLEPLAN_CARGO_LOCAL", None)
+            self.assertIsNone(cargo.load_installed(shared))
+            self.assertEqual(cargo.main(["config", "install"]), 0)
+            installed = shared / "cargo.py"
+            self.assertTrue(installed.is_file())
+            loaded = cargo.load_installed(shared)
+            self.assertIsNotNone(loaded)
+            self.assertEqual(Path(loaded.__file__).resolve(), installed.resolve())
+            installed.write_text("def main(args):\n    return 42 if args == ['clippy'] else 1\n", encoding="utf-8")
+            self.assertEqual(cargo.main(["clippy"]), 42)
+            self.assertEqual(cargo.main(["config", "uninstall"]), 0)
+            self.assertFalse(installed.exists())
+            self.assertIsNone(cargo.load_installed(shared))
+
 
 class Routing(unittest.TestCase):
     @mock.patch.dict(os.environ, {}, clear=True)
