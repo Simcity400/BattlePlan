@@ -6,6 +6,7 @@ use dataset::definitions::Definitions;
 use dataset::keyed::NameKey;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
+use dataset::uncounted::Uncounted;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use game_model::leader_career::{GAIN_GAINED, LAND_SKILL_ICONS, NAVY_SKILL_ICONS, fold_trait_date, portrait_category};
 use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, Recorded, TableId, UnitLeaderRow, portrait_entry};
@@ -99,13 +100,18 @@ pub(crate) fn hold_battles(bank: &mut BattleBank, battles: &In<'_>, columns: [us
     bank.read(battles, |key| key as u64, |slot| battles_of(battles, columns, slot));
 }
 
-pub(crate) fn battle_counts(bank: &BattleBank, battles: &In<'_>, columns: [usize; 3], handle: u64) -> [Value; 3] {
+pub(crate) fn battles_joined(bank: &mut BattleBank, uncounted: &mut Uncounted, seam: fold::Seam) {
+    let lost = uncounted.restarted(seam, bank.is_stale());
+    bank.joined(lost);
+}
+
+pub(crate) fn battle_counts(bank: &BattleBank, uncounted: &Uncounted, battles: &In<'_>, columns: [usize; 3], handle: u64) -> [Value; 3] {
     if !battles.complete() {
         let why = reason(&battles.refused("Battle counts are"));
         return [Value::NotRecorded(why.clone()), Value::NotRecorded(why.clone()), Value::NotRecorded(why)];
     }
     let now = battles.find(u128::from(handle)).map_or([0; 3], |slot| battles_of(battles, columns, slot));
-    let missed = reason(MISSED_AT_LOAD);
+    let missed = reason(&bank.missed().then(|| uncounted.reason()).flatten().unwrap_or_else(|| MISSED_AT_LOAD.to_owned()));
     bank.total(&handle, now).map(|count| bank.value(Fixed::integer(i128::from(count)), &missed))
 }
 

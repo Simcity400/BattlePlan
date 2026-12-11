@@ -7,6 +7,7 @@ use dataset::handover;
 use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::Facts;
 use dataset::rows::{Population, reason};
+use dataset::uncounted::Uncounted;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use game_model::leader_career::{
     GAIN_FIRST_OBSERVED, GAIN_GAINED, GAIN_HELD_BEFORE, KIND_ARMY, KIND_NAVY, PriorLeaders, ServiceStart, TraitExperienceKind, classify_service_start,
@@ -17,7 +18,7 @@ use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Fixed, Format, TextValue, Value};
 
 use crate::leader_choices::{NO_PORTRAIT, commander_art, commander_name, token_key, unread_name};
-use crate::leaders::{BattleBank, battle_columns, battle_counts, hold_battles, person, portrait_key, rank};
+use crate::leaders::{BattleBank, battle_columns, battle_counts, battles_joined, hold_battles, person, portrait_key, rank};
 
 pub const ROW_LEADER: &str = "leader";
 pub const ROW_TRAIT: &str = "trait";
@@ -201,6 +202,7 @@ fn trait_name(names: &Names, definitions: &Definitions, token: &str, tag: Option
 const HEADER: u128 = (handover::OWN as u128) << 120;
 const LEADER_RECORD: u128 = (handover::OWN as u128 + 1) << 120;
 const BANK: u8 = handover::OWN + 2;
+const UNCOUNTED: u8 = handover::OWN + 5;
 
 const PRIORS: [PriorLeaders; 7] = [
     PriorLeaders::BranchStart,
@@ -301,6 +303,7 @@ pub struct LeaderCareerFold {
     trait_exp_fields: [usize; 2],
     battles: [usize; 3],
     bank: BattleBank,
+    uncounted: Uncounted,
     refused: bool,
     why: Option<String>,
     whole: bool,
@@ -411,6 +414,7 @@ impl LeaderCareerFold {
             trait_exp_fields: TRAIT_EXP_FIELDS.map(|f| fold::column(TableId::UnitLeaderTraitExperience, f)),
             battles: battle_columns(),
             bank: BattleBank::default(),
+            uncounted: Uncounted::new(),
             refused: false,
             why: None,
             whole: false,
@@ -640,7 +644,7 @@ impl LeaderCareerFold {
                 (integer(level), max_val, req_val)
             }
         };
-        let [fought, won, lost] = battle_counts(&self.bank, &at.input(8), self.battles, handle);
+        let [fought, won, lost] = battle_counts(&self.bank, &self.uncounted, &at.input(8), self.battles, handle);
         let (service_kind, service_hour) = match self.service_starts.get(&handle).copied() {
             Some(ServiceStart::Since { hour }) => (known_text(SERVICE_SINCE), Cell::Value(integer(i64::from(hour)))),
             Some(ServiceStart::Before { hour }) => (known_text(SERVICE_BEFORE), Cell::Value(integer(i64::from(hour)))),
@@ -1056,18 +1060,21 @@ impl Fold for LeaderCareerFold {
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.keyed.settle();
         self.bank.settle();
+        self.uncounted.settle();
         self.shown.take(out)
     }
 
     fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
         self.keyed.settle();
         self.bank.settle();
+        self.uncounted.settle();
         self.shown.take_changed(out)
     }
 
     fn settle(&mut self) -> bool {
         self.keyed.settle();
         self.bank.settle();
+        self.uncounted.settle();
         self.shown.settle()
     }
 
@@ -1076,7 +1083,7 @@ impl Fold for LeaderCareerFold {
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {
-        self.bank.joined(seam.missed());
+        battles_joined(&mut self.bank, &mut self.uncounted, seam);
         self.whole = true;
     }
 
@@ -1111,11 +1118,11 @@ impl Fold for LeaderCareerFold {
                 out(LEADER_RECORD | u128::from(handle), &bytes);
             }
         }
-        self.bank.export(BANK, out) && self.keyed.export(out)
+        self.bank.export(BANK, out) && self.uncounted.export(UNCOUNTED, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1, BANK, BANK + 1, BANK + 2, handover::KEYS])?;
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1, BANK, BANK + 1, BANK + 2, UNCOUNTED, UNCOUNTED + 1, handover::KEYS])?;
         self.shown.import(handover::SHOWN, records)?;
         let ids: Vec<(u64, u8, u32)> = self.shown.ids().collect();
         for (handle, kind, ordinal) in ids {
@@ -1129,6 +1136,7 @@ impl Fold for LeaderCareerFold {
             self.load(*key, bytes).map_err(unreadable)?;
         }
         self.bank.import(BANK, records)?;
+        self.uncounted.import(UNCOUNTED, records)?;
         self.keyed.import(records)?;
         self.whole = true;
         self.records.clear();
@@ -1138,7 +1146,7 @@ impl Fold for LeaderCareerFold {
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let records = std::mem::take(&mut self.records);
         let keyed = self.keyed.changed(out);
-        let bank = self.bank.changed(BANK, out);
+        let bank = self.bank.changed(BANK, out) & self.uncounted.changed(UNCOUNTED, out);
         if !self.shown.changed(handover::SHOWN, out) {
             return false;
         }
@@ -1161,15 +1169,16 @@ impl Fold for LeaderCareerFold {
                 out(LEADER_RECORD | u128::from(handle), &bytes);
             }
         }
-        self.bank.export_kept(BANK, out)
+        self.bank.export_kept(BANK, out) && self.uncounted.export_packed(UNCOUNTED, out)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::OWN, handover::OWN + 1, BANK, BANK + 1, BANK + 2])?;
+        handover::claimed(records, &[handover::OWN, handover::OWN + 1, BANK, BANK + 1, BANK + 2, UNCOUNTED, UNCOUNTED + 1])?;
         for (key, bytes) in records.iter().filter(|(key, _)| [handover::OWN, handover::OWN + 1].contains(&handover::part(*key))) {
             self.load(*key, bytes).map_err(unreadable)?;
         }
         self.bank.import_kept(BANK, records)?;
+        self.uncounted.import_packed(UNCOUNTED, records)?;
         self.whole = true;
         self.records.clear();
         Ok(())
@@ -1177,7 +1186,7 @@ impl Fold for LeaderCareerFold {
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let records = std::mem::take(&mut self.records);
-        let bank = self.bank.changed_kept(BANK, out);
+        let bank = self.bank.changed_kept(BANK, out) & self.uncounted.changed_packed(UNCOUNTED, out);
         for key in records {
             let bytes = if key == HEADER { Some(self.header()) } else { self.leader_bytes(key as u64) };
             out(key, bytes.as_deref());

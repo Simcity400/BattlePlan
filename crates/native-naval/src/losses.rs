@@ -7,6 +7,7 @@ use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
+use dataset::uncounted::Uncounted;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, ParamSpec, Shape, Shown, State, TAG};
 use game_model::naval_losses::{
     CONVOYS, SHIPS, counting_from, month_delta, month_opening, month_partial_note, month_start, partial_note,
@@ -253,6 +254,7 @@ pub(crate) struct LossTracker {
     last_hour: Option<i32>,
     last_complete: bool,
     bank: Banked<(u32, u32, u8), 3>,
+    pub(crate) uncounted: Uncounted,
     pending_join: bool,
     joined_at: Option<i32>,
 }
@@ -282,6 +284,7 @@ impl LossTracker {
             last_hour: None,
             last_complete: false,
             bank: Banked::default(),
+            uncounted: Uncounted::new(),
             pending_join: false,
             joined_at: None,
         }
@@ -296,6 +299,7 @@ impl LossTracker {
         self.month_bases[0].opening.settle();
         self.month_bases[1].opening.settle();
         self.bank.settle();
+        self.uncounted.settle();
     }
 
     pub(crate) fn parts(first: u8) -> [u8; 6] {
@@ -309,9 +313,11 @@ impl LossTracker {
         }));
     }
 
-    pub(crate) fn joined(&mut self, missed: bool) {
-        self.bank.joined(missed);
+    pub(crate) fn joined(&mut self, seam: dataset::fold::Seam) -> bool {
+        let lost = self.uncounted.restarted(seam, self.bank.is_stale());
+        self.bank.joined(lost);
         self.pending_join = true;
+        lost
     }
 
     pub(crate) fn slots(&self) -> BTreeSet<u32> {
@@ -601,7 +607,8 @@ impl LossTracker {
                     return Count::Missing(TOTAL_LOST.to_owned());
                 };
                 let note = partial_note(kind, lost_from, unknown_now.saturating_add(unknown_before));
-                Count::Known(total, with_note(note, self.bank.missed().then_some(MISSED_AT_LOAD)))
+                let missed = self.bank.missed().then(|| self.uncounted.reason().unwrap_or_else(|| MISSED_AT_LOAD.to_owned()));
+                Count::Known(total, with_note(note, missed.as_deref()))
             }
             Period::Month => {
                 let base = month_opening(baseline, hour);
@@ -659,6 +666,7 @@ pub struct NavalLosses {
 
 const SCALARS: u8 = handover::OWN;
 const TRACKER: u8 = handover::OWN + 1;
+const UNCOUNTED: u8 = TRACKER + 6;
 
 impl Default for NavalLosses {
     fn default() -> Self {
@@ -794,7 +802,7 @@ impl Fold for NavalLosses {
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {
-        self.tracker.joined(seam.missed());
+        self.tracker.joined(seam);
     }
 
     fn series(&mut self) -> Option<&mut SeriesOut> {
@@ -841,12 +849,12 @@ impl Fold for NavalLosses {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.series.export(handover::SERIES, out) && self.tracker.export(TRACKER, out)
+        self.shown.export(handover::SHOWN, out) && self.series.export(handover::SERIES, out) && self.tracker.export(TRACKER, out) && self.tracker.uncounted.export(UNCOUNTED, out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         let tracker = LossTracker::parts(TRACKER);
-        handover::claimed(records, &[&[SCALARS, handover::SHOWN, handover::SERIES][..], &tracker[..]].concat())?;
+        handover::claimed(records, &[&[SCALARS, handover::SHOWN, handover::SERIES, UNCOUNTED, UNCOUNTED + 1][..], &tracker[..]].concat())?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the naval losses' loose fields are not one record".to_owned());
@@ -860,7 +868,8 @@ impl Fold for NavalLosses {
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.series.import(handover::SERIES, records)?;
-        self.tracker.import(TRACKER, records)
+        self.tracker.import(TRACKER, records)?;
+        self.tracker.uncounted.import(UNCOUNTED, records)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -868,6 +877,7 @@ impl Fold for NavalLosses {
         let shown = self.shown.changed(handover::SHOWN, out);
         let series = self.series.changed(handover::SERIES, out);
         let tracker = self.tracker.changed(TRACKER, out);
-        scalars && shown && series && tracker
+        let uncounted = self.tracker.uncounted.changed(UNCOUNTED, out);
+        scalars && shown && series && tracker && uncounted
     }
 }

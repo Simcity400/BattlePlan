@@ -5,6 +5,7 @@ use dataset::banked::Banked;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Holding, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
+use dataset::uncounted::Uncounted;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::{ProducedValueRow, TableId, TerritoryTotalRow};
 use widget_data::model::{Cell, CodecError, Column, Reader, Writer};
@@ -227,7 +228,7 @@ impl Measure {
         }
     }
 
-    fn produced(&self, slot: u32, holding: &Holding, bank: &Banked<u32, 2>) -> Cell {
+    fn produced(&self, slot: u32, holding: &Holding, bank: &Banked<u32, 2>, uncounted: &Uncounted) -> Cell {
         if let Some(why) = &self.refusal {
             return Cell::Value(Value::NotRecorded(reason(why)));
         }
@@ -248,7 +249,7 @@ impl Measure {
         let Some(total) = sum else { return Cell::Empty };
         Cell::Value(match Fixed::new(total, self.source.decimals) {
             Err(_) => Value::NotRecorded(reason(UNSCALED)),
-            Ok(fixed) if bank.missed() => Value::partial(fixed, reason(MISSED_AT_LOAD), Bound::AtLeast),
+            Ok(fixed) if bank.missed() => Value::partial(fixed, reason(&uncounted.reason().unwrap_or_else(|| MISSED_AT_LOAD.to_owned())), Bound::AtLeast),
             Ok(fixed) => Value::known(fixed),
         })
     }
@@ -280,18 +281,20 @@ pub struct Scoreboard {
     refused: Option<String>,
     seen: u64,
     bank: Banked<u32, 2>,
+    uncounted: Uncounted,
     told: handover::Scalars,
 }
 
 impl Default for Scoreboard {
     fn default() -> Self {
-        Self { shown: Shown::new(table_columns()), measures: measures(), refused: None, seen: u64::MAX, bank: Banked::default(), told: handover::Scalars::default() }
+        Self { shown: Shown::new(table_columns()), measures: measures(), refused: None, seen: u64::MAX, bank: Banked::default(), uncounted: Uncounted::new(), told: handover::Scalars::default() }
     }
 }
 
 const SCALARS: u8 = handover::OWN;
 const VALUES: u8 = handover::OWN + 1;
 const BANK: u8 = VALUES + MEASURES.len() as u8;
+const UNCOUNTED: u8 = BANK + Banked::<u32, 2>::PARTS;
 
 fn put_value(value: &Option<i64>, w: &mut Writer) {
     w.opt(value, |w, v| w.i64(*v));
@@ -338,6 +341,7 @@ impl Scoreboard {
             measure.values.settle();
         }
         self.bank.settle();
+        self.uncounted.settle();
     }
 
     fn row(&mut self, slot: u32, holders: &Holders) {
@@ -349,7 +353,7 @@ impl Scoreboard {
         let holding = holders.holding();
         let mut cells = Vec::with_capacity(4 + MEASURES.len());
         cells.extend(country.cells.iter().cloned());
-        cells.extend(self.measures.iter().enumerate().map(|(at, m)| if at == PRODUCED_AT { m.produced(slot, holding, &self.bank) } else { m.cell(slot, holding) }));
+        cells.extend(self.measures.iter().enumerate().map(|(at, m)| if at == PRODUCED_AT { m.produced(slot, holding, &self.bank, &self.uncounted) } else { m.cell(slot, holding) }));
         let key = country.key.clone();
         self.shown.set(slot, key, cells);
     }
@@ -421,18 +425,19 @@ impl Fold for Scoreboard {
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {
-        self.bank.joined(seam.missed());
+        let lost = self.uncounted.restarted(seam, self.bank.is_stale());
+        self.bank.joined(lost);
         self.measures[PRODUCED_AT].values.clear();
         self.seen = u64::MAX;
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && (VALUES..).zip(&self.measures).all(|(part, measure)| measure.values.export(part, out, put_value)) && self.bank.export(BANK, out)
+        self.shown.export(handover::SHOWN, out) && (VALUES..).zip(&self.measures).all(|(part, measure)| measure.values.export(part, out, put_value)) && self.bank.export(BANK, out) && self.uncounted.export(UNCOUNTED, out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let parts: Vec<u8> = [SCALARS, handover::SHOWN].into_iter().chain(VALUES..BANK + Banked::<u32, 2>::PARTS).collect();
+        let parts: Vec<u8> = [SCALARS, handover::SHOWN].into_iter().chain(VALUES..UNCOUNTED + Uncounted::PARTS).collect();
         handover::claimed(records, &parts)?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
@@ -453,7 +458,8 @@ impl Fold for Scoreboard {
             measure.values.import(part, records, value_of)?;
             measure.refusal = refusal;
         }
-        self.bank.import(BANK, records)
+        self.bank.import(BANK, records)?;
+        self.uncounted.import(UNCOUNTED, records)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -464,7 +470,8 @@ impl Fold for Scoreboard {
             values &= measure.values.changed(part, out, put_value);
         }
         let bank = self.bank.changed(BANK, out);
-        scalars && shown && values && bank
+        let uncounted = self.uncounted.changed(UNCOUNTED, out);
+        scalars && shown && values && bank && uncounted
     }
 
     fn reach(&self) -> Option<u32> {
@@ -472,16 +479,19 @@ impl Fold for Scoreboard {
     }
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.bank.export_kept(BANK, out)
+        self.bank.export_kept(BANK, out) && self.uncounted.export_packed(UNCOUNTED, out)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[BANK, BANK + 1, BANK + 2])?;
-        self.bank.import_kept(BANK, records)
+        handover::claimed(records, &[BANK, BANK + 1, BANK + 2, UNCOUNTED, UNCOUNTED + 1])?;
+        self.bank.import_kept(BANK, records)?;
+        self.uncounted.import_packed(UNCOUNTED, records)
     }
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        self.bank.changed_kept(BANK, out)
+        let bank = self.bank.changed_kept(BANK, out);
+        let uncounted = self.uncounted.changed_packed(UNCOUNTED, out);
+        bank && uncounted
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

@@ -112,7 +112,9 @@ fn battle_counts_carry_across_a_load() {
     let missed = loaded_leaders(true);
     let career = dataset_fixtures::states(&missed, Registration::Chain(&crate::leader_career::DATASET), &crate::leader_career::LEADER_CAREER.instance(crate::leader_career::LEADER_CAREER.defaults()));
     let fought = cell(&career[&19], &one, "fought").value().cloned().unwrap();
-    assert!(matches!(&fought, Value::Partial { value, bound: widget_data::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == crate::leaders::MISSED_AT_LOAD), "hours missed at the load make the carried count a lower bound: {fought:?}");
+    let day = widget_data::date::format_day;
+    let missed_words = format!("May miss anything in an hour not recorded on {}; May miss anything in an hour read only in part on {}", day(9), day(10));
+    assert!(matches!(&fought, Value::Partial { value, bound: widget_data::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == missed_words), "hours missed at the load make the carried count a lower bound naming them: {fought:?}");
 }
 
 #[test]
@@ -130,10 +132,15 @@ fn battle_counts_handed_the_parents_reading_of_the_load_hour_count_it() {
     ] {
         let fought = |handed: i32| {
             let state = dataset_fixtures::across_a_load(&campaign, registration, &instance, (0, 0), (1, 9, 19), handed).state.expect("a table");
-            number(cell(&state, &one, "fought"))
+            cell(&state, &one, "fought").value().cloned()
         };
-        assert_eq!(fought(9), whole(20), "handed the parent's reading of the hour of the load, the branch counts every battle an unbroken run would");
-        assert_eq!(fought(8), whole(19), "handed the hour before, the battle the parent counted in the hour of the load is lost, as the run counts again from its second hour");
+        assert_eq!(fought(9), Some(Value::known(Fixed::integer(20))), "handed the parent's reading of the hour of the load, the branch counts every battle an unbroken run would");
+        let load_hour = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", widget_data::date::format_day(9));
+        assert_eq!(
+            fought(8),
+            Some(Value::partial(Fixed::integer(19), dataset::rows::reason(&load_hour), widget_data::Bound::AtLeast)),
+            "handed the hour before, the run counts again from its second hour and misses the battle the parent counted in the hour of the load, so the count is a lower bound naming that load"
+        );
     }
 }
 

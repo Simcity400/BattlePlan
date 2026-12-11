@@ -1719,10 +1719,16 @@ fn the_produced_total_carries_across_a_load() {
     let reg = Registration::Stream(&produced::DATASET);
     let whole = produced::key_of(0, produced::WHOLE);
     let carried = dataset_fixtures::series(&loaded_production(false), reg, &produced_instance("units", "without", "total"));
-    assert_eq!([4, 9].map(|hour| carried.at(hour, whole)), [amount(50), amount(100)], "the recorder counts production again from zero after a load, and the branch's total so far is carried on");
+    let first_hour = format!("May miss anything in an hour read only in part on {}", widget_data::date::format_day(5));
+    assert_eq!(
+        [4, 9].map(|hour| carried.at(hour, whole)),
+        [amount(50), Held::AtLeast(100 * produced::UNIT_SCALE, Arc::from(first_hour.as_str()))],
+        "the branch's total so far is carried on, and a run that starts the hour after its parent's last misses the update its first read follows"
+    );
 
     let missed = dataset_fixtures::series(&loaded_production(true), reg, &produced_instance("units", "without", "total"));
-    assert_eq!(missed.at(9, whole), Held::AtLeast(90 * produced::UNIT_SCALE, Arc::from(produced::MISSED_AT_LOAD)), "hours missed at the load make the carried total a lower bound");
+    let gap = format!("May miss anything in an hour not recorded on {}; {first_hour}", widget_data::date::format_day(4));
+    assert_eq!(missed.at(9, whole), Held::AtLeast(90 * produced::UNIT_SCALE, Arc::from(gap.as_str())), "hours missed at the load make the carried total a lower bound naming them");
 
     let window = dataset_fixtures::series(&loaded_production(false), reg, &produced_instance("units", "without", "day"));
     assert!(matches!(window.at(9, whole), Held::Missing(_)), "a window measure does not bank run 0's totals across a load; after a restart it reports incomplete until a full window elapses");
@@ -1758,15 +1764,21 @@ fn produced_types_carry_across_a_load() {
     let units = |state: &State, row: &str| state.table.position(&RowKey::from(row)).map(|at| state.table.cell(at, state.table.column(produced_types::UNITS.key).unwrap()).clone());
     let carried = dataset_fixtures::states(&loaded_types(false), reg, &instance);
     let whole = |units: i64| Some(Cell::Value(Value::known(Fixed::new(i128::from(units * produced::UNIT_SCALE), 5).unwrap())));
-    assert_eq!([4, 9].map(|hour| units(&carried[&hour], "t#41")), [whole(50), whole(100)], "the recorder counts production again from zero after a load, and the branch's units so far are carried on");
-    assert_eq!(units(&carried[&9], "t#43"), whole(50), "a type the new run has not produced keeps the units the branch produced of it");
+    let first_hour = format!("May miss anything in an hour read only in part on {}", widget_data::date::format_day(5));
+    let bound = |units: i64, why: &str| Some(Cell::Value(Value::partial(Fixed::new(i128::from(units * produced::UNIT_SCALE), 5).unwrap(), dataset::rows::reason(why), Bound::AtLeast)));
+    assert_eq!(
+        [4, 9].map(|hour| units(&carried[&hour], "t#41")),
+        [whole(50), bound(100, &first_hour)],
+        "the branch's units so far are carried on, and a run that starts the hour after its parent's last misses the update its first read follows"
+    );
+    assert_eq!(units(&carried[&9], "t#43"), bound(50, &first_hour), "a type the new run has not produced keeps the units the branch produced of it, as the same lower bound");
     let name_col = carried[&9].table.column(NAME.key).unwrap();
     let named = carried[&9].table.position(&RowKey::from("t#43")).map(|at| carried[&9].table.cell(at, name_col).clone());
     assert_eq!(named.as_ref().and_then(Cell::text).and_then(TextValue::text).map(Text::as_str), Some("Zeqq Skiffs"), "a carried type keeps the name its spelling gave, though this run's lexical tokens no longer spell it");
 
     let missed = dataset_fixtures::states(&loaded_types(true), reg, &instance);
-    let at_least = Value::partial(Fixed::new(i128::from(90 * produced::UNIT_SCALE), 5).unwrap(), dataset::rows::reason(produced_types::MISSED_AT_LOAD), Bound::AtLeast);
-    assert_eq!(units(&missed[&9], "t#41"), Some(Cell::Value(at_least)), "hours missed at the load make the carried units a lower bound");
+    let gap = format!("May miss anything in an hour not recorded on {}; {first_hour}", widget_data::date::format_day(4));
+    assert_eq!(units(&missed[&9], "t#41"), bound(90, &gap), "hours missed at the load make the carried units a lower bound naming them");
 }
 
 fn produced_at_the_parents_last_hour() -> Campaign {
@@ -1794,7 +1806,8 @@ fn produced_totals_handed_the_parents_reading_of_the_load_hour_count_it() {
     let whole = produced::key_of(0, produced::WHOLE);
     let total = |handed: i32| dataset_fixtures::across_a_load(&campaign, Registration::Stream(&produced::DATASET), &produced_instance("units", "without", "total"), (0, 0), (1, 4, 9), handed).series.get(&whole).cloned();
     assert_eq!(total(4), Some(amount(100)), "handed the parent's reading of the hour of the load, the branch counts every hour an unbroken run would");
-    assert_eq!(total(3), Some(amount(90)), "handed the hour before, what the parent counted in the hour of the load is lost, as the run counts again from zero");
+    let load_hour = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", widget_data::date::format_day(4));
+    assert_eq!(total(3), Some(Held::AtLeast(90 * produced::UNIT_SCALE, Arc::from(load_hour.as_str()))), "handed the hour before, the run counts again from zero and misses what the parent counted in the hour of the load, so the total is a lower bound naming that load");
     let instance = produced_types::TYPES.instance(produced_types::TYPES.defaults());
     let units = |handed: i32| {
         let state = dataset_fixtures::across_a_load(&campaign, Registration::Chain(&produced_types::DATASET), &instance, (0, 0), (1, 4, 9), handed).state.expect("a table");
@@ -1802,5 +1815,6 @@ fn produced_totals_handed_the_parents_reading_of_the_load_hour_count_it() {
     };
     let whole = |units: i64| Some(Cell::Value(Value::known(Fixed::new(i128::from(units * produced::UNIT_SCALE), 5).unwrap())));
     assert_eq!(units(4), whole(100), "the types count it as the totals do");
-    assert_eq!(units(3), whole(90));
+    let at_least = Value::partial(Fixed::new(i128::from(90 * produced::UNIT_SCALE), 5).unwrap(), dataset::rows::reason(&load_hour), Bound::AtLeast);
+    assert_eq!(units(3), Some(Cell::Value(at_least)), "and name the same load when they miss it");
 }

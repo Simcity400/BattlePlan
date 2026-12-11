@@ -253,6 +253,7 @@ const HELD_REASONS: u8 = handover::OWN + 2;
 const LOOKS: u8 = handover::OWN + 3;
 const DESIGNS_BANK: u8 = handover::OWN + 4;
 const ROCKETS_BANK: u8 = DESIGNS_BANK + Banked::<DesignKey, 4>::PARTS;
+const UNCOUNTED: u8 = ROCKETS_BANK + Banked::<RocketKey, 3>::PARTS;
 
 fn put_reason(reason: &u8, w: &mut Writer) {
     w.u8(*reason);
@@ -280,6 +281,7 @@ pub struct ProducedModels {
     keyed: Keyed,
     designs_bank: Banked<DesignKey, 4>,
     rockets_bank: Banked<RocketKey, 3>,
+    uncounted: dataset::uncounted::Uncounted,
     reasons: Kept<DesignKey, u8>,
     held_reasons: Kept<DesignKey, u8>,
     looks: Kept<LookKey, NameKey>,
@@ -327,6 +329,7 @@ impl ProducedModels {
             shown: Shown::new(table_columns()),
             keyed: Keyed::default(),
             designs_bank: Banked::default(),
+            uncounted: dataset::uncounted::Uncounted::new(),
             rockets_bank: Banked::default(),
             reasons: Kept::new(),
             held_reasons: Kept::new(),
@@ -473,7 +476,11 @@ impl ProducedModels {
         let c_key = RowKey::new(format!("C/{}", country.key.as_str()));
         let mut c_cells = vec![country.cells[0].clone()];
         c_cells.extend(UNNAMED.into_iter().skip(1));
-        c_cells.extend([Cell::Value(Value::known(Fixed::from(c_flags))), cov_cell]);
+        let flags = match missed {
+            true => Value::partial(Fixed::from(c_flags), reason(&self.uncounted.reason().unwrap_or_else(|| crate::produced::MISSED_AT_LOAD.to_owned())), widget_data::Bound::AtLeast),
+            false => Value::known(Fixed::from(c_flags)),
+        };
+        c_cells.extend([Cell::Value(flags), cov_cell]);
 
         let mut new_emitted: HashMap<(u8, u32, u8, u64), RowKey> = HashMap::new();
         let c_id = (0, slot, 0, 0);
@@ -746,6 +753,7 @@ impl ProducedModels {
     fn settle_all(&mut self) {
         self.designs_bank.settle();
         self.rockets_bank.settle();
+        self.uncounted.settle();
         self.reasons.settle();
         self.held_reasons.settle();
         self.looks.settle();
@@ -1063,8 +1071,9 @@ impl Fold for ProducedModels {
             }
         }
         self.held_reasons.clear();
-        self.designs_bank.joined(seam.missed());
-        self.rockets_bank.joined(seam.missed());
+        let lost = self.uncounted.restarted(seam, self.designs_bank.is_stale() || self.rockets_bank.is_stale());
+        self.designs_bank.joined(lost);
+        self.rockets_bank.joined(lost);
         self.refused = true;
     }
 
@@ -1077,10 +1086,11 @@ impl Fold for ProducedModels {
             && self.looks.export(LOOKS, out, put_look)
             && self.designs_bank.export(DESIGNS_BANK, out)
             && self.rockets_bank.export(ROCKETS_BANK, out)
+            && self.uncounted.export(UNCOUNTED, out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let parts: Vec<u8> = [SCALARS, handover::SHOWN, handover::KEYS, REASONS, HELD_REASONS, LOOKS].into_iter().chain(DESIGNS_BANK..ROCKETS_BANK + Banked::<RocketKey, 3>::PARTS).collect();
+        let parts: Vec<u8> = [SCALARS, handover::SHOWN, handover::KEYS, REASONS, HELD_REASONS, LOOKS].into_iter().chain(DESIGNS_BANK..UNCOUNTED + dataset::uncounted::Uncounted::PARTS).collect();
         handover::claimed(records, &parts)?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
@@ -1095,7 +1105,8 @@ impl Fold for ProducedModels {
         self.looks.import(LOOKS, records, look_of)?;
         self.look_cache.clear();
         self.designs_bank.import(DESIGNS_BANK, records)?;
-        self.rockets_bank.import(ROCKETS_BANK, records)
+        self.rockets_bank.import(ROCKETS_BANK, records)?;
+        self.uncounted.import(UNCOUNTED, records)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -1107,7 +1118,8 @@ impl Fold for ProducedModels {
         let looks = self.looks.changed(LOOKS, out, put_look);
         let designs = self.designs_bank.changed(DESIGNS_BANK, out);
         let rockets = self.rockets_bank.changed(ROCKETS_BANK, out);
-        scalars && shown && keyed && reasons && held_reasons && looks && designs && rockets
+        let uncounted = self.uncounted.changed(UNCOUNTED, out);
+        scalars && shown && keyed && reasons && held_reasons && looks && designs && rockets && uncounted
     }
 
     fn reach(&self) -> Option<u32> {
@@ -1120,10 +1132,11 @@ impl Fold for ProducedModels {
             && self.looks.export_by_key(LOOKS, out, put_look)
             && self.designs_bank.export_kept(DESIGNS_BANK, out)
             && self.rockets_bank.export_kept(ROCKETS_BANK, out)
+            && self.uncounted.export_packed(UNCOUNTED, out)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let parts: Vec<u8> = [REASONS, HELD_REASONS, LOOKS].into_iter().chain(DESIGNS_BANK..ROCKETS_BANK + Banked::<RocketKey, 3>::PARTS).collect();
+        let parts: Vec<u8> = [REASONS, HELD_REASONS, LOOKS].into_iter().chain(DESIGNS_BANK..UNCOUNTED + dataset::uncounted::Uncounted::PARTS).collect();
         handover::claimed(records, &parts)?;
         self.reasons.import_packed(REASONS, records, reason_of)?;
         self.held_reasons.import_packed(HELD_REASONS, records, reason_of)?;
@@ -1131,6 +1144,7 @@ impl Fold for ProducedModels {
         self.look_cache.clear();
         self.designs_bank.import_kept(DESIGNS_BANK, records)?;
         self.rockets_bank.import_kept(ROCKETS_BANK, records)?;
+        self.uncounted.import_packed(UNCOUNTED, records)?;
         self.kept_held_reasons = self.designs_bank.holds_unread();
         Ok(())
     }
@@ -1140,9 +1154,10 @@ impl Fold for ProducedModels {
         let looks = self.looks.changed_by_key(LOOKS, out, put_look);
         let designs = self.designs_bank.changed_kept(DESIGNS_BANK, out);
         let rockets = self.rockets_bank.changed_kept(ROCKETS_BANK, out);
+        let uncounted = self.uncounted.changed_packed(UNCOUNTED, out);
         let unread = self.designs_bank.holds_unread();
         let was = std::mem::replace(&mut self.kept_held_reasons, unread);
-        if !(reasons && looks && designs && rockets) {
+        if !(reasons && looks && designs && rockets && uncounted) {
             return false;
         }
         if unread {

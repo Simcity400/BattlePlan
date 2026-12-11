@@ -534,7 +534,7 @@ fn spending_and_repairs_carried_across_a_load_that_gave_the_country_a_new_object
     let campaign = Campaign { recording, stretches: vec![(0, 0, 5), (1, 6, 9)], span: Span::new(0, 9).unwrap(), ..loaded_campaign(false) };
     let military = &scope(&campaign, "military")[&9];
     assert_eq!((military.population.unplaced, military.population.refused.as_ref()), (0, None), "the earlier object's link names the country's slot");
-    assert_eq!(value(military, "KRR#0/land/t7/v1001"), &ic(640_000), "the total banked by the earlier object carries on under the country");
+    assert_eq!(value(military, "KRR#0/land/t7/v1001").measured(), ic(640_000).measured(), "the total banked by the earlier object carries on under the country");
     let repaired = &states(&campaign, &repairs::DATASET, &[])[&9];
     assert_eq!((repaired.population.unplaced, value(repaired, "KRR#0")), (0, &ic(100_000)), "repairs sum every hour of the branch whichever object the game gave the country");
 }
@@ -544,8 +544,10 @@ fn spending_construction_and_repairs_carry_their_totals_across_a_load() {
     let carried = loaded_campaign(false);
     let military = scope(&carried, "military");
     assert_eq!(value(&military[&5], "KRR#0/land/t7/v1001"), &ic(600_000), "before the load the run's own total");
-    assert_eq!(value(&military[&9], "KRR#0/land/t7/v1001"), &ic(640_000), "after the load the recorder counts again from zero, and the branch's total so far is carried on");
-    assert_eq!(value(&military[&9], "KRR#0"), &ic(640_000));
+    let first_hour = format!("May miss anything in an hour read only in part on {}", widget_data::date::format_day(6));
+    let lower = |units: i64, why: &str| Value::partial(Fixed::from_i64(units, 5).unwrap(), dataset::rows::reason(why), Bound::AtLeast);
+    assert_eq!(value(&military[&9], "KRR#0/land/t7/v1001"), &lower(640_000, &first_hour), "the branch's total so far is carried on, and a run that starts the hour after its parent's last misses the update its first read follows");
+    assert_eq!(value(&military[&9], "KRR#0"), &lower(640_000, &first_hour));
     let produced = states(&carried, &native_production::detail::produced::QUERY, &[]);
     for (hour, allowed) in [(5, false), (9, true)] {
         let model = cell(&produced[&hour], "M/KRR#0/d:1007", "reworks");
@@ -553,15 +555,15 @@ fn spending_construction_and_repairs_carry_their_totals_across_a_load() {
     }
     let built = states(&carried, &construction::DATASET, &[]);
     assert_eq!(value(&built[&5], "KRR#0/new/b11"), &ic(600_000));
-    assert_eq!(value(&built[&9], "KRR#0/new/b11"), &ic(640_000), "construction carries the same way");
+    assert_eq!(value(&built[&9], "KRR#0/new/b11"), &lower(640_000, &first_hour), "construction carries the same way");
     let repaired = states(&carried, &repairs::DATASET, &[]);
     assert_eq!((value(&repaired[&5], "KRR#0"), value(&repaired[&9], "KRR#0")), (&ic(60_000), &ic(100_000)), "repairs sum every hour of the branch, across the load");
 
     let missed = loaded_campaign(true);
     let whole = value(&scope(&missed, "military")[&9], "KRR#0").clone();
-    assert!(matches!(&whole, Value::Partial { value, bound: Bound::AtLeast, .. } if *value == Fixed::from_i64(540_000, 5).unwrap()) && says(&whole, spending::MISSED_AT_LOAD), "hours missed at the load make the carried total a lower bound: {whole:?}");
+    assert!(matches!(&whole, Value::Partial { value, bound: Bound::AtLeast, .. } if *value == Fixed::from_i64(540_000, 5).unwrap()) && says(&whole, &format!("May miss anything in an hour not recorded on {}", widget_data::date::format_day(5))) && says(&whole, "read only in part"), "hours missed at the load make the carried total a lower bound naming them: {whole:?}");
     let built = value(&states(&missed, &construction::DATASET, &[])[&9], "KRR#0").clone();
-    assert!(matches!(&built, Value::Partial { bound: Bound::AtLeast, .. }) && says(&built, spending::MISSED_AT_LOAD), "{built:?}");
+    assert!(matches!(&built, Value::Partial { bound: Bound::AtLeast, .. }) && says(&built, "read only in part"), "{built:?}");
     let repaired = states(&missed, &repairs::DATASET, &[]);
     assert!(matches!(value(&repaired[&9], "KRR#0/~unattributed"), Value::Partial { value, .. } if *value == Fixed::from_i64(90_000, 5).unwrap()), "the hours missed at the load are not counted, and the rest of the branch is");
     assert!(value(&repaired[&9], "KRR#0/~unrecorded").reason().is_some(), "and the missed hours are named as a part");
@@ -848,6 +850,12 @@ fn spending_and_construction_handed_the_parents_reading_of_the_load_hour_count_i
         let instance = descriptor.instance(descriptor.params(params.iter().copied()).unwrap());
         let at = |handed: i32| dataset_fixtures::across_a_load(&campaign, Registration::Chain(dataset), &instance, (0, 0), (1, 4, 9), handed).state.expect("a table");
         assert_eq!(value(&at(4), key), &ic(1_000_000), "{}: handed the parent's reading of the hour of the load, the branch counts every hour an unbroken run would", descriptor.name);
-        assert_eq!(value(&at(3), key), &ic(900_000), "{}: handed the hour before, the spending the parent counted in the hour of the load is lost, as the run counts again from zero", descriptor.name);
+        let load_hour = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", widget_data::date::format_day(4));
+        assert_eq!(
+            value(&at(3), key),
+            &Value::partial(Fixed::from_i64(900_000, 5).unwrap(), dataset::rows::reason(&load_hour), Bound::AtLeast),
+            "{}: handed the hour before, the run counts again from zero and misses the spending the parent counted in the hour of the load, so the total is a lower bound naming that load",
+            descriptor.name
+        );
     }
 }

@@ -478,13 +478,15 @@ fn a_production_lines_output_carries_across_a_load() {
     let row_a = format!("KQA#0/{LINE_A}");
     let row_b = format!("KQA#0/{LINE_B}");
     assert_eq!(cell(&by_hour[&2], &row_a, lines::PRODUCED.key), &Cell::Value(Value::known(Fixed::from(450))));
+    let first_hour = format!("May miss anything in an hour read only in part on {}", widget_data::date::format_day(3));
     assert_eq!(
         cell(&by_hour[&5], &row_a, lines::PRODUCED.key),
-        &Cell::Value(Value::known(Fixed::from(470))),
-        "the recorder counts a line's output again from zero after a load, and the line's units so far are carried on"
+        &Cell::Value(Value::partial(Fixed::from(470), dataset::rows::reason(&first_hour), Bound::AtLeast)),
+        "the line's units so far are carried on, and a run that starts the hour after its parent's last misses the update its first read follows"
     );
+    let since_and_lost = format!("Counted since 11 Jan 0; earlier output was not recorded; {first_hour}");
     assert!(
-        matches!(cell(&by_hour[&5], &row_b, lines::PRODUCED.key), Cell::Value(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::from(85) && reason.as_str() == "Counted since 11 Jan 0; earlier output was not recorded"),
+        matches!(cell(&by_hour[&5], &row_b, lines::PRODUCED.key), Cell::Value(Value::Partial { value, reason, bound: Bound::AtLeast }) if *value == Fixed::from(85) && reason.as_str() == since_and_lost),
         "a line first seen before the recording keeps its first count date across the load: {:?}",
         cell(&by_hour[&5], &row_b, lines::PRODUCED.key)
     );
@@ -768,5 +770,10 @@ fn a_lines_output_handed_the_parents_reading_of_the_load_hour_counts_it() {
         cell(&state, &format!("KQA#0/{LINE_A}"), lines::PRODUCED.key).clone()
     };
     assert_eq!(produced(4), Cell::Value(Value::known(Fixed::from(100))), "handed the parent's reading of the hour of the load, the line's units count every hour an unbroken run would");
-    assert_eq!(produced(3), Cell::Value(Value::known(Fixed::from(90))), "handed the hour before, the units the parent counted in the hour of the load are lost, as the run counts the line again from zero");
+    let load_hour = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", widget_data::date::format_day(4));
+    assert_eq!(
+        produced(3),
+        Cell::Value(Value::partial(Fixed::from(90), dataset::rows::reason(&load_hour), widget_data::Bound::AtLeast)),
+        "handed the hour before, the run counts the line again from zero and misses the units the parent counted in the hour of the load, so the line's units are a lower bound naming that load"
+    );
 }

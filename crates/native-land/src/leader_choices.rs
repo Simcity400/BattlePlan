@@ -6,6 +6,7 @@ use dataset::handover::{self, Kept};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::Facts;
 use dataset::rows::{Population, reason};
+use dataset::uncounted::Uncounted;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use game_model::leader_career::{KIND_ARMY, KIND_NAVY, LeaderRank, components_sum, leader_rank_cmp};
 use replay_data::rows::TableId;
@@ -13,7 +14,7 @@ use views::{Choices, Followed, OptionKind, OptionSpec, Unset};
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Fixed, Format, TextValue, Value};
 
-use crate::leaders::{BattleBank, LEADER_FIELDS, Leader, Person, Standing, read_leader, battle_columns, battle_counts, hold_battles, person, person_of, portrait_key, portrait_of};
+use crate::leaders::{BattleBank, LEADER_FIELDS, Leader, Person, Standing, read_leader, battle_columns, battle_counts, battles_joined, hold_battles, person, person_of, portrait_key, portrait_of};
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country the commander last served").label("Country");
 pub const KIND: ColumnSpec = ColumnSpec::new("kind", CellKind::Value, "1 for an army commander, 2 for a navy commander").label("Force");
@@ -176,6 +177,7 @@ const REMEMBERED: u8 = handover::OWN + 1;
 const BANK: u8 = handover::OWN + 2;
 const DEAD_KEYED: u8 = handover::OWN + 5;
 const REFUSED_ALIVE: u8 = handover::OWN + 6;
+const UNCOUNTED: u8 = handover::OWN + 7;
 
 fn put_name_key(key: &NameKey, w: &mut Writer) {
     key.put(w);
@@ -224,6 +226,7 @@ pub struct LeaderChoices {
     portraits: usize,
     battles: [usize; 3],
     bank: BattleBank,
+    uncounted: Uncounted,
     refused: bool,
     seen: u64,
     told: handover::Scalars,
@@ -297,6 +300,7 @@ impl LeaderChoices {
             portraits: fold::column(TableId::CharacterPortraits, "portraits"),
             battles: battle_columns(),
             bank: BattleBank::default(),
+            uncounted: Uncounted::new(),
             refused: false,
             seen: u64::MAX,
             told: handover::Scalars::default(),
@@ -422,7 +426,7 @@ impl LeaderChoices {
             },
         };
 
-        let [fought, won, _] = battle_counts(&self.bank, &at.input(5), self.battles, handle);
+        let [fought, won, _] = battle_counts(&self.bank, &self.uncounted, &at.input(5), self.battles, handle);
         let skill = leader.skill.map_or_else(|| Value::NotRecorded(reason(SKILL_MISSING)), integer);
         let comp = integer(components_sum(leader.components.map(|v| i32::try_from(v).unwrap_or(0))));
         let next = Remembered { name, art, country, kind: leader.kind, serving, skill, won, fought, components_sum: comp, character: leader.character };
@@ -527,6 +531,7 @@ impl Fold for LeaderChoices {
         self.keyed.settle();
         self.dead_keyed.settle();
         self.bank.settle();
+        self.uncounted.settle();
         self.shown.take(out)
     }
 
@@ -535,6 +540,7 @@ impl Fold for LeaderChoices {
         self.keyed.settle();
         self.dead_keyed.settle();
         self.bank.settle();
+        self.uncounted.settle();
         self.shown.take_changed(out)
     }
 
@@ -543,6 +549,7 @@ impl Fold for LeaderChoices {
         self.keyed.settle();
         self.dead_keyed.settle();
         self.bank.settle();
+        self.uncounted.settle();
         self.shown.settle()
     }
 
@@ -551,7 +558,7 @@ impl Fold for LeaderChoices {
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {
-        self.bank.joined(seam.missed());
+        battles_joined(&mut self.bank, &mut self.uncounted, seam);
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -576,11 +583,11 @@ impl Fold for LeaderChoices {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.remembered.export(REMEMBERED, out, put_remembered) && self.bank.export(BANK, out) && self.keyed.export(out)
+        self.shown.export(handover::SHOWN, out) && self.remembered.export(REMEMBERED, out, put_remembered) && self.bank.export(BANK, out) && self.uncounted.export(UNCOUNTED, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, REMEMBERED, BANK, BANK + 1, BANK + 2, handover::KEYS])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, REMEMBERED, BANK, BANK + 1, BANK + 2, UNCOUNTED, UNCOUNTED + 1, handover::KEYS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the commander choices' loose fields are not one record".to_owned());
@@ -590,6 +597,7 @@ impl Fold for LeaderChoices {
         self.shown.import(handover::SHOWN, records)?;
         self.remembered.import(REMEMBERED, records, remembered_of)?;
         self.bank.import(BANK, records)?;
+        self.uncounted.import(UNCOUNTED, records)?;
         self.keyed.import(records)?;
         self.dead_keyed.clear();
         for (&id, r) in self.remembered.iter() {
@@ -608,8 +616,9 @@ impl Fold for LeaderChoices {
         let shown = self.shown.changed(handover::SHOWN, out);
         let remembered = self.remembered.changed(REMEMBERED, out, put_remembered);
         let bank = self.bank.changed(BANK, out);
+        let uncounted = self.uncounted.changed(UNCOUNTED, out);
         let keyed = self.keyed.changed(out);
-        scalars && shown && remembered && bank && keyed
+        scalars && shown && remembered && bank && uncounted && keyed
     }
 
     fn reach(&self) -> Option<u32> {
@@ -623,13 +632,15 @@ impl Fold for LeaderChoices {
         self.remembered.export_by_key_where(REMEMBERED, out, put_remembered, |_, r| r.serving == 0)
             && self.dead_keyed.export_by_key(DEAD_KEYED, out, put_name_key)
             && self.bank.export_kept(BANK, out)
+            && self.uncounted.export_packed(UNCOUNTED, out)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[REMEMBERED, DEAD_KEYED, REFUSED_ALIVE, BANK, BANK + 1, BANK + 2])?;
+        handover::claimed(records, &[REMEMBERED, DEAD_KEYED, REFUSED_ALIVE, BANK, BANK + 1, BANK + 2, UNCOUNTED, UNCOUNTED + 1])?;
         self.remembered.import_by_key(REMEMBERED, records, remembered_of)?;
         self.dead_keyed.import_by_key(DEAD_KEYED, records, name_key_of)?;
         self.bank.import_kept(BANK, records)?;
+        self.uncounted.import_packed(UNCOUNTED, records)?;
         for (&id, key) in self.dead_keyed.iter() {
             self.keyed.set(&RowKey::new(id.to_string()), key.clone());
         }
@@ -665,9 +676,10 @@ impl Fold for LeaderChoices {
         let remembered = self.remembered.changed_by_key_where(REMEMBERED, out, put_remembered, |_, r| r.serving == 0);
         let dead_keyed = self.dead_keyed.changed_by_key(DEAD_KEYED, out, put_name_key);
         let bank = self.bank.changed_kept(BANK, out);
+        let uncounted = self.uncounted.changed_packed(UNCOUNTED, out);
         let keep_alive = self.refused || self.unread_look;
         let was = std::mem::replace(&mut self.kept_alive, keep_alive);
-        if !(remembered && dead_keyed && bank) {
+        if !(remembered && dead_keyed && bank && uncounted) {
             return false;
         }
         if keep_alive {

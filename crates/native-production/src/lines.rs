@@ -7,6 +7,7 @@ use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
+use dataset::uncounted::Uncounted;
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
@@ -162,6 +163,7 @@ fn summary_of(r: &mut Reader<'_>) -> Result<OutputSummary, CodecError> {
 const HELD: u8 = handover::OWN;
 const BANKED: u8 = handover::OWN + 1;
 const SCALARS: u8 = handover::OWN + 2;
+const UNCOUNTED: u8 = handover::OWN + 3;
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, hour: i32) -> Option<Named> {
     let [design, mio] = key?.list() else { return None };
@@ -232,6 +234,7 @@ pub struct ProductionLines {
     refused: bool,
     held: Kept<u64, OutputSummary>,
     banked: Kept<u64, OutputSummary>,
+    uncounted: Uncounted,
     stale: bool,
     missed: bool,
     kept_held: bool,
@@ -255,6 +258,7 @@ impl ProductionLines {
             refused: true,
             held: Kept::new(),
             banked: Kept::new(),
+            uncounted: Uncounted::new(),
             stale: false,
             missed: false,
             kept_held: false,
@@ -273,6 +277,7 @@ impl ProductionLines {
     fn settle_kept(&mut self) {
         self.held.settle();
         self.banked.settle();
+        self.uncounted.settle();
         self.keyed.settle();
     }
 
@@ -326,6 +331,7 @@ impl ProductionLines {
         }
         let mut by_key: BTreeMap<(u32, u64), (RowKey, Vec<Cell>, NameKey)> = BTreeMap::new();
         let mut unplaced: BTreeSet<u64> = BTreeSet::new();
+        let lost = self.missed.then(|| self.uncounted.reason().unwrap_or_else(|| MISSED_AT_LOAD.to_owned()));
         for (slot_row, key) in lines.rows() {
             let handle = key as u64;
             let raw_country = lines.number(self.cols.country, slot_row).unwrap_or(0) as u32;
@@ -370,11 +376,13 @@ impl ProductionLines {
                 if !summary.exact {
                     Value::NotRecorded(reason(OUTPUT_INEXACT))
                 } else {
-                    match Fixed::new(summary.units, 0) {
-                        Ok(fixed) if self.missed && self.banked.get(&handle).is_some() => Value::partial(fixed, reason(MISSED_AT_LOAD), Bound::AtLeast),
-                        Ok(fixed) if summary.whole_life => Value::known(fixed),
-                        Ok(fixed) => Value::partial(fixed, reason(&format_since(summary.since_hour)), Bound::Partial),
-                        Err(_) => Value::NotRecorded(reason(TOO_LARGE)),
+                    let lost = lost.as_deref().filter(|_| self.banked.get(&handle).is_some());
+                    match (Fixed::new(summary.units, 0), summary.whole_life, lost) {
+                        (Ok(fixed), true, None) => Value::known(fixed),
+                        (Ok(fixed), true, Some(why)) => Value::partial(fixed, reason(why), Bound::AtLeast),
+                        (Ok(fixed), false, None) => Value::partial(fixed, reason(&format_since(summary.since_hour)), Bound::Partial),
+                        (Ok(fixed), false, Some(why)) => Value::partial(fixed, reason(&format!("{}; {why}", format_since(summary.since_hour))), Bound::AtLeast),
+                        (Err(_), ..) => Value::NotRecorded(reason(TOO_LARGE)),
                     }
                 }
             } else {
@@ -524,17 +532,18 @@ impl Fold for ProductionLines {
             self.banked.insert(handle, total);
         }
         self.held.clear();
-        self.missed |= seam.missed() || std::mem::take(&mut self.stale);
+        let stale = std::mem::take(&mut self.stale);
+        self.missed |= self.uncounted.restarted(seam, stale);
         self.refused = true;
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.held.export(HELD, out, put_summary) && self.banked.export(BANKED, out, put_summary) && self.keyed.export(out)
+        self.shown.export(handover::SHOWN, out) && self.held.export(HELD, out, put_summary) && self.banked.export(BANKED, out, put_summary) && self.uncounted.export(UNCOUNTED, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::KEYS, HELD, BANKED, SCALARS])?;
+        handover::claimed(records, &[handover::SHOWN, handover::KEYS, HELD, BANKED, SCALARS, UNCOUNTED, UNCOUNTED + 1])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the production lines' loose fields are not one record".to_owned());
@@ -546,6 +555,7 @@ impl Fold for ProductionLines {
         self.shown.import(handover::SHOWN, records)?;
         self.held.import(HELD, records, summary_of)?;
         self.banked.import(BANKED, records, summary_of)?;
+        self.uncounted.import(UNCOUNTED, records)?;
         self.keyed.import(records)
     }
 
@@ -554,8 +564,9 @@ impl Fold for ProductionLines {
         let shown = self.shown.changed(handover::SHOWN, out);
         let held = self.held.changed(HELD, out, put_summary);
         let banked = self.banked.changed(BANKED, out, put_summary);
+        let uncounted = self.uncounted.changed(UNCOUNTED, out);
         let keyed = self.keyed.changed(out);
-        own && shown && held && banked && keyed
+        own && shown && held && banked && uncounted && keyed
     }
 
     fn reach(&self) -> Option<u32> {
@@ -565,11 +576,11 @@ impl Fold for ProductionLines {
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
         let need_held = self.stale || self.refused;
-        self.banked.export_packed(BANKED, out, put_summary) && (!need_held || self.held.export_packed(HELD, out, put_summary))
+        self.banked.export_packed(BANKED, out, put_summary) && self.uncounted.export_packed(UNCOUNTED, out) && (!need_held || self.held.export_packed(HELD, out, put_summary))
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, BANKED, HELD])?;
+        handover::claimed(records, &[SCALARS, BANKED, HELD, UNCOUNTED, UNCOUNTED + 1])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the production lines' loose fields are not one record".to_owned());
@@ -578,6 +589,7 @@ impl Fold for ProductionLines {
         self.stale = stale;
         self.missed = missed;
         self.banked.import_packed(BANKED, records, summary_of)?;
+        self.uncounted.import_packed(UNCOUNTED, records)?;
         let has_held = handover::of(records, HELD).next().is_some();
         if has_held {
             self.held.import_packed(HELD, records, summary_of)?;
@@ -591,6 +603,7 @@ impl Fold for ProductionLines {
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let own = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
         let banked = self.banked.changed_packed(BANKED, out, put_summary);
+        let uncounted = self.uncounted.changed_packed(UNCOUNTED, out);
         let need_held = self.stale || self.refused;
         let held = if need_held {
             if self.kept_held {
@@ -608,7 +621,7 @@ impl Fold for ProductionLines {
             }
             true
         };
-        own && banked && held
+        own && banked && uncounted && held
     }
 
     fn keys(&self) -> Option<&Keyed> {

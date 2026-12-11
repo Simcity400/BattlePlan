@@ -764,13 +764,19 @@ fn run_row(kind: u8, from: i32) -> NavalLossTotalRow {
 fn naval_losses_and_ship_classes_carry_across_a_load() {
     let carried = loaded_campaign(false);
     let losses = states(&carried, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()));
-    assert_eq!([4, 9].map(|hour| cell(&losses[&hour], "KRR#0", "lost:ships").clone()), [count(4), count(8)], "the recorder counts sinkings again from zero after a load, and the branch's losses so far are carried on");
+    let first_hour = format!("May miss anything in an hour read only in part on {}", widget_data::date::format_day(5));
+    assert_eq!(
+        [4, 9].map(|hour| cell(&losses[&hour], "KRR#0", "lost:ships").clone()),
+        [count(4), at_least(8, &first_hour)],
+        "the branch's losses so far are carried on, and a run that starts the hour after its parent's last misses the update its first list follows"
+    );
     let classes = states(&carried, Registration::Chain(&sunk_classes::DATASET), &SUNK_CLASSES.instance(SUNK_CLASSES.defaults()));
-    assert_eq!((cell(&classes[&9], "KRR#0", "ships"), cell(&classes[&9], "KRR#0", "part:ship:zz_skiff")), (&count(8), &count(8)), "the class breakdown carries with the total and still reconciles with it");
+    assert_eq!((cell(&classes[&9], "KRR#0", "ships"), cell(&classes[&9], "KRR#0", "part:ship:zz_skiff")), (&at_least(8, &first_hour), &at_least(8, &first_hour)), "the class breakdown carries with the total and still reconciles with it");
 
     let missed = loaded_campaign(true);
     let losses = states(&missed, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()));
-    assert_eq!(cell(&losses[&9], "KRR#0", "lost:ships"), &at_least(7, losses::MISSED_AT_LOAD), "hours missed at the load make the carried losses a lower bound");
+    let gap = format!("May miss anything in an hour not recorded on {}; {first_hour}", widget_data::date::format_day(4));
+    assert_eq!(cell(&losses[&9], "KRR#0", "lost:ships"), &at_least(7, &gap), "hours missed at the load make the carried losses a lower bound naming them");
 }
 
 #[test]
@@ -796,7 +802,8 @@ fn naval_losses_and_ship_classes_handed_the_parents_reading_of_the_load_hour_cou
         cell(&state, "KRR#0", "lost:ships").clone()
     };
     assert_eq!(lost(4), count(9), "handed the parent's reading of the hour of the load, the branch counts every sinking an unbroken run would");
-    assert_eq!(lost(3), count(8), "handed the hour before, the sinking the parent counted in the hour of the load is lost, as the run counts again from its first list");
+    let load_hour = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", widget_data::date::format_day(4));
+    assert_eq!(lost(3), at_least(8, &load_hour), "handed the hour before, the run counts again from its first list and misses the sinking the parent counted in the hour of the load, so the total is a lower bound naming that load");
     let classes = dataset_fixtures::across_a_load(&campaign, Registration::Chain(&sunk_classes::DATASET), &SUNK_CLASSES.instance(SUNK_CLASSES.defaults()), (0, 0), (1, 4, 9), 4).state.expect("a table");
     assert_eq!((cell(&classes, "KRR#0", "ships"), cell(&classes, "KRR#0", "part:ship:zz_skiff")), (&count(9), &count(9)), "the class breakdown counts it too and still reconciles with the total");
 }
