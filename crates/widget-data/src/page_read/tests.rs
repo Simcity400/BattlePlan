@@ -66,3 +66,14 @@ fn a_read_that_ends_in_a_refusal_leaves_the_page_saying_nothing() {
     let read = PageRead::step(None, &[long(at(0, hour(), 1)), long(at(0, hour(), 2))]);
     assert_eq!(PageRead::step(read, &[]), None, "refused tiles no longer wait, so the page names no read and each tile says its own reason");
 }
+
+#[test]
+fn tiles_sharing_a_read_stay_quiet_while_another_message_holds_the_bar() {
+    let waiting = [long(at(0, hour(), 1)), long(at(0, hour(), 2))];
+    let (read, note) = settle(None, &waiting, true);
+    assert!(read.as_ref().is_some_and(|read| read.quiets(Read { track: 0, hour: hour() })), "the tiles sharing the read are quiet whichever message the bar shows");
+    assert_eq!(note, None, "the bar shows the other message");
+    let (read, note) = settle(read, &waiting, false);
+    assert!(read.is_some() && note.is_some(), "once the bar is free it names the read");
+    assert_eq!(settle(None, &[long(at(0, hour(), 1))], true).0, None, "a tile waiting alone keeps its words");
+}
