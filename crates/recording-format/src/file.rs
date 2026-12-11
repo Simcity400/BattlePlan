@@ -206,6 +206,7 @@ impl RecordingFile {
     }
 
     pub(crate) fn parts_into(&self, entry: &EpochEntry, raws: &mut Vec<Vec<u8>>) -> Result<(), Refused> {
+        raws.truncate(entry.parts.len());
         raws.resize_with(entry.parts.len(), Vec::new);
         let mut after = entry.first;
         for (at, (part, raw)) in entry.parts.iter().zip(raws.iter_mut()).enumerate() {
@@ -213,6 +214,9 @@ impl RecordingFile {
                 return Err(differs(entry));
             }
             self.held(part.extent.read_into(&*self.read, self.revision.length, raw))?;
+            if raw.capacity() > raw.len().max(4096).saturating_mul(4) {
+                raw.shrink_to_fit();
+            }
             after = part.through;
         }
         Ok(())

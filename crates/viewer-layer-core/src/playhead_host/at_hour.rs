@@ -40,189 +40,32 @@ const DEFAULT_PREWARM_TABLES: &[TableId] = &[
     TableId::TaskForces,
     TableId::Ships,
     TableId::NavalCombats,
-    TableId::NavalCombatParticipants,
     TableId::AirWings,
     TableId::ArmyOrders,
-    TableId::CompletedFocuses,
-    TableId::ResearchTechnologies,
-    TableId::TechnologyDefinitions,
     TableId::Politics,
-    TableId::PoliticalParties,
-    TableId::ActiveIdeas,
-    TableId::DivisionEquipment,
-    TableId::VariantDefinitions,
-    TableId::ResourceDefinitions,
     TableId::StateBuildings,
     TableId::ProvinceBuildings,
-    TableId::StateBaseResources,
-    TableId::UnitLeaders,
-    TableId::Subjects,
-    TableId::Autonomy,
-    TableId::ScriptFlags,
-    TableId::ScriptVariables,
-    TableId::WingEquipment,
     TableId::AirBases,
     TableId::RailEdges,
-    TableId::Projects,
-    TableId::Nukes,
-    TableId::RaidCountries,
-    TableId::Raids,
     TableId::WeatherRegions,
     TableId::WeatherProvinces,
-    TableId::LexicalTokens,
-    TableId::NavalSupremacy,
-    TableId::RadarCoverage,
     TableId::StationedUnits,
     TableId::OrdersGroups,
     TableId::OrdersGroupMembers,
-    TableId::ArmyGroupMembers,
     TableId::DivisionTemplates,
     TableId::DivisionMovement,
     TableId::DivisionStatus,
-    TableId::StateFlags,
-    TableId::ArmyOrderPlans,
-    TableId::OrdersGroupPlans,
     TableId::Fronts,
     TableId::CountryAppearance,
-    TableId::ArmyIconInputs,
-    TableId::ShipModels,
     TableId::SupplyNodes,
-    TableId::TrainInventory,
-    TableId::ProvinceUnitOrder,
-    TableId::TaskForceCounterInputs,
-    TableId::FleetCounterInputs,
-    TableId::CountryCounterInputs,
-    TableId::OrdersGroupCounterInputs,
-    TableId::DivisionEtaInputs,
-    TableId::RaidTargets,
     TableId::NavalBases,
     TableId::CountryVisibility,
     TableId::StateVisibility,
-    TableId::RelationLinks,
-    TableId::SliceReads,
-    TableId::DivisionTemplateIcons,
-    TableId::RailwayGunCounterInputs,
-    TableId::ModifierDefinitions,
-    TableId::CountryStabilityInputs,
-    TableId::RaidTargetStatuses,
-    TableId::RaidCooldowns,
-    TableId::RaidPathDistances,
-    TableId::RaidCountryInputs,
-    TableId::RaidAirSites,
-    TableId::StateResourceInputs,
-    TableId::StateResources,
-    TableId::StateDynamicModifiers,
-    TableId::CountryBuildingResources,
     TableId::CountryWars,
-    TableId::BorderConflicts,
-    TableId::RaidPlayerAllowedTypes,
-    TableId::CountryCommandPower,
-    TableId::CountryCivilWars,
-    TableId::AdvisorTokens,
-    TableId::LandCombatSides,
-    TableId::AirRegionalMissions,
-    TableId::AirCountryRelations,
     TableId::LocalPlayer,
-    TableId::TaskForceMapMotion,
-    TableId::FloatingHarborDeployments,
-    TableId::FacilityMapFlags,
-    TableId::NavalProvinceCombats,
-    TableId::TaskForceMissions,
-    TableId::GlobalSavedEventTargets,
-    TableId::ScriptVariableNames,
-    TableId::ReservedCountryNaming,
     TableId::Players,
     TableId::HumanControllers,
     TableId::SimulationFeatures,
-    TableId::CharacterPortraits,
-    TableId::LeaderPortraits,
-    TableId::LeaderPortraitPaths,
-    TableId::CountryLocalSubunits,
-    TableId::AirBaseRegistrations,
-    TableId::UnitIntel,
-    TableId::CountryIntel,
-    TableId::ProvinceNames,
-    TableId::LandCombatProgress,
-    TableId::AirRegionHistory,
-    TableId::AirRegionDamage,
-    TableId::NavalMineLevels,
-    TableId::AirMissionInputs,
-    TableId::NavalMissionTaskForces,
-    TableId::NavalMissionLedgers,
-    TableId::NavalMissionCountries,
-    TableId::NavalRegionAccess,
-    TableId::VolunteerHosts,
-    TableId::SentVolunteers,
-    TableId::InvasionPreparations,
-    TableId::StateResistance,
-    TableId::CountryCollaboration,
-    TableId::StateOccupationLaws,
-    TableId::OccupationSettings,
-    TableId::StateGarrisons,
-    TableId::HubMotorization,
-    TableId::ProvinceSupply,
-    TableId::DisruptedSupply,
-    TableId::RailCooldowns,
-    TableId::ResourceExchanges,
-    TableId::CountryResources,
-    TableId::StateCores,
-    TableId::Capitulation,
-    TableId::IntelligenceAgencies,
-    TableId::OperativeMemberships,
-    TableId::Cryptology,
-    TableId::IntelNetworks,
-    TableId::Operations,
-    TableId::OperationAssignments,
-    TableId::CountryCharacters,
-    TableId::ActiveAbilities,
-    TableId::Characters,
-    TableId::LandTheatres,
-    TableId::NavalResults,
-    TableId::NavalResultMembers,
-    TableId::NavalResultCountries,
-    TableId::TheatreAreas,
-    TableId::RelationTuples,
-    TableId::LandCombatDetails,
-    TableId::LandCombatDivisions,
-    TableId::NavalCombatDetails,
-    TableId::NavalCombatShips,
-    TableId::FactionTheatres,
-    TableId::AvailableEquipmentVariants,
-    TableId::AceRangeInputs,
-    TableId::RaidSpeedInputs,
-    TableId::RaidEquipment,
-    TableId::RaidAirScores,
-    TableId::RaidIntelInputs,
-    TableId::RaidFacilities,
-    TableId::AirReferenceWitnesses,
-    TableId::AirSortieBaseCountries,
-    TableId::AirSortieModifiers,
-    TableId::AirSortieSpecialBases,
-    TableId::AirSortieModifierMetadata,
-    TableId::CharacterOperatives,
-    TableId::NavalCombatTransfers,
-    TableId::NavalTransferUnits,
-    TableId::NavalMissionCommanders,
-    TableId::CountryGameScoreInputs,
-    TableId::AirRegionCombat,
-    TableId::NuclearStrikes,
-    TableId::MapEvents,
-    TableId::OperativeMissions,
-    TableId::StrategicOperatives,
-    TableId::AgencyOperationBuffers,
-    TableId::DivisionPanelStats,
-    TableId::NavalRepairBases,
-    TableId::NavalRepairQueue,
-    TableId::IntelNetworkAuxiliaries,
-    TableId::MovementStateTerms,
-    TableId::CoreSupplyAccess,
-    TableId::CountryUnitSpeedEntries,
-    TableId::RiverRelations,
-    TableId::DivisionTransportSpeeds,
-    TableId::AirGroundCrews,
-    TableId::NavalAccidentReports,
-    TableId::NavalDominanceTaskForceRanges,
-    TableId::DivisionModelInputs,
 ];
 
 fn record_initial_declared(declared: &[Declared]) {
@@ -244,7 +87,7 @@ fn record_initial_declared(declared: &[Declared]) {
 
 pub fn prebuild_tables(reading: &Reading, hour: Hour, generation: &Generation) -> Option<HourTables> {
     let _stage = viewer_runtime::load_record::stage("document.prebuild_tables");
-    let mut tables = reading.tables();
+    let mut tables = reading.tables().with_follow(recording::Follow::Capped);
     let reads = INITIAL_DECLARED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -358,6 +201,10 @@ impl Reading {
 
     pub fn tables(&self) -> HourTables {
         HourTables::new(self.reader.clone(), self.line.clone(), Arc::clone(&self.kinds), self.capture)
+    }
+
+    pub(super) fn tables_unkept(&self) -> HourTables {
+        HourTables::unkept(self.reader.clone(), self.line.clone(), Arc::clone(&self.kinds), self.capture)
     }
 
     pub fn holds(&self, table: TableId) -> bool {
@@ -546,8 +393,18 @@ impl<'r> Walking<'_, 'r> {
 
 impl HourTables {
     pub fn new(reader: Reader, line: Line, kinds: Arc<Vec<Vec<Kind>>>, capture: Option<CaptureMode>) -> Self {
+        let asker = reader.kept_asker();
+        Self::with_asker(reader, asker, line, kinds, capture)
+    }
+
+    pub(super) fn unkept(reader: Reader, line: Line, kinds: Arc<Vec<Vec<Kind>>>, capture: Option<CaptureMode>) -> Self {
+        let asker = reader.asker();
+        Self::with_asker(reader, asker, line, kinds, capture)
+    }
+
+    fn with_asker(reader: Reader, asker: recording::Asker, line: Line, kinds: Arc<Vec<Vec<Kind>>>, capture: Option<CaptureMode>) -> Self {
         Self {
-            asker: reader.kept_asker(),
+            asker,
             reader,
             line,
             kinds,
@@ -569,9 +426,22 @@ impl HourTables {
         }
     }
 
+    pub(super) fn clear_for_pause(&mut self) {
+        self.declared.clear();
+        self.interest.clear();
+        self.preloaded.clear();
+        self.mirrors = Arc::default();
+        self.names = Names::default();
+        self.marks = Marks::default();
+        self.shown = None;
+        self.standing_in.clear();
+        self.declare_interest();
+    }
+
     pub(crate) fn finish_preloaded(&mut self) {
         if self.keep_preloaded {
             self.keep_preloaded = false;
+            self.follow = recording::Follow::Own;
             self.preloaded.clear();
             let mirrors = Arc::make_mut(&mut self.mirrors);
             for decl in &self.declared {
@@ -586,6 +456,7 @@ impl HourTables {
                     mirror.shrink_to(kinds, &decl.read.columns, &decl.read.watched, decl.read.keyed);
                 }
             }
+            self.declare_interest();
         }
         record_initial_declared(&self.declared);
     }
