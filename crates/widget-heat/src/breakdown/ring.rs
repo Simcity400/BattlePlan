@@ -95,7 +95,7 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
             let (half_w, half_h) = (f32::midpoint(t.width, 0.0), f32::midpoint(t.ascent + t.descent, 0.0));
             let in_band = |rho: f32| {
                 let (x, y) = (rho * mid.cos(), rho * mid.sin());
-                [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].iter().all(|(sx, sy): &(f32, f32)| (x + sx * half_w).hypot(y + sy * half_h) <= r1) && (x.abs() - half_w).max(0.0).hypot((y.abs() - half_h).max(0.0)) >= r0
+                [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].iter().all(|(sx, sy): &(f32, f32)| (x + sx * half_w).hypot(y + sy * half_h) <= r_outer_ring) && (x.abs() - half_w).max(0.0).hypot((y.abs() - half_h).max(0.0)) >= r0
             };
             let room = (r1 - r0).max(0.0) as u32;
             let placed = (0..=room).flat_map(|k| [rr - k as f32, rr + k as f32]).find(|&rho| in_band(rho));
