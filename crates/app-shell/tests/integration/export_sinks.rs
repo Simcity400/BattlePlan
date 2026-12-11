@@ -26,7 +26,7 @@ fn child_role_entry() {
 fn worker() -> WorkerCommand {
     WorkerCommand {
         program: std::env::current_exe().unwrap(),
-        args: ["--exact", "child_role_entry", "--test-threads=1", "--quiet"].map(OsString::from).to_vec(),
+        args: ["--exact", "export_sinks::child_role_entry", "--test-threads=1", "--quiet"].map(OsString::from).to_vec(),
         env: vec![(ROLE.into(), "mf-worker".into())],
     }
 }
