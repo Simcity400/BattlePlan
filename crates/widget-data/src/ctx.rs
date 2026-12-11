@@ -109,7 +109,23 @@ impl<'a> Ctx<'a> {
             return Vec::new();
         }
         if max_lines == 1 {
-            return self.fit_words(text, role, max_width).into_iter().collect();
+            return self.fit_words(&text.split_whitespace().collect::<Vec<_>>().join(" "), role, max_width).into_iter().collect();
+        }
+        let paragraphs: Vec<&str> = text.lines().filter(|p| !p.trim().is_empty()).collect();
+        if paragraphs.len() > 1 {
+            let mut out = Vec::new();
+            for (k, p) in paragraphs.iter().enumerate() {
+                let left = max_lines - out.len();
+                if left == 0 {
+                    break;
+                }
+                let more = if left == 1 { paragraphs[k..].join(" ") } else { (*p).to_owned() };
+                out.extend(self.wrap_clamped(&more, role, max_width, left));
+                if left == 1 {
+                    break;
+                }
+            }
+            return out;
         }
         let style = self.ty(role);
         let mut lines = Vec::new();
