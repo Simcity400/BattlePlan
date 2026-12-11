@@ -506,6 +506,31 @@ fn two_panes_sit_side_by_side_only_with_their_headings_whole_and_otherwise_stack
 }
 
 #[test]
+fn a_column_of_words_narrows_no_further_than_its_heading_while_names_can_fold() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let country = t.who("country", "Country").pinned().id();
+    let level = t.text("level", "Counter-Intelligence").id();
+    let more: Vec<_> = ["Operatives", "Upgrades", "Agency"].into_iter().enumerate().map(|(i, label)| t.figure(&format!("f{i}"), label, Format::Integer).id()).collect();
+    t.sort(level, Direction::Descending);
+    for (k, n, v) in [("MAR", "Duchy of Marrowfen", "0.05"), ("VES", "Littoral Harbour Council of Vessin", "0.02")] {
+        let mut r = t.row(k).who(country, Who::named(n).art(Art::new(format!("{}{k}", widget_core::art::FLAG_PREFIX), k))).label(level, v);
+        for f in &more {
+            r = r.value(*f, known(3));
+        }
+        r.country(k);
+    }
+    let m = t.build().unwrap().into_model();
+    for w in (240..=320).step_by(10).map(|w| w as f32) {
+        let l = draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout;
+        let head = l.heads.iter().find(|h| h.column == level.index()).unwrap();
+        let said = glyphs(&head.text);
+        assert!(said == "Counter-Intelligence" || said == "Counter-Intelligence".split('-').next().map(|w| format!("{w}\u{2026}")).unwrap() || said == "Counter-Intelligence\u{2026}", "at {w} px the sorted column of words lost its heading: {said:?}");
+        assert_eq!(l.max_scroll_x, 0.0, "at {w} px the columns scroll sideways");
+    }
+}
+
+#[test]
 fn a_status_cell_keeps_its_figure_and_gives_up_words_first() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);
@@ -4293,3 +4318,4 @@ fn a_feed_flag_stands_without_its_country_name_so_a_failed_one_carries_its_tag()
         assert!(!flags.is_empty() && flags.iter().all(|a| *a), "{look:?}: a feed's flags stand without their country's name, so each failed one carries its tag: {flags:?}");
     }
 }
+

@@ -637,7 +637,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
             .map(|&(c, _)| {
                 let named = names(c) || model.look(c).kind != Kind::Who;
                 let name = if named { least_name_width(model, c, placed, cx) + lane(c) } else { 0.0 };
-                shrinks(c).then_some(st.slim_width.max(name))
+                shrinks(c).then_some(st.slim_width.max(name).max(least_head(model, c, sorted, cx)))
             })
             .collect();
         let over = total(&sized) - width;
