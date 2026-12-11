@@ -562,3 +562,46 @@ fn decorated_divisions_are_a_function_of_the_recording_and_pinned() {
     let campaign = decorated_campaign(120);
     dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
 }
+
+fn decorated_holders() -> Arc<State> {
+    use widget_data::model::{Column, Paint, Table};
+    let mut table = Table::new(dataset::holders::HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let num = |v: i64| Cell::Value(Value::known(Fixed::from(v)));
+    for slot in 0..4u32 {
+        let t = tag(slot);
+        let name = format!("Korrland Province {slot}");
+        table
+            .push(RowKey::new(format!("{t}#{slot}@0")), vec![Cell::Text(TextValue::Known(widget_data::Text::new(name.as_str()).unwrap())), Cell::Paint(Paint::Series(0)), Cell::Art(dataset::art::flag([t.as_str()], t.as_str())), Cell::Text(TextValue::Known(widget_data::Text::new(t.as_str()).unwrap())), num(i64::from(slot)), num(0), Cell::Empty])
+            .unwrap();
+    }
+    Arc::new(State::new(table))
+}
+
+#[test]
+fn a_decorated_divisions_country_is_named_from_the_recorded_holders_at_the_shown_hour_never_by_its_tag() {
+    let choices_instance = crate::division_choices::DIVISION_CHOICES_DESC.instance(crate::division_choices::DIVISION_CHOICES_DESC.defaults());
+    let choices = dataset_fixtures::states(&loaded_divisions(false), Registration::Chain(&crate::division_choices::DATASET), &choices_instance);
+    let decorated = dataset_fixtures::states(&loaded_divisions(false), Registration::Chain(&crate::decorated::DATASET), &decorated_defaults());
+    let view = &crate::decorated_view::TABLE;
+    let named = |sides: &[views::Side]| {
+        let model = program(view)(&view.options(Vec::new()).unwrap(), &decorated[&19], &decorated[&19].population, &views::Beside::new(view.reads, sides), 19).unwrap();
+        let col = model.column("country").unwrap();
+        (0..model.len())
+            .map(|row| match model.rows().cell(row, col) {
+                TableCell::Flags(widget_models::table::FlagList::Listed(items, _)) => items[0].name.clone(),
+                other => panic!("a flag list: {other:?}"),
+            })
+            .collect::<Vec<TextValue>>()
+    };
+    let with = [views::Side::Read(Arc::new(decorated[&19].clone())), views::Side::Read(Arc::new(choices[&19].clone())), views::Side::Read(decorated_holders())];
+    let names = named(&with);
+    assert!(!names.is_empty());
+    for n in &names {
+        let text = n.text().map(|t| t.as_str().to_owned()).unwrap_or_default();
+        assert!(text.starts_with("Korrland Province "), "a division's country is named as the recording names it at the shown hour, never by its tag: {n:?}");
+    }
+    let without = [views::Side::Read(Arc::new(decorated[&19].clone())), views::Side::Read(Arc::new(choices[&19].clone()))];
+    for n in named(&without) {
+        assert!(matches!(n, TextValue::NotRecorded(_)), "with no country names beside it, the country's name is not recorded, never its tag: {n:?}");
+    }
+}

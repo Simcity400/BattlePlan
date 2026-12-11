@@ -681,6 +681,10 @@ impl<F: Family> Panel<F> {
         }
     }
 
+    pub fn foot(&self) -> &frame::Foot {
+        &self.foot
+    }
+
     pub fn layout(&self) -> Option<&F::Layout> {
         self.laid.as_ref().map(|l| &l.layout)
     }
