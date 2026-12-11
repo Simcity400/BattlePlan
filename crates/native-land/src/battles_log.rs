@@ -34,7 +34,7 @@ pub const BATTLE_KEY: usize = 12;
 pub const NUMBER: usize = 13;
 pub const PROVINCE: usize = 14;
 pub const DIVISIONS_AT: usize = 15;
-pub const AT_START: &str = "At the battle's start";
+pub const AT_START: &str = "At The Battle's Start";
 
 pub fn battle_key(occurrence: &Occurrence) -> Option<LandBattleKey> {
     occurrence.cells.get(BATTLE_KEY)?.key().and_then(|key| LandBattleKey::parse(key.as_str()))
@@ -60,7 +60,7 @@ const NO_PLACE: &str = "Battle province not recorded";
 
 pub static BATTLES_LOG: Descriptor = Descriptor {
     name: "land.battles-log",
-    version: 6,
+    version: 7,
     title: "Land battles",
     shape: Shape::Log,
     key: "One occurrence per land battle (combat, start_hour), born when first observed in LandBattles or LandBattleEnds and amended as casualties, sides, divisions and the outcome arrive; a battle seen only by its result takes its sides and division counts from the combat's opening roster and exits in LandCombatEdges, each division named for its owner in Divisions",
@@ -80,7 +80,7 @@ pub static BATTLES_LOG: Descriptor = Descriptor {
         ColumnSpec::new("battle-key", CellKind::Text, "Canonical land battle key identifying the recorded combat incarnation (land:<combat>:<start> or land:<combat>:<start>:<written> for result-only ends)"),
         ColumnSpec::new("number", CellKind::Value, "How many battles on this line of history had been named at this battle's place when it was named, this one included (1 for the first); a place is the same when its name reads the same; fixed once named").label("Number"),
         ColumnSpec::new("province", CellKind::Text, "The name of the state holding the battle's province, from recorded place tables and definitions; fixed once the battle is numbered").label("Province"),
-        ColumnSpec::new("divisions-at", CellKind::Text, "\"At the battle's start\" when the division counts are those at the battle's start and divisions may have joined after it, which only a battle seen only by its result can be; empty otherwise").label("Divisions Counted"),
+        ColumnSpec::new("divisions-at", CellKind::Text, "\"At The Battle's Start\" when the division counts are those at the battle's start and divisions may have joined after it, which only a battle seen only by its result can be; empty otherwise").label("Divisions Counted"),
     ],
     cadence: Cadence::Hourly,
     content: true,
