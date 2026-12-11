@@ -86,7 +86,7 @@ pub const DECLS: &[Decl] = &[
     decl("research.project-names", Shape::Log, Carry::Local, &["specialization"]),
     decl("wars.faction-rules", Shape::Spans, Carry::None, &["subtitle"]),
     decl("wars.participants", Shape::Spans, Carry::None, &[]),
-    decl("economy.market-ledger", Shape::Log, Carry::Concatenate, &["equipment"]),
+    decl("economy.market-ledger", Shape::Log, Carry::None, &["equipment"]),
     decl("intelligence.operations-log", Shape::Log, Carry::None, &["operation", "outcome"]),
     decl("intelligence.raid-log", Shape::Log, Carry::None, &["raid-type", "place"]),
     decl("land.battles-log", Shape::Log, Carry::None, &["place", "province"]),
