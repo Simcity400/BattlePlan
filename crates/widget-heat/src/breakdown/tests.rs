@@ -61,13 +61,13 @@ fn light() -> Tokens {
 }
 
 fn rules(tokens: &Tokens) -> Rules {
-    Rules::of(&FamilyStyles::at(Scale::ONE).breakdown, &tokens.series)
+    Rules::of(&FamilyStyles::at(Scale::ONE).breakdown, tokens)
 }
 
 fn level_in(m: &BreakdownModel, path: &[Step], opened: &[RowKey], sub_rows: usize) -> level::Level {
     let tokens = light();
     let tree = Tree::of(&m.rows);
-    level::level(m, &tree, path, &Memory { colours: &[], opened }, &Room { sub_rows, small: true, rules: rules(&tokens), ramp: &tokens.series })
+    level::level(m, &tree, path, &Memory { colours: &[], opened }, &Room { sub_rows, small: true, rules: rules(&tokens), tokens: &tokens })
 }
 
 fn level_of(m: &BreakdownModel, path: &[Step], opened: &[RowKey]) -> level::Level {
@@ -176,7 +176,7 @@ fn a_part_appearing_mid_playback_takes_a_colour_no_open_part_is_showing() {
     let before = model(false);
     let tree = Tree::of(&before.rows);
     let tokens = light();
-    let room = Room { sub_rows: 12, small: true, rules: rules(&tokens), ramp: &tokens.series };
+    let room = Room { sub_rows: 12, small: true, rules: rules(&tokens), tokens: &tokens };
     let first = level::level(&before, &tree, &[], &Memory { colours: &[], opened: &[] }, &room);
     let after = model(true);
     let tree = Tree::of(&after.rows);
@@ -769,7 +769,7 @@ fn a_category_takes_the_colour_every_view_gives_its_slot_and_no_two_shown_parts_
     for mode in [Mode::Dark, Mode::Light] {
         let tokens = Tokens::resolve(Theme::built_in(mode), Scale::ONE);
         let tree = Tree::of(&m.rows);
-        let l = level::level(&m, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 12, small: true, rules: rules(&tokens), ramp: &tokens.series });
+        let l = level::level(&m, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 12, small: true, rules: rules(&tokens), tokens: &tokens });
         let colour = |k: &str| l.parts.iter().find(|p| p.piece == row(k)).map(|p| p.colour);
         assert_eq!(colour("daily"), Some(Colour::Slot(7)), "{mode:?}: slot 7 is slot 7's colour, as the table of the same data draws it");
         assert_eq!((colour("decisions"), colour("ideas")), (Some(Colour::Slot(2)), Some(Colour::Slot(0))), "{mode:?}: each keeps its own slot's colour");

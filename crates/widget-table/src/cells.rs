@@ -231,7 +231,7 @@ impl CellCx<'_, '_> {
 
     fn paint(&self, paint: Option<widget_core::model::Paint>) -> Option<widget_core::model::Paint> {
         match paint {
-            Some(widget_core::model::Paint::Series(n)) => self.series.get(self.model.rows.key(self.row)).unwrap_or(Some(n)).map(widget_core::model::Paint::Series),
+            Some(p) => self.series.paint(self.model.rows.key(self.row), p),
             other => other,
         }
     }

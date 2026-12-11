@@ -5,7 +5,7 @@ use scene_marks::{Color, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::{ColourRole, Density, TableStyle, TypeRole};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::date::format_date_range;
-use widget_core::model::{Darkness, Paint, RowKey};
+use widget_core::model::{Darkness, RowKey};
 use widget_core::series::{Dealt, SeriesColours};
 use widget_core::natural::Natural;
 use widget_core::stamp;
@@ -1345,10 +1345,7 @@ fn series_of(model: &TableModel, cx: &Ctx<'_>) -> Dealt<RowKey> {
     let who: Vec<usize> = (0..model.columns().len()).filter(|&c| model.look(c).kind == Kind::Who).collect();
     let wanted = (0..model.len()).filter_map(|r| {
         who.iter().find_map(|&c| match model.rows.cell(r, c) {
-            TableCell::Who(w) => match w.paint {
-                Some(Paint::Series(n)) => Some((model.rows.key(r).clone(), n)),
-                _ => None,
-            },
+            TableCell::Who(w) => w.paint.map(|p| (model.rows.key(r).clone(), p)),
             _ => None,
         })
     });
