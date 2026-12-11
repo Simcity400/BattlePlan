@@ -14,6 +14,8 @@ use dataset::art::EquipmentIcon;
 use scene_marks::{ArtId, ArtSize};
 use widget_data::{ArtAtlas, ArtLook};
 
+pub const UNLOADED_ONE: &str = "A picture could not be loaded from the game installation; the facts beside it are still shown";
+pub const UNLOADED_MANY: &str = "pictures could not be loaded from the game installation; the facts beside them are still shown";
 pub const NO_GAME_FOLDER: &str = "Choose the game folder in Settings to draw flags.";
 pub const ICON_EDGE: u32 = dashboard_base::products::artwork::ICON_EDGE;
 
@@ -294,6 +296,7 @@ pub struct Art {
     revision: u64,
     pub loaded: u64,
     pub placeholders: u64,
+    pub unloaded: u64,
     pub released: u64,
     pub cpu_ns: u64,
     pub reasons: BTreeMap<String, u64>,
@@ -441,11 +444,27 @@ impl Art {
         }
     }
 
+    pub fn trouble(&self) -> Option<String> {
+        match (&self.refused, self.unloaded) {
+            (Some((_, why)), _) => Some(why.clone()),
+            (None, 0) => None,
+            (None, 1) => Some(UNLOADED_ONE.to_owned()),
+            (None, many) => Some(format!("{many} {UNLOADED_MANY}")),
+        }
+    }
+
+    pub fn retry(&mut self) {
+        if self.set.is_some() {
+            let _ = self.show(None);
+        }
+    }
+
     pub fn show(&mut self, set: Option<Set>) -> Option<Set> {
         if self.set == set {
             return None;
         }
         self.token += 1;
+        self.unloaded = 0;
         self.set = set.clone();
         self.loader = None;
         self.retire_all();
@@ -542,6 +561,9 @@ impl Art {
                 self.revision += 1;
                 return;
             }
+        }
+        if dataset::art::missing_reason(&handle).is_none() && !self.missing.contains_key(&handle) {
+            self.unloaded += 1;
         }
         self.withhold(handle, unavailable.reason);
     }
@@ -950,6 +972,10 @@ mod tests {
         art.asked.remove(&(Arc::clone(&lost), SIZE));
         art.failed(Arc::clone(&lost), SIZE, Unavailable::new("no such flag"));
         assert!(art.sprite(&lost, SIZE).is_some_and(|id| art.placeholder(id)) && art.wanted(want(&lost)).is_empty(), "a lasting failure is held missing at once");
+        assert_eq!(art.trouble(), Some(format!("2 {UNLOADED_MANY}")), "the app says once how many pictures the installation could not give");
+        art.set = Some(Set { recording: PathBuf::from("zz.battleplan"), game: Some(PathBuf::from("game")), user: Some(PathBuf::from("user")) });
+        art.retry();
+        assert_eq!((art.trouble(), art.sprite(&lost, SIZE)), (None, None), "Try Again forgets what failed, so the next pass asks for it again");
         assert!(decode_resolution(ArtResolution::Pending).is_err_and(|why| why.retry) && decode_resolution(ArtResolution::Failed { reason: "read failed".into(), retryable: true }).is_err_and(|why| why.retry));
         assert!(decode_resolution(ArtResolution::Failed { reason: "bad file".into(), retryable: false }).is_err_and(|why| !why.retry));
     }

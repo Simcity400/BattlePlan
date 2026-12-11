@@ -70,6 +70,10 @@ pub fn art_in(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: 
             None
         }
         None if sprite.is_none() && art.why_missing().is_none() => Some((Arc::clone(&art.handle), size)),
+        None if art.why_missing().is_none() => {
+            stand_in(b, tokens, styles, key, rect);
+            None
+        }
         None => {
             not_recorded(b, tokens, styles, key, rect);
             None
@@ -88,6 +92,10 @@ pub fn emblem(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: 
             None
         }
         None if sprite.is_none() && art.why_missing().is_none() => Some((Arc::clone(&art.handle), size)),
+        None if art.why_missing().is_none() => {
+            stand_in(b, tokens, styles, key, snapped(rect));
+            None
+        }
         None => {
             not_recorded(b, tokens, styles, key, snapped(rect));
             None
@@ -114,9 +122,50 @@ pub fn placeholder(tokens: &Tokens, frame: &FrameStyle, missing: &MissingStyle, 
     Placeholder { hatch, edge: tokens.colour(ColourRole::Missing).into(), edge_width: tokens.stroke.get(StrokeRole::Hairline) }
 }
 
+pub fn stand_in(b: &mut SceneBuilder, tokens: &Tokens, styles: &FamilyStyles, key: Key, rect: Rect) {
+    let rect = snapped(rect);
+    let shown = placeholder(tokens, &styles.frame, &styles.missing, rect.height());
+    b.rect(key.child("stand-in"), rect, &RectStyle::fill(shown.hatch.ground).radius(shown.hatch.radius).stroke(shown.edge_width, shown.edge));
+}
+
 pub fn not_recorded(b: &mut SceneBuilder, tokens: &Tokens, styles: &FamilyStyles, key: Key, rect: Rect) {
     let rect = snapped(rect);
     let shown = placeholder(tokens, &styles.frame, &styles.missing, rect.height());
     b.hatch(key.child("missing"), rect, &shown.hatch);
     b.rect(key.child("missing edge"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(shown.hatch.radius).stroke(shown.edge_width, shown.edge));
+}
+
+#[cfg(test)]
+mod tests {
+    use scene_marks::{ArtId, ArtSize, Fades, Key, Rect, Scene, SceneBuilder};
+    use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+    use widget_data::art::{Art, ArtAtlas};
+
+    struct Failed;
+
+    impl ArtAtlas for Failed {
+        fn sprite(&self, _: &str, _: ArtSize) -> Option<ArtId> {
+            Some(ArtId(1))
+        }
+
+        fn placeholder(&self, sprite: ArtId) -> bool {
+            sprite == ArtId(1)
+        }
+    }
+
+    #[test]
+    fn art_that_failed_to_load_draws_one_stand_in_and_never_the_hatch_of_art_not_recorded() {
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let look = super::Look { tokens: &tokens, styles: &styles, atlas: &Failed };
+        let drawn = |art: &Art| {
+            let mut b = SceneBuilder::new();
+            super::art_in(&mut b, &look, Key::of("flag"), Rect::new(0.0, 0.0, 24.0, 16.0), art, 2.0, super::Tone::FULL);
+            let mut scene = Scene::new();
+            scene.reconcile(b.finish(), Fades::NONE);
+            (scene.painted_bounds(Key::of("flag").child("stand-in")).is_some(), scene.painted_bounds(Key::of("flag").child("missing")).is_some())
+        };
+        assert_eq!(drawn(&Art::new("flag:ZQA", "ZQA")), (true, false), "art the installation could not give draws the stand-in, not the hatch that means the recording lacks it");
+        assert_eq!(drawn(&super::missing("ZQA")), (false, true), "art the recording does not hold keeps the hatch");
+    }
 }

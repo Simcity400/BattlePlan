@@ -907,6 +907,7 @@ pub struct Shell {
     live_tables: Arc<LiveLane>,
     live_windows: Arc<LiveLane>,
     art_held: Option<(RecordingId, f64)>,
+    art_told: Option<u64>,
     unconfirmed: BTreeMap<Doc, String>,
     drawn_zoom: f32,
     timed_since: BTreeMap<app_state::layout::PlacementId, f64>,
@@ -1603,6 +1604,7 @@ impl Shell {
             live_tables: Arc::default(),
             live_windows: Arc::default(),
             art_held: None,
+            art_told: None,
             unconfirmed: BTreeMap::new(),
             drawn_zoom: 1.0,
             timed_since: BTreeMap::new(),
@@ -3099,6 +3101,10 @@ impl Shell {
                     Done::Art(crate::art::Done::Read { token, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
                 }, move |why| Done::Art(crate::art::Done::Read { token, result: Err(why), cpu_ns: 0 }));
             }
+        }
+        if let Some(why) = self.art.trouble().filter(|_| self.art_told != Some(self.art.token())) {
+            self.art_told = Some(self.art.token());
+            self.post(About::Fact(FLAGS.into()), why, Dismissal::ByUser);
         }
         if !self.first_frame_drawn && self.held_pool.is_none() && self.art.reading() {
             let token = self.art.token();
@@ -7743,6 +7749,11 @@ impl Shell {
                 self.updates.sync_channel(document.0.channel);
                 self.share_folders(&document.0.folders);
                 self.write(Doc::Settings, token, *document);
+            }
+            AppEffect::RetryArt => {
+                self.art.retry();
+                self.art_told = None;
+                queue.push_back(AppEvent::Notice(NoticeEvent::Dismiss(About::Fact(FLAGS.into()))));
             }
             AppEffect::CheckFolders { token, folders } => {
                 let (roots, protection) = (self.folders.roots.clone(), crate::publish::Protection::of(Vec::new(), &folders, self.app.session()));

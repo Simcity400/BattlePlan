@@ -140,6 +140,7 @@ pub enum AppEvent {
     #[serde(skip)]
     TimelineSpan(Option<playback_clock::Extent>),
     Tick(f64),
+    RetryArt,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -158,6 +159,7 @@ pub enum AppEffect {
     Export(ExportEffect),
     Update(UpdateEffect),
     Input(InputEffect),
+    RetryArt,
     Exit,
 }
 
@@ -208,6 +210,7 @@ impl AppEvent {
             AppEvent::Room(_) => "window",
             AppEvent::TimelineSpan(_) => "timeline-span",
             AppEvent::Tick(_) => "tick",
+            AppEvent::RetryArt => "art",
         }
     }
 }
@@ -1412,6 +1415,7 @@ impl App {
                 self.timeline_span = span;
                 Outcome::none()
             }
+            AppEvent::RetryArt => Outcome::Applied(vec![AppEffect::RetryArt]),
             AppEvent::Visible(true) => Outcome::Ignored(Ignored::Unchanged),
             AppEvent::Visible(false) => match (self.playback.step(PlaybackEvent::Pause).map(|never| match never {}), self.release_grab()) {
                 (paused, released) if released.is_empty() => paused,

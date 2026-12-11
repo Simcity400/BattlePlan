@@ -2108,7 +2108,8 @@ pub(crate) fn notice_lines(app: &App) -> Vec<NoticeLine> {
     }
     for notice in app.notices().shown() {
         let dismiss = (notice.dismissal != app_state::notice::Dismissal::BySender).then(|| AppEvent::Notice(app_state::notice::NoticeEvent::Dismiss(notice.about.clone())));
-        let shown = NoticeLine::failed(app_base::notices::title(&notice.about), &notice.text, None);
+        let retry = (notice.about == app_state::notice::About::Fact(app_base::notices::FLAGS.into())).then_some((TRY_AGAIN, AppEvent::RetryArt));
+        let shown = NoticeLine::failed(app_base::notices::title(&notice.about), &notice.text, retry);
         lines.push(NoticeLine { tone: Severity::Warning, dismiss, ..shown });
     }
     let retry_popout = || Some((TRY_AGAIN, AppEvent::PopOut(app_state::map::PopOutEvent::Retry)));
