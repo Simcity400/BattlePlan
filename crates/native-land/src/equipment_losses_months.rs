@@ -177,7 +177,7 @@ impl IndexedEntries {
         self.by_date.clear();
     }
 
-    fn update(&mut self, input: &In<'_>, stale: bool, ledger: Ledger, cols: [usize; 2]) -> bool {
+    fn update(&mut self, input: &In<'_>, stale: bool, ledger: Ledger, cols: [usize; 2], dirty_countries: &mut BTreeSet<u32>) -> bool {
         if input.whole || stale {
             self.clear();
             for (row, k) in input.rows() {
@@ -193,16 +193,17 @@ impl IndexedEntries {
             }
             return true;
         }
-        let mut dirty = false;
         for &(_, k) in input.deleted() {
             let entry = entry_key(k);
             if !ledger.holds(entry.2) {
                 continue;
             }
-            if let Some((Some(date), _)) = self.rows.remove(&entry) {
-                self.by_date.remove(&(entry.0, entry.1, entry.2, date, entry.3, entry.4));
+            if let Some(old) = self.rows.remove(&entry) {
+                if let Some(date) = old.0 {
+                    self.by_date.remove(&(entry.0, entry.1, entry.2, date, entry.3, entry.4));
+                }
+                dirty_countries.insert(entry.0);
             }
-            dirty = true;
         }
         for (row, k) in input.touched() {
             let entry = entry_key(k);
@@ -210,6 +211,9 @@ impl IndexedEntries {
                 continue;
             }
             let value = (input.number(cols[0], row).and_then(|v| i32::try_from(v).ok()), input.number(cols[1], row));
+            if self.rows.get(&entry) == Some(&value) {
+                continue;
+            }
             if let Some((Some(old_date), _)) = self.rows.insert(entry, value)
                 && Some(old_date) != value.0
             {
@@ -218,9 +222,26 @@ impl IndexedEntries {
             if let Some(date) = value.0 {
                 self.by_date.insert((entry.0, entry.1, entry.2, date, entry.3, entry.4), value.1);
             }
-            dirty = true;
+            dirty_countries.insert(entry.0);
         }
-        dirty
+        false
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ReadBound {
+    Absent,
+    Range { lo: i32, hi: Option<i32> },
+}
+
+impl ReadBound {
+    fn invalidated(self, next: Option<i32>) -> bool {
+        match (self, next) {
+            (ReadBound::Absent, None) => false,
+            (ReadBound::Absent, Some(_)) => true,
+            (ReadBound::Range { .. }, None) => true,
+            (ReadBound::Range { lo, hi }, Some(value)) => value < lo || hi.is_some_and(|h| value >= h),
+        }
     }
 }
 
@@ -235,6 +256,7 @@ pub struct EquipmentMonths {
     dropped: IndexedEntries,
     enemy: Mirror<(u32, u32, u32, u32), (Option<u64>, Option<i64>)>,
     reads: Mirror<(u32, u32), i32>,
+    read_bounds: HashMap<u32, ReadBound>,
     type_cache: HashMap<u64, (u64, String, NameKey)>,
     stale: bool,
     refused: bool,
@@ -296,6 +318,7 @@ impl EquipmentMonths {
             dropped: IndexedEntries::default(),
             enemy: Mirror::default(),
             reads: Mirror::default(),
+            read_bounds: HashMap::new(),
             type_cache: HashMap::new(),
             stale: true,
             refused: false,
@@ -316,17 +339,53 @@ impl EquipmentMonths {
         self.dropped.clear();
         self.enemy.rows.clear();
         self.reads.rows.clear();
+        self.read_bounds.clear();
         self.type_cache.clear();
         self.stale = true;
         self.refused = true;
         self.carried.refuse(Some(why));
     }
 
-    fn rebuild(&mut self, held: &Holding, variants: &In<'_>, lexical: &In<'_>, hour: i32) {
-        let active = self.armies.active(held);
+    fn rebuild(&mut self, held: &Holding, variants: &In<'_>, lexical: &In<'_>, hour: i32, only_countries: Option<&BTreeSet<u32>>) {
+        let mut only_slots: Option<BTreeSet<u32>> = None;
+        let countries: Option<BTreeSet<u32>> = only_countries.map(|dirty| {
+            let mut slots = BTreeSet::new();
+            let mut expanded = BTreeSet::new();
+            for &country in dirty {
+                if let Some(slot) = self.armies.link_of(country)
+                    && slots.insert(slot)
+                {
+                    expanded.extend(self.armies.countries_of_slot(slot));
+                }
+            }
+            only_slots = Some(slots);
+            expanded
+        });
+        if only_slots.as_ref().is_some_and(BTreeSet::is_empty) {
+            return;
+        }
+        let active = match &countries {
+            None => self.armies.active(held),
+            Some(cs) => self.armies.active_for(held, cs),
+        };
         let mut arrays: Option<BTreeMap<Array, Vec<i32>>> = None;
         let mut rollup = Rollup::default();
-        for (&(country, group, kind, ordinal), &date) in &self.headers.rows {
+        match &countries {
+            None => self.read_bounds.clear(),
+            Some(cs) => {
+                for c in cs {
+                    self.read_bounds.remove(c);
+                }
+            }
+        }
+        let header_list: Vec<((u32, u32, u8, u32), i32)> = match &countries {
+            None => self.headers.rows.iter().map(|(&k, &d)| (k, d)).collect(),
+            Some(cs) => cs
+                .iter()
+                .flat_map(|&c| self.headers.rows.range((c, 0, 0, 0)..=(c, u32::MAX, u8::MAX, u32::MAX)).map(|(&k, &d)| (k, d)))
+                .collect(),
+        };
+        for ((country, group, kind, ordinal), date) in header_list {
             let Some(&(slot, handle)) = active.get(&(country, group)) else { continue };
             let month = month_index(date);
             if self.carried.is_frozen((slot, month)) {
@@ -376,10 +435,15 @@ impl EquipmentMonths {
                 continue;
             }
             let Some(&read) = self.reads.rows.get(&(TableId::CombatLogEquipment.index() as u32, country)) else {
+                self.read_bounds.insert(country, ReadBound::Absent);
                 rollup.unknown.entry((slot, month)).or_insert(NO_READ_YET);
                 continue;
             };
+            let bound = self.read_bounds.entry(country).or_insert(ReadBound::Range { lo: i32::MIN, hi: None });
             if date > read {
+                if let ReadBound::Range { hi, .. } = bound {
+                    *hi = Some(hi.map_or(date, |h| h.min(date)));
+                }
                 rollup.unknown.entry((slot, month)).or_insert(AFTER_READ);
                 continue;
             }
@@ -390,13 +454,29 @@ impl EquipmentMonths {
                 rollup.add(slot, month, p, amount);
             }
             if had_kept {
+                if let ReadBound::Range { lo, .. } = bound {
+                    *lo = (*lo).max(date);
+                }
                 continue;
             }
             let arrays = arrays.get_or_insert_with(|| {
                 let mut built: BTreeMap<Array, Vec<i32>> = BTreeMap::new();
-                for (&(c, g, k, _), &d) in &self.headers.rows {
-                    if k != ENEMY_KIND && active.contains_key(&(c, g)) {
-                        built.entry((c, g, k)).or_default().push(d);
+                match &countries {
+                    None => {
+                        for (&(c, g, k, _), &d) in &self.headers.rows {
+                            if k != ENEMY_KIND && active.contains_key(&(c, g)) {
+                                built.entry((c, g, k)).or_default().push(d);
+                            }
+                        }
+                    }
+                    Some(cs) => {
+                        for &c in cs {
+                            for (&(c, g, k, _), &d) in self.headers.rows.range((c, 0, 0, 0)..=(c, u32::MAX, u8::MAX, u32::MAX)) {
+                                if k != ENEMY_KIND && active.contains_key(&(c, g)) {
+                                    built.entry((c, g, k)).or_default().push(d);
+                                }
+                            }
+                        }
                     }
                 }
                 for dates in built.values_mut() {
@@ -405,14 +485,26 @@ impl EquipmentMonths {
                 built
             });
             let dates = arrays.get(&(country, group, kind)).map_or(&[][..], Vec::as_slice);
-            let newer = dates[dates.partition_point(|&d| d <= date)..].iter().take_while(|&&d| d <= read).count();
+            let after = &dates[dates.partition_point(|&d| d <= date)..];
+            let newer = after.iter().take_while(|&&d| d <= read).count();
             if newer <= 1 {
+                if let ReadBound::Range { lo, hi } = bound {
+                    *lo = (*lo).max(date);
+                    if let Some(&second) = after.get(1) {
+                        *hi = Some(hi.map_or(second, |h| h.min(second)));
+                    }
+                }
                 rollup.recorded.insert((slot, month));
             } else {
+                if let ReadBound::Range { lo, .. } = bound
+                    && let Some(&second) = after.get(1)
+                {
+                    *lo = (*lo).max(second);
+                }
                 rollup.unknown.entry((slot, month)).or_insert(UNWITNESSED);
             }
         }
-        self.carried.publish(hour, rollup.rows(), held);
+        self.carried.publish_slots(hour, rollup.rows(), held, only_slots.as_ref());
     }
 }
 
@@ -444,37 +536,112 @@ impl Fold for EquipmentMonths {
         }
         let stale = self.stale;
         let ledger = self.ledger;
-        let mut dirty = stale || held.whole() || !held.changed().is_empty();
-        dirty |= self.armies.update(&links, &orders, &groups, stale);
+        let held_changed = held.whole() || !held.changed().is_empty();
+        let mut dirty_all = stale || held_changed;
+        let mut dirty_countries: BTreeSet<u32> = BTreeSet::new();
+        dirty_all |= self.armies.update(&links, &orders, &groups, stale);
         let header_date = self.header_date;
-        dirty |= self.headers.update_filtered(
-            &headers,
-            stale,
-            |k| ((k >> 72) as u32, (k >> 40) as u32, (k >> 32) as u8, k as u32),
-            |k| ledger.holds(k.2),
-            |rows, row| rows.number(header_date, row).and_then(|v| i32::try_from(v).ok()),
-        );
+        if headers.whole || stale {
+            self.headers.update_filtered(
+                &headers,
+                stale,
+                |k| ((k >> 72) as u32, (k >> 40) as u32, (k >> 32) as u8, k as u32),
+                |k| ledger.holds(k.2),
+                |rows, row| rows.number(header_date, row).and_then(|v| i32::try_from(v).ok()),
+            );
+            dirty_all = true;
+        } else {
+            for &(_, k) in headers.deleted() {
+                let key = ((k >> 72) as u32, (k >> 40) as u32, (k >> 32) as u8, k as u32);
+                if ledger.holds(key.2) && self.headers.rows.remove(&key).is_some() {
+                    dirty_countries.insert(key.0);
+                }
+            }
+            for (row, k) in headers.touched() {
+                let key = ((k >> 72) as u32, (k >> 40) as u32, (k >> 32) as u8, k as u32);
+                if !ledger.holds(key.2) {
+                    continue;
+                }
+                match headers.number(header_date, row).and_then(|v| i32::try_from(v).ok()) {
+                    Some(v) => {
+                        if self.headers.rows.get(&key) != Some(&v) {
+                            self.headers.rows.insert(key, v);
+                            dirty_countries.insert(key.0);
+                        }
+                    }
+                    None => {
+                        if self.headers.rows.remove(&key).is_some() {
+                            dirty_countries.insert(key.0);
+                        }
+                    }
+                }
+            }
+        }
         if own {
-            dirty |= self.listed.update(&listed, stale, ledger, self.listed_cols);
-            dirty |= self.dropped.update(&dropped, stale, ledger, self.dropped_cols);
+            dirty_all |= self.listed.update(&listed, stale, ledger, self.listed_cols, &mut dirty_countries);
+            dirty_all |= self.dropped.update(&dropped, stale, ledger, self.dropped_cols, &mut dirty_countries);
             let read_hour = self.read_hour;
             let equipment_table = TableId::CombatLogEquipment.index() as u32;
-            dirty |= self.reads.update_filtered(
-                &reads,
-                stale,
-                |k| ((k >> 32) as u32, k as u32),
-                |k| k.0 == equipment_table,
-                |rows, row| rows.number(read_hour, row).and_then(|v| i32::try_from(v).ok()),
-            );
+            if reads.whole || stale {
+                self.reads.update_filtered(
+                    &reads,
+                    stale,
+                    |k| ((k >> 32) as u32, k as u32),
+                    |k| k.0 == equipment_table,
+                    |rows, row| rows.number(read_hour, row).and_then(|v| i32::try_from(v).ok()),
+                );
+                dirty_all = true;
+            } else {
+                for &(_, k) in reads.deleted() {
+                    let key = ((k >> 32) as u32, k as u32);
+                    if key.0 == equipment_table && self.reads.rows.remove(&key).is_some()
+                        && self.read_bounds.get(&key.1).is_some_and(|b| b.invalidated(None))
+                    {
+                        dirty_countries.insert(key.1);
+                    }
+                }
+                for (row, k) in reads.touched() {
+                    let key = ((k >> 32) as u32, k as u32);
+                    if key.0 != equipment_table {
+                        continue;
+                    }
+                    let next = reads.number(read_hour, row).and_then(|v| i32::try_from(v).ok());
+                    let prev = match next {
+                        Some(v) => self.reads.rows.insert(key, v),
+                        None => self.reads.rows.remove(&key),
+                    };
+                    if prev != next && self.read_bounds.get(&key.1).is_some_and(|b| b.invalidated(next)) {
+                        dirty_countries.insert(key.1);
+                    }
+                }
+            }
         } else {
             let cols = self.enemy_cols;
-            dirty |= self.enemy.update(&enemy, stale, |k| ((k >> 96) as u32, (k >> 64) as u32, (k >> 32) as u32, k as u32), |rows, row| {
-                Some((rows.number(cols[0], row).and_then(|v| u64::try_from(v).ok()), rows.number(cols[1], row)))
-            });
+            if enemy.whole || stale {
+                self.enemy.update(&enemy, stale, |k| ((k >> 96) as u32, (k >> 64) as u32, (k >> 32) as u32, k as u32), |rows, row| {
+                    Some((rows.number(cols[0], row).and_then(|v| u64::try_from(v).ok()), rows.number(cols[1], row)))
+                });
+                dirty_all = true;
+            } else {
+                for &(_, k) in enemy.deleted() {
+                    let key = ((k >> 96) as u32, (k >> 64) as u32, (k >> 32) as u32, k as u32);
+                    if self.enemy.rows.remove(&key).is_some() {
+                        dirty_countries.insert(key.0);
+                    }
+                }
+                for (row, k) in enemy.touched() {
+                    let key = ((k >> 96) as u32, (k >> 64) as u32, (k >> 32) as u32, k as u32);
+                    let value = (enemy.number(cols[0], row).and_then(|v| u64::try_from(v).ok()), enemy.number(cols[1], row));
+                    if self.enemy.rows.get(&key) != Some(&value) {
+                        self.enemy.rows.insert(key, value);
+                        dirty_countries.insert(key.0);
+                    }
+                }
+            }
         }
         if !self.by_group && (variants.whole || lexical.whole || !variants.quiet() || !lexical.quiet()) {
             self.type_cache.clear();
-            dirty = true;
+            dirty_all = true;
         }
         self.stale = false;
 
@@ -486,12 +653,14 @@ impl Fold for EquipmentMonths {
         if self.refused {
             self.refused = false;
             self.carried.refuse(None);
-            dirty = true;
+            dirty_all = true;
         }
-        let logged = self.armies.logged(&at.input(12), &at.input(13), &at.input(14));
-        dirty |= self.carried.note_logged(at.hour, logged.as_ref(), held.holding());
-        if dirty || self.carried.due(at.hour) {
-            self.rebuild(held.holding(), &variants, &lexical, at.hour);
+        let (logged, logged_changed) = self.armies.logged_cached(&at.input(12), &at.input(13), &at.input(14), stale);
+        dirty_all |= self.carried.note_logged(at.hour, logged, held.holding(), stale || held_changed || logged_changed);
+        if dirty_all || self.carried.due(at.hour) {
+            self.rebuild(held.holding(), &variants, &lexical, at.hour, None);
+        } else if !dirty_countries.is_empty() {
+            self.rebuild(held.holding(), &variants, &lexical, at.hour, Some(&dirty_countries));
         }
     }
 
@@ -528,6 +697,7 @@ impl Fold for EquipmentMonths {
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         self.carried.import(records)?;
         self.armies.import(records)?;
+        self.read_bounds.clear();
         self.type_cache.clear();
         self.refused = self.carried.shown().missing.is_some();
         self.stale = true;
@@ -551,6 +721,7 @@ impl Fold for EquipmentMonths {
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         self.carried.import_kept(records)?;
         self.armies.import(records)?;
+        self.read_bounds.clear();
         self.type_cache.clear();
         self.refused = false;
         self.stale = true;
