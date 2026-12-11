@@ -474,8 +474,8 @@ fn geometry_for(full: Rect, compact: bool, any_outcome: bool, (legend_entries, p
     let outcome_cap = (w * st.outcome_max_ratio).floor();
     let outcome_std = if has_outcome { st.outcome_width.min(outcome_cap) } else { 0.0 };
     let gaps = st.plot_gap + if has_outcome { st.outcome_gap } else { 0.0 };
-    let mut names = widget_core::fit::Spare::beside(if compact { 0.0 } else { w }, label_std + outcome_std + gaps, (w * (1.0 - st.label_max_ratio)).min(cx.styles.frame.plot_keep_width).max(st.plot_min));
-    let label_w = names.grow(label_std, desired_label, label_cap);
+    let mut names = widget_core::fit::Spare::beside(w, label_std + outcome_std + gaps, (w * (1.0 - st.label_grow_ratio)).min(cx.styles.frame.plot_keep_width).max(st.plot_min));
+    let label_w = names.grow(label_std, desired_label, (w * st.label_grow_ratio).floor().max(label_cap));
     let mut spare = widget_core::fit::Spare::beside(if compact { 0.0 } else { w }, label_w + outcome_std + gaps, cx.styles.frame.plot_keep_width);
     let outcome_w = if has_outcome { spare.grow(outcome_std, desired_outcome, outcome_cap) } else { outcome_std };
     let (label_more, outcome_more) = (label_w - label_std, outcome_w - outcome_std);

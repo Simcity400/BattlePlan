@@ -1421,6 +1421,7 @@
   "labelWidth": 240,
   "labelMin": 112,
   "labelMaxRatio": 0.48,
+  "labelGrowRatio": 0.6,
   "compactBelow": 420,
   "plotGap": 12,
   "plotMin": 24,

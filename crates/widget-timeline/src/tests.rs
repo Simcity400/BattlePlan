@@ -107,7 +107,7 @@ fn a_wide_frame_gives_long_lane_labels_and_outcomes_the_room_they_need_while_a_t
     assert!(wide.outcome.is_some_and(|o| o.1 - o.0 >= outcome_w), "and its whole outcome: {:?} for {outcome_w}", wide.outcome);
     assert!(wide.plot.1 - wide.plot.0 >= kit.styles.frame.plot_keep_width, "while the plot keeps its reading width: {:?}", wide.plot);
     let tile = draw(&kit, &m, 540.0, 300.0).layout.geo;
-    assert!(tile.label.1 - tile.label.0 <= (540.0 * st.label_max_ratio).floor() && tile.plot.1 - tile.plot.0 + tile.outcome.map_or(0.0, |o| o.1 - o.0 + st.outcome_gap) >= 540.0 * (1.0 - st.label_max_ratio) - st.plot_gap - 1.0, "a tile's label column grows toward its widest line but never past its share, so the plot keeps half: {:?} {:?}", tile.label, tile.plot);
+    assert!(tile.label.1 - tile.label.0 <= (540.0 * st.label_grow_ratio).floor() && tile.plot.1 - tile.plot.0 + tile.outcome.map_or(0.0, |o| o.1 - o.0 + st.outcome_gap) >= 540.0 * (1.0 - st.label_grow_ratio) - st.plot_gap - 1.0, "a tile's label column grows toward its widest line but never past its share, so the plot keeps half: {:?} {:?}", tile.label, tile.plot);
 }
 
 #[test]
@@ -2107,7 +2107,7 @@ fn two_sides_the_game_paints_alike_are_told_apart_by_stripes_on_the_later_ones_r
 fn war_titles_beside_their_flags_take_the_plots_spare_room_and_show_whole_at_the_default_size() {
     let kit = Kit::new();
     let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
-    let titles = ["Civil war in Arvenia", "Civil war in Free Belmont", "Civil war in Cordian Lands"];
+    let titles = ["Civil war in Arvenia", "Civil war in Free Belmont", "Civil war in Nationalist Cordia"];
     let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
     for (i, t) in titles.iter().enumerate() {
         let k = i.to_string();
@@ -2124,4 +2124,26 @@ fn war_titles_beside_their_flags_take_the_plots_spare_room_and_show_whole_at_the
         assert!(said.iter().any(|s| s == t), "at the default size {t:?} shows whole: {said:?}");
     }
     assert!(d.layout.geo.plot.1 - d.layout.geo.plot.0 > 200.0, "and the plot keeps room to read: {:?}", d.layout.geo.plot);
+}
+
+#[test]
+fn a_compact_timeline_gives_its_names_room_from_the_plot_before_its_flags_stand_alone() {
+    let kit = Kit::new();
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    for (i, t) in ["Civil war in Arvenia", "Civil war in Free Belmont"].iter().enumerate() {
+        let k = i.to_string();
+        b.lane(&k, text(t)).flag(flag(&format!("A{i}"))).pair(text("Rebels"), Some(flag(&format!("B{i}"))));
+        b.run(&k, "r", FIRST + 10 * DAY, Some(FIRST + 100 * DAY)).label(text("War"));
+    }
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 330.0, 220.0);
+    assert!(d.layout.geo.compact, "330 points is the compact size");
+    for k in ["0", "1"] {
+        let said: Vec<String> = d.layout.placed(&RowKey::from(k)).unwrap().head.iter().filter_map(|mk| match mk {
+            Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+            _ => None,
+        }).filter(|t| t.starts_with("Civil")).collect();
+        assert!(!said.is_empty(), "at the compact size lane {k} keeps a word of its title: {said:?}");
+    }
 }

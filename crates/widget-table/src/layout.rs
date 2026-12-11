@@ -1356,11 +1356,21 @@ fn names_beside_flags(model: &TableModel, mut fit: Fit, order: &Ordered, drawn: 
     let st = &cx.styles.table;
     let tree = fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark);
     for (ci, c) in fit.cols.iter_mut().enumerate() {
-        if model.look(c.column).kind != Kind::Who || !c.names {
+        let kind = model.look(c.column).kind;
+        if !matches!(kind, Kind::Who | Kind::Flags) || !c.names {
             continue;
         }
         let (a, b) = c.inner(st.cell_pad_x);
         let shown: std::collections::HashSet<usize> = drawn.iter().copied().collect();
+        if kind == Kind::Flags {
+            c.names = shown.iter().all(|&row| match model.rows.cell(row, c.column) {
+                TableCell::Flags(crate::model::FlagList::Listed(items, _)) if items.len() == 1 => {
+                    items[0].name.text().is_none_or(|t| cx.shows_a_word(t.as_str(), st.name_font, b - a - st.flag_w - st.flag_gap))
+                }
+                _ => true,
+            });
+            continue;
+        }
         let whole = order.lines.iter().filter(|l| l.is_row() && shown.contains(&(l.row as usize))).all(|l| {
             let row = l.row as usize;
             let TableCell::Who(w) = model.rows.cell(row, c.column) else { return true };

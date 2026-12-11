@@ -1889,12 +1889,12 @@ fn names_beside_a_flag_follow_the_columns_choice_and_the_spoken_name_never_chang
     };
     let plain = TableState::default();
     assert_eq!(texts_in(&plain, who.index()), ["Italy"], "a country column names its country by default");
-    assert!(texts_in(&plain, side.index()).is_empty(), "a flag column shows the flag alone by default");
+    assert_eq!(texts_in(&plain, side.index()), ["Germany"], "a column of one flag a row names its country beside it by default, as a country column does");
     let menu = crate::menu_of(&m, &plain);
-    assert_eq!(menu.columns.iter().map(|c| (c.key.to_string(), c.names)).collect::<Vec<_>>(), [("country".to_owned(), Some(true)), ("side".to_owned(), Some(false)), ("n".to_owned(), None)], "names are offered for the country column and flag columns only");
-    let swapped = TableState { choices: std::sync::Arc::new(Choices::default().named_as(&m.columns()[who.index()].key, false).named_as(&m.columns()[side.index()].key, true)), ..TableState::default() };
-    assert!(texts_in(&swapped, who.index()).is_empty(), "flag only");
-    assert_eq!(texts_in(&swapped, side.index()), ["Germany"], "the flag's country is named beside it");
+    assert_eq!(menu.columns.iter().map(|c| (c.key.to_string(), c.names)).collect::<Vec<_>>(), [("country".to_owned(), Some(true)), ("side".to_owned(), Some(true)), ("n".to_owned(), None)], "names are offered for the country column and flag columns only");
+    let swapped = TableState { choices: std::sync::Arc::new(Choices::default().named_as(&m.columns()[who.index()].key, false).named_as(&m.columns()[side.index()].key, false)), ..TableState::default() };
+    assert!(texts_in(&swapped, who.index()).is_empty(), "flag only, by the player's choice");
+    assert!(texts_in(&swapped, side.index()).is_empty(), "and the flag column likewise");
     let d = draw(&kit, &m, None, &swapped, body(900.0, 300.0));
     let p = d.layout.placed(&RowKey::from("ITA")).unwrap();
     assert_eq!(cell_of(p, who.index()).printed, "Italy", "a flag shown alone still speaks its country");

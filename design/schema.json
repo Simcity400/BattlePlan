@@ -1158,6 +1158,7 @@
    "labelWidth",
    "labelMin",
    "labelMaxRatio",
+   "labelGrowRatio",
    "compactBelow",
    "plotGap",
    "plotMin",
