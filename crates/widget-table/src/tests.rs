@@ -755,15 +755,26 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
 
     let mut loads = m;
     let mut spec = loads.spec().clone();
-    spec.gaps = (1..=4).map(|k| model::Gap { first: base + day * 3 + 2 + k * 2, last: base + day * 3 + 2 + k * 2, kind: widget_core::model::Darkness::Blind, reason: reason(blind) }).collect::<Vec<_>>().into();
+    spec.gaps = (1..=4).map(|k| model::Gap { first: base + day * 3 + 2 + k * 2, last: base + day * 3 + 2 + k * 2, kind: widget_core::model::Darkness::Load, reason: reason(blind) }).collect::<Vec<_>>().into();
     loads.spec.0 = spec;
     let d = draw(&kit, &loads, None, &TableState::default(), body(700.0, 600.0));
     let kinds: Vec<&LineId> = d.layout.placed.iter().map(|p| &p.id).collect();
-    assert_eq!(kinds, [&row("e4"), &LineId::Gap { pane: 0, first: base + day * 3 + 10 }, &row("e3"), &row("e2"), &row("e1")], "stretches read in part with no event between them are one marker, in date order");
+    assert_eq!(kinds, [&row("e4"), &LineId::Gap { pane: 0, first: base + day * 3 + 10 }, &row("e3"), &row("e2"), &row("e1")], "save loads with no event between them are one marker, in date order");
     let marker = &d.layout.placed[1];
-    assert!(marker.name.starts_with("Read In Part 4 Times \u{b7} ") && marker.name.ends_with(blind), "{}", marker.name);
+    assert!(marker.name.starts_with("Save Loaded 4 Times \u{b7} ") && marker.name.ends_with(blind), "{}", marker.name);
     let tip = tooltip(&loads, &d.layout, &TableTarget::Gap { pane: 0, first: base + day * 3 + 10 }).unwrap();
-    assert_eq!((tip.rows.len(), tip.note.as_deref()), (4, Some(blind)), "its hover lists each stretch and says the reason once");
+    assert_eq!((tip.title.as_str(), tip.rows.len(), tip.note.as_deref()), ("Save Loaded", 4, Some(blind)), "its hover lists each load and says the reason once");
+    assert!(marker.height < d.layout.panes[0].geo.base, "a save load is a thin marker between rows");
+
+    let mut mixed = loads;
+    let mut spec = mixed.spec().clone();
+    let mut gaps = spec.gaps.to_vec();
+    gaps[0].kind = widget_core::model::Darkness::Blind;
+    spec.gaps = gaps.into();
+    mixed.spec.0 = spec;
+    let d = draw(&kit, &mixed, None, &TableState::default(), body(700.0, 600.0));
+    let marker = &d.layout.placed[1];
+    assert!(marker.name.starts_with("Read In Part 4 Times \u{b7} "), "a marker that is not every time a save load says read in part: {}", marker.name);
 }
 
 #[test]

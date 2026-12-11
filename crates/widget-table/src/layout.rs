@@ -726,7 +726,13 @@ fn notice(model: &TableModel, order: &Ordered) -> Option<String> {
     let gaps = &model.spec().gaps;
     let unplaced: Vec<&Gap> = order.unplaced.iter().filter_map(|&g| gaps.get(usize::from(g))).collect();
     let (first, last) = unplaced.iter().map(|g| (g.first, g.last.min(model.hour))).reduce(|(a, b), (x, y)| (a.min(x), b.max(y)))?;
-    let kind = if unplaced.iter().all(|g| g.kind.is_marker()) { Darkness::Blind } else { Darkness::Gap };
+    let kind = if unplaced.iter().all(|g| g.kind == Darkness::Load) {
+        Darkness::Load
+    } else if unplaced.iter().all(|g| g.kind.is_marker()) {
+        Darkness::Blind
+    } else {
+        Darkness::Gap
+    };
     Some(format!("{} \u{b7} {}", kind.label(), format_date_range(first, last)))
 }
 

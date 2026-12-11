@@ -262,7 +262,7 @@ pub fn page(source: &mut dyn Source, hour: i32, ask: Ask) -> Result<Page, String
     let mut gaps: Vec<Run> = Vec::new();
     for run in nodes.iter().flat_map(|n| n.summary.dark.iter()) {
         match gaps.last_mut() {
-            Some(held) if held.last + 1 == run.first && held.dark == run.dark => held.last = run.last,
+            Some(held) if held.last + 1 == run.first && held.dark == run.dark && !run.load => held.last = run.last,
             _ => gaps.push(run.clone()),
         }
     }
