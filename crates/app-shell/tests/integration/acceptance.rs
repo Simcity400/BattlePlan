@@ -4803,7 +4803,7 @@ fn plain(screen: &str) -> String {
 #[test]
 fn help_a_bad_argument_and_data_reach_the_console_they_were_started_from() {
     app_shell::install();
-    let screen = plain(&in_a_pseudo_console(&["--exact", "console_parent_stand_in", "--nocapture", "--test-threads=1", "--", CONSOLE_PARENT]));
+    let screen = plain(&in_a_pseudo_console(&["--exact", "acceptance::console_parent_stand_in", "--nocapture", "--test-threads=1", "--", CONSOLE_PARENT]));
     let compact = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
     for inherited in [true, false] {
         let case = |args: &[&str]| -> (String, String) {

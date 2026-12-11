@@ -207,10 +207,7 @@ mod tests {
         );
         let topbar = "guiTypes = { containerWindowType = { name = topbar buttonType = { name = player_flag spriteType = GFX_zz_shield } } }";
         let shield = |overlay: &str, mask: &str| format!("spriteTypes = {{ maskedShieldType = {{ name = GFX_zz_shield textureFile1 = {overlay} textureFile2 = {mask} effectFile = gfx/FX/shield_flag.lua }} }}");
-        let has_dxc = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|dir| dir.join(if cfg!(windows) { "dxcompiler.dll" } else { "libdxcompiler.so" }).is_file()))
-            .unwrap_or(false);
+        let has_dxc = shader_pipeline::Compiler::discover_path().is_ok_and(|library| library.is_file());
         let handle = dataset::art::flag(["ZZA"], "ZZA").handle;
         let cases = [
             ("drawn", Some(topbar), shield("gfx/interface/zz_overlay.png", "gfx/interface/zz_mask.png"), None),
