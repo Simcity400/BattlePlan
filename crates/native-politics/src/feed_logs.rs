@@ -158,7 +158,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 10,
+    version: 11,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every pending event the recording saw fire for a country, born at its firing; the option chosen is its child row, linked by the game's instance of the pending event",
@@ -594,20 +594,42 @@ fn event_cells(definitions: &Definitions, naming: Naming<'_>, token: Option<&str
     }
 }
 
-fn window_key(edge: &Edge) -> NameKey {
-    match edge.window {
-        Some(code) if code != u32::from(WindowVerdict::Requested.code()) => NameKey::Code(WINDOW_NOT_SHOWN),
-        _ => NameKey::Code(WINDOW_UNKNOWN),
+pub(crate) const WINDOW_UNSEEN: NameKey = NameKey::Code(WINDOW_UNKNOWN);
+
+pub(crate) fn window_decided(verdict: Option<u32>) -> NameKey {
+    let Some(verdict) = verdict.and_then(WindowVerdict::from_code) else { return WINDOW_UNSEEN };
+    match verdict {
+        WindowVerdict::Requested | WindowVerdict::ExistingInstance | WindowVerdict::AlreadyOpen => WINDOW_UNSEEN,
+        WindowVerdict::AiControlled
+        | WindowVerdict::HiddenOrAiControlled
+        | WindowVerdict::NotViewingCountry
+        | WindowVerdict::SenderExcluded
+        | WindowVerdict::PlayerRestrictedNotMajor
+        | WindowVerdict::PlayerRestrictedOptionTrigger => NameKey::Code(WINDOW_NOT_SHOWN),
     }
 }
 
-fn described(definitions: &Definitions, token: Option<&str>, description: Cell, window: &NameKey) -> Cell {
+pub(crate) fn window_shown(shown: &EventPresentation, token: Option<&str>) -> Option<NameKey> {
+    if token.is_some_and(|token| shown.token != Recorded::Value(token.as_bytes().to_vec())) {
+        return None;
+    }
+    let Recorded::Value(bytes) = &shown.description else { return None };
+    let text = std::str::from_utf8(bytes).ok().map(str::trim).filter(|text| !text.is_empty())?;
+    Some(NameKey::Recorded(Arc::from(text)))
+}
+
+pub(crate) fn described(definitions: &Definitions, token: Option<&str>, description: TextValue, window: &NameKey) -> TextValue {
     match window {
-        NameKey::Recorded(text) if !matches!(description, Cell::Text(TextValue::Known(_))) => Text::new(text.trim()).map_or(description, |text| Cell::Text(TextValue::Known(text))),
-        NameKey::Code(WINDOW_NOT_SHOWN) if token.is_some_and(|token| matches!(definitions.event(token), Ok(Some(event)) if event.description_key.is_err())) => {
-            Cell::Text(TextValue::NotApplicable(reason(NOT_WRITTEN)))
-        }
+        NameKey::Recorded(text) if !matches!(description, TextValue::Known(_)) => Text::new(text.trim()).map_or(description, TextValue::Known),
+        NameKey::Code(WINDOW_NOT_SHOWN) if token.is_some_and(|token| matches!(definitions.event(token), Ok(Some(event)) if event.description_key.is_err())) => TextValue::NotApplicable(reason(NOT_WRITTEN)),
         _ => description,
+    }
+}
+
+fn described_cell(definitions: &Definitions, token: Option<&str>, description: Cell, window: &NameKey) -> Cell {
+    match description {
+        Cell::Text(text) => Cell::Text(described(definitions, token, text, window)),
+        other => other,
     }
 }
 
@@ -674,16 +696,15 @@ pub fn choice_hidden(facts: &Facts, key: &NameKey) -> bool {
 }
 
 pub fn choices_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
-    let unknown = NameKey::Code(WINDOW_UNKNOWN);
     let (event, opened, option, fired, window) = match key?.list() {
-        [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option] => (event, opened, option, None, &unknown),
-        [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option, fired] => (event, opened, option, occurrence::fired_ref(fired)?, &unknown),
+        [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option] => (event, opened, option, None, &WINDOW_UNSEEN),
+        [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option, fired] => (event, opened, option, occurrence::fired_ref(fired)?, &WINDOW_UNSEEN),
         [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option, fired, window] => (event, opened, option, occurrence::fired_ref(fired)?, window),
         _ => return None,
     };
     let naming = Naming::fired(&facts.names, &facts.scripted, fired);
     let (title, description, art) = event_cells(&facts.definitions, naming, text_of_key(event)?);
-    let description = described(&facts.definitions, text_of_key(event)?, description, window);
+    let description = described_cell(&facts.definitions, text_of_key(event)?, description, window);
     let title = if *opened == 0 { title } else { opened_before_title(&title) };
     Some(Named::Cells(vec![title, option_cell(&facts.definitions, naming, option)?, description, art, letter_cell(option)?, token_cell(text_of_key(event)?)]))
 }
@@ -1521,8 +1542,8 @@ impl FeedLog {
                 let held = occurrence::fired_ref(&fired).flatten();
                 let naming = Naming::fired(&self.names, &self.scripted, held);
                 let (name, description, art) = event_cells(&self.definitions, naming, edge.token.as_deref());
-                let window = window_key(edge);
-                let description = described(&self.definitions, edge.token.as_deref(), description, &window);
+                let window = window_decided(edge.window);
+                let description = described_cell(&self.definitions, edge.token.as_deref(), description, &window);
                 let offers = edge.token.as_deref().is_none_or(|token| !matches!(self.definitions.event(token), Ok(Some(event)) if event.option_keys.is_empty()));
                 let state = if offers { Unanswered::Unseen } else { Unanswered::NoOptions };
                 let unanswered = state.key();
@@ -1862,16 +1883,14 @@ impl FeedLog {
 impl FeedLog {
     fn presented(&mut self, edge: &Edge) {
         let Some(shown) = &edge.presentation else { return };
-        let Recorded::Value(bytes) = &shown.description else { return };
-        let Some(text) = std::str::from_utf8(bytes).ok().map(str::trim).filter(|text| !text.is_empty()) else { return };
         let found = self.open.iter().filter(|(key, _)| key.1 == u64::from(shown.instance)).map(|(_, id)| *id).max();
         let Some(occurrence) = found.and_then(|id| self.occurrences.get_mut(&id)) else { return };
         let NameKey::List(parts) = &occurrence.named else { return };
-        if parts.len() != 4 || occurrence.token.as_deref().is_some_and(|token| shown.token != Recorded::Value(token.as_bytes().to_vec())) {
+        if parts.len() != 4 {
             return;
         }
-        let window = NameKey::Recorded(Arc::from(text));
-        let description = described(&self.definitions, occurrence.token.as_deref(), occurrence.cells[choice::DESCRIPTION].clone(), &window);
+        let Some(window) = window_shown(shown, occurrence.token.as_deref()) else { return };
+        let description = described_cell(&self.definitions, occurrence.token.as_deref(), occurrence.cells[choice::DESCRIPTION].clone(), &window);
         let mut parts = parts.clone();
         parts[3] = window;
         occurrence.named = NameKey::List(parts);
