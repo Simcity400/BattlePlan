@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use content_reader_events::events::LazyEvents;
@@ -45,6 +46,8 @@ pub(crate) struct Content {
     pack: FactSlice,
     pack_digest: OnceLock<[u8; 32]>,
     identity: Identity,
+    hold_loading: AtomicBool,
+    holding: AtomicBool,
     opened: OnceLock<Result<Opened, String>>,
     localisation: OnceLock<Result<Arc<Localisation>, String>>,
     idea_tags: OnceLock<Result<IdeaTags, String>>,
@@ -57,7 +60,7 @@ pub(crate) struct Content {
 
 impl Content {
     pub(crate) fn new(pack: FactSlice, identity: Identity) -> Self {
-        Self { pack, pack_digest: OnceLock::new(), identity, opened: OnceLock::new(), localisation: OnceLock::new(), idea_tags: OnceLock::new(), ideas: OnceLock::new(), characters: OnceLock::new(), names: OnceLock::new(), stack: OnceLock::new(), events: OnceLock::new() }
+        Self { pack, pack_digest: OnceLock::new(), identity, hold_loading: AtomicBool::new(false), holding: AtomicBool::new(false), opened: OnceLock::new(), localisation: OnceLock::new(), idea_tags: OnceLock::new(), ideas: OnceLock::new(), characters: OnceLock::new(), names: OnceLock::new(), stack: OnceLock::new(), events: OnceLock::new() }
     }
 
     fn opened(&self) -> Result<&Opened, String> {
@@ -73,8 +76,11 @@ impl Content {
                 let tables = pack.tables().ok();
                 let options = ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: PathBuf::new() };
                 let content = playback_shared(&self.identity, Ok(pack), &options).map_err(|error| format!("The recording's content stack is unreadable: {error}"))?;
-                let loading = content.layers.loading();
-                Ok(Opened { content, tables, loading: Mutex::new(Some(loading)) })
+                let loading = self.hold_loading.load(Ordering::Acquire).then(|| content.layers.loading());
+                if loading.is_some() {
+                    self.holding.store(true, Ordering::Release);
+                }
+                Ok(Opened { content, tables, loading: Mutex::new(loading) })
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -147,20 +153,31 @@ impl Content {
         groups
     }
 
+    pub(crate) fn hold_caches(&self) {
+        self.hold_loading.store(true, Ordering::Release);
+        if let Some(Ok(opened)) = self.opened.get() {
+            let mut slot = opened.loading.lock().unwrap_or_else(PoisonError::into_inner);
+            if slot.is_none() {
+                *slot = Some(opened.content.layers.loading());
+                self.holding.store(true, Ordering::Release);
+            }
+        }
+    }
+
     pub(crate) fn has_caches(&self) -> bool {
-        self.opened
-            .get()
-            .and_then(|res| res.as_ref().ok())
-            .is_some_and(|opened| opened.loading.lock().unwrap_or_else(PoisonError::into_inner).is_some())
+        self.holding.load(Ordering::Acquire)
     }
 
     pub(crate) fn release_caches(&self) {
+        self.hold_loading.store(false, Ordering::Release);
         if let Some(Ok(opened)) = self.opened.get() {
             if let Some(loading) = opened.loading.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                self.holding.store(false, Ordering::Release);
                 loading.finish();
             }
             opened.content.layers.release_caches();
         }
+        self.holding.store(false, Ordering::Release);
         self.pack.release();
     }
 }

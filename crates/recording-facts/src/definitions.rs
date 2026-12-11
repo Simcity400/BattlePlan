@@ -1880,6 +1880,10 @@ mod source {
             self.decoded.province_terrain(&*self.content, province)
         }
 
+        fn hold_caches(&self) {
+            self.content.hold_caches();
+        }
+
         fn has_caches(&self) -> bool {
             self.content.has_caches()
         }

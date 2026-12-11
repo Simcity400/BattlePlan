@@ -566,17 +566,20 @@ pub fn scan_index_filtered(
         let mut answers = batch.run(None);
         (answers.take(s_births)?, answers.take(s_standings)?)
     };
-    match &births.standing {
-        Standing::Complete => {}
+    let mut incomplete = match &births.standing {
+        Standing::Complete => false,
         Standing::Withheld(why) => return Err(refused(WITHHELD, format!("{} was withheld by the recorder: {why}", form.name))),
-        _ => return Ok(None),
-    }
+        _ => true,
+    };
     for run in &standings.runs {
         if light(form.name, &run.stood)?.is_some()
             || matches!(run.stood, Stood::Held { standing: Standing::Truncated { .. }, .. })
         {
-            return Ok(None);
+            incomplete = true;
         }
+    }
+    if incomplete {
+        return Ok(None);
     }
     let recording::Carried::Log { rows: births } = births.body else { return Err(damaged(form.name, "a log form read back as a table")) };
     let keep_field = form.fields.get(keep_col).copied().flatten();

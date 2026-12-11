@@ -1116,6 +1116,13 @@ impl Dashboard {
         self.hosted(at)?.shown()
     }
 
+    pub fn hour_offset(&self, at: usize) -> i32 {
+        match self.widgets.get(at).map(|widget| &widget.drawn) {
+            Some(Drawn::Part(part, _)) => self.parts.get(*part).and_then(|part| part.track.offset).unwrap_or(0),
+            _ => 0,
+        }
+    }
+
     pub fn drawn(&self, at: usize) -> Vec<widget_core::fact::Drawn> {
         let Some(widget) = self.widgets.get(at) else { return Vec::new() };
         match &widget.drawn {

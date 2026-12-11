@@ -125,6 +125,7 @@ pub fn census(shell: &Shell, wanted: impl Fn(i32) -> bool) -> Census {
         return Census { widgets: vec![(MAP, map_standing(shell, wanted))] };
     }
     let dashboard = &shell.dashboard;
+    let sample = shell.app.sample();
     let widgets = dashboard
         .widgets()
         .iter()
@@ -132,7 +133,28 @@ pub fn census(shell: &Shell, wanted: impl Fn(i32) -> bool) -> Census {
         .filter(|(_, widget)| !widget.hidden)
         .map(|(at, widget)| {
             let live = widget.map && shell.app.map_shows(app_state::map::MapSurface::Widget(widget.placement)) == app_state::map::Shows::Live;
-            (at, widget_standing(widget.map, live, dashboard.body(at), dashboard.shown_hour(at), || map_standing(shell, &wanted), &wanted))
+            let offset = dashboard.hour_offset(at);
+            let pinned_map = live
+                && shell.app.pages().placement(widget.placement).is_some_and(|placement| placement.time != app_state::layout::TimeMode::Follow);
+            let map_check = || {
+                if pinned_map {
+                    let expected = sample.map(|sample| shell.tile_sample(widget.placement, sample).hour());
+                    map_standing(shell, |shown| expected.is_some_and(|hour| shown == hour))
+                } else {
+                    map_standing(shell, &wanted)
+                }
+            };
+            (
+                at,
+                widget_standing(
+                    widget.map,
+                    live,
+                    dashboard.body(at),
+                    dashboard.shown_hour(at),
+                    map_check,
+                    |shown| wanted(shown.saturating_sub(offset)),
+                ),
+            )
         })
         .collect();
     Census { widgets }
@@ -1217,6 +1239,28 @@ mod tests {
         assert_eq!(standing(Some(&Body::Waiting), None, at(40)), Standing::Pending("waiting"));
         assert_eq!(standing(Some(&Body::NotRecorded { reason: None, span: None }), None, at(40)), Standing::Named("not-recorded"));
         assert_eq!(standing(None, None, at(40)), Standing::Pending("absent"));
+        assert_eq!(
+            widget_standing(
+                true,
+                true,
+                Some(&Body::Failed { failure: widget_core::body::Failure { reason: None, detail: "map failed".into() }, retry: widget_core::body::Retry::Render }),
+                None,
+                || Standing::Pending("map-loading"),
+                at(40),
+            ),
+            Standing::Named("failed-retry"),
+            "a failed live map widget is terminal and never stays pending",
+        );
+        assert_eq!(
+            widget_standing(true, true, Some(&Body::Picture), None, || Standing::Pending("map-loading"), at(40)),
+            Standing::Pending("map-loading"),
+            "a pictured live map widget delegates its readiness to the live map",
+        );
+        assert_eq!(
+            standing(Some(&Body::Picture), Some(Shown::Hour(124)), |shown| shown.saturating_sub(24) == 100),
+            Standing::Current,
+            "a comparison widget showing its offset hour is current",
+        );
     }
 
     #[test]

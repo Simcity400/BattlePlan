@@ -668,6 +668,8 @@ pub trait DefinitionSource: Send + Sync {
         None
     }
 
+    fn hold_caches(&self) {}
+
     fn has_caches(&self) -> bool {
         false
     }
@@ -1038,6 +1040,12 @@ impl Definitions {
 
     pub fn recorded_stack(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
         self.source().ok()?.recorded_stack()
+    }
+
+    pub fn hold_caches(&self) {
+        if let Ok(source) = self.source() {
+            source.hold_caches();
+        }
     }
 
     pub fn has_caches(&self) -> bool {

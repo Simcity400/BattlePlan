@@ -232,11 +232,8 @@ impl Native {
     }
 
     pub fn has_content_caches(&self) -> bool {
-        self.lives
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .values()
-            .any(|held| held.as_ref().is_ok_and(|(_, facts)| facts.definitions.has_caches()))
+        let Ok(lives) = self.lives.try_lock() else { return false };
+        lives.values().any(|held| held.as_ref().is_ok_and(|(_, facts)| facts.definitions.has_caches()))
     }
 
     pub fn release_content_caches(&self) {
@@ -325,6 +322,7 @@ impl Native {
         let reader = self.reader().clone();
         let line = reader.line(branch, &self.choices).map_err(|refused| format!("Couldn’t read the recording’s history {branch}: {refused}"))?;
         let mut facts = dashboard_base::stamps::span("open: recorded facts", || dashboard_base::products::equipment_icon::recorded_pictures(dashboard_live::facts::of(&reader, &line, Some(&self.recorded.identity), self.withheld.as_deref(), self.commands())));
+        facts.definitions.hold_caches();
         facts.show_hidden = self.show_hidden;
         let on = Arc::new(OnReader::new(reader, line, facts.clone()));
         Ok((Arc::new(Live::on_reader(on, catalogue::dataset, catalogue::recorded_series)), facts))

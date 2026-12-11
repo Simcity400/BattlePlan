@@ -104,6 +104,10 @@ impl HeaderShield {
         }
     }
 
+    pub fn pending(&self) -> bool {
+        self.key.is_some() && self.shown.is_none()
+    }
+
     pub fn shown(&self) -> Option<Shield> {
         match &self.shown {
             Some(Ok(drawn)) => Some(Shield { texture: drawn.texture.id(), size: egui::vec2(drawn.width as f32, drawn.height as f32) }),
