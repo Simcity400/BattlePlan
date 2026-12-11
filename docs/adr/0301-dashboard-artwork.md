@@ -2,6 +2,12 @@
 
 How the dashboard resolves and identifies artwork for focuses, definitions, equipment and prepared sprites from recorded choices and the current installation.
 
+## Draw game art where it replaces a generic mark or adds recognition
+
+Outside the map (which keeps the game's own art, ADR 1419), a game picture is drawn where it replaces a generic icon or adds recognition or flavour that words and marks do not already give: a flag, a national spirit, focus, resource or technology icon, a leader's portrait, an equipment picture in a stockpile row. A category picture beside a colour swatch is not drawn: the swatch is what tells the category apart in the chart and the name says what it is, so the picture only takes room from the name. That covers a breakdown's parts list, every legend entry and a part's row in a bars hover card. A hover card for a category may still head with its picture, where it has room.
+
+A flag is always kept. It names a country at a glance and is often what tells two rows apart, so where a row is short of room its name is cut, never its flag; a flag that stands alone carries its tag when its picture fails.
+
 ## Resolve artwork from recorded choices and current assets
 
 Focus products keep national and continuous definitions separate even when the databases share IDs. A refused definition file can make a focus’s definition unknown only in its own database. The focus tree tests its country-and-ID and ID overrides in authored order, ending at the first declared or refused override. A definition icon’s conditions need the recorded country and hour only when the selected draw can reach them. Event rows evaluate the definition at their own recorded hour and carry that sprite choice into a later draw. History can report a definition’s static duration without expanding dated names and descriptions or selecting icons. Requests for title, details and icon each plan only the inputs they can reach. A country-qualified override can make an otherwise static icon depend on the requesting country.
