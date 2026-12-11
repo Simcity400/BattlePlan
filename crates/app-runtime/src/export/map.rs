@@ -214,7 +214,7 @@ impl Map {
         }
         let [width, height] = run.recipe.size;
         let area = region.map_or(embed::Area { x: 0, y: 0, width, height }, |region| embed::Area { x: region.x0 as u32, y: region.y0 as u32, width: region.width() as u32, height: region.height() as u32 });
-        let view = embed::View { area, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false, apart: true, reveal: 0.0 };
+        let view = embed::View { area, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false, apart: true, reveal: 0.0, text: 1.0 };
         let device = run.device;
         let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::shell::unstarted(&error))?;
         card.set_backdrop(crate::style::backdrop(&tokens, inputs.backdrop.clone()));

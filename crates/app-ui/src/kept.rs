@@ -238,8 +238,8 @@ fn recorded_id() -> egui::Id {
 }
 
 fn marker(index: usize) -> Rect {
-    let y = -3.0e6 - index as f32;
-    Rect::from_min_max(egui::pos2(-3.0e6, y), egui::pos2(-3.0e6, y))
+    let at = egui::pos2(f32::NEG_INFINITY, index as f32);
+    Rect::from_min_max(at, at)
 }
 
 pub fn piece(ui: &egui::Ui, piece: Piece, now: Now) {

@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dashboard_engine::core::{Content, Decision, Reading, SourceId};
-use dashboard_engine::hosted::{Carried, Detached, Hosted, Measure, Presentation, Shown, Sided, Spawn, UNSIDED, WindowSided, Work};
+use dashboard_engine::hosted::{Carried, Cost, DETACHED_JOBS, Detached, Hosted, Measure, Presentation, Shown, Sided, Spawn, UNSIDED, WindowSided, Work};
 use dashboard_engine::page::{Handled, Input, Placement};
 use dataset::State;
 use scene_marks::{Fades, Key, Node, Patch, Point, Rect, Scene};
@@ -14,8 +14,6 @@ use widget_core::model::Valid;
 use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip, ViewSwitch};
 
 pub type Model<P> = Valid<<<P as Projection>::Family as Family>::Model>;
-
-const JOBS: usize = 2;
 
 type Landed<M> = Arc<Mutex<Option<(Result<(M, Option<Carried>), Blocked>, Work, u64)>>>;
 
@@ -153,24 +151,6 @@ enum Stepped {
     Done,
     Not,
     Off,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Cost {
-    ns: u64,
-    hours: i32,
-}
-
-impl Cost {
-    fn measured(held: Option<Cost>, ns: u64, hours: i32) -> Cost {
-        let hours = hours.max(1);
-        Cost { ns: held.map_or(ns, |held| ns.max(held.over(hours) / 4 * 3)), hours }
-    }
-
-    fn over(self, hours: i32) -> u64 {
-        let scaled = u128::from(self.ns) * u128::from(hours.max(1).unsigned_abs()) / u128::from(self.hours.max(1).unsigned_abs());
-        u64::try_from(scaled).unwrap_or(u64::MAX)
-    }
 }
 
 const NOT_STEPPED: &str = "This family's model is projected again for each hour, not stepped";
@@ -558,7 +538,7 @@ where
         let fits = !off
             && (self.room == u64::MAX
                 || (content.slice().is_none()
-                    && self.projected.is_some_and(|cost| cost.ns <= self.room.min(400_000))));
+                    && self.projected.is_some_and(|cost| cost.fits_inline(self.room))));
         let detached = self.spawn.as_ref().filter(|_| !fits).and_then(|spawn| self.projection.detached().map(|detached| (Arc::clone(spawn), detached)));
         let Some((spawn, detached)) = detached else {
             let began = dashboard_engine::page::now();
@@ -602,7 +582,7 @@ where
             *job_landed.lock().unwrap_or_else(PoisonError::into_inner) = Some((model, work, cost));
         }));
         self.jobs.push(Job { content: content.clone(), hour, sides, landed, cancel });
-        if self.jobs.len() > JOBS {
+        if self.jobs.len() > DETACHED_JOBS {
             self.jobs.remove(0).cancel.store(true, Ordering::Relaxed);
         }
         Err(Unmade::Pending)
@@ -1034,7 +1014,7 @@ where
     fn set_presentation(&mut self, presentation: Presentation) {
         if self.presentation != presentation {
             self.controls.present(&mut self.panel, &self.presentation, &presentation);
-            self.panel.set_zoom(f32::from(presentation.zoom) / 100.0);
+            self.panel.set_zoom(presentation.zoom_scale());
             if presentation.root != self.presentation.root {
                 self.panel.set_root(&presentation.root);
             }
@@ -1234,7 +1214,7 @@ where
                     Ok(b) => {
                         built = b;
                         if let Some(generation) = decision.generation.filter(|_| self.kept.as_ref().is_none_or(|k| !k.content.same(now))) {
-                            self.kept = Some(Kept { content: now.clone(), shows: decision.hour, rank: (decision.hour, 2), generation, model: None });
+                            self.kept = Some(Kept { content: now.clone(), shows: decision.hour, rank: Reading::exact_rank(decision.hour), generation, model: None });
                         }
                         (Body::Picture, decision.chip, decision.generation)
                     }
@@ -1251,7 +1231,7 @@ where
                     match self.draw(&now.clone(), since, None) {
                         Ok(b) => {
                             built = b;
-                            self.kept = generation.map(|generation| Kept { content: now.clone(), shows: since, rank: (since, 2), generation, model: None });
+                            self.kept = generation.map(|generation| Kept { content: now.clone(), shows: since, rank: Reading::exact_rank(since), generation, model: None });
                             (Body::Held { since }, TimeChip::Held { hour: since }, generation)
                         }
                         Err(Unmade::Pending) => self.unchanged(&decision),

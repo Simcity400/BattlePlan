@@ -283,3 +283,64 @@ fn delayed_only_tooltip_waits_for_body_then_show_delay_without_separator() {
         Some(("Details", POINT.unwrap()))
     );
 }
+
+#[test]
+fn tooltip_edge_reversal_uses_the_pointer_and_twenty_pixel_gap() {
+    assert_eq!(
+        at_pointer([100.9, 200.1], [300.0, 80.0], [1000.0, 600.0], [0; 4]),
+        [121.0, 224.0]
+    );
+    assert_eq!(
+        at_pointer([900.0, 550.0], [300.0, 80.0], [1000.0, 600.0], [0; 4]),
+        [580.0, 450.0]
+    );
+    assert_eq!(
+        at_pointer([5.0, 5.0], [300.0, 80.0], [100.0, 50.0], [0; 4]),
+        [0.0, 0.0]
+    );
+}
+
+#[test]
+fn naval_ship_tooltip_anchors_to_the_free_window_side_at_y_plus_250() {
+    let window = [600., 100., 900., 650.];
+    assert_eq!(naval_ship_anchor(window, 700., 500., 2400.), [100., 350.]);
+    assert_eq!(naval_ship_anchor(window, 1200., 500., 2400.), [1500., 350.]);
+    assert_eq!(naval_ship_anchor(window, 1200., 500., 1800.), [100., 350.]);
+    assert_eq!(
+        naval_ship_anchor([500., -300., 900., 600.], 600., 500., 2400.),
+        [1400., 0.]
+    );
+    let at = TooltipPosition {
+        point: [700., 500.],
+        anchor: Some(Explicit::NavalWindow(window)),
+    };
+    assert_eq!(
+        at.placed([420., 100.], [2400., 900.], [0; 4], 500.),
+        [100., 350.]
+    );
+    assert_eq!(
+        at.placed([420., 700.], [2400., 900.], [0; 4], 500.),
+        [100., 0.]
+    );
+    let right = TooltipPosition {
+        point: [1200., 500.],
+        ..at
+    };
+    assert_eq!(
+        right.placed([500., 100.], [2400., 900.], [0; 4], 500.),
+        [1500., 350.]
+    );
+}
+
+#[test]
+fn authored_anchor_takes_no_pointer_offset_and_flips_by_size_plus_twenty() {
+    let at = |below| TooltipPosition {
+        point: [1750., 1010.],
+        anchor: Some(Explicit::At { at: [1542., 1000.], below }),
+    };
+    assert_eq!(at(true).placed([300., 60.], [2400., 1100.], [0; 4], 500.), [1542., 1000.]);
+    assert_eq!(at(true).placed([300., 200.], [2400., 1100.], [0; 4], 500.), [1542., 780.]);
+    assert_eq!(at(true).placed([900., 60.], [2400., 1100.], [0; 4], 500.), [622., 1000.]);
+    assert_eq!(at(false).placed([300., 60.], [2400., 1100.], [0; 4], 500.), [1542., 940.]);
+    assert_eq!(at(false).placed([300., 60.], [2400., 1100.], [1600, 0, 0, 0], 500.), [1600., 940.]);
+}

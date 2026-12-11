@@ -1,3 +1,4 @@
+use widget_core::Resolve;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -1117,7 +1118,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let side_gap = cx.styles.legend.entry_gap;
     let plot_body = if side { Rect::new(body.x0, body.y0, (body.x1 - cx.styles.legend.side_width - side_gap).max(body.x0), body.y1) } else { body };
     if keyed {
-        cols.fold(t, shown, usize::try_from(st.part_count).unwrap_or(usize::MAX), Paint::Role(st.other_part_mark));
+        cols.fold(t, shown, widget_models::bars::parts::SHOWN, Paint::Role(st.other_part_mark));
     }
     cols.deal(t, (keyed, &spec.hatched), Paint::Role(st.other_part_mark), cx.tokens);
     let same_fold = was.as_ref().is_none_or(|(parts, other, dealt)| cols.folds() == (parts.as_slice(), other.as_slice()) && (&cols.series, &cols.rows) == (&dealt.0, &dealt.1));

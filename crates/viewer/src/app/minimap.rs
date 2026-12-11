@@ -271,7 +271,7 @@ impl Viewer {
         let state = minimap::State {
             footprint,
             map: [document.map.width as i32, document.map.height as i32],
-            slide,
+            slide: slide + out.beside.round() as i32,
             handle_tooltip: handle.as_deref(),
             offensive_tooltip: offensive.each_ref().map(Option::as_deref),
             defensive_tooltip: defensive.each_ref().map(Option::as_deref),

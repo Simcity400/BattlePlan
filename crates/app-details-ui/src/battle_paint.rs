@@ -1,5 +1,5 @@
 use app_base::access;
-use app_details::details::controls::{self, Icon};
+use crate::controls::{self, Icon};
 use crate::parts::{Kit, Pointer, half, twice};
 use app_details::details::battle::{
     ATTACKER_WON, BATTLE_TIME, BATTLE_WINDOW, CLOSE, DEFENDER_WON, DETAILS_TAB, HIDE_PANEL, Hit, Laid, Local, Look, MAP_TAB, PAUSE, PLAY, SHOW_PANEL, Side, key,
@@ -45,7 +45,13 @@ fn result(look: &Look<'_>, hour: i32) -> Option<Chip> {
 }
 
 fn sides(tokens: &Tokens) -> app_details::details::battle_pane::Sides<Color> {
-    app_details::details::land_battle::side_colours(tokens)
+    side_colours(tokens)
+}
+
+pub fn side_colours(tokens: &Tokens) -> [Color; 2] {
+    let attacker = tokens.series.slot(1).map(Into::into).unwrap_or_else(|| tokens.colour(ColourRole::Warning).into());
+    let defender = tokens.series.slot(0).map(Into::into).unwrap_or_else(|| tokens.colour(ColourRole::Accent).into());
+    [attacker, defender]
 }
 
 pub use crate::plate::plate;
@@ -141,7 +147,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
         b.rect(Key::of("battle result band"), rect, &RectStyle::fill(ink(c.button_band)).radius(pill).stroke(c.control_stroke, ink(c.control_line)));
         let dx = rect.x0 + c.tab_pad_x;
         b.rect(Key::of("battle result dot"), Rect::new(dx, rect.y0 + half(control - dot), dx + dot, rect.y0 + half(control + dot)), &RectStyle::fill(sides(tokens)[chip.side]).radius(half(dot)));
-        b.text(key(Hit::Result), Point::new(dx + dot + c.battle_dot_size, widget_data::ctx::baseline(rect.y0, control, &shaped)), &shaped, ink(ColourRole::TextPrimary));
+        b.text(key(Hit::Result), Point::new(dx + dot + c.battle_dot_size, widget_core::ctx::baseline(rect.y0, control, &shaped)), &shaped, ink(ColourRole::TextPrimary));
         hits.push((rect, Hit::Result));
         let when = chip.hour.map(widget_data::date::format_date_time);
         nodes.push(access::Node { key: key(Hit::Result), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: chip.label.to_owned(), value: when.clone(), bounds: rect });
@@ -171,12 +177,12 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
     };
     let room = (right - x).max(0.0);
     let title_shaped = shape(&title, f.title_font, Some(room));
-    b.text(key(Hit::Title), Point::new(x, widget_data::ctx::baseline(0.0, header.height(), &title_shaped)), &title_shaped, ink(f.title_ink));
+    b.text(key(Hit::Title), Point::new(x, widget_core::ctx::baseline(0.0, header.height(), &title_shaped)), &title_shaped, ink(f.title_ink));
     nodes.push(access::Node { key: key(Hit::Title), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: title, value: (!summary.is_empty()).then(|| summary.clone()), bounds: Rect::new(0.0, 0.0, right, header.y1) });
     let sx = x + title_shaped.width + f.title_gap;
     if !summary.is_empty() && sx < right {
         let shaped = shape(&summary, f.summary_font, Some(right - sx));
-        b.text(Key::of("battle header summary"), Point::new(sx, widget_data::ctx::baseline(0.0, header.height(), &shaped)), &shaped, ink(f.summary_ink));
+        b.text(Key::of("battle header summary"), Point::new(sx, widget_core::ctx::baseline(0.0, header.height(), &shaped)), &shaped, ink(f.summary_ink));
     }
 
     let game = arranged.game;
@@ -191,7 +197,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
     let note = held.battle_note().filter(|_| !look.picture);
     if let Some(note) = &note {
         let shaped = shape(note, TypeRole::Body, Some(game.width() - twice(f.header_pad_left)));
-        b.text(Key::of("battle game note"), Point::new(game.x0 + half(game.width() - shaped.width), widget_data::ctx::baseline(game.y0, game.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
+        b.text(Key::of("battle game note"), Point::new(game.x0 + half(game.width() - shaped.width), widget_core::ctx::baseline(game.y0, game.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
     }
     nodes.push(access::Node { key: key(Hit::Game), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: BATTLE_WINDOW.to_owned(), value: note, bounds: game });
 
@@ -205,7 +211,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
         b.rect(Key::of("battle pane edge"), edge, &RectStyle::fill(ink(ColourRole::Hairline)));
         if held.showing_unlinked_sinking() {
             let resolve = |slot: u32| (look.countries)(slot).map(|country| country.name);
-            let laid = naval_battle::lay_unlinked_sinking(&mut b, pane, &held.sinking, held.scroll, &resolve, tokens, text);
+            let laid = crate::sinking_paint::lay(&mut b, pane, &held.sinking, held.scroll, &resolve, tokens, text);
             content_height = laid.content_height;
             max_scroll = (laid.content_height - pane.height()).max(0.0);
             if let Some(retry) = laid.retry_rect {
@@ -246,12 +252,12 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
         if full {
             track = Rect::new(track.x0 + c.battle_knob_radius, transport.y0 + transport.height() * c.battle_narrow_date_ratio, track.x1 - c.battle_knob_radius, transport.y1);
         } else {
-            b.text(Key::of("battle date"), Point::new(track.x0, widget_data::ctx::baseline(transport.y0, transport.height(), &date_shaped)), &date_shaped, ink(ColourRole::TextPrimary));
+            b.text(Key::of("battle date"), Point::new(track.x0, widget_core::ctx::baseline(transport.y0, transport.height(), &date_shaped)), &date_shaped, ink(ColourRole::TextPrimary));
             let first = shape(&widget_data::date::format_day(span.first), TypeRole::Label, None);
             let last = shape(&widget_data::date::format_day(span.last), TypeRole::Label, None);
             let left = track.x0 + date_shaped.width.max(c.battle_date_width) + f.title_gap;
-            b.text(Key::of("battle first day"), Point::new(left, widget_data::ctx::baseline(transport.y0, transport.height(), &first)), &first, ink(ColourRole::TextTertiary));
-            b.text(Key::of("battle last day"), Point::new(track.x1 - last.width, widget_data::ctx::baseline(transport.y0, transport.height(), &last)), &last, ink(ColourRole::TextTertiary));
+            b.text(Key::of("battle first day"), Point::new(left, widget_core::ctx::baseline(transport.y0, transport.height(), &first)), &first, ink(ColourRole::TextTertiary));
+            b.text(Key::of("battle last day"), Point::new(track.x1 - last.width, widget_core::ctx::baseline(transport.y0, transport.height(), &last)), &last, ink(ColourRole::TextTertiary));
             track = Rect::new(left + first.width + f.title_gap + c.battle_knob_radius, transport.y0, track.x1 - last.width - f.title_gap - c.battle_knob_radius, transport.y1);
         }
         let mid = half(track.y0 + track.y1);
@@ -271,7 +277,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
         b.rect(Key::of("battle knob"), Rect::new(knob_x - knob, mid - knob, knob_x + knob, mid + knob), &RectStyle::fill(Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX)).radius(knob).stroke(rule, ink(c.control_line)));
         if full {
             let x = (knob_x - half(date_shaped.width)).clamp(play.x1 + f.title_gap, w - f.header_pad_left - date_shaped.width);
-            b.text(Key::of("battle date"), Point::new(x, widget_data::ctx::baseline(transport.y0, half(transport.height()), &date_shaped)), &date_shaped, ink(ColourRole::TextPrimary));
+            b.text(Key::of("battle date"), Point::new(x, widget_core::ctx::baseline(transport.y0, half(transport.height()), &date_shaped)), &date_shaped, ink(ColourRole::TextPrimary));
         }
         let scrub = Rect::new(track.x0 - knob, transport.y0, track.x1 + knob, transport.y1);
         focus_ring(&mut b, Hit::Scrub, scrub);
@@ -280,7 +286,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
     } else {
         let why = held.battle_note().unwrap_or_default();
         let shaped = shape(&why, TypeRole::Label, Some(track.width().max(0.0)));
-        b.text(Key::of("battle unplayable"), Point::new(track.x0, widget_data::ctx::baseline(transport.y0, transport.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
+        b.text(Key::of("battle unplayable"), Point::new(track.x0, widget_core::ctx::baseline(transport.y0, transport.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
     }
     let track = Rect::new(track.x0, transport.y0, track.x1, transport.y1);
     (b.finish(), Laid { hits, nodes, pane, controls: states, folds, track, content_height, max_scroll, wants })

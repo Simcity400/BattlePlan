@@ -16,6 +16,7 @@ pub const MONTH_NAMES: [&str; 12] = [
 ];
 pub const HOURS_PER_DAY: i32 = 24;
 pub const DAYS_PER_YEAR: i32 = 365;
+pub const DAYS_PER_WEEK: i32 = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct GameDate {

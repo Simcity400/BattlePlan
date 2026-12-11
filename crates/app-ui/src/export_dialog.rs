@@ -84,7 +84,6 @@ pub const SNAP: &str = "Snap To";
 pub const EXPORTING: &str = "Exporting";
 pub const SAVING: &str = "Saving The Finished Part";
 pub const MISSING: &str = "—";
-pub const SMALL_SCALE: f32 = 0.55;
 pub const PREVIEW_UNAVAILABLE: &str = "Preview Unavailable";
 pub const EXPORT_FAILED: &str = "Export Failed";
 pub const EXPORT_CANCELLED: &str = "Export Cancelled";
@@ -96,7 +95,6 @@ pub const EXPORTED_WITH_WARNINGS: &str = "Exported With Warnings";
 pub const MAP_AUDIO_UNAVAILABLE: &str = "Map Audio Unavailable";
 pub const NO_AUDIO_SOURCE: &str = "No Audio Source";
 pub const CROP_MAP_ONLY: &str = "Crop Is Map Only";
-const SECONDS_A_MINUTE: f64 = 60.0;
 
 pub use app_base::ui_types::ExportShown as Shown;
 
@@ -106,31 +104,7 @@ fn export(event: ExportEvent) -> Act {
 
 pub use app_base::export_meta::{crumbs, file_name, job_of};
 
-pub fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (at, ch) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
-}
-
-pub fn clock(seconds: f64) -> String {
-    let whole = seconds.max(0.0).round() as u64;
-    format!("{}:{:02}", whole / 60, whole % 60)
-}
-
-pub fn read_clock(text: &str) -> Option<f64> {
-    let text = text.trim();
-    let seconds = match text.split_once(':') {
-        Some((minutes, seconds)) => minutes.trim().parse::<f64>().ok()? * SECONDS_A_MINUTE + seconds.trim().parse::<f64>().ok()?,
-        None => text.parse::<f64>().ok()?,
-    };
-    (seconds.is_finite() && seconds > 0.0).then_some(seconds)
-}
+pub use app_state::export::{clock, grouped, read_clock};
 
 pub fn refused_title(why: &str) -> &'static str {
     match why {
@@ -138,10 +112,6 @@ pub fn refused_title(why: &str) -> &'static str {
         app_base::export_meta::NO_AUDIO_SOURCE => NO_AUDIO_SOURCE,
         _ => CROP_MAP_ONLY,
     }
-}
-
-pub fn small_text_percent(scale: f32) -> String {
-    format!("{}%", (scale * 100.0).round())
 }
 
 pub fn speed_for(seconds: f64, config: &ExportConfig, summary: &ScheduleSummary) -> Option<f64> {
@@ -176,7 +146,7 @@ fn remaining(ctx: &egui::Context, token: &app_state::machine::Token, frame: u32,
         return None;
     }
     let left = started.elapsed().as_secs_f64() * f64::from(frames - frame) / f64::from(frame);
-    Some(if left >= SECONDS_A_MINUTE { format!("about {} min left", (left / SECONDS_A_MINUTE).ceil()) } else { format!("about {} s left", left.ceil()) })
+    Some(app_state::export::time_left(left))
 }
 
 pub fn progress_text(progress: &Progress) -> (&'static str, String) {
@@ -194,7 +164,7 @@ pub fn fraction(progress: &Progress) -> Option<f32> {
 
 pub fn chip_text(progress: &Progress) -> String {
     match progress.phase {
-        Phase::Rendering if progress.frames > 0 => format!("{EXPORTING} {}%", (f64::from(progress.frame) * 100.0 / f64::from(progress.frames)).floor()),
+        Phase::Rendering if progress.frames > 0 => format!("{EXPORTING} {}%", app_state::export::done_percent(progress.frame, progress.frames)),
         _ => EXPORTING.to_owned(),
     }
 }
@@ -263,22 +233,14 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
         }
     };
     m.boxed(build::column(c.export_group_gap), |m| {
-        let outputs = [VIDEO, LOOP, PICTURE];
-        let selected = match config.output {
-            Output::Video => 0,
-            Output::Loop(_) => 1,
-            Output::Picture => 2,
-        };
-        if let Some(at) = m.segments(Id::new("export output"), &Segments::new(OUTPUT, &outputs, Some(selected)).full()) {
-            let output = match at {
-                0 => Output::Video,
-                1 => Output::Loop(app_state::export::LoopFormat::Gif),
-                _ => Output::Picture,
-            };
-            edit(ExportConfig { output, ..config });
+        let outputs = [(VIDEO, Output::Video), (LOOP, Output::Loop(app_state::export::LoopFormat::Gif)), (PICTURE, Output::Picture)];
+        let labels = outputs.map(|(label, _)| label);
+        let selected = outputs.iter().position(|(_, output)| std::mem::discriminant(output) == std::mem::discriminant(&config.output));
+        if let Some(at) = m.segments(Id::new("export output"), &Segments::new(OUTPUT, &labels, selected).full()) {
+            edit(ExportConfig { output: outputs[at].1, ..config });
         }
         let page = matches!(job.target, Target::Page(_));
-        let small = page_scale(f.app, job).filter(|scale| *scale < SMALL_SCALE);
+        let small = page_scale(f.app, job).filter(|scale| *scale < c.export_small_scale_ratio);
         let estimate = creator::estimate_of(f).and_then(Result::ok);
         group(m, SIZE, |m| {
             creator::tiles(m, job, &mut edit);
@@ -316,7 +278,7 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
                 });
             }
             if let Some(scale) = small {
-                let percent = small_text_percent(scale);
+                let percent = app_state::export::scale_percent(scale);
                 let shown = crate::components::Status::new(crate::components::StatusTone::Warning, SMALL_TEXT).quantity(&percent).action(USE_VIEWPORT).reason(SMALL_TEXT_REASON);
                 if m.status(Id::new("export small text"), &shown) == Some(crate::components::Press::Action) {
                     edit(ExportConfig { framing: Framing::Viewport, ..config });
@@ -463,10 +425,15 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
             if !map {
                 next(m);
                 let h = config.header;
-                let toggles = [(HEADER_TITLE, h.title), (HEADER_COUNTRY, h.country), (HEADER_PATH, h.path), (HEADER_TOTAL, h.total)];
+                let toggles: [(&str, bool, fn(&mut app_state::export::Header)); 4] = [
+                    (HEADER_TITLE, h.title, |h| h.title = !h.title),
+                    (HEADER_COUNTRY, h.country, |h| h.country = !h.country),
+                    (HEADER_PATH, h.path, |h| h.path = !h.path),
+                    (HEADER_TOTAL, h.total, |h| h.total = !h.total),
+                ];
                 let flipped = row(m, HEADER, None, |m| {
                     let mut flipped = None;
-                    for (at, (label, on)) in toggles.iter().enumerate() {
+                    for (at, (label, on, _)) in toggles.iter().enumerate() {
                         let kind = if *on { crate::components::Kind::Secondary } else { crate::components::Kind::Quiet };
                         let button = m.button_as(Id::new(("export header", at)), kind, crate::components::Size::Small, None, label, true);
                         button.widget_info(|| {
@@ -482,12 +449,7 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
                 });
                 if let Some(at) = flipped {
                     let mut header = h;
-                    match at {
-                        0 => header.title = !header.title,
-                        1 => header.country = !header.country,
-                        2 => header.path = !header.path,
-                        _ => header.total = !header.total,
-                    }
+                    (toggles[at].2)(&mut header);
                     edit(ExportConfig { header, ..config });
                 }
             }
@@ -695,11 +657,6 @@ fn head(m: &mut Menu<'_>, crumbs: &[String]) -> bool {
     })
 }
 
-fn megabytes(bytes: f64) -> String {
-    let mb = bytes / video_export::size_plan::MB;
-    if mb >= 10.0 { format!("{} MB", grouped(mb.round() as u64)) } else { format!("{mb:.1} MB") }
-}
-
 fn summary(job: &Job, shown: &Shown<'_>) -> String {
     let config = job.config;
     let sized = |summary: &ScheduleSummary| match config.output {
@@ -707,7 +664,7 @@ fn summary(job: &Job, shown: &Shown<'_>) -> String {
             let size = [config.width, config.height];
             let bytes = video_export::size_plan::uncapped_bytes(app_base::export_plan::quality(config.quality), size, config.fps.per_second(), summary.output_seconds, app_base::export_plan::audio_bps(&config));
             let bytes = config.size_limit.map_or(bytes, |limit| bytes.min(limit * video_export::size_plan::MB * video_export::size_plan::HEADROOM));
-            format!(" · {}", megabytes(bytes))
+            format!(" · {}", app_state::export::megabytes_estimate(bytes / video_export::size_plan::MB))
         }
         _ => String::new(),
     };

@@ -1,5 +1,5 @@
 use app_base::access::{Control, Node};
-use app_details::details::controls::{self, Icon};
+use crate::controls::{self, Icon};
 use chrome_controls::scene::{self, Live, Paint};
 use scene_marks::{Key, Point, Rect, SceneBuilder, TextMeasure};
 use scene_style::{FamilyStyles, Tokens};
@@ -62,7 +62,7 @@ impl<'a> Kit<'a> {
         }
         let shaped = self.text.shape(label, &self.tokens.type_scale.get(c.tab_font), Some(rect.width()));
         let x = rect.x0 + half(rect.width() - shaped.width).max(0.0);
-        b.text(key, Point::new(x, widget_data::ctx::baseline(rect.y0, rect.height(), &shaped)), &shaped, ink);
+        b.text(key, Point::new(x, widget_core::ctx::baseline(rect.y0, rect.height(), &shaped)), &shaped, ink);
         let node = Node { key, parent: None, role: egui::accesskit::Role::Tab, actionable: enabled, name: name.to_owned(), value: None, bounds: rect };
         (node, Control::selected(key, selected))
     }
@@ -75,7 +75,7 @@ impl<'a> Kit<'a> {
         let pad = c.widget_menu_row_pad_x;
         let glyph = c.widget_menu_icon_size;
         let shaped = self.text.shape(label, &self.tokens.type_scale.get(c.button_font), Some((rect.width() - pad - pad - glyph).max(0.0)));
-        b.text(key, Point::new(rect.x0 + pad, widget_data::ctx::baseline(rect.y0, rect.height(), &shaped)), &shaped, p.ink(c.row_ink));
+        b.text(key, Point::new(rect.x0 + pad, widget_core::ctx::baseline(rect.y0, rect.height(), &shaped)), &shaped, p.ink(c.row_ink));
         if selected {
             let (x1, cy) = (rect.x1 - pad, half(rect.y0 + rect.y1));
             widget_core::icons::draw_marks(b, key.child("check"), Rect::new(x1 - glyph, cy - half(glyph), x1, cy + half(glyph)), Icon::Check, p.ink(scene_style::ColourRole::Accent));
@@ -112,4 +112,12 @@ impl Align {
             Align::End => width,
         }
     }
+}
+
+pub fn panel(b: &mut scene_marks::SceneBuilder, key: scene_marks::Key, rect: scene_marks::Rect, radius: f32, stroke: f32, tokens: &scene_style::Tokens) {
+    use scene_marks::{Color, RectStyle};
+    use scene_style::ColourRole;
+    let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
+    b.rect(key.child("ground"), rect, &RectStyle::fill(ink(ColourRole::SurfaceCanvas)).radius(radius));
+    b.rect(key, rect, &RectStyle::fill(ink(ColourRole::GlassPanelFlat)).radius(radius).stroke(stroke, ink(ColourRole::HairlineStrong)));
 }

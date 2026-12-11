@@ -1,6 +1,7 @@
 pub mod calendar;
 pub mod picker;
 
+use widget_core::Resolve;
 use std::f32::consts::FRAC_PI_2;
 
 use egui::{Color32, CornerRadius, FontId, Margin, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};

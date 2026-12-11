@@ -4,25 +4,30 @@ use scene_style::FrameStyle;
 pub struct Natural {
     pub width: Option<f32>,
     pub height: Option<f32>,
+    pub typed: bool,
 }
 
 impl Natural {
-    pub const FILLS: Natural = Natural { width: None, height: None };
+    pub const FILLS: Natural = Natural { width: None, height: None, typed: false };
 
     pub fn size(width: f32, height: f32) -> Self {
-        Self { width: Some(width), height: Some(height) }
+        Self { width: Some(width), height: Some(height), typed: false }
     }
 
     pub fn tall(height: f32) -> Self {
-        Self { width: None, height: Some(height) }
+        Self { width: None, height: Some(height), typed: false }
     }
 
     pub fn wide(width: f32) -> Self {
-        Self { width: Some(width), height: None }
+        Self { width: Some(width), height: None, typed: false }
     }
 
     pub fn at(self, factor: f32) -> Self {
-        Self { width: self.width.map(|w| w * factor), height: self.height.map(|h| h * factor) }
+        Self { width: self.width.map(|w| w * factor), height: self.height.map(|h| h * factor), ..self }
+    }
+
+    pub fn typed(self) -> Self {
+        Self { typed: true, ..self }
     }
 }
 
@@ -38,11 +43,18 @@ pub struct Rules {
     pub title: scene_style::TypeRole,
     pub type_title: f32,
     pub column: f32,
+    pub stop: f32,
 }
 
 impl Rules {
     pub fn of(frame: &FrameStyle) -> Self {
-        Self { max: frame.fit_max_ratio, step: frame.fit_step_ratio, chart_max: frame.fit_chart_max_ratio, chart_power: frame.fit_chart_power_ratio, tile: (frame.fit_tile_width, frame.fit_tile_height), kept: frame.fit_kept_count as usize, spread: frame.fit_spread_ratio, title: frame.title_font, type_title: frame.fit_type_title_ratio, column: frame.column_max_width }
+        Self { max: frame.fit_max_ratio, step: frame.fit_step_ratio, chart_max: frame.fit_chart_max_ratio, chart_power: frame.fit_chart_power_ratio, tile: (frame.fit_tile_width, frame.fit_tile_height), kept: frame.fit_kept_count as usize, spread: frame.fit_spread_ratio, title: frame.title_font, type_title: frame.fit_type_title_ratio, column: frame.column_max_width, stop: f32::INFINITY }
+    }
+
+    pub fn typed_by(self, type_scale: &scene_style::TypeScale) -> Self {
+        let body = type_scale.get(scene_style::TypeRole::Body).size;
+        let stop = if body > 0.0 { type_scale.get(self.title).size * self.type_title / body } else { f32::INFINITY };
+        Self { stop: stop.max(1.0), ..self }
     }
 
     pub fn ideal(&self, natural: Natural, room: (f32, f32)) -> f32 {
@@ -56,7 +68,11 @@ impl Rules {
             None if tile > 0.0 => room / tile,
             None => 1.0,
         };
-        let ideal = axis(room.0, natural.width, self.tile.0).min(axis(room.1, natural.height, self.tile.1)).min(self.max);
+        let wide = match natural.width {
+            Some(need) if natural.typed && need > 0.0 && need <= room.0 => (room.0 / need).min(self.stop),
+            need => axis(room.0, need, self.tile.0),
+        };
+        let ideal = wide.min(axis(room.1, natural.height, self.tile.1)).min(self.max);
         if ideal.is_finite() { ideal.max(1.0) } else { 1.0 }
     }
 
@@ -86,6 +102,12 @@ impl Rules {
         let up = self.quantised(ideal - f32::midpoint(self.step, 0.0));
         if up > current { up } else { current }
     }
+}
+
+pub fn held(cx: &crate::Ctx<'_>) -> bool {
+    let rules = Rules::of(&cx.styles.frame);
+    let body = cx.tokens.type_scale.get(scene_style::TypeRole::Body).size;
+    body * (1.0 + rules.step) >= cx.tokens.type_scale.get(rules.title).size
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,7 +148,7 @@ impl Solve {
 mod tests {
     use super::*;
 
-    const RULES: Rules = Rules { max: 2.0, step: 0.0625, chart_max: 1.5, chart_power: 0.5, tile: (500.0, 250.0), kept: 3, spread: 1.5, title: scene_style::TypeRole::Title, type_title: 1.5, column: 2400.0 };
+    const RULES: Rules = Rules { max: 2.0, step: 0.0625, chart_max: 1.5, chart_power: 0.5, tile: (500.0, 250.0), kept: 3, spread: 1.5, title: scene_style::TypeRole::Title, type_title: 1.5, column: 2400.0, stop: 1.75 };
 
     #[test]
     fn content_scales_to_the_tighter_axis_up_to_the_ceiling_and_never_below_one() {
@@ -168,6 +190,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_typed_width_grows_no_further_than_its_type_and_every_other_size_keeps_its_factor() {
+        let sparse = Natural::size(400.0, 40.0);
+        assert_eq!(RULES.ideal(sparse, (1600.0, 900.0)), 2.0, "a sparse block that is not typed still reaches the ceiling");
+        assert_eq!(RULES.ideal(sparse.typed(), (1600.0, 900.0)), RULES.stop, "columns of text stop where their type stops, so the page gains no gaps between them");
+        assert_eq!(RULES.ideal(Natural::size(400.0, 600.0).typed(), (1600.0, 900.0)), 1.5, "a table its height holds back keeps the height's factor");
+        assert_eq!(RULES.ideal(sparse.typed(), (500.0, 300.0)), 1.25, "below the stop a tile scales as it did");
+        assert!((RULES.ideal(Natural::size(400.0, 4000.0).typed(), (1600.0, 900.0)) - (1600.0f32 / 500.0).powf(0.5).min(1.5)).abs() < 1e-5, "a typed list that scrolls keeps the chart curve");
     }
 
     #[test]

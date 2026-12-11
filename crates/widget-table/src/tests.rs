@@ -1263,6 +1263,62 @@ fn a_cut_ranked_table_says_which_of_its_rows_are_in_view_and_keeps_the_followed_
 }
 
 #[test]
+fn a_table_in_a_page_keeps_its_columns_at_their_content_and_a_top_n_shows_the_rows_the_page_holds() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let rules = widget_core::natural::Rules::of(&kit.styles.frame).typed_by(&kit.tokens.type_scale);
+    let laid = |m: TableModel, size: (f32, f32)| {
+        let mut p = table_panel();
+        p.resize(size);
+        p.set_model(widget_core::model::Valid::new(m).unwrap(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.patch();
+        p
+    };
+
+    let mut t = TableBuilder::new(1);
+    let stretch = t.who("stretch", "Stretch").pinned().id();
+    let figures: Vec<_> = ["Recorded", "Playing", "Paused", "Pauses", "Speed Changes"].iter().enumerate().map(|(k, label)| t.figure(&format!("v{k}"), label, Format::Integer).id()).collect();
+    let mut row = t.row("s").who(stretch, Who::named("16 Oct 1940"));
+    for &c in &figures {
+        row = row.value(c, known(9));
+    }
+    let one = t.build().unwrap().into_model();
+    let page = laid(one.clone(), (1600.0, 860.0));
+    let l = page.layout().unwrap();
+    assert!(page.fit() > 1.0 && page.fit() <= rules.stop, "a one-row table grows only as far as its type: {} past {}", page.fit(), rules.stop);
+    assert!(l.fit.content <= l.fit.natural + 1.0 && l.fit.content < 0.8 * l.body.width(), "its columns keep their content's width and the spare room stays after them: {} of {}", l.fit.content, l.body.width());
+    let tile = laid(one, (560.0, 280.0));
+    let l = tile.layout().unwrap();
+    assert!(tile.fit() < rules.stop && (l.fit.content - l.body.width()).abs() < 2.0, "a tile still spreads its spare room over its figures: {} of {} at {}", l.fit.content, l.body.width(), tile.fit());
+
+    let top = |n: u32| {
+        let mut t = TableBuilder::new(1);
+        let who = t.who("c", "Country").pinned().id();
+        let s = t.figure("s", "Score", Format::Integer).id();
+        t.sort(s, Direction::Descending).ranked().top(n);
+        for i in 0..40usize {
+            let k = format!("r{i:02}");
+            t.row(&k).who(who, Who::named(&format!("Country {i}")).art(Art::new(format!("flag:{k}"), &*k))).value(s, known((40 - i) as i64)).country(&k);
+        }
+        t.build().unwrap().into_model()
+    };
+    let shown = |p: &widget_core::Panel<TableFamily>| p.layout().unwrap().placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).count();
+    let said = |p: &widget_core::Panel<TableFamily>| TableFamily::in_view(p.model().unwrap(), p.state(), p.layout().unwrap()).and_then(|f| f.scope).map(|s| s.text);
+    let tile = laid(top(3), (560.0, 280.0));
+    assert_eq!(shown(&tile), 3, "a tile shows the player's three");
+    assert_eq!(said(&tile).as_deref(), Some("Top 3 Of 40 Countries"), "and its foot says the player's Top 3");
+    let page = laid(top(3), (1600.0, 860.0));
+    let l = page.layout().unwrap();
+    let n = shown(&page);
+    assert!(n > 3 && n < 40 && l.extent <= l.viewport + 0.5, "a page shows as many of the forty as it holds, whole and without scrolling: {n}, {} in {}", l.extent, l.viewport);
+    assert!(page.fit() <= rules.stop, "the rows it adds do not shrink the type: {}", page.fit());
+    assert_eq!(said(&page).as_deref(), Some(format!("Top {n} Of 40 Countries").as_str()), "the foot says how many the page shows");
+    let taller = laid(top(3), (1600.0, 1200.0));
+    assert!(shown(&taller) > n, "a taller page shows more: {} after {n}", shown(&taller));
+}
+
+#[test]
 fn a_table_scaled_to_its_frame_hides_and_compacts_nothing_it_shows_at_one() {
     let kit = Kit::new();
     let cx = kit.cx();

@@ -1,3 +1,4 @@
+use widget_core::Resolve;
 use std::sync::Arc;
 
 use scene_marks::{Color, Point, Rect, ShapedText, Tween};

@@ -42,19 +42,6 @@ pub fn fit(image: Image, [width, height]: scene_marks::ArtSize) -> Image {
     image.sized(size)
 }
 
-pub fn fitted(rect: egui::Rect, size: egui::Vec2) -> egui::Rect {
-    if size.x <= 0.0 || size.y <= 0.0 {
-        return rect;
-    }
-    let scale = (rect.width() / size.x).min(rect.height() / size.y);
-    egui::Rect::from_center_size(rect.center(), size * scale)
-}
-
-pub fn paint(painter: &egui::Painter, rect: egui::Rect, shield: Shield) {
-    let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-    painter.add(egui::epaint::RectShape::filled(fitted(rect, shield.size), egui::CornerRadius::ZERO, egui::Color32::WHITE).with_texture(shield.texture, whole));
-}
-
 struct Drawn {
     texture: egui::TextureHandle,
     width: u32,
@@ -176,16 +163,6 @@ mod tests {
         let resampled = fit(image(164, 52), [82, 52]);
         assert_eq!((resampled.width, resampled.height, resampled.rgba.len()), (82, 26, 82 * 26 * 4), "the composite is resampled to its fitted box");
         assert_eq!((fit(image(26, 104), [82, 52]).width, fit(image(26, 104), [82, 52]).height), (13, 52));
-        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(82.0, 52.0));
-        assert_eq!(fitted(rect, egui::vec2(82.0, 52.0)), rect);
-        let wide = fitted(rect, egui::vec2(164.0, 52.0));
-        assert_eq!(wide.width(), 82.0);
-        assert_eq!(wide.height(), 26.0);
-        assert_eq!(wide.center(), rect.center());
-        let tall = fitted(rect, egui::vec2(26.0, 104.0));
-        assert_eq!(tall.height(), 52.0);
-        assert_eq!(tall.width(), 13.0);
-        assert_eq!(fitted(rect, egui::Vec2::ZERO), rect);
     }
 
     #[test]

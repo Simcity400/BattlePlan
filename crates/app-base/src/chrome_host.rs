@@ -232,13 +232,13 @@ pub trait ChromeHost: PreparedPass {
     fn run(&mut self, shown: &Shown<'_>, events: Vec<egui::Event>, size: Pixels, pixels_per_point: f32, zoom: f32, dt: f64, focused: bool) -> Out;
     fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: Pixels, scale: (f32, f32), focused: bool) -> Out;
     fn main_rect(&self) -> Option<scene_marks::Rect>;
-    fn build_frame(&mut self, cx: &widget_data::Ctx<'_>, dt: f64, reduced: bool, s: f32, tier: scene_style::GlassTier) -> Option<BuiltFrame>;
+    fn build_frame(&mut self, cx: &widget_core::Ctx<'_>, dt: f64, reduced: bool, s: f32, tier: scene_style::GlassTier) -> Option<BuiltFrame>;
     fn has_menus(&self) -> bool;
     fn drawn_bounds(&self) -> Option<scene_marks::Rect>;
     fn campaign_flag(&self) -> Option<widget_data::art::Art>;
-    fn build_menus(&self, cx: &widget_data::Ctx<'_>, s: f32) -> (scene_marks::Build, Vec<(Arc<str>, scene_marks::ArtSize)>);
-    fn probe_frame(&self, cx: &widget_data::Ctx<'_>, s: f32, tier: scene_style::GlassTier) -> Vec<(FramePlane, scene_marks::Build)>;
-    fn probe_menus(&self, cx: &widget_data::Ctx<'_>, s: f32) -> scene_marks::Build;
+    fn build_menus(&self, cx: &widget_core::Ctx<'_>, s: f32) -> (scene_marks::Build, Vec<(Arc<str>, scene_marks::ArtSize)>);
+    fn probe_frame(&self, cx: &widget_core::Ctx<'_>, s: f32, tier: scene_style::GlassTier) -> Vec<(FramePlane, scene_marks::Build)>;
+    fn probe_menus(&self, cx: &widget_core::Ctx<'_>, s: f32) -> scene_marks::Build;
     fn usage_ask(&self) -> Option<UsageAsk>;
     fn inspect_ask(&self) -> Option<InspectAsk>;
     fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) -> Vec<wgpu::CommandBuffer>;

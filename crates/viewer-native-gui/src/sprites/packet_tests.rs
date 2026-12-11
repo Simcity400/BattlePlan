@@ -505,4 +505,6 @@ fn art_bounds_are_the_drawn_corners_clipped_to_the_scissor_and_placed_by_the_zoo
     drawn.exact.as_mut().unwrap().scissor = None;
     drawn.zoom = Some(crate::sprites::Zoom { pivot: [2., 2.], scale: 0.5, shift: [10., 0.] });
     assert_eq!(drawn.art_bounds(), Some([12., 2., 6., 6.]));
+    let zoom = drawn.zoom.unwrap();
+    assert_eq!(zoom.unpoint(zoom.point([14., 9.])), [14., 9.], "a point drawn by the zoom is found again where it was laid out");
 }

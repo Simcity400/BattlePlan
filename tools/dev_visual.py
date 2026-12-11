@@ -4,6 +4,9 @@ from pathlib import Path
 import tomllib
 
 
+GENERATED_TABLES = {"cfg(all())", "cfg(all(windows))", 'cfg(all(target_os = "linux"))'}
+
+
 def _register(root):
     workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
     return workspace.get("workspace", {}).get("metadata", {}).get("dev-app", {})
@@ -27,3 +30,33 @@ def separate_crates(root):
 def production_source(path: Path):
     return (path.suffix == ".rs" and not {"tests", "benches", "examples"}.intersection(path.parts)
             and path.name != "tests.rs" and not path.name.endswith("_tests.rs"))
+
+
+def workspace_graph(root):
+    workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    shared = workspace["workspace"].get("dependencies", {})
+    manifests = {}
+    for pattern in workspace["workspace"]["members"]:
+        for directory in root.glob(pattern):
+            manifest = directory / "Cargo.toml"
+            if manifest.is_file():
+                package = tomllib.loads(manifest.read_text(encoding="utf-8"))
+                manifests[package["package"]["name"]] = package
+    normal = {name: set() for name in manifests}
+    all_targets = {name: set() for name in manifests}
+    for name, manifest in manifests.items():
+        targets = manifest.get("target", {})
+        for cfg, scope in [(None, manifest), *targets.items()]:
+            for kind in ("dependencies", "build-dependencies", "dev-dependencies"):
+                if cfg in GENERATED_TABLES and kind == "dev-dependencies":
+                    continue
+                for alias, spec in scope.get(kind, {}).items():
+                    if isinstance(spec, dict) and spec.get("workspace"):
+                        spec = shared[alias]
+                    dependency = spec.get("package", alias) if isinstance(spec, dict) else alias
+                    if dependency not in manifests:
+                        continue
+                    all_targets[name].add(dependency)
+                    if kind != "dev-dependencies":
+                        normal[name].add(dependency)
+    return normal, all_targets

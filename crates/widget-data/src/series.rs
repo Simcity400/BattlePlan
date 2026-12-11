@@ -75,7 +75,7 @@ impl<'t> SeriesColours<'t> {
         self.recorded.sort_unstable_by_key(|c| c.0);
         self.recorded.dedup();
         for c in std::mem::take(&mut self.recorded) {
-            let drawn = Paint::Recorded(c).resolve(self.tokens);
+            let drawn = crate::model::cell::floored(c, self.tokens);
             let drawn = Srgb8::new(drawn.r(), drawn.g(), drawn.b());
             if !self.fixed.contains(&drawn) {
                 self.fixed.push(drawn);

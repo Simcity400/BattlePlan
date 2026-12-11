@@ -1,3 +1,4 @@
+use widget_core::Resolve;
 use proptest::prelude::*;
 use scene_marks::{Fades, Patch, Point, Rect, Role, Scene};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};

@@ -1,3 +1,4 @@
+pub mod access;
 pub mod add_widgets;
 pub mod aircraft;
 pub mod arrange;
@@ -26,7 +27,7 @@ pub mod theme_editor;
 pub mod theme_library;
 pub mod update_entry;
 
-pub(crate) use app_base::{access, catalogue, groups, header, map, map_settings, missing, popout, shield_flag, style, table_choices};
+pub(crate) use app_base::{catalogue, groups, header, map, map_settings, missing, popout, shield_flag, style, table_choices};
 pub(crate) mod dashboard {
     pub use app_base::chrome_host::preview;
 }
