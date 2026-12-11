@@ -624,6 +624,13 @@ fn ranged(view: &views::View) -> bool {
     RANGED.contains(&view.kind) && !FOLLOW_AND_PIN_VIEWS.contains(&(view.kind, view.view))
 }
 
+pub fn companion(view: &ViewRef) -> Option<ViewRef> {
+    let kin = kin(&view.kind);
+    let shown = kin.iter().find(|other| other.view == view.view)?;
+    let over_time = spans_time(shown.program);
+    kin.iter().find(|other| spans_time(other.program) != over_time).map(|other| view_ref(other))
+}
+
 fn spans_time(program: views::Program) -> bool {
     matches!(program, views::Program::TimeChart(_) | views::Program::Timeline(_) | views::Program::HistoryTable(_) | views::Program::HeatLanes(_) | views::Program::Log(_) | views::Program::Stamped(views::Stamped::Log(_)))
 }
@@ -741,6 +748,20 @@ mod tests {
         let chosen = std::collections::BTreeMap::from([("leader".to_owned(), OptionValue::Row(Some("2671469662825".into())))]);
         assert_eq!(super::header_rows_label(&dossier, &chosen, |_| None, None).as_deref(), Some(widget_data::missing::NOT_RECORDED));
         assert_eq!(super::header_rows_label(&dossier, &chosen, |_| Some("Fedor von Bock".to_owned()), None).as_deref(), Some("Fedor von Bock"));
+    }
+
+    #[test]
+    fn a_views_companion_is_its_kinds_first_view_across_the_line_between_one_hour_and_over_time() {
+        use app_state::layout::ViewRef;
+        let of = |kind: &str, view: &str| super::companion(&ViewRef { kind: kind.to_owned(), view: view.to_owned() }).map(|v| (v.kind, v.view));
+        let pair = |kind: &str, view: &str| Some((kind.to_owned(), view.to_owned()));
+        assert_eq!(of("air-superiority", "region"), pair("air-superiority", "timeline"), "a reading by region has its timeline below it");
+        assert_eq!(of("air-superiority", "timeline"), pair("air-superiority", "region"), "and a timeline has the reading at the hour");
+        assert_eq!(of("faction-strength", "race"), pair("faction-strength", "lines"));
+        assert_eq!(of("dockyard-spending", "parts"), pair("dockyard-spending", "months"), "a breakdown with months has them");
+        assert_eq!(of("war-contribution", "sides"), None, "a kind whose views are all at the hour has none");
+        assert_eq!(of("political-power-spending-breakdown", "parts"), None, "a mosaic is the same hour laid otherwise, not more of the reading");
+        assert_eq!(of("campaign-clock", "default"), None, "a kind of one view has none");
     }
 
     #[test]

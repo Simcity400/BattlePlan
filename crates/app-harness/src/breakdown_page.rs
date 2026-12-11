@@ -225,6 +225,7 @@ pub fn frame(shape: Shape, playing: bool) -> FrameContent {
         expand_note: None,
         counted: None,
         campaign: None,
+        pane: false,
     }
 }
 

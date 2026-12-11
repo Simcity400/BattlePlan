@@ -100,6 +100,7 @@ pub struct Presentation {
     pub root: Vec<String>,
     pub drill: Vec<String>,
     pub folded: Vec<String>,
+    pub pane: bool,
 }
 
 impl Presentation {
@@ -135,7 +136,7 @@ impl Cost {
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, expand: None, expand_key: None, expand_note: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new() }
+        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, expand: None, expand_key: None, expand_note: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false }
     }
 }
 

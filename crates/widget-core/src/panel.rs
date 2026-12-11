@@ -368,6 +368,9 @@ pub struct Panel<F: Family> {
     drawn_view: Option<frame::ViewDrawn>,
     offering: bool,
     scroll_due: Option<f32>,
+    reserve: Option<crate::natural::Reserve>,
+    whole: Option<Rect>,
+    band: Option<Rect>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -433,6 +436,9 @@ impl<F: Family> Panel<F> {
             drawn_view: None,
             offering: false,
             scroll_due: None,
+            reserve: None,
+            whole: None,
+            band: None,
         }
     }
 
@@ -510,6 +516,24 @@ impl<F: Family> Panel<F> {
 
     pub fn fit(&self) -> f32 {
         self.fit
+    }
+
+    pub fn companion_room(&self, gap: f32) -> Option<crate::natural::Reserve> {
+        let model = self.model.as_deref()?;
+        let layout = self.laid.as_ref().map(|laid| &laid.layout)?;
+        let natural = self.natural.filter(|_| !F::empty(model, layout))?;
+        crate::natural::Reserve::for_companion(self.whole?, natural, self.fit, gap)
+    }
+
+    pub fn set_reserve(&mut self, reserve: Option<crate::natural::Reserve>) {
+        if self.reserve != reserve {
+            self.reserve = reserve;
+            self.dirty = true;
+        }
+    }
+
+    pub fn band(&self) -> Option<Rect> {
+        self.band
     }
 
     pub fn solves(&self) -> u64 {
@@ -759,9 +783,18 @@ impl<F: Family> Panel<F> {
             let content = foot_content(&presented, &self.foot, share.as_deref(), shows, cx);
             (full, frame::foot_height(&content, cx))
         };
-        let foot_h = measured.min(full.height());
+        let foot_h = if self.frame.pane { 0.0 } else { measured.min(full.height()) };
         self.foot_height = foot_h;
-        let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
+        let whole = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
+        let (body, band) = match self.reserve {
+            Some(reserve) => {
+                let (body, band) = reserve.split(whole);
+                (body, Some(band))
+            }
+            None => (whole, None),
+        };
+        self.whole = Some(whole);
+        self.band = band;
         let laid = self.fitted(shows, body, cx);
         let drawn_view = match (&laid, self.model.as_deref()) {
             (Some(layout), Some(model)) => F::drawn_view(model, layout).map(|mut drawn| {

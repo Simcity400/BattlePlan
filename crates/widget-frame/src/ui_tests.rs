@@ -47,6 +47,7 @@ fn content() -> FrameContent {
         expand: None,
         counted: None,
         campaign: None,
+        pane: false,
     }
 }
 
@@ -93,6 +94,31 @@ fn the_header_collapses_in_its_four_stages_as_it_narrows() {
     let long = FrameContent { title: "Military Factory Spending".into(), ..content() };
     let squeezed = frame::layout(&long, 200.0, 300.0, true, &cx);
     assert!(squeezed.icon.is_none(), "the icon gives way only so that the title is not cut");
+}
+
+#[test]
+fn a_pane_is_headed_by_its_title_alone_and_sits_on_its_widgets_plate() {
+    crate::install();
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let draw = |c: &FrameContent| {
+        let l = frame::layout(c, 900.0, 300.0, true, &cx);
+        let mut out: Out<()> = Out::new();
+        frame::marks(c, &l, None, true, false, &cx, &mut out);
+        let (build, _) = out.finish();
+        let mut scene = Scene::new();
+        scene.reconcile(build, Fades::NONE);
+        (l, scene)
+    };
+    let widget = FrameContent { expand: Some(widget_core::Expand::Expand), ..content() };
+    let (l, scene) = draw(&widget);
+    assert!(!l.controls.is_empty() && scene.painted_bounds(scene_marks::Key::of(("frame", "glass"))).is_some(), "a widget has its controls and its plate");
+    let pane = FrameContent { pane: true, ..widget };
+    let (l, scene) = draw(&pane);
+    assert!(l.title.is_some(), "a pane is headed by its title");
+    assert!(l.controls.is_empty() && l.grip.is_none(), "and carries no control of its own: {:?}", l.controls.iter().map(|p| p.control).collect::<Vec<_>>());
+    assert!(scene.semantics().iter().all(|n| n.role != Role::Button), "nothing in it is a button");
+    assert_eq!(scene.painted_bounds(scene_marks::Key::of(("frame", "glass"))), None, "it draws no plate of its own, so it sits on its widget's");
 }
 
 #[test]

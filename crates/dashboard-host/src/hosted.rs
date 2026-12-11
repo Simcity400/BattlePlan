@@ -365,6 +365,7 @@ pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presenta
         expand_note: presentation.expand_note.clone(),
         counted: presentation.counted.clone(),
         campaign: presentation.campaign.clone(),
+        pane: presentation.pane,
     }
 }
 

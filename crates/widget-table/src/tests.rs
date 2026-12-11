@@ -1349,6 +1349,36 @@ fn a_table_in_a_page_keeps_its_columns_at_their_content_and_a_top_n_shows_the_ro
 }
 
 #[test]
+fn a_table_whose_rows_leave_its_page_empty_lends_the_room_below_and_its_rows_stay_where_they_were() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let laid = |m: TableModel| {
+        let mut p = table_panel();
+        p.resize((1600.0, 860.0));
+        p.set_model(widget_core::model::Valid::new(m).unwrap(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.patch();
+        p
+    };
+    let mut p = laid(scoreboard(1, &[("AAA", "Arvenia", known(3), known(4))]));
+    let gap = kit.styles.frame.body_pad_top;
+    let Some(room @ widget_core::natural::Reserve::Below(h)) = p.companion_room(gap) else { panic!("one row in a page lends the room under it: {:?}", p.companion_room(gap)) };
+    assert!(h > 400.0, "most of the page: {h}");
+    let before = p.layout().unwrap().placed.iter().map(|q| (q.key.clone(), q.top)).collect::<Vec<_>>();
+    let fit = p.fit();
+    p.set_reserve(Some(room));
+    p.rebuild(&cx, Fades::NONE);
+    let band = p.band().expect("the reserved room is a band");
+    let l = p.layout().unwrap();
+    assert!(l.body.y1 <= band.y0 + 0.5 && band.height() >= h - 0.5, "the table keeps the top and the band holds the rest: {:?} {band:?}", l.body);
+    assert_eq!(p.fit(), fit, "lending the room does not rescale the table");
+    assert_eq!(l.placed.iter().map(|q| (q.key.clone(), q.top)).collect::<Vec<_>>(), before, "its rows stay where they were");
+
+    let full = laid(big(40, 1, None));
+    assert!(!matches!(full.companion_room(gap), Some(widget_core::natural::Reserve::Below(_))), "a table its rows fill lends no room under them, only the width its few columns leave: {:?}", full.companion_room(gap));
+}
+
+#[test]
 fn a_band_of_stats_not_recorded_names_whole_stats_and_counts_the_rest() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);

@@ -500,6 +500,7 @@ pub struct FrameContent {
     pub expand_note: Option<String>,
     pub counted: Option<Scope>,
     pub campaign: Option<String>,
+    pub pane: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

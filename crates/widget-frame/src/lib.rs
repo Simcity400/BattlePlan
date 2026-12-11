@@ -228,7 +228,7 @@ struct Stage {
 }
 
 pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx: &Ctx<'_>) -> FrameLayout {
-    if let Some(shown) = content.exported {
+    if let Some(shown) = content.exported.or(content.pane.then_some(Exported { title: true, country: false })) {
         return exported_layout(content, shown, width, height, cx);
     }
     let f = &cx.styles.frame;
@@ -540,7 +540,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
     let full = cx.tokens.glass(GlassTier::Full, GlassSurface::Panel);
     let flat = cx.tokens.glass(GlassTier::Flat, GlassSurface::Panel);
     let radius = cx.radius(f.panel_radius);
-    for (i, layer) in full.shadow.iter().enumerate() {
+    for (i, layer) in full.shadow.iter().enumerate().filter(|_| !content.pane) {
         out.b.shadow(
             Key::of(("frame", "shadow", i)),
             panel,
@@ -548,24 +548,26 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             &Shadow { dx: layer.x, dy: layer.y, blur: layer.blur, spread: layer.spread, color: layer.colour.into() },
         );
     }
-    out.b.glass(
-        Key::of(("frame", "glass")),
-        panel,
-        radius,
-        &Glass {
-            tint: cx.tokens.colour(f.panel_tint).into(),
-            flat_tint: flat.tint.into(),
-            highlight: cx.ink(f.panel_highlight),
-            edge: cx.ink(f.panel_edge),
-            edge_width: full.edge_width,
-            blur: cx.styles.frame.panel_blur,
-            source: GlassSource::Backdrop,
-        },
-    );
+    if !content.pane {
+        out.b.glass(
+            Key::of(("frame", "glass")),
+            panel,
+            radius,
+            &Glass {
+                tint: cx.tokens.colour(f.panel_tint).into(),
+                flat_tint: flat.tint.into(),
+                highlight: cx.ink(f.panel_highlight),
+                edge: cx.ink(f.panel_edge),
+                edge_width: full.edge_width,
+                blur: cx.styles.frame.panel_blur,
+                source: GlassSource::Backdrop,
+            },
+        );
+    }
     let root = Key::of(("frame", "region"));
     out.b.node(Node::new(root, Role::Region, panel).name(content.title.clone()));
     out.set_root(root);
-    let bare = content.exported.is_some();
+    let bare = content.exported.is_some() || content.pane;
     if f.show_header_rule && content.exported.is_none_or(|e| e.title || e.country) {
         out.b.rect(Key::of(("frame", "header", "rule")), Rect::new(0.0, f.header_height - cx.hairline(), l.width, f.header_height), &RectStyle::fill(cx.ink(f.header_rule)));
     }

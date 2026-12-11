@@ -407,6 +407,7 @@ pub fn frame(kind: HeatKind, playing: bool) -> FrameContent {
         expand_note: None,
         counted: None,
         campaign: None,
+        pane: false,
     }
 }
 

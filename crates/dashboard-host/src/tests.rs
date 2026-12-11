@@ -1187,6 +1187,7 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
         campaign: None,
         root: Vec::new(),
         drill: Vec::new(),
+        pane: false,
     };
     page.set_presentation(0, presentation.clone());
     page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
