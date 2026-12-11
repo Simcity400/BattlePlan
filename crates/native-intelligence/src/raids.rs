@@ -19,7 +19,7 @@ pub const SUCCEEDED: u32 = 1;
 
 pub static RAIDS: Descriptor = Descriptor {
     name: "intelligence.raids",
-    version: 4,
+    version: 3,
     title: "Raid tally by country",
     shape: Shape::Series,
     key: "(raider_slot << 32) | part: the raiding country's slot as the raid records it (the slot of world.countries' TAG#slot rows, which give its name, colour and flag); part 0 counts raids launched, part 1 raids that succeeded",
@@ -27,20 +27,20 @@ pub static RAIDS: Descriptor = Descriptor {
         ColumnSpec::new(
             "launched",
             CellKind::Value,
-            "Raids the country launched, each counted once when it is first seen under way or travelling: the game keeps every raid a country made in its list, ended ones too, so a raid that ended before the recording began or in hours it did not read is counted from the list at the next whole read",
+            "Raids the country launched, each counted once when it is first seen under way or travelling, from the start of the recording's branch; after a gap or an hour Raids is not complete the count carries on as a lower bound naming that break, since raids in hours the recording did not see cannot be counted",
         )
         .label("Launched"),
         ColumnSpec::new(
             "succeeded",
             CellKind::Value,
-            "Raids the country launched that ended in success or critical success (limited success is not success), each counted once when it is first seen so ended, from the game's list of the country's raids as launched is",
+            "Raids the country launched that ended in success or critical success (limited success is not success), each counted once when it is first seen so ended, from the start of the recording's branch; carried across a break as a lower bound as launched is",
         )
         .label("Succeeded"),
     ],
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "The hour is dark while Raids is not complete or the recording has a gap; the counts carry across it, and the next read of the whole list counts what the break hid, since the game never removes a raid from a country's list; a raid seen on both sides of a break is counted once; a country held at the hour with no counted raid of a part is zero in that part (at least zero after a break), and a country neither held nor counted is absent; a raid whose phase or outcome is not recorded at an hour is not counted at that hour",
+    missing: "The hour is dark while Raids is not complete or the recording has a gap; the counts carry across it and every later count is at least its value, with the break as the reason; a raid seen on both sides of a break is counted once; a country held at the hour with no counted raid of a part is zero in that part (at least zero after a break), and a country neither held nor counted is absent; a raid whose phase or outcome is not recorded at an hour is not counted at that hour",
 };
 
 const RAID_FIELDS: [&str; 4] = ["parent_slot", "phase", "outcome", "travelled"];
@@ -184,9 +184,7 @@ impl Stream for Raids {
             return;
         }
         let mut changed: BTreeSet<u64> = BTreeSet::new();
-        let mut restored = false;
         if rows.whole || rows.moved {
-            restored = self.broken.take().is_some();
             let listed = rows.rows();
             let present: BTreeSet<u128> = listed.iter().map(|&(_, key)| key).collect();
             self.episodes.retain(|key, _| present.contains(key));
@@ -201,7 +199,7 @@ impl Stream for Raids {
                 self.see(&rows, slot, key, &mut changed);
             }
         }
-        let relist = self.out.lit() || restored;
+        let relist = self.out.lit();
         let shown: Vec<(u64, i64)> = if relist { self.counts.iter().map(|(&k, &v)| (k, v)).collect() } else { changed.iter().map(|k| (*k, self.counts.get(k).copied().unwrap_or_default())).collect() };
         for (key, count) in shown {
             let reading = self.reading(count);

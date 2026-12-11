@@ -71,8 +71,15 @@ fn read(part: u32) -> Part {
     Part(dataset_fixtures::series(&campaign(), registration, &instance), part)
 }
 
+fn at_least(read: &Part, hour: i32, key: u64) -> Option<i64> {
+    match read.at(hour, key) {
+        Held::AtLeast(count, why) if why.starts_with(SINCE_BREAK) && why.contains("not recorded") => Some(count),
+        other => panic!("the count of {key} at hour {hour} is a lower bound naming the first break: {other:?}"),
+    }
+}
+
 #[test]
-fn a_held_country_that_never_raided_has_raided_zero_times_before_and_after_a_break() {
+fn a_held_country_that_never_raided_has_raided_zero_times_and_at_least_zero_after_a_break() {
     use dataset::testing::holder;
     use replay_data::rows::TagNameRow;
     let written = recording(1, |synthetic, hour| {
@@ -88,7 +95,7 @@ fn a_held_country_that_never_raided_has_raided_zero_times_before_and_after_a_bre
     assert_eq!((launched.at(0, 2), succeeded.at(0, 2)), (Held::Value(0), Held::Value(0)), "a held country with no raid counted raided zero times, never Not recorded");
     assert_eq!(launched.at(0, 0), Held::Value(0), "a raid still preparing is not launched: zero so far");
     assert_eq!(launched.at(2, 0), Held::Value(1));
-    assert_eq!(launched.at(9, 2), Held::Value(0), "the game never removes a raid from a country's list, so the whole list read after a break says the country never raided");
+    assert!(matches!(launched.at(9, 2), Held::AtLeast(0, why) if why.starts_with(SINCE_BREAK)), "after a break the zero is at least zero: {:?}", launched.at(9, 2));
 
     let written = recording(1, |synthetic, hour| {
         snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 1, tag: b"KQA".to_vec() }, TagNameRow { number: 2, tag: b"KQB".to_vec() }, TagNameRow { number: 3, tag: b"KQC".to_vec() }]);
@@ -103,7 +110,7 @@ fn a_held_country_that_never_raided_has_raided_zero_times_before_and_after_a_bre
 }
 
 #[test]
-fn raids_launched_are_counted_once_per_raid_and_exactly_again_from_the_whole_list_after_a_break() {
+fn raids_launched_are_counted_once_per_raid_and_carried_across_a_break_as_at_least() {
     let read = read(raids::LAUNCHED);
     assert_eq!(read.at(0, 0), Held::Absent, "a raid still preparing is not launched");
     assert_eq!(read.at(1, 1), Held::Value(1), "a raid travelling is launched");
@@ -113,16 +120,16 @@ fn raids_launched_are_counted_once_per_raid_and_exactly_again_from_the_whole_lis
     assert_eq!(read.at(5, 0), Held::Value(2));
     assert_eq!(read.at(7, 1), Held::Value(1));
     assert!(matches!(read.dark(8), Some(Dark::Blind(why)) if why.contains("not recorded")));
-    assert_eq!(read.at(9, 0), Held::Value(3), "after an hour Raids is not complete the count carries on, and the whole list read again makes it exact, since the game keeps every raid in it");
-    assert_eq!(read.at(9, 1), Held::Value(1), "a country that raided before the break keeps its count");
-    assert_eq!(read.at(10, 0), Held::Value(3), "a raid whose phase goes back is a new raid, not yet launched");
-    assert_eq!(read.at(11, 0), Held::Value(4));
-    assert_eq!(read.at(12, 1), Held::Value(2), "a raid id taken by another raider is a new raid");
-    assert_eq!(read.at(12, 0), Held::Value(4));
+    assert_eq!(at_least(&read, 9, 0), Some(3), "after an hour Raids is not complete the count carries on, at least, never from nothing");
+    assert_eq!(at_least(&read, 9, 1), Some(1), "a country that raided before the break keeps its count as at least");
+    assert_eq!(at_least(&read, 10, 0), Some(3), "a raid whose phase goes back is a new raid, not yet launched");
+    assert_eq!(at_least(&read, 11, 0), Some(4));
+    assert_eq!(at_least(&read, 12, 1), Some(2), "a raid id taken by another raider is a new raid");
+    assert_eq!(at_least(&read, 12, 0), Some(4));
     assert!(matches!(read.dark(14), Some(Dark::Gap(_))));
-    assert_eq!(read.at(16, 1), Held::Value(2), "a raid under way on both sides of a gap is counted once");
-    assert_eq!(read.at(16, 0), Held::Value(4), "the count carries across a gap");
-    assert_eq!(read.at(29, 1), Held::Value(2));
+    assert_eq!(at_least(&read, 16, 1), Some(2), "a raid under way on both sides of a gap is counted once");
+    assert_eq!(at_least(&read, 16, 0), Some(4), "the count carries across a gap");
+    assert_eq!(at_least(&read, 29, 1), Some(2));
 }
 
 #[test]
@@ -132,7 +139,7 @@ fn raids_succeeded_count_success_and_critical_success_only() {
     assert_eq!(read.at(3, 0), Held::Value(1));
     assert_eq!(read.at(3, 1), Held::Absent, "a limited success is not a success");
     assert_eq!(read.at(6, 0), Held::Value(2));
-    assert_eq!(read.at(9, 0), Held::Value(2));
+    assert_eq!(at_least(&read, 9, 0), Some(2));
 }
 
 struct Hours {
