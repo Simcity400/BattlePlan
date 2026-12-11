@@ -795,7 +795,7 @@ fn text_tooltip_in(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, anc
     let max_width = c.text_tooltip_max_width.min((viewport.width() - c.text_tooltip_edge - c.text_tooltip_edge).max(c.text_tooltip_min_width));
     let pad_y = if compact { c.text_tooltip_compact_pad_y } else { c.text_tooltip_pad_y };
     let on = kit.floating();
-    let shape = crate::menu::Surface { id, label: "", order: egui::Order::Tooltip, padding: Vec2::new(c.text_tooltip_pad_x, pad_y), width: None, min_width: 0.0, max_height: None, interactable: false, scrim: false, radius: Some(c.overlay_radius), elevation: None };
+    let shape = crate::menu::Surface { id, label: "", order: egui::Order::Tooltip, padding: Vec2::new(c.text_tooltip_pad_x, pad_y), width: None, min_width: 0.0, max_height: None, interactable: false, scrim: false, radius: Some(c.overlay_radius), elevation: Some(c.tooltip_elevation) };
     let scope = PopoverScope::opened(held.is_none(), false);
     let place = |size: Vec2| tooltip_origin(c, anchor, surface, size, viewport);
     let _ = crate::menu::surface(ctx, &on, &shape, scope, opacity, place, |m| {
@@ -1203,7 +1203,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         interactable: false,
         scrim: false,
         radius: Some(c.tooltip_radius),
-        elevation: None,
+        elevation: Some(c.tooltip_elevation),
     };
     let place = |size: Vec2| tooltip_origin_above(c, pointer, anchor, within, size, viewport);
     let inner = (c.tooltip_max_width - c.tooltip_pad_x - c.tooltip_pad_x).max(0.0);
@@ -1533,6 +1533,9 @@ mod tests {
             out.textures_delta.clear();
         }
         let sheet = crate::menu::sheets(&ctx).into_iter().find(|sheet| sheet.id == egui::Id::new("causes card")).expect("the causes card is drawn");
+        assert_eq!(sheet.elevation, Some(kit.c.tooltip_elevation), "a hover card lifts by the tooltip's own, tighter elevation");
+        let reach = |role| tokens.elevation.get(role).iter().map(|layer| layer.y + layer.blur + layer.spread).fold(0.0, f32::max);
+        assert!(reach(kit.c.tooltip_elevation) < reach(scene_style::ElevationRole::Overlay), "a tooltip's shadow reaches less far than a menu's");
         let line_of = |words: &str| sheet.laid.items.iter().find(|placed| matches!(&placed.kind, crate::menu::Kind::Text { text, .. } if text == words)).map(|placed| placed.rect);
         let (first, second) = (line_of(paused).expect("the first cause is its own line"), line_of(partial).expect("the second cause is its own line"));
         assert!(second.y0 >= first.y1, "each cause of a coverage reason starts its own line: {first:?} {second:?}");

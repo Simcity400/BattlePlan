@@ -3164,6 +3164,7 @@
   "settingsModalHeaderHeight": 48,
   "settingsModalHeaderPadX": 20,
   "modalElevation": "elevation-modal",
+  "tooltipElevation": "elevation-tip",
   "settingsNavWidth": 248,
   "settingsNavCompactWidth": 184,
   "settingsNavPad": 12,
