@@ -260,7 +260,7 @@
   "foldRowCount": 2,
   "foldTipCount": 12,
   "unitMaxRatio": 0.3,
-  "font": "type-label",
+  "font": "type-key",
   "ink": "text-secondary",
   "hiddenInk": "text-tertiary",
   "sideWidth": 132,
@@ -381,7 +381,7 @@
   "paneGutter": 28,
   "paneTitleHeight": 26,
   "glyphSize": 14,
-  "rankFont": "type-micro",
+  "rankFont": "type-rank",
   "rankInk": {
    "role": "text-tertiary",
    "on": [
@@ -737,7 +737,7 @@
   "colour": "entity",
   "nameFont": "type-body",
   "valueFont": "type-data",
-  "rankFont": "type-micro",
+  "rankFont": "type-rank",
   "rankInk": {
    "role": "text-tertiary",
    "on": [
@@ -1143,7 +1143,7 @@
   "cellFontMinHeight": 20,
   "hoverMarkOpacity": 1,
   "nameFont": "type-ui",
-  "headFont": "type-label",
+  "headFont": "type-key",
   "cellFont": "type-label-strong",
   "cellCompactFont": "type-micro",
   "marginFont": "type-data",
