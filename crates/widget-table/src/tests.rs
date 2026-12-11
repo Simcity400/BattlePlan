@@ -386,9 +386,9 @@ fn sides(country: bool) -> TableModel {
     let labels = ["Participation", "Equipment", "Territory", "Air", "Naval", "Casualties", "Bombing", "Convoys", "Lend-Lease Out", "Lend-Lease In"];
     let cols: Vec<_> = labels.iter().enumerate().map(|(i, l)| t.figure_as(&format!("m{i}"), l, Format::Share, Kind::Share).priority(i as u16 + 1).id()).collect();
     t.sort(cols[0], Direction::Descending);
-    let left = t.pane("left", TextValue::Known(Text::new("Regional Defense Council of Aragon").unwrap()), None);
+    let left = t.pane("left", TextValue::Known(Text::new("Littoral Harbour Council of Vessin").unwrap()), None);
     let right = t.pane("right", TextValue::Known(Text::new("Nationalist Spain").unwrap()), None);
-    for (key, tag, named, pane) in [("ARA", "ARA", "Regional Defense Council of Aragon", left), ("SPA", "SPA", "Nationalist Spain", right), ("ITA", "ITA", "Kingdom of Italy", right)] {
+    for (key, tag, named, pane) in [("ARA", "ARA", "Littoral Harbour Council of Vessin", left), ("SPA", "SPA", "Nationalist Spain", right), ("ITA", "ITA", "Kingdom of Italy", right)] {
         let mut r = t.row(key).pane(pane).who(name, Who::named(named).art(Art::new(format!("flag:{tag}"), tag)));
         for c in &cols {
             r = r.value(*c, Value::known(Fixed::new(5_000, 4).unwrap()));
@@ -987,7 +987,7 @@ fn a_narrow_table_shows_a_countrys_name_whole_or_its_flag_alone_and_keeps_its_fi
     let equipment = t.text("equipment", "Equipment").keep().id();
     let amount = t.figure("amount", "On Market", Format::Integer).id();
     t.sort(amount, Direction::Descending);
-    t.row("FRA").who(seller, Who::named("Federative Republic of the Antilles")).label(equipment, "Basic Infantry Equipment").value(amount, known(27_800));
+    t.row("FRA").who(seller, Who::named("Associated Republic of the Lanterns")).label(equipment, "Basic Infantry Equipment").value(amount, known(27_800));
     let market = t.build().unwrap().into_model();
     for w in [380.0, 420.0, 460.0] {
         let l = draw(&kit, &market, None, &TableState::default(), body(w, 220.0)).layout;

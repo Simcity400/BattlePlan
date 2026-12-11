@@ -242,9 +242,9 @@ fn stack(overrides: &str) -> content_reader_defines::defines::Defines {
     defines
         .load(
             "common/defines/00_defines.lua",
-            b"NDefines = { NCountry = { COUNTRY_SCORE_MULTIPLIER = 1.0, ARMY_SCORE_MULTIPLIER = 0.15, \
-              NAVY_SCORE_MULTIPLIER = 1.0, AIR_SCORE_MULTIPLIER = 0.1, INDUSTRY_SCORE_MULTIPLIER = 1.0, \
-              PROVINCE_SCORE_MULTIPLIER = 0.1 } }",
+            b"NDefines = { NCountry = { COUNTRY_SCORE_MULTIPLIER = 1.0, ARMY_SCORE_MULTIPLIER = 0.35, \
+              NAVY_SCORE_MULTIPLIER = 1.0, AIR_SCORE_MULTIPLIER = 0.45, INDUSTRY_SCORE_MULTIPLIER = 1.0, \
+              PROVINCE_SCORE_MULTIPLIER = 0.25 } }",
         )
         .unwrap();
     defines.load("common/defines/mod.lua", overrides.as_bytes()).unwrap();
@@ -259,7 +259,7 @@ fn recorded(army: Option<i64>) -> GameScoreMultiplierRow {
         navy_raw: Some(0),
         air_raw: Some(0),
         industry_raw: Some(0),
-        land_raw: Some(10_000),
+        land_raw: Some(25_000),
         ..Default::default()
     }
 }

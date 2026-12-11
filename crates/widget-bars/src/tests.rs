@@ -713,7 +713,7 @@ fn split_names_grow_whole_in_a_wide_frame_while_the_bars_keep_their_reading_widt
     let kit = Kit::new();
     let cx = kit.cx();
     let st = &kit.styles.bars;
-    let long = "Regional Defense Council of Aragon";
+    let long = "Littoral Harbour Council of Vessin";
     let mut b = BarsBuilder::opponents(1, "Equipment Destroyed", Format::Integer);
     b.pair_row("r", Some((who(long, 1), known(1))), Some(("N", who("Nationalist Spain", 2), known(98))));
     let m = b.build().unwrap();
@@ -732,7 +732,7 @@ fn a_name_too_long_for_its_column_in_a_fitted_body_wraps_into_its_row_on_both_si
     let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale).type_capped(Scale::ONE, kit.styles.frame.title_font, kit.styles.frame.fit_type_title_ratio);
     let styles = FamilyStyles::at(scale);
     let cx = Ctx::new(&tokens, &styles, &kit.text, 0);
-    let long = "Regional Defense Council of Aragon";
+    let long = "Littoral Harbour Council of Vessin";
     let mut b = BarsBuilder::opponents(1, "Equipment Destroyed", Format::Integer);
     b.pair_row("r", Some((who(long, 1), known(1))), Some(("N", who(long, 2), known(98))));
     let m = b.build().unwrap();
@@ -3345,7 +3345,7 @@ fn a_two_sided_row_keeps_its_names_values_and_bars_apart_at_every_width() {
     let kit = Kit::new();
     let mut b = BarsBuilder::opponents(1, "Equipment Destroyed", Format::Share);
     let share = |permyriad: i128| Value::known(Fixed::new(permyriad, 4).unwrap());
-    b.pair_row("ARA", Some((Who::named("Regional Defense Council of Aragon", Paint::Series(1)).art(Art::new("flag:ARA", "ARA")), share(100))), Some(("SPA", Who::named("Nationalist Spain", Paint::Series(2)).art(Art::new("flag:SPA", "SPA")), share(9_800))));
+    b.pair_row("ARA", Some((Who::named("Littoral Harbour Council of Vessin", Paint::Series(1)).art(Art::new("flag:ARA", "ARA")), share(100))), Some(("SPA", Who::named("Nationalist Spain", Paint::Series(2)).art(Art::new("flag:SPA", "SPA")), share(9_800))));
     let m = b.build().unwrap();
     for w in [520.0, 420.0, 360.0, 300.0, 260.0, 220.0, 200.0] {
         let l = layout_of(&kit, &m, None, w, 160.0);
