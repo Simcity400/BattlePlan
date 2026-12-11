@@ -4180,6 +4180,19 @@ impl Shell {
                 presentation.expand_key = app_state::keys::expand_key(self.app.keymap(), expand == widget_core::Expand::Restore).map(|chord| chord.to_string());
                 presentation.expand_note = (cut == Some(*id)).then(|| crate::map::PANE_CUT.to_owned());
             }
+            let first = branch.extent.first;
+            let counted = self.readers.get(&role).and_then(|reader| reader.game_start(branch.id)).filter(|&start| first > start).map(|_| {
+                let (text, note) = dataset::counted::since_words(&widget_core::date::format_day(first));
+                widget_core::frame::Scope { text, note: Some(note) }
+            });
+            for placement in placements.iter() {
+                let reads = crate::catalogue::find(&placement.view).map(|view| view.reads).unwrap_or_default();
+                if let Some(presentation) = presentations.get_mut(&placement.id)
+                    && reads.iter().any(|read| dataset::counted::from_first_read(read.dataset.name))
+                {
+                    presentation.counted = counted.clone();
+                }
+            }
             for placement in placements.iter() {
                 let Some((spec, _)) = crate::catalogue::header_rows(&placement.view) else { continue };
                 let Some(choices) = spec.kind.choices() else { continue };

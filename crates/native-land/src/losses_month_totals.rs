@@ -42,7 +42,7 @@ pub const STACK: ParamSpec = ParamSpec {
 
 pub static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
     name: "land.losses-month-totals",
-    version: 5,
+    version: 7,
     title: "Army manpower losses of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month the log holds nothing for, for each slot held in it",
@@ -50,13 +50,60 @@ pub static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[STACK],
-    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a loss count not recorded makes its part's month not recorded with its reason; a combat log row with no recorded date makes every month of its country the log holds not recorded, and its current month is listed so; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; a slot held at an hour whose log holds nothing for that hour's month has one row with an empty part for it: zero, so far while the month runs, when the log was read without a break from the month's first day and NGame.COMBAT_LOG_MAX_MONTHS keeps a month past its end, otherwise not recorded with its reason, and not recorded once the month ends with its last hour unread; months before the branch began, and months the log held only in a gap, are not listed; the game writes only a combat a player's country fights in into the combat logs, so a slot that is neither the local player's nor another player's country at an hour the month was read, or at an hour CombatLogState or Players is not complete, has its empty month not recorded and its figures at least what the log held, with that reason",
+    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a loss count not recorded makes its part's month not recorded with its reason; a combat log row with no recorded date makes every month of its country the log holds not recorded, and its current month is listed so; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; a slot held at an hour whose log holds nothing for that hour's month has one row with an empty part for it: zero, so far while the month runs, when the log was read without a break from the month's first day and NGame.COMBAT_LOG_MAX_MONTHS keeps a month past its end, otherwise not recorded with its reason, and not recorded once the month ends with its last hour unread; months before the branch began, and months the log held only in a gap, are not listed; the game writes only a combat a player's country fights in into the combat logs, so a slot that is neither the local player's country (or, when there is none, the observed country LocalPlayer names) nor another player's at an hour the month was read, or at an hour Players is not complete or neither CombatLogState nor LocalPlayer names the viewing country, has its empty month not recorded and its figures at least what the log held, with that reason",
 };
 
-pub const LOGGING_INPUTS: [Input; 2] = [
+pub const LOGGING_INPUTS: [Input; 3] = [
     Input { table: TableId::CombatLogState, columns: &["viewing_country_raw"], keyed: false },
     Input { table: TableId::Players, columns: &["country"], keyed: false },
+    Input { table: TableId::LocalPlayer, columns: &["country", "observer_country"], keyed: false },
 ];
+
+pub struct Logging {
+    viewing: usize,
+    player: usize,
+    local: [usize; 2],
+}
+
+impl Default for Logging {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Logging {
+    pub fn new() -> Self {
+        Self {
+            viewing: fold::column(TableId::CombatLogState, "viewing_country_raw"),
+            player: fold::column(TableId::Players, "country"),
+            local: ["country", "observer_country"].map(|c| fold::column(TableId::LocalPlayer, c)),
+        }
+    }
+
+    pub fn countries(&self, state: &In<'_>, players: &In<'_>, local: &In<'_>) -> Option<Vec<u32>> {
+        if !players.complete() {
+            return None;
+        }
+        let operand = state.complete().then(|| state.rows().into_iter().find_map(|(row, _)| state.number(self.viewing, row))).flatten();
+        let viewing = match operand {
+            Some(raw) if raw > 0 => u32::try_from(raw).ok(),
+            _ => {
+                if !local.complete() {
+                    return None;
+                }
+                match local.rows().first() {
+                    None => None,
+                    Some(&(row, _)) => {
+                        let [country, observer_country] = self.local.map(|col| local.number(col, row).map(|raw| raw as u32));
+                        replay_data::rows::LocalPlayerRow { country: country?, observer_country: observer_country? }.viewing_country()
+                    }
+                }
+            }
+        };
+        let played = players.rows().into_iter().filter_map(|(row, _)| players.number(self.player, row)).filter_map(|raw| u32::try_from(raw).ok());
+        Some(viewing.into_iter().chain(played).collect())
+    }
+}
 
 pub const ARMY_INPUTS: [Input; 3] = [
     Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: false },
@@ -75,6 +122,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::CombatLogManpower, columns: &["date", "losses_0", "losses_1", "losses_2"], keyed: false },
         LOGGING_INPUTS[0],
         LOGGING_INPUTS[1],
+        LOGGING_INPUTS[2],
     ],
     stored: Stored::Chain,
     seed: Seed::BranchStart,
@@ -92,7 +140,7 @@ const GROUP_NOT_READ: &str = "The army's army group was not read at this hour";
 const GROUP_UNNAMED: &str = "The army group's name was not read at this hour";
 const INDEPENDENT_LABEL: &str = "Independent armies";
 const LAST_HOUR_UNREAD: &str = "The month's last hour was not read, so whether the combat log held anything for it is not known";
-const READ_LATE: &str = "The combat log was not read from the month's first day, so an army that fought in it and was disbanded before the recording read it may be missing";
+pub const READ_LATE: &str = "The combat log was not read from the month's first day, so an army that fought in it and was disbanded before the recording read it may be missing";
 const RETENTION_UNREAD: &str = "How long the game keeps its Combat Log is not known, so a month with no entries may have had some the game already deleted";
 pub const NOT_LOGGED: &str = "The game logs a battle only when a player's country fights in it, and no one played this country at an hour of this month, so its battles against countries the game runs are not counted";
 pub const LOGGING_UNREAD: &str = "Which countries the game logged battles for was not recorded at an hour of this month, so battles may be missing";
@@ -266,8 +314,7 @@ pub struct Armies {
     group_names: Kept<u64, Option<Arc<str>>>,
     link_col: usize,
     order_cols: [usize; 3],
-    viewing_col: usize,
-    player_col: usize,
+    logging: Logging,
 }
 
 const PLACED: u8 = handover::OWN + 3;
@@ -297,8 +344,7 @@ impl Armies {
             group_names: Kept::new(),
             link_col: fold::column(TableId::CountryLinks, "canonical_slot"),
             order_cols: ["is_army_group", "parent", "name"].map(|c| fold::column(TableId::OrdersGroups, c)),
-            viewing_col: fold::column(TableId::CombatLogState, "viewing_country_raw"),
-            player_col: fold::column(TableId::Players, "country"),
+            logging: Logging::new(),
         }
     }
 
@@ -326,13 +372,8 @@ impl Armies {
         a || b || c
     }
 
-    pub fn logged(&self, state: &In<'_>, players: &In<'_>) -> Option<BTreeSet<u32>> {
-        if !state.complete() || !players.complete() {
-            return None;
-        }
-        let viewing = state.rows().into_iter().filter_map(|(row, _)| state.number(self.viewing_col, row)).filter(|&raw| raw > 0);
-        let played = players.rows().into_iter().filter_map(|(row, _)| players.number(self.player_col, row));
-        Some(viewing.chain(played).filter_map(|raw| u32::try_from(raw).ok()).filter_map(|raw| self.links.rows.get(&raw).copied()).collect())
+    pub fn logged(&self, state: &In<'_>, players: &In<'_>, local: &In<'_>) -> Option<BTreeSet<u32>> {
+        Some(self.logging.countries(state, players, local)?.into_iter().filter_map(|raw| self.links.rows.get(&raw).copied()).collect())
     }
 
     fn remember(&mut self) {
@@ -586,15 +627,18 @@ impl Carried {
         self.published = Some(current);
         let since = *self.since.get_or_insert(hour);
         for (&(slot, month, _), (_, _, amount)) in rows.iter_mut() {
-            if let (Some(&code), Some(exact)) = (self.unlogged.get(&(slot, month)), amount.exact()) {
-                *amount = Value::partial(exact, reason(unlogged_reason(code)), Bound::AtLeast);
+            let Some(exact) = amount.exact() else { continue };
+            let late = since >= month_first_hour(month).saturating_add(HOURS_PER_DAY);
+            let why = if late { Some(READ_LATE) } else { self.unlogged.get(&(slot, month)).map(|&code| unlogged_reason(code)) };
+            if let Some(why) = why {
+                *amount = Value::partial(exact, reason(why), Bound::AtLeast);
             }
         }
         self.add_quiet(&mut rows, current, since, held);
         let mut live: BTreeMap<Group, bool> = BTreeMap::new();
         for (&(slot, month, _), (_, _, amount)) in &rows {
             if !self.frozen.contains_key(&(slot, month)) {
-                *live.entry((slot, month)).or_insert(true) &= amount.exact().is_some();
+                *live.entry((slot, month)).or_insert(true) &= amount.measured().is_some();
             }
         }
         let promote: Vec<Id> = self.open_rows.keys().copied().filter(|id| id.1 < current || !live.contains_key(&(id.0, id.1))).collect();
@@ -927,7 +971,7 @@ impl Fold for MonthTotals {
             self.carried.refuse(None);
             dirty = true;
         }
-        let logged = self.armies.logged(&at.input(6), &at.input(7));
+        let logged = self.armies.logged(&at.input(6), &at.input(7), &at.input(8));
         dirty |= self.carried.note_logged(at.hour, logged.as_ref(), held.holding());
         if dirty || self.carried.due(at.hour) || self.manpower.rows.values().any(|row| row.date.is_none()) {
             self.rebuild(held.holding(), at.hour);

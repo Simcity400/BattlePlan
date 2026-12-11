@@ -28,6 +28,7 @@ const FED: &[Output] = &[
     Output::State(TableId::DivisionCensus),
     Output::State(TableId::CombatLogState),
     Output::State(TableId::Players),
+    Output::State(TableId::LocalPlayer),
     Output::State(TableId::SimulationFeatures),
 ];
 
@@ -614,6 +615,38 @@ fn a_resume_in_the_middle_leaves_the_tables_a_run_never_stopped_leaves() {
     assert_eq!(stopped.dump(), unbroken.dump());
     assert_eq!(logged_stopped, logged_unbroken, "the sunk ships each hour logs");
     assert_eq!(logged_unbroken[3].keys().copied().collect::<Vec<_>>(), [sunk_key(GER, GER, b"Bismarck", -40)], "compared with the read before the resume");
+}
+
+fn land_of(run: &Run, country: u32) -> Option<Cell<'_>> {
+    run.cell(TableId::EquipmentLossCoverage, identity_key(country, country), 0)
+}
+
+#[test]
+fn with_no_local_player_the_game_logs_the_observed_country_and_the_players_never_every_country() {
+    let viewing = |raw: i32| set(TableId::CombatLogState, replay_data::rows::CombatLogStateRow { viewing_country_raw: raw, prune_observed: 1 });
+    let players = || set(TableId::Players, replay_data::rows::PlayerRow { country: GER, ..Default::default() });
+    let mut observed = Run::new();
+    let mut first = countries();
+    first.extend([viewing(-1), set(TableId::Players, replay_data::rows::PlayerRow { country: ENG, ..Default::default() }), set(TableId::LocalPlayer, replay_data::rows::LocalPlayerRow { country: 0, observer_country: GER })]);
+    observed.step(first);
+    observed.step(Vec::new());
+    let not_logged = number(i64::from(Coverage::NOT_LOGGED));
+    assert_ne!(land_of(&observed, GER), not_logged, "the observed country is logged");
+    assert_ne!(land_of(&observed, ENG), not_logged, "a human player's country is logged");
+
+    let mut alone = Run::new();
+    let mut first = countries();
+    first.extend([viewing(-1), players(), set(TableId::LocalPlayer, replay_data::rows::LocalPlayerRow { country: 0, observer_country: GER })]);
+    alone.step(first);
+    alone.step(Vec::new());
+    assert_eq!(land_of(&alone, ENG), not_logged, "a country no one plays or observes is not logged, never counted as every country");
+
+    let mut unread = Run::new();
+    let mut first = countries();
+    first.extend([viewing(-1), players(), unavailable(TableId::LocalPlayer, "local player not read")]);
+    unread.step(first);
+    unread.step(Vec::new());
+    assert_eq!(land_of(&unread, ENG), number(i64::from(Coverage::UNKNOWN)), "with no local player and the observed country not recorded, whom the game logged is not known");
 }
 
 #[test]

@@ -6,6 +6,7 @@ pub mod categories;
 pub mod chart_read;
 pub mod closed;
 pub mod commands;
+pub mod counted;
 pub mod countries;
 pub mod definitions;
 pub mod country_series;

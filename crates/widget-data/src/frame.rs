@@ -100,6 +100,20 @@ pub fn unsaid_part(text: &str) -> Option<&str> {
 }
 
 /// The foot's left slot as said: the scope, then Part Not Recorded once when a shown figure is a lower bound or read in part and the shown Total does not already say it, with the reason on the slot's note.
+pub fn counted_scope(scope: Option<&Scope>, counted: Option<&Scope>) -> Option<Scope> {
+    match (scope, counted) {
+        (scope, None) => scope.cloned(),
+        (None, Some(counted)) => Some(counted.clone()),
+        (Some(scope), Some(counted)) => Some(Scope {
+            text: format!("{} \u{b7} {}", scope.text, counted.text),
+            note: match (&scope.note, &counted.note) {
+                (Some(own), Some(said)) => Some(format!("{own}\n{said}")),
+                (own, said) => own.clone().or_else(|| said.clone()),
+            },
+        }),
+    }
+}
+
 pub fn said_scope(scope: Option<&Scope>, part: Option<&str>, total: Option<&Total>) -> Option<Scope> {
     let part = part.filter(|_| total.is_none_or(|t| t.lower().is_none()));
     match (scope, part) {
@@ -436,6 +450,7 @@ pub struct FrameContent {
     pub expand: Option<Expand>,
     pub expand_key: Option<String>,
     pub expand_note: Option<String>,
+    pub counted: Option<Scope>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -489,6 +504,19 @@ mod tests {
 
         let noted = Scope { text: "Since 1 Jan 1936".into(), note: Some(format!("Counted from the first save\n{gaps}")) };
         assert_eq!(said_scope(Some(&noted), Some(gaps), None).and_then(|s| s.note), noted.note, "a reason the scope's note already gives is not given twice");
+    }
+
+    #[test]
+    fn where_counting_began_is_said_once_after_the_scope_with_its_note() {
+        use super::{Scope, counted_scope};
+        let counted = Scope { text: "Counted Since 14 Apr 1939".into(), note: Some("The recording began on 14 Apr 1939".into()) };
+        assert_eq!(counted_scope(None, None), None);
+        assert_eq!(counted_scope(None, Some(&counted)), Some(counted.clone()), "a foot with no scope of its own says it alone");
+        let scope = Scope { text: "Top 10".into(), note: None };
+        assert_eq!(counted_scope(Some(&scope), None), Some(scope.clone()), "nothing is added when counting began with the campaign");
+        assert_eq!(counted_scope(Some(&scope), Some(&counted)), Some(Scope { text: "Top 10 \u{b7} Counted Since 14 Apr 1939".into(), note: counted.note.clone() }));
+        let noted = Scope { text: "Top 10".into(), note: Some("Two days unread".into()) };
+        assert_eq!(counted_scope(Some(&noted), Some(&counted)).and_then(|s| s.note).as_deref(), Some("Two days unread\nThe recording began on 14 Apr 1939"));
     }
 
     #[test]
