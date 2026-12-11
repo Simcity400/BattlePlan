@@ -460,6 +460,15 @@ pub enum GalleryColumns {
     Three,
 }
 
+impl GalleryColumns {
+    pub fn count(self) -> usize {
+        match self {
+            Self::Two => 2,
+            Self::Three => 3,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CatalogueView {

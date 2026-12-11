@@ -56,7 +56,7 @@ fn frame(index: u64, hour: i32, fraction: f64, participants: Vec<PlannedParticip
 }
 
 fn view() -> View {
-    View { area: Area { x: 0, y: 0, width: 320, height: 200 }, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false, apart: true, reveal: 0.0 }
+    View { area: Area { x: 0, y: 0, width: 320, height: 200 }, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false, apart: true, reveal: 0.0, text: 1.0 }
 }
 
 #[test]

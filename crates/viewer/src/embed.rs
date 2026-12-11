@@ -233,6 +233,7 @@ pub struct View {
     pub scrubbing: bool,
     pub apart: bool,
     pub reveal: f32,
+    pub text: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -612,6 +613,7 @@ impl Map {
         held.viewer.chrome_apart = view.apart;
         held.viewer.host_canvas = held.canvas;
         held.viewer.reveal_seconds = view.reveal;
+        held.viewer.text_scale = viewer_combat::TextScale(view.text);
         if let Some(sample) = view.sample {
             held.viewer.follow_sample(sample);
         }

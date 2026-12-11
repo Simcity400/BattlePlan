@@ -127,7 +127,7 @@ impl Pen<'_, '_> {
         let x = x - align.of(shaped.width);
         if self.visible(top, top + height) {
             let colour = self.ink(ink);
-            self.b.text(key, Point::new(x, widget_data::ctx::baseline(top, height, &shaped)), &shaped, colour);
+            self.b.text(key, Point::new(x, widget_core::ctx::baseline(top, height, &shaped)), &shaped, colour);
         }
         shaped.width
     }
@@ -364,7 +364,7 @@ pub fn lay(b: &mut SceneBuilder, rect: Rect, input: &Input<'_>, tokens: &Tokens,
         nodes: Vec::new(),
         wants: Vec::new(),
         card: None,
-        sides: app_details::details::land_battle::side_colours(tokens),
+        sides: crate::battle_paint::side_colours(tokens),
         overflow: held.overflow,
         expanded: &held.expanded,
         menu: None,

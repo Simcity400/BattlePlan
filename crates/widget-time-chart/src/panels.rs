@@ -1,3 +1,4 @@
+use widget_core::Resolve;
 use std::sync::Arc;
 
 use scene_marks::{BandEdges, BandStyle, Color, Key, Node, Point, Rect, RectStyle, Role as NodeRole, ShapedText, Stamp, Tween};

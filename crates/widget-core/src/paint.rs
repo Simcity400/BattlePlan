@@ -11,6 +11,25 @@ use crate::format::{Format, Formatted, format_shown};
 use crate::legend_at::LegendAt;
 use crate::out::Out;
 
+pub trait Resolve {
+    fn resolve(self, tokens: &scene_style::Tokens) -> Color;
+}
+
+impl Resolve for crate::model::Paint {
+    fn resolve(self, tokens: &scene_style::Tokens) -> Color {
+        use crate::model::Paint;
+        match self {
+            Paint::Recorded(c) => widget_data::model::cell::floored(c, tokens),
+            Paint::Series(slot) => tokens
+                .series
+                .slot(usize::from(slot) % tokens.series.len().max(1))
+                .map_or(Color::TRANSPARENT, Color::from),
+            Paint::Role(role) => tokens.colour(role).into(),
+            Paint::UnknownRole(_) => tokens.colour(ColourRole::Missing).into(),
+        }
+    }
+}
+
 pub fn ramp_id(kind: RampKind) -> RampId {
     match kind {
         RampKind::Sequential => RampId(0),
@@ -491,9 +510,10 @@ mod tests {
     use scene_marks::Color;
     use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 
-    use super::{Fold, LegendEntry, legend_fold};
+    use super::{Fold, LegendEntry, Resolve, legend_fold};
     use crate::ctx::Ctx;
     use crate::legend_at::LegendAt;
+    use crate::model::{Paint, UnknownRole};
     use crate::testing::MonoMeasure;
 
     #[test]
@@ -514,5 +534,67 @@ mod tests {
         let plain: Vec<LegendEntry> = entries.iter().map(|e| LegendEntry { size: None, ..e.clone() }).collect();
         let first = legend_fold(plain, width, Fold { lines: 1, open: false, named: 12 }, None, None, LegendAt::Top, &cx);
         assert_eq!(first.iter().map(|e| e.label.as_str()).collect::<Vec<_>>()[..2], ["Armour", "Support"], "keys without a size keep the order they come in");
+    }
+
+    #[test]
+    fn a_role_the_design_does_not_know_is_drawn_as_missing() {
+        let tokens = scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE);
+        let unknown = Paint::UnknownRole(UnknownRole::named("a-role-from-a-newer-design"));
+        assert_eq!(unknown.resolve(&tokens), Paint::Role(scene_style::ColourRole::Missing).resolve(&tokens));
+    }
+
+    #[test]
+    fn a_recorded_colour_resolves_through_the_mark_floor_of_its_scheme() {
+        use scene_style::{Mode, Scale, Srgb8, Theme, Tokens};
+        let grey = scene_marks::Color::rgba(0x3d, 0x3f, 0x40, 0xff);
+        let pale = scene_marks::Color::rgba(0xf4, 0xe8, 0x9a, 0xff);
+        for mode in [Mode::Dark, Mode::Light] {
+            let tokens = Tokens::resolve(Theme::built_in(mode), Scale::ONE);
+            for c in [grey, pale] {
+                let drawn = Paint::Recorded(c).resolve(&tokens);
+                let at = tokens.marks.contrast(Srgb8::new(drawn.r(), drawn.g(), drawn.b()));
+                assert!(at >= scene_style::mark_floor(), "{mode:?}: {c:?} drawn as {drawn:?} clears only {at:.2}");
+            }
+        }
+        let dark = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        assert_eq!(Paint::Recorded(pale).resolve(&dark), pale, "a colour already legible on its surface is drawn as recorded");
+    }
+
+    #[test]
+    fn a_widgets_series_keep_their_slots_colour_unless_one_already_shown_looks_like_it() {
+        use widget_data::series::SeriesColours;
+        use scene_style::{Mode, Scale, Theme, Tokens};
+        for mode in [Mode::Dark, Mode::Light] {
+            let tokens = Tokens::resolve(Theme::built_in(mode), Scale::ONE);
+            let ramp = &tokens.series;
+            let room = SeriesColours::room(&tokens);
+            assert!((7..=ramp.len()).contains(&room), "{mode:?}: {room} colours apart");
+            let mut book = SeriesColours::new(&tokens);
+            let dealt = book.deal((0..40u8).map(|s| (s, Paint::Series(s))));
+            let got: Vec<usize> = (0..40u8).filter_map(|s| dealt.get(&s).flatten()).map(usize::from).collect();
+            assert_eq!(got.len(), room, "{mode:?}: as many series as colours apart, the rest fold into Other");
+            for (n, &a) in got.iter().enumerate() {
+                assert!(got[n + 1..].iter().all(|&b| ramp.apart(a, b)), "{mode:?}: {a} looks like another shown slot");
+            }
+            assert_eq!((dealt.get(&0), dealt.get(&7)), (Some(Some(0)), Some(Some(7))), "{mode:?}: a slot apart from the rest keeps its own colour");
+            let mut two = SeriesColours::new(&tokens);
+            let shared = two.deal([("laws", Paint::Series(0)), ("ideas", Paint::Series(0))]);
+            assert_eq!(shared.get(&"ideas"), Some(Some(0)), "{mode:?}: of two series given one slot, the first by name keeps it");
+            assert!(shared.get(&"laws").flatten().is_some_and(|s| s != 0 && ramp.apart(0, usize::from(s))), "{mode:?}: and the other takes a colour apart from it");
+            assert_eq!(shared.paint(&"ideas", Paint::Series(0)), Some(Paint::Series(0)), "{mode:?}: a series is drawn in the slot it was dealt");
+            assert_eq!(shared.paint(&"unseen", Paint::Series(3)), Some(Paint::Series(3)), "{mode:?}: a series the deal never saw keeps its slot");
+
+            let country = Paint::Series(0).resolve(&tokens);
+            let mut mixed = SeriesColours::new(&tokens);
+            let met = mixed.deal([("GER", Paint::Recorded(country)), ("laws", Paint::Series(0)), ("ideas", Paint::Series(1))]);
+            assert_eq!(met.paint(&"GER", Paint::Recorded(country)), Some(Paint::Recorded(country)), "{mode:?}: a country keeps the game's colour");
+            let laws = met.paint(&"laws", Paint::Series(0)).map(|p| p.resolve(&tokens));
+            assert!(laws.is_some_and(|c| c != country && ramp.colours().iter().position(|r| Color::from(*r) == c).is_some_and(|at| ramp.apart(0, at))), "{mode:?}: a category steps away from a shown country it looks like, as from a category");
+            assert_eq!(met.paint(&"ideas", Paint::Series(1)), Some(Paint::Series(1)), "{mode:?}: a category apart from every shown country keeps its slot");
+
+            let mut full = SeriesColours::new(&tokens);
+            let folded = full.deal((0..40u8).map(|s| (s, Paint::Series(s))));
+            assert!((0..40u8).any(|s| folded.paint(&s, Paint::Series(s)).is_none()), "{mode:?}: a series past the ramp is drawn as Other, not in a colour another holds");
+        }
     }
 }

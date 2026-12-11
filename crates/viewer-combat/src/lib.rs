@@ -198,6 +198,15 @@ fn keep_list_order(next: &mut [(u64, Values)], shown: &[(u64, Values)]) {
     next.sort_by_key(|(unit, _)| rank[unit]);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextScale(pub f32);
+
+impl Default for TextScale {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
 #[derive(Default)]
 pub struct Window {
     air: air_menu::State,
@@ -389,6 +398,10 @@ impl Window {
     }
     pub fn set_playing(&mut self, playing: bool) {
         self.playing = playing;
+    }
+
+    pub fn set_text(&mut self, text: TextScale) {
+        self.gui.set_text(text);
     }
 
     pub fn set_strict(&mut self, strict: bool) {
@@ -1358,7 +1371,7 @@ pub struct Drawn {
     pub unfitted: bool,
 }
 impl Drawn {
-    fn zoom(&mut self, zoom: viewer_native_gui::sprites::Zoom) {
+    pub(crate) fn zoom(&mut self, zoom: viewer_native_gui::sprites::Zoom) {
         let rect = |rect: &mut [f32; 4]| *rect = zoom.rect(*rect);
         rect(&mut self.rect);
         self.areas.iter_mut().for_each(rect);

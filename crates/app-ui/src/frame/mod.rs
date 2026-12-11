@@ -451,7 +451,7 @@ impl Frame {
         self.view = Some((timeline.key, goal, shown));
     }
 
-    pub fn ease(&mut self, timeline: &Timeline, keep: f64, least: f64, follow: (f64, f64)) -> bool {
+    pub fn ease(&mut self, timeline: &Timeline, keep: f64, least: f64, follow: (f64, f64), snap: f64) -> bool {
         let mut goal = self.goal(timeline).within(timeline.extent, least);
         let (ahead, behind) = follow;
         let ahead_of = timeline.position > goal.from + goal.span() * ahead && goal.to < timeline.extent.last;
@@ -459,7 +459,7 @@ impl Frame {
             let span = goal.span();
             goal = line::View { from: timeline.position - span * behind, to: timeline.position - span * behind + span }.within(timeline.extent, least);
         }
-        let shown = self.view(timeline).within(timeline.extent, least).eased(goal, keep);
+        let shown = self.view(timeline).within(timeline.extent, least).eased(goal, keep, snap);
         self.view = Some((timeline.key, goal, shown));
         shown != goal
     }

@@ -573,6 +573,18 @@ pub(crate) enum MapHit {
     Blocked,
 }
 
+fn scaled_tooltip(position: viewer_native_gui::tooltip_state::TooltipPosition, combat::TextScale(scale): combat::TextScale) -> viewer_native_gui::tooltip_state::TooltipPosition {
+    use viewer_native_gui::tooltip_state::{Explicit, TooltipPosition};
+    let at = |point: [f32; 2]| point.map(|value| value / scale);
+    TooltipPosition {
+        point: at(position.point),
+        anchor: position.anchor.map(|anchor| match anchor {
+            Explicit::NavalWindow(rect) => Explicit::NavalWindow(rect.map(|value| value / scale)),
+            Explicit::At { at: point, below } => Explicit::At { at: at(point), below },
+        }),
+    }
+}
+
 fn prepared_naval_tooltip(
     report: &CounterReport,
     target: Option<MapHit>,
@@ -739,6 +751,7 @@ pub struct Viewer {
     pub(crate) host_canvas: Option<egui::Color32>,
     pub(crate) embedded: bool,
     pub(crate) reveal_seconds: f32,
+    pub(crate) text_scale: combat::TextScale,
     revealed_at: Option<f64>,
     apart_shapes: Vec<egui::epaint::ClippedShape>,
     flying: Option<(usize, viewer_models::ModelInstance)>,
@@ -1409,6 +1422,7 @@ impl Viewer {
             host_canvas: None,
             embedded: false,
             reveal_seconds: 0.0,
+            text_scale: combat::TextScale::default(),
             revealed_at: None,
             apart_shapes: Vec::new(),
             flying: None,
@@ -6467,6 +6481,7 @@ impl Viewer {
             let _other_cost = replay_frame::cpu::scope("frame.interface", Some("other"));
             let _combat_cost = replay_frame::cpu::scope("frame.interface.combat", Some("other"));
             self.combat.set_playing(self.playing);
+            self.combat.set_text(self.text_scale);
             let prepared = self.combat_prepared().map_err(|error| error.to_string())?;
             let combat_art = document.icons.lazy.version();
             let drawn = self
@@ -6880,10 +6895,15 @@ impl Viewer {
                             |province| format!("province:{province}"),
                         ),
                 );
+                let first = additions.quads.len();
                 let refused = match self.prepared_overlay.as_ref() {
-                    Some(prepared) => prepared.draw_tooltip(&now, &mut additions, text, anchor, extent, animation_time).map_err(|error| error.to_string())?,
+                    Some(prepared) => prepared.draw_tooltip(&now, &mut additions, text, scaled_tooltip(anchor, self.text_scale), extent.map(|side| side / self.text_scale.0), animation_time).map_err(|error| error.to_string())?,
                     None => [("the overlay is not laid out yet".to_owned(), 1)].into_iter().collect(),
                 };
+                if self.text_scale != combat::TextScale::default() {
+                    let zoom = viewer_native_gui::sprites::Zoom { pivot: [0.0; 2], scale: self.text_scale.0, shift: [0.0; 2] };
+                    additions.quads[first..].iter_mut().for_each(|quad| quad.zoom = Some(zoom));
+                }
                 self.shown_tooltip = (refused.is_empty()
                     && interface
                     && self.combat.tooltip_from_map())

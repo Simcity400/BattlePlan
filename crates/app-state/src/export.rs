@@ -225,6 +225,50 @@ pub fn megabytes_label(megabytes: f64) -> String {
     format!("{} MB", text.strip_suffix(".0").unwrap_or(&text))
 }
 
+const SECONDS_A_MINUTE: f64 = 60.0;
+
+pub fn megabytes_estimate(megabytes: f64) -> String {
+    if megabytes >= 10.0 { format!("{} MB", grouped(megabytes.round() as u64)) } else { format!("{megabytes:.1} MB") }
+}
+
+pub fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (at, ch) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub fn clock(seconds: f64) -> String {
+    let whole = seconds.max(0.0).round() as u64;
+    format!("{}:{:02}", whole / 60, whole % 60)
+}
+
+pub fn read_clock(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let seconds = match text.split_once(':') {
+        Some((minutes, seconds)) => minutes.trim().parse::<f64>().ok()? * SECONDS_A_MINUTE + seconds.trim().parse::<f64>().ok()?,
+        None => text.parse::<f64>().ok()?,
+    };
+    (seconds.is_finite() && seconds > 0.0).then_some(seconds)
+}
+
+pub fn time_left(seconds: f64) -> String {
+    if seconds >= SECONDS_A_MINUTE { format!("about {} min left", (seconds / SECONDS_A_MINUTE).ceil()) } else { format!("about {} s left", seconds.ceil()) }
+}
+
+pub fn scale_percent(scale: f32) -> String {
+    format!("{}%", (scale * 100.0).round())
+}
+
+pub fn done_percent(done: u32, of: u32) -> f64 {
+    (f64::from(done) * 100.0 / f64::from(of)).floor()
+}
+
 pub fn default_speed(from: i32, to: i32) -> f64 {
     (f64::from(to - from) / DEFAULT_LENGTH).ceil().max(MIN_DEFAULT_SPEED)
 }

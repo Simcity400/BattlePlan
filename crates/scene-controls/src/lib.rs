@@ -1,4 +1,5 @@
 pub mod chip;
+pub mod metrics;
 pub mod paint;
 pub mod state;
 

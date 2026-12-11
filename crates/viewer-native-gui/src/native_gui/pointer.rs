@@ -76,6 +76,13 @@ impl Input {
         self.map(|place| Some(place.local_at(origin, scale)))
     }
 
+    pub fn unzoomed(&self, zoom: Option<crate::sprites::Zoom>) -> Self {
+        let Some(zoom) = zoom else {
+            return self.clone();
+        };
+        self.map(|place| Some(Place { at: zoom.unpoint(place.at), clip: zoom.unpoint(place.clip) }))
+    }
+
     pub fn item(&self, holder: &Holder, place: [i32; 2]) -> Self {
         self.map(|at| at.item(holder, place))
     }

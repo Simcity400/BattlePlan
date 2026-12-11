@@ -62,6 +62,31 @@ class DevVisual(unittest.TestCase):
             self.assertEqual(drawing["check"](root, [path], set(), {}, {"runtime"}), [])
             self.assertIn("separate binary; remove the obsolete entry", drawing["check"](root, [path], set(), baseline, {"runtime"})[0])
 
+    def test_a_drawing_primitive_is_exempt_only_while_it_reads_no_dataset_and_names_no_screen(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "crates/kit/src/face.rs"
+            source.parent.mkdir(parents=True)
+            source.write_text('fn face(b: &mut SceneBuilder) { b.rect(key, r, style); let _ = "Every Country"; }\n'
+                              '#[cfg(test)]\nmod tests { const SHOWN: &str = "Library"; }\n')
+            path = source.relative_to(root)
+            primitives, foundations = {"kit": "faces"}, {"values": "plain values"}
+            graph = {"kit": {"values"}, "values": set(), "dataset": set(), "screens": set()}
+            titles = {"LIBRARY": "Library"}
+            problems = drawing["primitive_problems"]
+            self.assertEqual(problems(root, graph, set(), set(), titles, primitives, foundations), [])
+            self.assertEqual(drawing["check"](root, [path], set(), {}, set(), {"kit"}), [])
+            self.assertIn("drawing primitive; remove the obsolete entry",
+                          drawing["check"](root, [path], set(), {path.as_posix(): {"SceneBuilder.rect(": 1}}, set(), {"kit"})[0])
+            graph["values"].add("dataset")
+            self.assertIn("kit -> values -> dataset: a drawing primitive depends only on primitives and foundations",
+                          "\n".join(problems(root, graph, set(), set(), titles, primitives, foundations)))
+            graph["values"].clear()
+            source.write_text(source.read_text().replace("Every Country", "Open the Library"))
+            self.assertIn("face.rs:1: names the screen 'Library'", "\n".join(problems(root, graph, set(), set(), titles, primitives, foundations)))
+            self.assertIn("not also a registered visual leaf", "\n".join(problems(root, graph, {"kit"}, set(), titles, primitives, foundations)))
+            self.assertIn("gone: named in", "\n".join(problems(root, graph, set(), set(), titles, {**primitives, "gone": "?"}, foundations)))
+
     def test_registration_optimisation_and_intervening_crates_are_checked_independently(self):
         graph = {"app-dev": {"leaf", "dev-dylib-runtime"}, "dev-dylib-runtime": {"heavy"},
                  "heavy": set(), "leaf": set(), "shipping-app": {"leaf"}}

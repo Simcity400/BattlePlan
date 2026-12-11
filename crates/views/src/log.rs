@@ -13,6 +13,11 @@ use crate::{Beside, OptionKind, OptionSpec, OptionValue, Options, Side, Unset};
 
 pub const ROWS: u32 = 256;
 
+pub fn offset_for(seen: u64) -> u32 {
+    let step = u64::from(ROWS / 4).max(1);
+    u32::try_from((seen / step).saturating_sub(1) * step).unwrap_or(u32::MAX)
+}
+
 const NOT_LOG: &str = "This table reads a log window, and its source answered another kind";
 const WAITING: &str = "Waiting to find the chosen country's history";
 const NO_HOLDERS: &str = "The chosen country's history is not known";

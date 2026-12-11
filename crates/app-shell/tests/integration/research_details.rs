@@ -54,6 +54,7 @@ struct Bench {
 
 impl Bench {
     fn new(ppp: f32) -> Self {
+        app_shell::install();
         let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
         let text = Arc::new(TextSystem::bundled_only());
         let renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&text)).expect("renderer");

@@ -231,10 +231,7 @@ impl Projection for Logs {
     }
 }
 
-pub(crate) fn offset_for(seen: u64) -> u32 {
-    let step = u64::from(views::log::ROWS / 4).max(1);
-    u32::try_from((seen / step).saturating_sub(1) * step).unwrap_or(u32::MAX)
-}
+pub(crate) use views::log::offset_for;
 
 #[derive(Clone)]
 pub enum BuiltProgram {

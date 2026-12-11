@@ -212,12 +212,8 @@ impl Tooltip {
             say(&mut lines, why.clone());
         }
         for kind in self.unrecorded() {
-            let row = TipRow::new(kind.word(), TipValue::NotRecorded(Reason::from(crate::missing::unrecorded_part(kind))));
-            let why = row.value.why();
-            lines.push(Line::Row(row));
-            if let Some(why) = why {
-                say(&mut lines, why);
-            }
+            lines.push(Line::Row(TipRow::new(kind.word(), TipValue::Text(State::NotRecorded.words().to_owned()))));
+            say(&mut lines, Why { state: State::NotRecorded, reason: Reason::from(crate::missing::unrecorded_part(kind)) });
         }
         lines
     }
@@ -404,7 +400,7 @@ mod tests {
             Line::Row(row) => format!("{}: {}", row.label, row.value.why().map_or_else(|| format!("{:?}", row.value), |why| why.state.words().to_owned())),
             Line::Why(why) => why.reason.as_str().to_owned(),
         }).collect();
-        assert_eq!(&lines[2..], ["Name: Not Recorded", "This recording does not hold the name the game shows here"], "the kind is said once, after the rows, with its reason: {lines:?}");
+        assert_eq!(&lines[2..], ["Name: Text(\"Not Recorded\")", "This recording does not hold the name the game shows here"], "the kind says Not Recorded in words once, after the rows, with its reason: {lines:?}");
         let whole = Tooltip::new("Eliminate Guerrillas", None, Vec::new(), Rect::new(0.0, 0.0, 1.0, 1.0));
         assert!(whole.lines().is_empty(), "a card whose texts are whole says nothing of it");
     }

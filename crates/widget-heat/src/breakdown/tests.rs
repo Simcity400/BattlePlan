@@ -1,3 +1,4 @@
+use widget_core::Resolve;
 use scene_marks::Fades;
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use widget_core::model::{Codec, Model, Paint, RowKey, Valid};

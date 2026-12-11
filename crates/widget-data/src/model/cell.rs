@@ -44,18 +44,6 @@ pub enum Paint {
 }
 
 impl Paint {
-    pub fn resolve(self, tokens: &scene_style::Tokens) -> Color {
-        match self {
-            Paint::Recorded(c) => floored(c, tokens),
-            Paint::Series(slot) => tokens
-                .series
-                .slot(usize::from(slot) % tokens.series.len().max(1))
-                .map_or(Color::TRANSPARENT, Color::from),
-            Paint::Role(role) => tokens.colour(role).into(),
-            Paint::UnknownRole(_) => tokens.colour(ColourRole::Missing).into(),
-        }
-    }
-
     pub(crate) fn decode_with(r: &mut Reader<'_>, known: &[ColourRole]) -> Result<Self, CodecError> {
         let tag = r.u8()?;
         Ok(match pick(PAINTS, tag)? {
@@ -66,7 +54,7 @@ impl Paint {
     }
 }
 
-fn floored(c: Color, tokens: &scene_style::Tokens) -> Color {
+pub fn floored(c: Color, tokens: &scene_style::Tokens) -> Color {
     let srgb = tokens.marks.floored(scene_style::Srgb8::new(c.r(), c.g(), c.b()));
     Color::rgba(srgb.r, srgb.g, srgb.b, c.a())
 }
