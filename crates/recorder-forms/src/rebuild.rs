@@ -30,10 +30,11 @@ use crate::{Recorded, RecordedForms, Writer, form_name, instances, registration}
 
 pub const DEFAULT_CHUNK_HOURS: usize = 720;
 
-const MEMORY_BUDGET_MB: usize = 360;
+const MEMORY_BUDGET_MB: usize = 290;
 const MAX_LIGHT_BUCKET_MEM: usize = 28;
 const MAX_LIGHT_BUCKET_CPU: usize = 16;
-const ENGAGED_MEM_MB: usize = 260;
+const GROUP_BASE_MEM_MB: usize = 16;
+const ENGAGED_MEM_MB: usize = 240;
 const PROGRESS_STEP_HOURS: usize = 256;
 
 const UNPLACED: u32 = u32::MAX;
@@ -78,25 +79,31 @@ fn dedicated_priority(name: &str) -> usize {
 
 fn dataset_weight(name: &str) -> usize {
     match name {
-        "economy.trade-totals" | "economy.licence-totals" => 8,
-        "production.spending" | "production.produced" => 5,
-        "production.spending-months" | "economy.lend-lease-totals" | "research.tech" => 4,
+        "economy.trade-totals" | "economy.licence-totals" | "production.spending" => 8,
+        "production.produced" | "production.spending-months" | "economy.lend-lease-totals" | "research.tech" => 4,
         "wars.casualty-pairs" | "wars.casualty-totals" | "wars.contributions" => 2,
         _ => 1,
     }
 }
 
-fn memory_cost_mb(name: &str) -> usize {
+fn memory_cost_mb(name: &str, dedicated: bool) -> usize {
+    if dedicated {
+        return match name {
+            "land.equipment-losses-months" | "production.losses" | "politics.power-spending" => 145,
+            "land.leader-career" | "land.battle-details" => 135,
+            "land.losses-month-totals" => 120,
+            "production.spending-month-totals" => 100,
+            "production.spending" => 90,
+            "production.produced-models" => 85,
+            "production.lines" => 80,
+            "wars.casualty-breakdown" => 75,
+            _ => 60,
+        };
+    }
     match name {
-        "land.equipment-losses-months" => 165,
-        "land.losses-month-totals" => 115,
-        "production.losses" => 85,
-        "production.spending-month-totals" => 80,
-        "land.battle-details" | "land.leader-career" | "politics.power-spending" => 70,
-        "production.spending" => 60,
-        "production.produced-models" | "production.lines" => 50,
-        "wars.casualty-breakdown" => 40,
-        "production.produced" => 25,
+        "land.division-choices" | "land.service-record" | "land.battles-log" => 24,
+        "production.spending" | "economy.trade-totals" | "economy.licence-totals" => 14,
+        "production.produced" => 7,
         _ => 4,
     }
 }
@@ -762,6 +769,7 @@ struct LogTableStream {
     table: RecordedTable,
     tdir_idx: usize,
     cols: Vec<usize>,
+    kinds: Vec<Stored>,
     log: LogStream,
     standing_pos: usize,
     last_standing: Option<Standing>,
@@ -1084,7 +1092,10 @@ impl TableStream {
                     store.table(tidx)?.forget_run(lt.log_forgotten, count)?;
                     lt.log_forgotten = lt.log_appended;
                 }
-                let kinds = store.kinds(tidx).to_vec();
+                if lt.log.cur.is_none() && !lt.log.needs_load(hour) {
+                    return Ok(());
+                }
+                let kinds = &lt.kinds;
                 loop {
                     if lt.log.cur.is_none() {
                         lt.log.prepare(file, hour)?;
@@ -1240,9 +1251,19 @@ struct ShardWorker<'a> {
 }
 
 impl<'a> ShardWorker<'a> {
-    fn capture_hour(&mut self, store: &Store, hour: Hour, need: CaptureNeed, facts: &Facts, drop_live: bool) -> io::Result<()> {
-        let WorkerKind::Datasets { datasets, .. } = &mut self.kind else { return Ok(()) };
-        let entry = self.captured.entry(hour).or_default();
+    #[expect(clippy::too_many_arguments, reason = "capturing a checkpoint takes the worker kind, run id, captured map, live store, hour, need, facts, and drop flag")]
+    fn capture_hour(
+        kind: &mut WorkerKind,
+        run_id: RunId,
+        captured: &mut HashMap<Hour, HashMap<String, DatasetCheckpoint>>,
+        store: &Store,
+        hour: Hour,
+        need: CaptureNeed,
+        facts: &Facts,
+        drop_live: bool,
+    ) -> io::Result<()> {
+        let WorkerKind::Datasets { datasets, .. } = kind else { return Ok(()) };
+        let entry = captured.entry(hour).or_default();
         let mut replay_names: Vec<String> = Vec::new();
         let mut replay_regs: Vec<Registration> = Vec::new();
         let mut replay_folds: Vec<Folding> = Vec::new();
@@ -1263,7 +1284,7 @@ impl<'a> ShardWorker<'a> {
                 }
                 continue;
             }
-            let writer = if need.writer { snapshot_writer(dataset, self.run_id) } else { WriterSnapshot::None };
+            let writer = if need.writer { snapshot_writer(dataset, run_id) } else { WriterSnapshot::None };
             if fold_uses == 0 || dataset.withheld.is_some() || matches!(dataset.fold, Folding::Off) {
                 if drop_live {
                     dataset.fold = Folding::Off;
@@ -1290,6 +1311,7 @@ impl<'a> ShardWorker<'a> {
                         replay_regs.push(dataset.registration);
                         replay_folds.push(fold);
                     }
+                    drop(kept);
                     if ok {
                         replay_names.push(dataset.name.clone());
                         replay_counts.push(fold_uses);
@@ -1369,7 +1391,7 @@ impl<'a> ShardWorker<'a> {
         if hour < run_through
             && let Some(&uses) = self.capture_at.get(&hour)
         {
-            self.capture_hour(store, hour, uses, facts, false)?;
+            Self::capture_hour(&mut self.kind, self.run_id, &mut self.captured, store, hour, uses, facts, false)?;
         }
         Ok(())
     }
@@ -1385,10 +1407,10 @@ impl<'a> ShardWorker<'a> {
                 }
             }
         }
-        if let Some(&uses) = self.capture_at.get(&through) {
-            self.capture_hour(store, through, uses, facts, true)?;
-        }
         let shard = self.writer.finish(through)?;
+        if let Some(&uses) = self.capture_at.get(&through) {
+            Self::capture_hour(&mut self.kind, self.run_id, &mut self.captured, store, through, uses, facts, true)?;
+        }
         Ok((shard, self.seeded_ok, self.captured))
     }
 }
@@ -1483,7 +1505,12 @@ impl BudgetQueue {
             if state.pending.is_empty() {
                 return None;
             }
-            if let Some(idx) = state.pending.iter().position(|task| state.active == 0 || state.used + task.mem_mb <= self.limit) {
+            let idx = if state.active == 0 || state.used * 2 < self.limit {
+                state.pending.iter().position(|task| state.active == 0 || state.used + task.mem_mb <= self.limit)
+            } else {
+                state.pending.iter().rposition(|task| state.used + task.mem_mb <= self.limit)
+            };
+            if let Some(idx) = idx {
                 let task = state.pending.remove(idx);
                 state.used += task.mem_mb;
                 state.active += 1;
@@ -1546,7 +1573,7 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
             if is_dedicated_instance(spec.decl, &spec.instance) {
                 tasks.push(BucketTask {
                     id: 0,
-                    mem_mb: memory_cost_mb(spec.decl.name),
+                    mem_mb: memory_cost_mb(spec.decl.name, true),
                     cpu: dedicated_priority(spec.decl.name),
                     engaged: false,
                     forms: vec![spec],
@@ -1562,10 +1589,10 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
     let mut cur_mem = 0usize;
     let mut cur_cpu = 0usize;
     for spec in rest {
-        let mem = memory_cost_mb(spec.decl.name);
+        let mem = memory_cost_mb(spec.decl.name, false);
         let cpu = dataset_weight(spec.decl.name);
         if !cur.is_empty() && (cur_mem + mem > MAX_LIGHT_BUCKET_MEM || cur_cpu + cpu > MAX_LIGHT_BUCKET_CPU) {
-            tasks.push(BucketTask { id: 0, mem_mb: cur_mem.max(12), cpu: cur_cpu, engaged: false, forms: std::mem::take(&mut cur) });
+            tasks.push(BucketTask { id: 0, mem_mb: cur_mem + GROUP_BASE_MEM_MB, cpu: cur_cpu, engaged: false, forms: std::mem::take(&mut cur) });
             cur_mem = 0;
             cur_cpu = 0;
         }
@@ -1574,7 +1601,7 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
         cur_cpu += cpu;
     }
     if !cur.is_empty() {
-        tasks.push(BucketTask { id: 0, mem_mb: cur_mem.max(12), cpu: cur_cpu, engaged: false, forms: cur });
+        tasks.push(BucketTask { id: 0, mem_mb: cur_mem + GROUP_BASE_MEM_MB, cpu: cur_cpu, engaged: false, forms: cur });
     }
 
     tasks.sort_by(|a, b| {
@@ -1645,6 +1672,7 @@ fn run_bucket_all_runs<'a>(
         if let Some(handoff) = handoff {
             handoffs.insert(dir.run, handoff);
         }
+        recording_format::codec::release_thread_scratch();
     }
     Ok(())
 }
@@ -1869,10 +1897,12 @@ fn rebuild_bucket_run<'a>(
             };
             let tdir = &dir.tables[tdir_idx];
             if LOGS.contains(table) {
+                let kinds = store.kinds(table.index()).to_vec();
                 Ok(TableStream::Log(Box::new(LogTableStream {
                     table: *table,
                     tdir_idx,
                     cols: cols.clone(),
+                    kinds,
                     log: LogStream::new(tdir),
                     standing_pos: 0,
                     last_standing: None,
