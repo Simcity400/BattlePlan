@@ -804,6 +804,11 @@ impl Shared {
     pub fn compacted(&self) -> bool {
         self.compact.is_some()
     }
+
+    pub fn fewer(&self) -> Option<Shared> {
+        let decimals = self.decimals.filter(|d| *d > 0)?;
+        Some(Shared { decimals: Some(decimals - 1), ..*self })
+    }
 }
 
 struct Parts {

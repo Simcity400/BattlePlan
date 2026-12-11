@@ -209,6 +209,26 @@ pub(crate) fn printed(text: &widget_core::format::Formatted, value: Option<&widg
     }
 }
 
+fn fitted_form(model: &TableModel, column: usize, placed: &[usize], room: f32, compact: bool, sorted: bool, cx: &Ctx<'_>) -> Shared {
+    let st = &cx.styles.table;
+    let figure = cx.ty(if sorted { TypeRole::FigureStrong } else { st.figure_font });
+    let format = &model.columns()[column].format;
+    let items: Vec<(widget_core::format::Formatted, Option<widget_core::Value>)> = placed
+        .iter()
+        .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| (item.text().clone(), item.value().cloned())))
+        .collect();
+    let fits = |form: &Shared| items.iter().all(|(text, value)| cx.text.width(&printed(text, value.as_ref(), format, form), &figure) <= room);
+    let mut form = column_form(model, column, compact);
+    while !fits(&form) {
+        match form.fewer() {
+            Some(fewer) => form = fewer,
+            None if !compact => return fitted_form(model, column, placed, room, true, sorted, cx),
+            None => break,
+        }
+    }
+    form
+}
+
 fn widest_placed(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let figure = cx.ty(st.figure_font);
@@ -676,7 +696,8 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
             pinned_w = x + width;
         }
         let country_who = shown_who == Some(c);
-        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, names: names(c) && !flags_only.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c), form: column_form(model, c, compacted.contains(&c)) });
+        let form = if look.kind == Kind::Figure { fitted_form(model, c, placed, (width - lead - trail - st.cell_pad_x - st.cell_pad_x).max(0.0), compacted.contains(&c), sorted == Some(c), cx) } else { column_form(model, c, compacted.contains(&c)) };
+        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, names: names(c) && !flags_only.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || form.compacted(), form });
         x += width;
     }
     Fit { cols, rank_w, markers, content: x, pinned_w, hidden, squeezed, terse: false, natural }
