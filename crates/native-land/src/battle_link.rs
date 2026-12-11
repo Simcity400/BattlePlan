@@ -33,7 +33,7 @@ const MULTIPLE_LEAD_TAGS: &str = "More than one country held the attacker's plac
 
 pub static BATTLE_LINKS: Descriptor = Descriptor {
     name: "land.battle-links",
-    version: 2,
+    version: 3,
     title: "Land battle links",
     shape: Shape::Log,
     key: "One occurrence per land battle incarnation (land:<combat>:<start> or land:<combat>:<start>:<written>) in each stretch, indexed by combat handle for O(log T) lookup at any as-of hour",
@@ -334,6 +334,10 @@ impl LandBattleLinksFold {
 }
 
 impl Stream for LandBattleLinksFold {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
         if at.fresh {

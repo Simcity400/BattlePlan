@@ -330,7 +330,7 @@ pub(crate) fn opened(ongoing: &[bool]) -> Vec<bool> {
 }
 
 fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
-    let Replayed { runs, gaps, first, hour, dark } = replay(slice, hour)?;
+    let Replayed { runs, gaps, first, hour, dark } = replay(slice, hour).map_err(views::not_recorded)?;
     let countries = Labels::of(beside);
     let book = Book::of(beside);
     let wars = entries(&runs, &countries, hour);
@@ -421,7 +421,7 @@ struct CountryLane {
 }
 
 fn project_countries(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
-    let Replayed { runs, gaps, first, hour, dark } = replay(slice, hour)?;
+    let Replayed { runs, gaps, first, hour, dark } = replay(slice, hour).map_err(views::not_recorded)?;
     let countries = Labels::of(beside);
     let book = Book::of(beside);
     let wars = entries(&runs, &countries, hour);

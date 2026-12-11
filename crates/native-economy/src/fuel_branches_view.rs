@@ -33,12 +33,12 @@ fn figure(state: &State, row: usize, column: usize) -> Value {
 
 fn branch_bars(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let (slot, country) = chosen_slot(options, beside)?;
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| format!("economy.fuel-consumers holds no {key} column"));
-    let (name, paint, requested, received) = (col(dataset::NAME.key)?, col(dataset::PAINT.key)?, col(REQUESTED)?, col(RECEIVED)?);
+    let (name, paint, requested, received) = (col(dataset::NAME.key).map_err(views::not_recorded)?, col(dataset::PAINT.key).map_err(views::not_recorded)?, col(REQUESTED).map_err(views::not_recorded)?, col(RECEIVED).map_err(views::not_recorded)?);
     let format = fuel_format(options);
     let mut b = BarsBuilder::race(hour, "Received", format.clone());
     b.unit("Fuel Per Day").axis(AxisChoice::Off).tracks();
@@ -60,7 +60,7 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
         shown += 1;
     }
     b.caption(country, (shown == 0).then_some(NONE_REQUESTED));
-    widget_models::bars::linked(b.build().map_err(|e| e.to_string())?, DETAIL, |_| true).map_err(views::not_built)
+    widget_models::bars::linked(b.build().map_err(|e| e.to_string()).map_err(views::not_recorded)?, DETAIL, |_| true).map_err(views::not_built)
 }
 
 fn words(value: &Value, format: &Format) -> TextValue {

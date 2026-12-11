@@ -8,6 +8,7 @@ pub const BUSY: &str = "\u{2026}";
 pub const NOT_RECORDED: &str = "Not recorded";
 pub const RECORDING_GAP: &str = "Recording Gap";
 pub const READ_IN_PART: &str = "Read In Part";
+pub const SAVE_LOADED: &str = "Save Loaded";
 pub const NAME_NOT_RECORDED: &str = "Name Not Recorded";
 
 pub const AT_HOUR_NOT_RECORDED: &str = "not recorded at this hour";

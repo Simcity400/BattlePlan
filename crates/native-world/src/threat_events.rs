@@ -40,7 +40,7 @@ const NOT_A_FIGURE: &str = "Not recorded";
 
 pub static THREAT_EVENTS: Descriptor = Descriptor {
     name: "world.threat-events",
-    version: 2,
+    version: 3,
     title: "Threat events",
     shape: Shape::Log,
     key: "One occurrence for each threat source incarnation recorded in ThreatSources, born when first listed and amended when its final contribution changes or it leaves the list",
@@ -295,6 +295,10 @@ fn amount_cell(raw: Option<i64>) -> Cell {
 }
 
 impl Stream for ThreatEvents {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
         if at.fresh {
@@ -501,9 +505,7 @@ pub fn events_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     let added = t.figure("added", "Adds", added_fmt).id();
     let until = t.text("until", "Listed Until").id();
     t.title(THREAT_EVENTS.title);
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);

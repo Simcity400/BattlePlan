@@ -84,13 +84,13 @@ pub(crate) fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], af
 pub(crate) fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<(String, Labels, usize), views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     match beside.of(HOLDERS.dataset) {
-        None => return Err(NO_HOLDERS.to_owned().into()),
-        Some(Side::Without(why)) => return Err(why.to_string().into()),
-        Some(Side::Read(state)) if state.missing.is_some() => return Err(state.missing.as_deref().unwrap_or(UNREASONED).to_owned().into()),
+        None => return Err(views::not_recorded(NO_HOLDERS)),
+        Some(Side::Without(why)) => return Err(views::not_recorded(why)),
+        Some(Side::Read(state)) if state.missing.is_some() => return Err(views::not_recorded(state.missing.as_deref().unwrap_or(UNREASONED).to_owned())),
         Some(Side::Read(_)) => {}
     }
     let labels = Labels::of(beside);
-    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
     let country = match tenancy.countries(tag) {
         [] => return Err(views::common::country_absent()),
         [one] => *one,
@@ -440,7 +440,7 @@ fn blank_of(first: i32, hour: i32, open: &[ClippedRun], every: &[(i32, i32)], ho
 
 pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
     if !matches!(slice.window.base, Base::History { .. }) {
-        return Err(NOT_HISTORY.to_owned().into());
+        return Err(views::not_recorded(NOT_HISTORY));
     }
     let (tag, labels, country) = resolve_viewer(options, beside)?;
     let chosen_folders = if options.rows(FOLDERS_OPTION.name).is_empty() {
@@ -448,7 +448,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     } else {
         Some(views::choices::any(options, beside, &FOLDERS_OPTION)?)
     };
-    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
     let first = slice.window.first;
     let hour = hour.min(slice.through).max(first);
     let stints: Vec<(u32, i32, i32)> = tenancy
@@ -645,7 +645,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
     let target = hour.min(slice.through).max(first);
     let base = model.hour;
     let (tag, labels, country) = resolve_viewer(options, beside)?;
-    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
     let (open_slots, live_progress) = live_slots_for(beside, &tag);
     let stints: BTreeSet<u32> = tenancy
         .stints(country, first, target)

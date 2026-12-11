@@ -446,8 +446,8 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let gl = l.order.lines.iter().find(|x| x.id == id)?;
         let order::LineKind::Gap(from, through) = gl.kind else { return None };
         let run = crate::layout::run(model, from, through);
-        let kind = run.first()?.kind;
-        let rows = run.iter().map(|g| TipRow::new("Span", TipValue::Text(format_hour_span(g.first, g.last.min(model.hour))))).collect();
+        let (kind, ..) = crate::layout::gap_said(model, from, through)?;
+        let rows = run.iter().map(|g| TipRow::new(g.kind.label(), TipValue::Text(format_hour_span(g.first, g.last.min(model.hour))))).collect();
         let mut why: Vec<&str> = Vec::new();
         for g in run.iter().filter(|g| g.kind.gives_reason()) {
             if !why.contains(&g.reason.as_str()) {

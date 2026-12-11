@@ -57,15 +57,15 @@ pub fn decorated(options: &Options, state: &State, population: &Population, besi
     let kills = kills(beside);
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let (parent, name, template_col, counter, country, flag, level_col) = (
-        at(PARENT.key)?,
-        at("name")?,
-        at(TEMPLATE.key)?,
-        at("counter")?,
-        at("country")?,
-        at("flag")?,
-        at(LEVEL_NAME.key)?,
+        at(PARENT.key).map_err(views::not_recorded)?,
+        at("name").map_err(views::not_recorded)?,
+        at(TEMPLATE.key).map_err(views::not_recorded)?,
+        at("counter").map_err(views::not_recorded)?,
+        at("country").map_err(views::not_recorded)?,
+        at("flag").map_err(views::not_recorded)?,
+        at(LEVEL_NAME.key).map_err(views::not_recorded)?,
     );
-    let medals_col = at("medals")?;
+    let medals_col = at("medals").map_err(views::not_recorded)?;
     let absent = reason(ABSENT);
     let text = |row: usize, column: usize| match t.cell(row, column) {
         Cell::Text(text) => text.clone(),
@@ -99,7 +99,7 @@ pub fn decorated(options: &Options, state: &State, population: &Population, besi
     let awards_id = b.icons("awards", "Awards").unsortable().id();
     let level_id = b.text("experience", "Experience").id();
     let killed_id = b.figure(KILLED.key, KILLED.label, Format::Integer).absent(absent.clone()).id();
-    let casualties_col = at(CASUALTIES.key)?;
+    let casualties_col = at(CASUALTIES.key).map_err(views::not_recorded)?;
     let casualties_spec = &t.columns()[casualties_col];
     let casualties_id = b.figure(&casualties_spec.key, &casualties_spec.label, Format::Integer).absent(absent.clone()).id();
     b.sort(medals_id, Direction::Descending);

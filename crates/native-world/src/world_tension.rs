@@ -414,7 +414,7 @@ fn lines_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut
         gains,
         hour,
         |at, birth| step_threat_birth(at, birth, &lines.labels, filter.as_ref()),
-    ).map_err(Into::into)
+    ).map_err(views::not_recorded)
 }
 
 fn stack_lines(options: &Options, beside: &Beside<'_>) -> Lines {
@@ -435,11 +435,11 @@ fn stack_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut
 
 pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let t = &state.table;
-    let key_col = t.column(KEY).ok_or(NOT_SERIES_STATE)?;
-    let val_col = t.column(CONTRIBUTION.key).ok_or(NOT_SERIES_STATE)?;
+    let key_col = t.column(KEY).ok_or(NOT_SERIES_STATE).map_err(views::not_recorded)?;
+    let val_col = t.column(CONTRIBUTION.key).ok_or(NOT_SERIES_STATE).map_err(views::not_recorded)?;
     let mut by_slot: BTreeMap<u64, Value> = BTreeMap::new();
     for row in t.rows() {
         let Some(raw) = row.cells[key_col].int().map(|k| k as u64) else { continue };
@@ -833,7 +833,7 @@ mod tests {
                     },
                 ),
             }],
-            gaps: vec![dataset::log::Run { first: 0, last: 2, dark: Dark::Blind(Arc::from("Threat sources not recorded")) }],
+            gaps: vec![dataset::log::Run::new(0, 2, Dark::Blind(Arc::from("Threat sources not recorded")))],
             light: None,
             cost: dataset::log_read::Cost::default(),
         };

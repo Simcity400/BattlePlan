@@ -726,7 +726,7 @@ fn notice(model: &TableModel, order: &Ordered) -> Option<String> {
     let gaps = &model.spec().gaps;
     let unplaced: Vec<&Gap> = order.unplaced.iter().filter_map(|&g| gaps.get(usize::from(g))).collect();
     let (first, last) = unplaced.iter().map(|g| (g.first, g.last.min(model.hour))).reduce(|(a, b), (x, y)| (a.min(x), b.max(y)))?;
-    let kind = if unplaced.iter().all(|g| g.kind == Darkness::Blind) { Darkness::Blind } else { Darkness::Gap };
+    let kind = if unplaced.iter().all(|g| g.kind.is_marker()) { Darkness::Blind } else { Darkness::Gap };
     Some(format!("{} \u{b7} {}", kind.label(), format_date_range(first, last)))
 }
 
@@ -738,7 +738,7 @@ pub(crate) fn run(model: &TableModel, from: u16, through: u16) -> Vec<&Gap> {
         return vec![a];
     }
     let (lo, hi) = (a.first.min(b.first), a.last.max(b.last));
-    let mut run: Vec<&Gap> = gaps.iter().filter(|g| g.kind == Darkness::Blind && g.first >= lo && g.last <= hi).collect();
+    let mut run: Vec<&Gap> = gaps.iter().filter(|g| g.kind.is_marker() && g.first >= lo && g.last <= hi).collect();
     run.sort_by_key(|g| (g.first, g.last));
     run
 }
@@ -749,7 +749,7 @@ pub(crate) fn gap_said(model: &TableModel, from: u16, through: u16) -> Option<(D
     let run = run(model, from, through);
     let (first, last) = (run.first()?, run.last()?);
     let span = format_date_range(first.first, last.last.min(model.hour));
-    let kind = first.kind;
+    let kind = if run.iter().all(|g| g.kind == Darkness::Load) { Darkness::Load } else { first.kind.min_marker() };
     let words = match run.len() {
         1 => format!("{} \u{b7} {span}", kind.label()),
         n => format!("{} {n} Times \u{b7} {span}", kind.label()),
@@ -765,7 +765,7 @@ pub(crate) fn gap_said(model: &TableModel, from: u16, through: u16) -> Option<(D
 }
 
 pub(crate) fn is_marker(model: &TableModel, from: u16) -> bool {
-    model.spec().gaps.get(usize::from(from)).is_some_and(|g| g.kind == Darkness::Blind)
+    model.spec().gaps.get(usize::from(from)).is_some_and(|g| g.kind.is_marker())
 }
 
 /// A marker line: its words in the missing ink, then a hairline to the row's end, so it reads as a mark between rows and never as a row.
@@ -1503,7 +1503,7 @@ fn feed_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
     match l.kind {
         LineKind::Gap(from, through) => {
             let Some((kind, words, spoken)) = gap_said(model, from, through) else { return };
-            if kind == Darkness::Blind {
+            if kind.is_marker() {
                 marker_marks(&words, pane.x, pane.x + pane.width, p.height, g.cx, &mut p.marks);
             } else {
                 let gap = &model.spec().gaps[usize::from(from)];
@@ -1560,7 +1560,7 @@ fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             let Some((kind, words, spoken)) = gap_said(model, from, through) else { return };
             p.areas.push((TableTarget::of_line(&l.id), Rect::new(x0, 0.0, x1, height)));
             p.name = spoken;
-            if kind == Darkness::Blind {
+            if kind.is_marker() {
                 marker_marks(&words, x0, x1, height, cx, &mut p.marks);
                 return focus(g, l, x0, x1, height, p);
             }

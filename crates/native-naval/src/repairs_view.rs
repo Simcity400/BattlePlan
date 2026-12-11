@@ -25,8 +25,8 @@ fn summary(waiting: Option<i128>, used: Option<i128>, limit: Option<i128>) -> Op
 pub fn table(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
-    let c = columns(t, &["country", "parent", "name", "art", "strength", "priority", "dockyards", "limit", "waiting"], MISSING)?;
-    let ship = columns(t, &SHIP_KEYS, MISSING)?;
+    let c = columns(t, &["country", "parent", "name", "art", "strength", "priority", "dockyards", "limit", "waiting"], MISSING).map_err(views::not_recorded)?;
+    let ship = columns(t, &SHIP_KEYS, MISSING).map_err(views::not_recorded)?;
     let mine = chosen(t, c[0], tag)?;
     let is_country = |row: usize| !t.rows()[row].key.as_str().contains('/');
     let rows = tree(t, &mine, c[1], |row| !is_country(row));

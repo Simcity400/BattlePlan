@@ -37,9 +37,9 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
     let filtered = filter_country_rows(state, tag)?;
     let t = &filtered.table;
     let column = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
-    let (name, art, equipment, state_col, customisable) = (column(DESIGN_NAME.key)?, column(DESIGN_ART.key)?, column(EQUIPMENT.key)?, column(STATE.key)?, column(CUSTOMISABLE.key)?);
-    let (category, category_art, category_key) = (column(CATEGORY.key)?, column(CATEGORY_ART.key)?, column(CATEGORY_KEY.key)?);
-    let (cost, reliability, speed) = (column(COST.key)?, column(RELIABILITY.key)?, column(SPEED.key)?);
+    let (name, art, equipment, state_col, customisable) = (column(DESIGN_NAME.key).map_err(views::not_recorded)?, column(DESIGN_ART.key).map_err(views::not_recorded)?, column(EQUIPMENT.key).map_err(views::not_recorded)?, column(STATE.key).map_err(views::not_recorded)?, column(CUSTOMISABLE.key).map_err(views::not_recorded)?);
+    let (category, category_art, category_key) = (column(CATEGORY.key).map_err(views::not_recorded)?, column(CATEGORY_ART.key).map_err(views::not_recorded)?, column(CATEGORY_KEY.key).map_err(views::not_recorded)?);
+    let (cost, reliability, speed) = (column(COST.key).map_err(views::not_recorded)?, column(RELIABILITY.key).map_err(views::not_recorded)?, column(SPEED.key).map_err(views::not_recorded)?);
     let absent = reason(ABSENT);
     let value = |row: usize, at: usize| t.cell(row, at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
     let text = |row: usize, at: usize| match t.cell(row, at) {
@@ -49,7 +49,7 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
     let format = |at: usize| t.columns()[at].format.clone();
     let mut b = TableBuilder::new(hour);
     b.noun("Design", "Designs");
-    let (mio, mio_art) = (column(MIO.key)?, column(MIO_ART.key)?);
+    let (mio, mio_art) = (column(MIO.key).map_err(views::not_recorded)?, column(MIO_ART.key).map_err(views::not_recorded)?);
     let who = b.who("item", "Design").pinned().id();
     let company = b.mark(MIO.key, MIO.label).id();
     let cost_col = b.figure(COST.key, COST.label, format(cost)).unit("IC").priority(1).absent(absent.clone()).id();

@@ -25,7 +25,7 @@ const BETWEEN: OptionSpec = between(&[("touching", "Their Forces With Anyone"), 
 pub static READS: &[Read] = &[Read { dataset: &VOLUNTEERS, params: &[] }, LABELS];
 
 fn project(options: &Options, state: &dataset::State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, views::Blocked> {
-    let flows = views::flow::rates(state, COL_DIVISIONS, Some("part:"), NOT_RECORDED)?;
+    let flows = views::flow::rates(state, COL_DIVISIONS, Some("part:"), NOT_RECORDED).map_err(views::not_recorded)?;
     views::flow::project(&LOOK, &Chosen::of(options), flows, beside, hour, UNIT)
 }
 

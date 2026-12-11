@@ -317,7 +317,7 @@ pub(crate) fn id_after_slot(key: &str) -> Option<u64> {
 
 pub(crate) fn filter_country_rows(state: &State, tag: &str) -> Result<State, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let t = &state.table;
     fn owner_of(key: &str) -> &str {
@@ -336,7 +336,7 @@ pub(crate) fn filter_country_rows(state: &State, tag: &str) -> Result<State, vie
     let mut kept = Table::new(t.columns().to_vec());
     for i in rows {
         let row = &t.rows()[i];
-        kept.push(row.key.clone(), row.cells.clone()).map_err(|e| format!("{e:?}"))?;
+        kept.push(row.key.clone(), row.cells.clone()).map_err(|e| format!("{e:?}")).map_err(views::not_recorded)?;
     }
     Ok(State { table: kept, missing: None, population: state.population.clone() })
 }

@@ -203,9 +203,101 @@ fn a_line_converting_across_a_load_counts_on_and_is_at_least_what_was_recorded_w
     assert_eq!(cell(&whole[&7], key, "units"), &Cell::Value(Value::known(Fixed::integer(8))), "a line counted from its creation an hour after the recording began misses nothing, the units before the load are kept and the new run's are added");
     assert_eq!(cell(&whole[&7], key, "ic"), &ic(800_000));
     let missed = states(&loaded(true), Registration::Chain(&conversions::DATASET), &instance());
-    let at_least = |raw: i128, scale: u8| Cell::Value(Value::partial(Fixed::new(raw, scale).unwrap(), dataset::rows::reason(conversions::MISSED_AT_LOAD), Bound::AtLeast));
+    let mut unread = dataset::uncounted::Uncounted::new();
+    unread.gap(4);
+    let why = unread.since(1).expect("the hour no session read");
+    let at_least = |raw: i128, scale: u8| Cell::Value(Value::partial(Fixed::new(raw, scale).unwrap(), dataset::rows::reason(&why), Bound::AtLeast));
     assert_eq!(cell(&missed[&3], key, "units"), &Cell::Value(Value::known(Fixed::integer(4))), "before the load nothing was missed");
-    assert_eq!(cell(&missed[&7], key, "units"), &at_least(7, 0), "the hour the recording missed at the load makes the units a lower bound");
+    assert_eq!(cell(&missed[&7], key, "units"), &at_least(7, 0), "the hour the recording missed at the load makes the units a lower bound that names it");
     assert_eq!(cell(&missed[&7], key, "ic"), &at_least(700_000, 5));
     hands_over(&loaded(true), Registration::Chain(&conversions::DATASET), &instance()).unwrap();
+}
+
+fn line_output(line: u64, ordinal: u32, since: i32, purpose: OutputPurpose, observed: bool, units: i64) -> ProductionLineOutputRow {
+    ProductionLineOutputRow {
+        line,
+        ordinal,
+        country: KRR,
+        variant: NEW,
+        units,
+        since_hour: since,
+        observed_since_creation: observed,
+        exact: true,
+        spent_raw: Recorded::Value(Some(100_000 * units)),
+        purpose: Recorded::Value(purpose.raw()),
+        ..Default::default()
+    }
+}
+
+fn base_tables(s: &mut replay_journal::synthetic::Synthetic) {
+    snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+    snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR)]);
+    snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }]);
+    snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..Default::default() }]);
+    snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: TANKS, literal: b"zq_tank".to_vec() }]);
+    let design = |id, name: &str| VariantDefinitionRow { id, equipment_token: TANKS, archetype_token: TANKS, creator_link: KRR, display_name: name.as_bytes().to_vec(), ..Default::default() };
+    snapshot(s, TableId::VariantDefinitions, &[design(OLD, "Zeqq Tank Mk1"), design(NEW, "Zeqq Tank Mk2")]);
+    snapshot(s, TableId::ProductionLines, &[ProductionLineRow { handle: 501, country: KRR, variant: NEW, active_factories: 5, ..Default::default() }]);
+}
+
+#[test]
+fn a_line_that_began_converting_after_a_load_is_counted_from_its_creation_by_its_other_output() {
+    let recorded = dataset::testing::recording_runs(&[(0, 5), (5, 3)], |s, run, ordinal| {
+        base_tables(s);
+        let rows = if run == 0 {
+            vec![line_output(501, 0, 1, OutputPurpose::New, true, i64::from(ordinal))]
+        } else {
+            vec![line_output(501, 0, 5, OutputPurpose::New, false, 3), line_output(501, 1, 5, OutputPurpose::Converted, false, i64::from(ordinal) + 1)]
+        };
+        snapshot(s, TableId::ProductionLineOutput, &rows);
+        let sources = if run == 0 { Vec::new() } else { vec![source(501, 1, Some(OLD), 5 + ordinal as i32)] };
+        snapshot(s, TableId::ProductionLineConversions, &sources);
+    });
+    let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 4), (1, 5, 7)], span: Span::new(0, 7).unwrap(), witnessed: BTreeMap::new() };
+    let by_hour = states(&campaign, Registration::Chain(&conversions::DATASET), &instance());
+    let key = "KRR#0/t7/v1003/l501/v1001";
+    assert_eq!(cell(&by_hour[&7], key, "units"), &Cell::Value(Value::known(Fixed::integer(3))), "the line was read from its creation, so the conversions it began after the load miss nothing");
+    hands_over(&campaign, Registration::Chain(&conversions::DATASET), &instance()).unwrap();
+}
+
+fn load_at_the_parents_last_hour(handed: i32) -> State {
+    let recorded = dataset::testing::recording_runs(&[(0, 5), (4, 3)], |s, run, ordinal| {
+        base_tables(s);
+        let row = if run == 0 { line_output(501, 0, 0, OutputPurpose::Converted, true, i64::from(ordinal) + 1) } else { line_output(501, 0, 4, OutputPurpose::Converted, false, i64::from(ordinal)) };
+        snapshot(s, TableId::ProductionLineOutput, &[row]);
+        snapshot(s, TableId::ProductionLineConversions, &[source(501, 0, Some(OLD), 4)]);
+    });
+    let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 4), (1, 4, 6)], span: Span::new(0, 6).unwrap(), witnessed: BTreeMap::new() };
+    let instance = instance();
+    let reg = &conversions::DATASET;
+    let mut fold = (reg.open)(&instance, &campaign.facts);
+    let mut cursor = campaign.recording.cursor(0, reg.inputs);
+    for hour in 0..=handed {
+        fold.hour(&cursor.at(hour, hour == 0));
+        fold.take(&mut Vec::new());
+    }
+    let mut records = Vec::new();
+    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))));
+    let mut next = (reg.open)(&instance, &campaign.facts);
+    next.import(&records).expect("the new run's fold takes the hand-over");
+    next.joined(dataset::fold::Seam { last: 4, first: 4, handed });
+    let mut cursor = campaign.recording.cursor(1, reg.inputs);
+    for hour in 4..=6 {
+        next.hour(&cursor.at(hour, hour == 4));
+        next.take(&mut Vec::new());
+    }
+    next.shown().clone()
+}
+
+#[test]
+fn a_load_at_the_parents_last_hour_counts_that_hour_only_when_the_run_is_handed_the_parents_reading_of_it() {
+    let key = "KRR#0/t7/v1003/l501/v1001";
+    let taken_up = load_at_the_parents_last_hour(4);
+    assert_eq!(cell(&taken_up, key, "units"), &Cell::Value(Value::known(Fixed::integer(7))), "handed the parent's reading of the hour of the load, the run counts it, and nothing is made while the game sits paused");
+    let before = load_at_the_parents_last_hour(3);
+    let mut lost = dataset::uncounted::Uncounted::new();
+    lost.joined(dataset::fold::Seam { last: 4, first: 4, handed: 3 });
+    lost.missed(4);
+    let why = lost.since(0).expect("the hour of the load");
+    assert_eq!(cell(&before, key, "units"), &Cell::Value(Value::partial(Fixed::integer(6), dataset::rows::reason(&why), Bound::AtLeast)), "handed the hour before, the run loses the hour of the load, and the bound names it");
 }

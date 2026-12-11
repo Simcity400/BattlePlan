@@ -156,7 +156,7 @@ impl Reading<'_> {
                         }
                         *light = light_after(light.take(), &entries);
                         if let Some(dark) = light.as_ref() {
-                            summary.darken(hour, dark);
+                            summary.darken(hour, dark, entries.contains(&Entry::Load));
                         }
                         out.push(Node { chunk, level: None, from: hour, through: hour, summary, entries });
                     }
@@ -294,7 +294,24 @@ impl Page {
                     Entry::Dark(dark) => {
                         if out.light.as_ref() != Some(dark) {
                             out.light = Some(dark.clone());
-                            out.gaps.push(Run { first: hour, last: hour, dark: dark.clone() });
+                            out.gaps.push(Run::new(hour, hour, dark.clone()));
+                        }
+                    }
+                    Entry::Load => {
+                        let split = match out.gaps.last_mut() {
+                            Some(run) if run.last + 1 >= hour && !run.load && out.light.as_ref() == Some(&run.dark) => {
+                                if run.first < hour {
+                                    run.last = hour - 1;
+                                    Some(run.dark.clone())
+                                } else {
+                                    run.load = true;
+                                    None
+                                }
+                            }
+                            _ => None,
+                        };
+                        if let Some(dark) = split {
+                            out.gaps.push(Run { first: hour, last: hour, dark, load: true });
                         }
                     }
                     Entry::Born(birth) => {
@@ -335,6 +352,7 @@ impl Page {
             entries.iter().all(|entry| match entry {
                 Entry::Seed | Entry::Sight => true,
                 Entry::Dark(_) => false,
+                Entry::Load => true,
                 Entry::Born(birth) => !birth.matches(filter),
                 Entry::Amend(amendment) => !amendment.promotes(filter) && !held(amendment.born, amendment.id),
             })

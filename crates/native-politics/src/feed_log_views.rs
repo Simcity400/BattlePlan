@@ -356,9 +356,7 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
     let spent = t.text("cost", "Cost").id();
     let view = t.action("view", VIEW).id();
     t.title(DECISIONS.title);
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);
@@ -407,7 +405,8 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
     t.counted(page.total, "Decision", "Decisions");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(NO_DECISIONS, None);
+        let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("{name} has taken no decision"), "No decision has been taken");
+        t.empty(NO_DECISIONS, why.as_deref());
     }
     t.build().map_err(views::not_built)
 }
@@ -426,9 +425,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let description = t.text("description", "Description").id();
     let view = t.action("view", VIEW).id();
     t.title(CHOICES.title);
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);
@@ -491,7 +488,8 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     t.counted(page.total, "Event", "Events");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(NO_CHOICES, None);
+        let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("No event has fired for {name}"), "No event has fired");
+        t.empty(NO_CHOICES, why.as_deref());
     }
     t.build().map_err(views::not_built)
 }

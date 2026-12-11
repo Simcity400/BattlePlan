@@ -59,6 +59,11 @@ impl<F: Fn(u32) -> u32> Order<'_, F> {
     }
 }
 
+pub fn best<'a>(owner: u32, candidates: &[&'a Candidate], canonical: &impl Fn(u32) -> u32) -> Option<&'a Candidate> {
+    let order = Order { owner, canonical };
+    candidates.iter().copied().min_by(|left, right| order.compare(left, right))
+}
+
 pub fn pick<'a>(owner: u32, candidates: &[&'a Candidate], excluded: &[u64], canonical: &impl Fn(u32) -> u32) -> Option<&'a Candidate> {
     let order = Order { owner, canonical };
     let mut sorted = candidates.to_vec();

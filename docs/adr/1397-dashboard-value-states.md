@@ -22,10 +22,10 @@ A view that cannot draw returns a `Blocked` refusal, never a bare string the hos
 | --- | --- | --- |
 | Choose | the user must choose something: a country, a row such as a war or a commander, a column, a count that adds up | the chooser that sets it (Choose Country, Choose A War), or the one choice or toggle that draws here (Count IC, Count Conversions, Show Factories) |
 | Gone | a saved choice is no longer in the recording at this hour: a row, or a drill level | the chooser again, or the way out of the level (Leave …) |
-| No Match | a filter matches nothing | Clear Filter, which shows every country |
+| No Match | a filter matches nothing | Clear Filter, which shows every country; the country picker offers Every Country wherever a view can show every country, so the filter can be set again |
 | Not Here | the view does not apply here, in the game's terms: the country holds no faction, serves no commander, fights no war, or does not exist at this date | the chooser for what does apply, when there is one |
 
-A string a view returns is a recording reason, so a choice the user must make can only be said through its kind. The kind travels from the view through the host to the widget's body, to speech (the label, then the reason), to the hover note on the reason, and to the agent API that `battleplan-cli` prints (`body` names the kind, with `says`, `reason` and `control`). A choice the user can make is never drawn as Not Recorded, and a refusal is never a model's empty state, so the families draw every kind through the frame's one blocked body.
+No string becomes a refusal by itself: a view says the recording lacks something with `views::not_recorded` and its reason, as explicitly as it says any other kind, so nothing a view author forgets to classify reaches the widget as Not Recorded. The kind travels from the view through the host to the widget's body, to speech (the label, then the reason), to the hover note on the reason, and to the agent API that `battleplan-cli` prints (`body` names the kind, with `says`, `reason` and `control`). A choice the user can make is never drawn as Not Recorded, and a refusal is never a model's empty state, so the families draw every kind through the frame's one blocked body.
 
 ## Shown decimals truncate as the game's fixed-point text does
 

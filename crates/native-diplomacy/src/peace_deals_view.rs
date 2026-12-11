@@ -46,9 +46,7 @@ pub fn peace_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i3
     let parties = t.flags("sides", "Sides").id();
     let terms = t.text("terms", "Terms").inapplicable("No Terms").id();
     t.title(PEACE_LOG.title);
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);

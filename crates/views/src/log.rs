@@ -5,7 +5,7 @@ use dataset::log::Filter;
 use dataset::log_read::Page;
 use widget_data::model::Valid;
 use widget_data::{TextValue, Value};
-use widget_models::table::TableModel;
+use widget_models::table::{TableBuilder, TableModel};
 
 use crate::options::Held;
 use crate::window::{Base, Gain, Slice};
@@ -45,6 +45,12 @@ pub fn step(page: &Page, gains: &[(i32, Gain)], through: i32) -> Result<Page, St
 
 pub fn still(page: &Page, gains: &[(i32, Gain)], through: i32) -> bool {
     page.still(logged(gains), through)
+}
+
+pub fn gaps(t: &mut TableBuilder, page: &Page) {
+    for gap in &page.gaps {
+        t.gap(gap.first, gap.last, gap.darkness(), dataset::rows::reason(gap.dark.reason()));
+    }
 }
 
 pub fn stamped(project: Project, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
@@ -118,8 +124,8 @@ pub fn options_for(program: &LogProgram, options: &Options, beside: &Beside<'_>)
 }
 
 pub fn project(program: &LogProgram, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
-    let options = options_for(program, options, beside)?;
-    let model = (program.project)(&options, &page(slice, hour)?, beside, hour)?;
+    let options = options_for(program, options, beside).map_err(crate::not_recorded)?;
+    let model = (program.project)(&options, &page(slice, hour).map_err(crate::not_recorded)?, beside, hour)?;
     matched(program, &options, beside, model)
 }
 
@@ -202,6 +208,16 @@ pub fn none(options: &Options, option: &str, beside: &Beside<'_>, page: &Page, o
     }
 }
 
+pub fn none_among(options: &Options, option: &str, beside: &Beside<'_>, page: &Page, of: impl Fn(&str) -> String, all: &str) -> Option<String> {
+    if !page.gaps.is_empty() {
+        return None;
+    }
+    match options.countries(option) {
+        [] => Some(all.to_owned()),
+        tags => crate::series::Labels::of(beside).names_of(tags).map(|names| of(&names)),
+    }
+}
+
 pub fn countries(descriptor: &Descriptor, key: &str, options: &Options, option: &str) -> Option<Filter> {
     let column = column(descriptor, key)?;
     let chosen = options.countries(option);
@@ -250,7 +266,7 @@ mod tests {
     }
 
     fn unprojected(_: &Options, _: &dataset::log_read::Page, _: &Beside<'_>, _: i32) -> Result<widget_data::model::Valid<widget_models::table::TableModel>, crate::Blocked> {
-        Err("these tests ask only for the filter".to_owned().into())
+        Err(crate::not_recorded("these tests ask only for the filter".to_owned()))
     }
 
     const ONE: LogProgram = LogProgram { project: unprojected, filter: |o| country(&LOG, "country", o, COUNTRY.name) };

@@ -45,6 +45,16 @@ fn light(name: &str, stood: &Stood) -> Result<Option<Dark>, Refusal> {
     }
 }
 
+fn dark_runs(name: &str, standings: &Standings, loads: &[i32]) -> Result<Vec<Run>, Refusal> {
+    let mut runs: Vec<Run> = Vec::new();
+    for run in &standings.runs {
+        if let Some(dark) = light(name, &run.stood)? {
+            dataset::log::dark_run(&mut runs, run.first, run.last, dark, loads);
+        }
+    }
+    Ok(runs)
+}
+
 fn seen_through(line: &Line, run: RunId, hour: i32) -> i32 {
     line.stretches.iter().filter(|stretch| stretch.run == run && stretch.first <= hour).map(|stretch| stretch.last.min(hour)).max().unwrap_or(hour)
 }
@@ -480,14 +490,7 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
             let inherited_amended = amended_births.is_some_and(|births| births.stretches.iter().any(|(_, rows)| rows.start < rows.end));
             if !inherited_amended {
                 let recording::Carried::Log { rows: births } = births_carried.body else { return Err(damaged(form.name, "a log form read back as a table")) };
-                let mut new_gaps: Vec<Run> = Vec::new();
-                for run in &delta_standings.runs {
-                    let Some(dark) = light(form.name, &run.stood)? else { continue };
-                    match new_gaps.last_mut() {
-                        Some(held) if held.last + 1 == run.first && held.dark == dark => held.last = run.last,
-                        _ => new_gaps.push(Run { first: run.first, last: run.last, dark }),
-                    }
-                }
+                let new_gaps = dark_runs(form.name, &delta_standings, &reader.loads(line))?;
                 let new_child_stretches: Vec<(Stretch, Range<u64>)> = child_births.map_or_else(Vec::new, |births| births.stretches.into_iter().filter(|(_, rows)| rows.start < rows.end).collect());
                 if let Some(added) = births_extend(&prev.births, &births) {
                     let mut gaps = prev.gaps.clone();
@@ -576,14 +579,7 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
         let slot = batch.standings(line, index, head..=hour);
         batch.run(None).take(slot)?
     };
-    let mut all_gaps: Vec<Run> = Vec::new();
-    for run in &standings.runs {
-        let Some(dark) = light(form.name, &run.stood)? else { continue };
-        match all_gaps.last_mut() {
-            Some(held) if held.last + 1 == run.first && held.dark == dark => held.last = run.last,
-            _ => all_gaps.push(Run { first: run.first, last: run.last, dark }),
-        }
-    }
+    let all_gaps = dark_runs(form.name, &standings, &reader.loads(line))?;
     let bounded = !all_gaps.is_empty();
     let (total, mut found) = match &ask.filter {
         Some(filter) => {

@@ -173,9 +173,9 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
     let tag = chosen::tag(options)?;
     let t = &state.table;
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
-    let (country, name, counter, fielded, width, priority, ordinal, obsolete, manpower) = (at("country")?, at("name")?, at("counter")?, at("fielded")?, at("width")?, at("priority")?, at("ordinal")?, at("obsolete")?, at("manpower")?);
-    let (rank, training) = (at("priority-level")?, at("training-time")?);
-    let details = DETAILS.map(|(key, _)| at(key)).into_iter().collect::<Result<Vec<_>, _>>()?;
+    let (country, name, counter, fielded, width, priority, ordinal, obsolete, manpower) = (at("country").map_err(views::not_recorded)?, at("name").map_err(views::not_recorded)?, at("counter").map_err(views::not_recorded)?, at("fielded").map_err(views::not_recorded)?, at("width").map_err(views::not_recorded)?, at("priority").map_err(views::not_recorded)?, at("ordinal").map_err(views::not_recorded)?, at("obsolete").map_err(views::not_recorded)?, at("manpower").map_err(views::not_recorded)?);
+    let (rank, training) = (at("priority-level").map_err(views::not_recorded)?, at("training-time").map_err(views::not_recorded)?);
+    let details = DETAILS.map(|(key, _)| at(key)).into_iter().collect::<Result<Vec<_>, _>>().map_err(views::not_recorded)?;
     let designer: Vec<Option<usize>> = DESIGNER_STATS.iter().map(|(key, _)| t.column(key)).collect();
     let format_of = |column: Option<usize>| column.map_or(Format::Decimal1, |column| t.columns()[column].format.clone());
     let mut rows = chosen::rows(t, country, tag)?;

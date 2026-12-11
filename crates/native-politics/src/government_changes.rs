@@ -20,7 +20,7 @@ pub const NO_IDEOLOGY: &str = "The new ruling ideology was not recorded";
 
 pub static GOVERNMENT_CHANGES: Descriptor = Descriptor {
     name: "politics.government-changes",
-    version: 2,
+    version: 3,
     title: "Government changes",
     shape: Shape::Log,
     key: "One occurrence for each government change the recording keeps in GovernmentChanges (each country's change sequence in each epoch), first witnessed in the stretch",
@@ -134,6 +134,10 @@ impl GovernmentChanges {
 }
 
 impl Stream for GovernmentChanges {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
         let changes = at.input(CHANGES_AT);

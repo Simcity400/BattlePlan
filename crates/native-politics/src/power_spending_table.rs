@@ -149,13 +149,13 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| NOT_PARTS.to_owned());
     let (owner_col, part_col, parent_col, name_col, value_col, comp_col, last_col) = (
-        column(OWNER.key)?,
-        column(PART.key)?,
-        column(PARENT.key)?,
-        column(NAME.key)?,
-        column(VALUE)?,
-        column(COMPOSITION.key)?,
-        column(LAST.key)?,
+        column(OWNER.key).map_err(views::not_recorded)?,
+        column(PART.key).map_err(views::not_recorded)?,
+        column(PARENT.key).map_err(views::not_recorded)?,
+        column(NAME.key).map_err(views::not_recorded)?,
+        column(VALUE).map_err(views::not_recorded)?,
+        column(COMPOSITION.key).map_err(views::not_recorded)?,
+        column(LAST.key).map_err(views::not_recorded)?,
     );
     let paint_col = t.column(PAINT.key);
     let art_source = t.column(ART.key);
@@ -167,7 +167,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
     owners.sort_unstable();
     owners.dedup();
     match owners.as_slice() {
-        [] => return Err(format!("{} {tag} at this hour", spec.none).into()),
+        [] => return Err(views::not_recorded(format!("{} {tag} at this hour", spec.none))),
         [_] => {}
         _ => return Err(views::common::shared_tag()),
     }
@@ -226,7 +226,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
     if tops.is_empty() {
         match &whole_val {
             Value::NotRecorded(why) => {
-                return Err(why.as_str().to_owned().into());
+                return Err(views::not_recorded(why.as_str().to_owned()));
             }
             Value::NotApplicable(why) | Value::Pending(why) => {
                 b.unavailable(why.as_str());

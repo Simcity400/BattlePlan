@@ -60,7 +60,7 @@ const BUILD_COST_FIELD: &str = stringify!(values[9]);
 
 pub static BATTLE_DETAILS: Descriptor = Descriptor {
     name: "land.battle-details",
-    version: 4,
+    version: 5,
     title: "Land battle details",
     shape: Shape::Log,
     key: "One occurrence per land battle incarnation (land:<combat>:<start> or land:<combat>:<start>:<written>) indexed by combat handle, with dated child rows for division/manpower runs, live or terminal casualty and equipment-design reads, and the attacker's progress derived from every participant's organisation; a battle seen only by its result takes its sides from the combat's opening roster and exits in LandCombatEdges, each division named for its owner in Divisions, and its peak divisions from them when no division joined after the opening",
@@ -899,6 +899,10 @@ impl LandBattleDetailsFold {
 }
 
 impl Stream for LandBattleDetailsFold {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }

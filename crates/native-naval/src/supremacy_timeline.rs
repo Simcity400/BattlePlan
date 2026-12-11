@@ -182,16 +182,16 @@ fn viewer(options: &Options, beside: &Beside<'_>) -> Result<(Labels, usize), vie
         return Err(views::common::choose_country());
     };
     match beside.of(&dataset::holders::HOLDERS) {
-        None => return Err(NO_HOLDERS.to_owned().into()),
-        Some(Side::Without(why)) => return Err(why.to_string().into()),
+        None => return Err(views::not_recorded(NO_HOLDERS)),
+        Some(Side::Without(why)) => return Err(views::not_recorded(why)),
         Some(Side::Read(holders)) => {
             if let Some(why) = &holders.missing {
-                return Err(why.to_string().into());
+                return Err(views::not_recorded(why));
             }
         }
     }
     let labels = Labels::of(beside);
-    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
     let country = match tenancy.countries(tag) {
         [] => return Err(views::common::country_absent()),
         [one] => *one,
@@ -249,14 +249,14 @@ fn ships_at(beside: &Beside<'_>, slot: u32, region: u32) -> Option<(Value, Value
 pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, views::Blocked> {
     let (labels, country) = viewer(options, beside)?;
     let drilled = views::lanes::drilled_region(options)?;
-    let read = read_of(slice)?;
+    let read = read_of(slice).map_err(views::not_recorded)?;
     let every = NavalRegionControlRow::EVERY_VIEWER;
     let shift = read.shift;
     let origin = series::origin(read);
     let hour = hour.min(slice.through).max(origin);
     let first = slice.window.first.max(origin);
     let (gains, bands) = slice.window.gains(None, hour, |g| (g.to_vec(), series::gaps(read, first, g)));
-    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
     let stints: Vec<(u32, i32, i32)> = tenancy.stints(country, first, hour).into_iter().filter_map(|(slot, a, z)| Some((u32::try_from(slot).ok()?, a, z))).collect();
     let slots: BTreeSet<u32> = stints.iter().map(|(slot, ..)| *slot).collect();
 
@@ -456,15 +456,15 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
     let base = model.hour;
     let hour = hour.min(slice.through);
     if hour < base {
-        return Err(BACKWARD.to_owned().into());
+        return Err(views::not_recorded(BACKWARD));
     }
     let (labels, country) = viewer(options, beside)?;
-    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(views::not_recorded)?;
     if tenancy.changes_in(base, hour) {
-        return Err(REHELD.to_owned().into());
+        return Err(views::not_recorded(REHELD));
     }
     let Some(viewer_slot) = tenancy.stints(country, hour, hour).first().and_then(|(slot, ..)| u32::try_from(*slot).ok()) else {
-        return Err(REHELD.to_owned().into());
+        return Err(views::not_recorded(REHELD));
     };
     let every = NavalRegionControlRow::EVERY_VIEWER;
     let drilled = views::lanes::drilled_region(options)?;
@@ -503,7 +503,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         }
         for (key, held) in changes {
             if *key == RECORDED {
-                return Err(RECOVERED.to_owned().into());
+                return Err(views::not_recorded(RECOVERED));
             }
             let (holder, region, measure) = sided::split(*key);
             if drilled.as_ref().is_some_and(|(only, ..)| *only != region) {
@@ -512,8 +512,8 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
             let lane = RowKey::new(region.to_string());
             let shown = model.lanes.position(&lane).is_some();
             match measure {
-                Some(Measure::Main) if holder == every => return Err(FALLBACK_CHANGED.to_owned().into()),
-                Some(Measure::Friendly | Measure::Enemy) if holder == every && shown && !reads_own(region) => return Err(FALLBACK_CHANGED.to_owned().into()),
+                Some(Measure::Main) if holder == every => return Err(views::not_recorded(FALLBACK_CHANGED)),
+                Some(Measure::Friendly | Measure::Enemy) if holder == every && shown && !reads_own(region) => return Err(views::not_recorded(FALLBACK_CHANGED)),
                 Some(measure @ (Measure::Friendly | Measure::Enemy)) if holder == viewer_slot && shown => {
                     scores.set(&lane, *at, measure, views::lanes::score_held(held));
                     continue;
@@ -526,7 +526,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
                 if drilled.is_some() || now.is_none() || !picks.is_empty() || region == UNNAMED_REGION {
                     continue;
                 }
-                return views::lanes::in_place(model, project(options, slice, beside, hour)?, manual).map_err(Into::into);
+                return views::lanes::in_place(model, project(options, slice, beside, hour)?, manual).map_err(views::not_recorded);
             }
             let was = match open.get(&lane) {
                 Some(Open::Held(_, run)) => Some(&run.tile),
@@ -828,7 +828,7 @@ mod tests {
         assert_eq!(stepped.runs, fresh_73.runs, "with a fresh projection's readings");
         assert_eq!(stepped.scores, fresh_73.scores, "and scores");
         let shared_gains = played.extend(&mut source, 76);
-        assert_eq!(step(&options, &played.slice(76), &beside, &mut stepped, &shared_gains, 76).unwrap_err(), views::Blocked::from(FALLBACK_CHANGED), "the shared row's dominance of a region the viewer reads from it projects the lanes again");
+        assert_eq!(step(&options, &played.slice(76), &beside, &mut stepped, &shared_gains, 76).unwrap_err(), views::not_recorded(FALLBACK_CHANGED), "the shared row's dominance of a region the viewer reads from it projects the lanes again");
 
         let mut played = Played::open(&mut source, 0, 68, 4);
         let mut seas = Table::new(vec![Column::new("name", "Sea Region")]);

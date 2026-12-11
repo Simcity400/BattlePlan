@@ -111,11 +111,11 @@ pub(crate) fn chosen_slot(options: &Options, beside: &Beside<'_>) -> Result<(u64
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let countries = match beside.of(&dataset::countries::COUNTRIES) {
         Some(Side::Read(state)) => state,
-        Some(Side::Without(why)) => return Err(why.to_string().into()),
-        None => return Err("This view reads no country names (world.countries) at this hour".to_owned().into()),
+        Some(Side::Without(why)) => return Err(views::not_recorded(why)),
+        None => return Err(views::not_recorded("This view reads no country names (world.countries) at this hour".to_owned())),
     };
     if let Some(why) = &countries.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let labels = Labels::of(beside);
     let slots = labels.slots(tag);
@@ -200,9 +200,9 @@ fn trade_flow(options: &Options, state: &State, _: &Population, beside: &Beside<
     let chosen = Chosen::of(options);
     let ic = options.choice(MEASURE.name) == IC;
     let (flows, unit) = match Period::of(options) {
-        Period::Total { since, until } if ic => (trade_totals(state, beside, since, until)?, IC_TOTAL),
-        _ if ic => (views::flow::rates(state, COL_IC, Some(IC_PART), TRADE_UNREAD)?, IC_PER_DAY),
-        _ => (rounded(views::flow::rates(state, COL_DELIVERED, Some(PART), TRADE_UNREAD)?), UNITS_PER_DAY),
+        Period::Total { since, until } if ic => (trade_totals(state, beside, since, until).map_err(views::not_recorded)?, IC_TOTAL),
+        _ if ic => (views::flow::rates(state, COL_IC, Some(IC_PART), TRADE_UNREAD).map_err(views::not_recorded)?, IC_PER_DAY),
+        _ => (rounded(views::flow::rates(state, COL_DELIVERED, Some(PART), TRADE_UNREAD).map_err(views::not_recorded)?), UNITS_PER_DAY),
     };
     views::flow::project(&FLOW_LOOK, &chosen, flows, beside, hour, unit)
 }
@@ -210,8 +210,8 @@ fn trade_flow(options: &Options, state: &State, _: &Population, beside: &Beside<
 fn trade_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let (subject, subject_name) = chosen_slot(options, beside)?;
     let chosen = measure(options);
-    let read = pairs::read(state, chosen.value, TRADE_UNREAD)?;
-    let total_col = pairs::column(state, chosen.value)?;
+    let read = pairs::read(state, chosen.value, TRADE_UNREAD).map_err(views::not_recorded)?;
+    let total_col = pairs::column(state, chosen.value).map_err(views::not_recorded)?;
     let t = &state.table;
     let part_cols: Vec<usize> = (0..t.columns().len()).filter(|&c| t.columns()[c].key.starts_with(chosen.parts) && t.columns()[c].key.len() > chosen.parts.len()).collect();
 

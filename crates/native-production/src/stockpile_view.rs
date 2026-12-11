@@ -24,7 +24,7 @@ fn stockpile_table(options: &Options, state: &State, _: &Population, _: &Beside<
     let filtered = filter_country_rows(state, tag)?;
     let t: &Table = &filtered.table;
     let column = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
-    let (stored, produced, need, balance) = (column(STORED.key)?, column(PRODUCED.key)?, column(NEED.key)?, column(BALANCE.key)?);
+    let (stored, produced, need, balance) = (column(STORED.key).map_err(views::not_recorded)?, column(PRODUCED.key).map_err(views::not_recorded)?, column(NEED.key).map_err(views::not_recorded)?, column(BALANCE.key).map_err(views::not_recorded)?);
     let (name, art) = (t.column(dataset::NAME.key), t.column(dataset::ART.key));
     let format = |at: usize| t.columns()[at].format.clone();
     let absent = dataset::rows::reason(ABSENT);

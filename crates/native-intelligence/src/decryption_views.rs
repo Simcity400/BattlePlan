@@ -180,18 +180,18 @@ fn sort_key(who: &Who, fallback: &str) -> String {
 
 pub fn project_ciphers(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("intelligence.decryption is missing column {name}"));
-    let from_col = col(COL_FROM)?;
-    let to_col = col(COL_TO)?;
-    let progress_col = col(COL_PROGRESS)?;
-    let status_col = col(COL_STATUS)?;
-    let amount_col = col(COL_AMOUNT)?;
-    let threshold_col = col(COL_THRESHOLD)?;
-    let bonus_col = col(COL_BONUS_DAYS)?;
-    let started_col = col(COL_STARTED)?;
-    let broken_col = col(COL_BROKEN_AT)?;
+    let from_col = col(COL_FROM).map_err(views::not_recorded)?;
+    let to_col = col(COL_TO).map_err(views::not_recorded)?;
+    let progress_col = col(COL_PROGRESS).map_err(views::not_recorded)?;
+    let status_col = col(COL_STATUS).map_err(views::not_recorded)?;
+    let amount_col = col(COL_AMOUNT).map_err(views::not_recorded)?;
+    let threshold_col = col(COL_THRESHOLD).map_err(views::not_recorded)?;
+    let bonus_col = col(COL_BONUS_DAYS).map_err(views::not_recorded)?;
+    let started_col = col(COL_STARTED).map_err(views::not_recorded)?;
+    let broken_col = col(COL_BROKEN_AT).map_err(views::not_recorded)?;
 
     let labels = Labels::of(beside);
     let chosen = options.countries(COUNTRIES.name);

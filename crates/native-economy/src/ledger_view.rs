@@ -93,9 +93,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     let paid = t.figure("paid", "Paid", amount).unit("CIC").id();
     let state = t.status("status", "Status").id();
     t.title(LEDGER.title);
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);
@@ -146,7 +144,8 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     t.counted(page.total, "Contract", "Contracts");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(EMPTY, None);
+        let why = views::log::none_among(options, CHOSEN.name, beside, page, |names| format!("No market contract involves {names}"), "No market contract has been made");
+        t.empty(EMPTY, why.as_deref());
     }
     t.build().map_err(views::not_built)
 }

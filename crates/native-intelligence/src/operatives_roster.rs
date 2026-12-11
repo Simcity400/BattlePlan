@@ -46,7 +46,7 @@ pub fn roster_of(state: &State, tag: &str) -> Result<State, String> {
 
 fn roster(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
-    tipped(&TABLE_LOOK, TIPS, options, &roster_of(state, tag)?, &Population::default(), beside, hour)
+    tipped(&TABLE_LOOK, TIPS, options, &roster_of(state, tag).map_err(views::not_recorded)?, &Population::default(), beside, hour)
 }
 
 pub static DEFAULT: View = View {

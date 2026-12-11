@@ -308,12 +308,12 @@ pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i
         let held = outside.map(|at| countries.remove(at));
         let mut shown = Fixed::integer(0);
         for (n, _, part) in countries.into_iter().take(limit).chain(held) {
-            shown = shown.checked_add(n).map_err(|_| "The territory held does not fit a number the breakdown can show".to_owned())?;
+            shown = shown.checked_add(n).map_err(|_| "The territory held does not fit a number the breakdown can show".to_owned()).map_err(views::not_recorded)?;
             ordered.push(part);
         }
         match parts.whole.exact() {
             Some(world) => {
-                let left = world.checked_sub(shown).map_err(|_| "The rest of the world does not fit a number the breakdown can show".to_owned())?;
+                let left = world.checked_sub(shown).map_err(|_| "The rest of the world does not fit a number the breakdown can show".to_owned()).map_err(views::not_recorded)?;
                 if left > Fixed::integer(0) {
                     ordered.push(neutral_part(REST_OF_WORLD, REST_NAME, left));
                 }
@@ -323,11 +323,11 @@ pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i
     } else {
         let mut held = Fixed::integer(0);
         for (n, _, part) in known {
-            held = held.checked_add(n).map_err(|_| "The territory held does not fit a number the breakdown can show".to_owned())?;
+            held = held.checked_add(n).map_err(|_| "The territory held does not fit a number the breakdown can show".to_owned()).map_err(views::not_recorded)?;
             ordered.push(part);
         }
         if let (Some(world), true) = (parts.whole.exact(), unread.is_empty()) {
-            let left = world.checked_sub(held).map_err(|_| "The territory no country holds is too large to show".to_owned())?;
+            let left = world.checked_sub(held).map_err(|_| "The territory no country holds is too large to show".to_owned()).map_err(views::not_recorded)?;
             if left > Fixed::integer(0) {
                 let (key, label) = if chosen.is_empty() { (UNHELD, UNHELD_NAME) } else { (REST_OF_WORLD, REST_NAME) };
                 ordered.push(neutral_part(key, label, left));

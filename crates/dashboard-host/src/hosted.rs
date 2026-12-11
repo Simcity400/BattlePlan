@@ -196,14 +196,14 @@ impl<F: Family<Model: Clone> + 'static> Projection for At<F> {
     type Family = F;
 
     fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<F::Model>, Blocked> {
-        let state = table(content)?;
+        let state = table(content).map_err(views::not_recorded)?;
         (self.0)(options, state, &dataset::rows::population(state), beside, hour)
     }
 
     fn detached(&self) -> Option<Detached<Valid<F::Model>>> {
         let program = self.0;
         Some(Arc::new(move |options, content, beside, hour| {
-            let state = table(content)?;
+            let state = table(content).map_err(views::not_recorded)?;
             program(options, state, &dataset::rows::population(state), beside, hour).map(|model| (model, None))
         }))
     }
@@ -215,7 +215,7 @@ impl<F: Family<Model: Clone + Stamp> + 'static> Projection for Stamped<F> {
     type Family = F;
 
     fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<F::Model>, Blocked> {
-        let state = table(content)?;
+        let state = table(content).map_err(views::not_recorded)?;
         views::stamp::project(self.0, options, state, &dataset::rows::population(state), beside, hour)
     }
 
@@ -230,7 +230,7 @@ impl<F: Family<Model: Clone + Stamp> + 'static> Projection for Stamped<F> {
     fn detached(&self) -> Option<Detached<Valid<F::Model>>> {
         let program = self.0;
         Some(Arc::new(move |options, content, beside, hour| {
-            let state = table(content)?;
+            let state = table(content).map_err(views::not_recorded)?;
             views::stamp::project(program, options, state, &dataset::rows::population(state), beside, hour).map(|model| (model, None))
         }))
     }
@@ -253,7 +253,7 @@ impl<F: Family<Model: Clone> + 'static> Projection for Steps<F> {
     type Family = F;
 
     fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<F::Model>, Blocked> {
-        let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned())?;
+        let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned()).map_err(views::not_recorded)?;
         (self.stepping.project)(options, slice, beside, hour)
     }
 
@@ -282,7 +282,7 @@ impl<F: Family<Model: Clone> + 'static> Projection for Steps<F> {
     fn detached(&self) -> Option<Detached<Valid<F::Model>>> {
         let project = self.stepping.project;
         Some(Arc::new(move |options, content, beside, hour| {
-            let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned())?;
+            let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned()).map_err(views::not_recorded)?;
             project(options, slice, beside, hour).map(|model| (model, None))
         }))
     }

@@ -120,8 +120,8 @@ fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
     let measure = options.choice(MEASURE.name);
     let chosen = Chosen::of(options);
     let (flows, unit) = match Period::of(options) {
-        Period::Total { since, until } if measure != COUNT => (totals(beside, measure, since, until)?, IC),
-        _ => rates(state, measure)?,
+        Period::Total { since, until } if measure != COUNT => (totals(beside, measure, since, until).map_err(views::not_recorded)?, IC),
+        _ => rates(state, measure).map_err(views::not_recorded)?,
     };
     views::flow::project(&LOOK, &chosen, flows, beside, hour, unit)
 }

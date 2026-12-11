@@ -224,7 +224,7 @@ fn collect(t: &Table, cols: &Columns, fallback: &str, by_parent: &HashMap<String
 pub fn read(look: &Look, options: &Options, state: &State) -> Result<Parts, crate::Blocked> {
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or(NOT_PARTS);
-    let (owner, part, parent, name, value, composition) = (column(OWNER.key)?, column(PART.key)?, column(PARENT.key)?, column(NAME.key)?, column(VALUE)?, column(dataset::COMPOSITION.key)?);
+    let (owner, part, parent, name, value, composition) = (column(OWNER.key).map_err(crate::not_recorded)?, column(PART.key).map_err(crate::not_recorded)?, column(PARENT.key).map_err(crate::not_recorded)?, column(NAME.key).map_err(crate::not_recorded)?, column(VALUE).map_err(crate::not_recorded)?, column(dataset::COMPOSITION.key).map_err(crate::not_recorded)?);
     let cols = Columns { name, value, composition, paint: t.column(PAINT.key), art: t.column(ART.key) };
     let (rows, whole_missing, fallback): (Vec<usize>, &str, &str) = match look.scope {
         Scope::Country { none, .. } => {
@@ -234,7 +234,7 @@ pub fn read(look: &Look, options: &Options, state: &State) -> Result<Parts, crat
             owners.sort_unstable();
             owners.dedup();
             match owners.as_slice() {
-                [] => return Err(format!("{none} {tag} at this hour").into()),
+                [] => return Err(crate::not_recorded(format!("{none} {tag} at this hour"))),
                 [_] => {}
                 _ => return Err(crate::common::shared_tag()),
             }

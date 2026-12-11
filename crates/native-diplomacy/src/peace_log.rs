@@ -16,7 +16,7 @@ use crate::places::{STATE_COLUMNS, state_key, state_text};
 
 pub static PEACE_LOG: Descriptor = Descriptor {
     name: "diplomacy.peace-log",
-    version: 2,
+    version: 3,
     title: "Peace deals",
     shape: Shape::Log,
     key: "One occurrence for every peace settlement the recording captured as the game finalised a peace conference, born at the hour it was read; its child rows are the settlement's terms, one for each thing handed to one country",
@@ -400,6 +400,10 @@ impl PeaceLog {
 }
 
 impl Stream for PeaceLog {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
         self.keyed.clear();

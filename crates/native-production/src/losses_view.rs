@@ -102,13 +102,13 @@ fn factory_of(branch: &str) -> &'static str {
 
 pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
     let owners: Vec<&RowKey> = t.rows().iter().map(|r| &r.key).filter(|k| !k.as_str().contains('/') && k.as_str().split('#').next() == Some(tag)).collect();
     let owner = match owners.as_slice() {
-        [] => return Err(format!("{NONE} {tag} at this hour").into()),
+        [] => return Err(views::not_recorded(format!("{NONE} {tag} at this hour"))),
         [one] => one.as_str().to_owned(),
         _ => return Err(views::common::shared_tag()),
     };

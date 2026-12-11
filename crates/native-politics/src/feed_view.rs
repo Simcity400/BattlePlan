@@ -563,9 +563,7 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     if let Some(counted) = counts(beside) {
         t.counts(counted.iter().cloned());
     }
-    for gap in &page.gaps {
-        t.gap(gap.first, gap.last, gap.dark.darkness(), reason(gap.dark.reason()));
-    }
+    views::log::gaps(&mut t, page);
     for m in &moments {
         let named = title(m, &labels);
         let shown = match &m.art {
@@ -600,7 +598,8 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let older = page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64));
     t.paged(page.ask.offset, older);
     if moments.is_empty() {
-        t.empty(NO_EVENTS, None);
+        let why = views::log::none_among(options, COUNTRIES.name, beside, page, |names| format!("No event has fired for {names}"), "No event has fired");
+        t.empty(NO_EVENTS, why.as_deref());
     }
     t.build().map_err(views::not_built)
 }

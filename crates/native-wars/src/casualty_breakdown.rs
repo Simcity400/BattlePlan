@@ -1534,7 +1534,7 @@ impl Pairs {
 fn by_war(tag: &str, state: &State, pairs: &Pairs) -> Result<Parts, views::Blocked> {
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| format!("wars.casualty-breakdown holds no {key} column"));
-    let (owner_col, part_col, parent_col, name_col, value_col, comp_col) = (col(OWNER.key)?, col(PART.key)?, col(PARENT.key)?, col(NAME.key)?, col(VALUE)?, col(COMPOSITION.key)?);
+    let (owner_col, part_col, parent_col, name_col, value_col, comp_col) = (col(OWNER.key).map_err(views::not_recorded)?, col(PART.key).map_err(views::not_recorded)?, col(PARENT.key).map_err(views::not_recorded)?, col(NAME.key).map_err(views::not_recorded)?, col(VALUE).map_err(views::not_recorded)?, col(COMPOSITION.key).map_err(views::not_recorded)?);
     let (paint_col, art_col, last_col) = (t.column(PAINT.key), t.column(ART.key), t.column(LAST_HOUR.key));
     let Some((owner_key, whole_row)) = resolve_owner(t, owner_col, part_col, last_col, tag)? else {
         if let Some(status_row) = (0..t.len()).find(|&r| cell_text(t, r, owner_col) == Some(STATUS_OWNER) && cell_text(t, r, part_col).is_none()) {
@@ -1614,7 +1614,7 @@ fn by_war(tag: &str, state: &State, pairs: &Pairs) -> Result<Parts, views::Block
 }
 
 fn by_enemy(dealt: bool, whole: Option<Value>, pairs: &Pairs) -> Result<Parts, views::Blocked> {
-    let read = pairs.read.as_ref().ok_or_else(|| "The recording holds no casualties between countries at this hour.".to_owned())?;
+    let read = pairs.read.as_ref().ok_or_else(|| "The recording holds no casualties between countries at this hour.".to_owned()).map_err(views::not_recorded)?;
     let me = pairs.me.ok_or_else(views::common::country_absent)?;
     let mut parts = Vec::new();
     for (&(from, to), value) in &read.pairs {
@@ -1652,7 +1652,7 @@ fn by_enemy(dealt: bool, whole: Option<Value>, pairs: &Pairs) -> Result<Parts, v
 
 pub fn casualties(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let dealt = options.choice(MEASURE.name) == "dealt";

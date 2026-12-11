@@ -15,7 +15,7 @@ use widget_data::{Text, TextValue, Value};
 
 pub static LOG: Descriptor = Descriptor {
     name: "production.construction-log",
-    version: 2,
+    version: 3,
     title: "Construction log",
     shape: Shape::Log,
     key: "One occurrence for every construction project (a building or railway line in a construction queue, or one seen only through its output) the recording saw in a stretch, born at the hour it was first seen in the stretch and amended as it changes",
@@ -353,6 +353,10 @@ impl ConstructionLog {
 }
 
 impl Stream for ConstructionLog {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }

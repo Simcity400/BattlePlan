@@ -36,7 +36,7 @@ pub const fn country_kind(slot: u64, kind: u64) -> u64 {
 
 pub static DIVISION_LOG: Descriptor = Descriptor {
     name: "land.division-log",
-    version: 2,
+    version: 3,
     title: "Division log",
     shape: Shape::Log,
     key: "One occurrence for every recorded division creation, loss, transfer or disappearance in DivisionEvents, ordered by hour and event key",
@@ -349,6 +349,10 @@ impl DivisionLog {
 }
 
 impl Stream for DivisionLog {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
         if at.fresh {

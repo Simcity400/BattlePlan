@@ -663,6 +663,10 @@ pub fn unavailable() -> std::collections::BTreeMap<ViewRef, String> {
 
 pub const NO_SOURCE: &str = "This view reads no recorded table, so the dashboard can’t host it.";
 
+pub fn accepts_every_country(view: &ViewRef, option: &str) -> bool {
+    option == app_state::layout::COUNTRY_OPTION && find(view).is_some_and(|found| found.choose.is_none_or(|choose| choose.option != option))
+}
+
 pub fn find(view: &ViewRef) -> Option<&'static views::View> {
     catalogue::view(&view.kind, &view.view)
 }
@@ -888,6 +892,14 @@ mod tests {
         let chosen = std::collections::BTreeMap::from([("mode".to_owned(), OptionValue::Choice("top-bar".to_owned()))]);
         assert_eq!(super::measure_label(&race("factories"), &chosen), Some("Top Bar"));
         assert_eq!(super::measure(&ViewRef { kind: "ruling-party".into(), view: "default".into() }), None, "a view without a measure has no dropdown");
+    }
+
+    #[test]
+    fn a_view_that_draws_every_country_offers_every_country_and_one_that_needs_a_country_does_not() {
+        let view = |kind: &str, view: &str| app_state::layout::ViewRef { kind: kind.into(), view: view.into() };
+        assert!(super::accepts_every_country(&view("naval-battles", "default"), "country"), "a log filtered by country can show every country, so Clear Filter can be undone");
+        assert!(!super::accepts_every_country(&view("national-focus", "default"), "country"), "a view that needs a country asks for one instead");
+        assert!(!super::accepts_every_country(&view("naval-battles", "default"), "follow"), "only the widget's own country");
     }
 
     #[test]

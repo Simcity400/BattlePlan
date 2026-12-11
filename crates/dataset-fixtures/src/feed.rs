@@ -2,7 +2,7 @@ use std::ops::RangeInclusive;
 
 use dataset::fold::{HOLDER_TABLES, Holders, column};
 use dataset::testing::Campaign;
-use dataset::{Fold, Instance, Registration, Seed, Stream};
+use dataset::{Fold, Instance, Registration, Seed, State, Stream};
 
 pub(crate) enum Folding {
     Chain(Box<dyn Fold>),
@@ -10,6 +10,83 @@ pub(crate) enum Folding {
 }
 
 impl Folding {
+    pub(crate) fn open(registration: Registration, instance: &Instance, campaign: &Campaign) -> Folding {
+        match registration {
+            Registration::Chain(d) => Folding::Chain((d.open)(instance, &campaign.facts)),
+            Registration::Stream(d) => Folding::Stream((d.open)(instance, &campaign.facts)),
+        }
+    }
+
+    pub(crate) fn hour(&mut self, read: &dataset::fold::Hour<'_>, holders: &mut Holders, registration: Registration, identities: &dataset::Identities, hour: i32) {
+        let inputs = registration.inputs();
+        let fields: Vec<Vec<usize>> = inputs.iter().map(|input| {
+            let mut fields: Vec<_> = input.columns.iter().map(|name| column(input.table, name)).collect();
+            fields.sort_unstable();
+            fields
+        }).collect();
+        let holder_map: Option<Vec<usize>> = HOLDER_TABLES.iter().map(|h| inputs.iter().position(|input| {
+            h.table == input.table && (!h.keyed || input.keyed) && h.columns.iter().all(|c| input.columns.contains(c))
+        })).collect();
+        let read = read.projecting(&fields);
+        let read = match &holder_map {
+            Some(indices) => {
+                holders.update(&read.input(indices[0]), &read.input(indices[1]), hour, identities);
+                read.lending(holders)
+            }
+            None => read,
+        };
+        match self {
+            Folding::Chain(fold) => {
+                fold.hour(&read);
+                if let Some(series) = fold.series() { series.take(&mut Vec::new()); }
+                fold.take(&mut Vec::new());
+            }
+            Folding::Stream(stream) => { stream.take(&mut Vec::new()); stream.hour(&read); stream.take(&mut Vec::new()); }
+        }
+    }
+
+    pub(crate) fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        match self {
+            Folding::Chain(fold) => fold.export(out),
+            Folding::Stream(stream) => stream.export(out),
+        }
+    }
+
+    pub(crate) fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        match self {
+            Folding::Chain(fold) => fold.import(records),
+            Folding::Stream(stream) => stream.import(records),
+        }
+    }
+
+    pub(crate) fn joined(&mut self, seam: dataset::fold::Seam) {
+        match self {
+            Folding::Chain(fold) => fold.joined(seam),
+            Folding::Stream(stream) => stream.joined(seam),
+        }
+    }
+
+    pub(crate) fn seeded(&mut self) -> Option<Vec<u8>> {
+        let mut bytes = Vec::new();
+        match self {
+            Folding::Chain(fold) => fold.series().map(|series| {
+                series.seed(&mut bytes);
+                bytes
+            }),
+            Folding::Stream(stream) => {
+                stream.seed(&mut bytes);
+                Some(bytes)
+            }
+        }
+    }
+
+    pub(crate) fn table(&self) -> Option<State> {
+        match self {
+            Folding::Chain(fold) => Some(fold.shown().clone()),
+            Folding::Stream(_) => None,
+        }
+    }
+
     pub(crate) fn chain(&mut self) -> &mut dyn Fold {
         match self {
             Self::Chain(fold) => fold.as_mut(),

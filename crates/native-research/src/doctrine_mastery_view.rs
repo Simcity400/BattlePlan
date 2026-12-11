@@ -184,7 +184,7 @@ fn fallback_track_name(t_ord: u32) -> TextValue {
 pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     if let Some(Side::Read(labels)) = beside.of(LABELS.dataset)
         && labels.missing.is_none()
@@ -197,7 +197,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
     } else {
         Some(views::choices::any(options, beside, &FOLDERS_OPTION)?)
     };
-    let c = Columns::of(state)?;
+    let c = Columns::of(state).map_err(views::not_recorded)?;
     let table = &state.table;
     let mut folders: BTreeMap<u32, FolderGroup<'_>> = BTreeMap::new();
     let mut pending_rewards: Vec<(u32, u32, u32, Value, Option<TextValue>)> = Vec::new();

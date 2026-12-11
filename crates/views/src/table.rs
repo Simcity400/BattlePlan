@@ -237,20 +237,20 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| look.missing.to_owned());
     let absent = reason(look.absent);
-    let tipping = tips.iter().map(|key| column(key)).collect::<Result<Vec<usize>, String>>()?;
+    let tipping = tips.iter().map(|key| column(key)).collect::<Result<Vec<usize>, String>>().map_err(crate::not_recorded)?;
     let mut b = TableBuilder::new(hour);
     let first = b.who(if look.countries { "country" } else { "item" }, look.who).pinned().id();
     let mut columns: Vec<Column> = Vec::new();
     for shown in look.shown {
         let (shown, identity) = match *shown {
-            Shown::Identity(Shown::Family(_) | Shown::Identity(_)) => return Err(format!("{}: only a single shown column names the row", look.missing).into()),
+            Shown::Identity(Shown::Family(_) | Shown::Identity(_)) => return Err(crate::not_recorded(format!("{}: only a single shown column names the row", look.missing))),
             Shown::Identity(inner) => (inner, true),
             _ => (shown, false),
         };
         let (shown, key) = match *shown {
-            Shown::Sorted { shown: Shown::Family(_) | Shown::Sorted { .. } | Shown::Identity(_), .. } => return Err(format!("{}: only a single shown column takes a sort key", look.missing).into()),
+            Shown::Sorted { shown: Shown::Family(_) | Shown::Sorted { .. } | Shown::Identity(_), .. } => return Err(crate::not_recorded(format!("{}: only a single shown column takes a sort key", look.missing))),
             Shown::Sorted { shown, by } => {
-                let c = column(by)?;
+                let c = column(by).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
                 let id = b.figure(&format!("sort:{}", spec.key), &spec.label, spec.format.clone()).hidden().keep().unsortable().absent(absent.clone()).id();
                 columns.push(Column::Key(c, id));
@@ -260,27 +260,27 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
         };
         match shown {
             Shown::Figure(key_column) => {
-                let c = column(key_column)?;
+                let c = column(key_column).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
                 columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, spec.format.clone()).bars().absent(absent.clone()), (key, identity), look, &spec.key)));
             }
             Shown::Percent { key: key_column, decimals } => {
-                let c = column(key_column)?;
+                let c = column(key_column).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
                 columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, Format::RecordedPercent(decimals)).bars().absent(absent.clone()), (key, identity), look, &spec.key)));
             }
             Shown::Fixed { key: key_column, decimals } => {
-                let c = column(key_column)?;
+                let c = column(key_column).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
                 let format = Format::Number(widget_data::format::NumberFormat::new(decimals).fixed());
                 columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, format).bars().absent(absent.clone()), (key, identity), look, &spec.key)));
             }
             Shown::OutOf { value, of, label, tips } => {
-                let c = column(value)?;
+                let c = column(value).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
                 let id = keyed(b.figure_as(&spec.key, label.unwrap_or(&spec.label), spec.format.clone(), Kind::OutOf).absent(absent.clone()), (key, identity), look, &spec.key);
-                let tips = tips.iter().map(|tip| column(tip)).collect::<Result<_, _>>()?;
-                columns.push(Column::OutOf { value: c, of: column(of)?, tips, id });
+                let tips = tips.iter().map(|tip| column(tip)).collect::<Result<_, _>>().map_err(crate::not_recorded)?;
+                columns.push(Column::OutOf { value: c, of: column(of).map_err(crate::not_recorded)?, tips, id });
             }
             Shown::Family(prefix) => {
                 for (c, spec) in t.columns().iter().enumerate().filter(|(_, spec)| spec.key.starts_with(prefix)) {
@@ -288,31 +288,31 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
                 }
             }
             Shown::Text(key_column) => {
-                let c = column(key_column)?;
+                let c = column(key_column).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
                 columns.push(Column::Text(c, keyed(b.text(&spec.key, &spec.label), (key, identity), look, &spec.key)));
             }
             Shown::Status { key: key_column, running } => {
-                let c = column(key_column)?;
+                let c = column(key_column).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
                 columns.push(Column::Status { at: c, running, id: keyed(b.status(&spec.key, &spec.label), (key, identity), look, &spec.key) });
             }
             Shown::Date(key_column) => {
-                let c = column(key_column)?;
+                let c = column(key_column).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
                 columns.push(Column::Date(c, keyed(b.date(&spec.key, &spec.label), (key, identity), look, &spec.key)));
             }
             Shown::Track(key_column) => {
-                let c = column(key_column)?;
+                let c = column(key_column).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
                 columns.push(Column::Track(c, keyed(b.figure_as(&spec.key, &spec.label, spec.format.clone(), Kind::Track).absent(absent.clone()), (key, identity), look, &spec.key)));
             }
             Shown::Who { name, art } => {
-                let c = column(name)?;
+                let c = column(name).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
                 columns.push(Column::Who(c, t.column(art), keyed(b.who(&spec.key, &spec.label), (key, identity), look, &spec.key)));
             }
-            Shown::Sorted { .. } | Shown::Identity(_) => return Err(format!("{}: only a single shown column takes a sort key", look.missing).into()),
+            Shown::Sorted { .. } | Shown::Identity(_) => return Err(crate::not_recorded(format!("{}: only a single shown column takes a sort key", look.missing))),
         }
     }
     if let Some((key, direction)) = look.sort {
@@ -323,7 +323,7 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
             Some(Column::Date(_, id)) => b.sort(*id, direction),
             Some(Column::Track(_, id)) => b.sort(*id, direction),
             Some(Column::Who(_, _, id)) => b.sort(*id, direction),
-            Some(Column::Key(..)) | None => return Err(look.missing.to_owned().into()),
+            Some(Column::Key(..)) | None => return Err(crate::not_recorded(look.missing)),
         };
     }
     match withheld(population) {

@@ -150,18 +150,18 @@ fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<Viewer, view
         return Err(views::common::choose_country());
     };
     match beside.of(&dataset::countries::COUNTRIES) {
-        None => return Err(NO_COUNTRIES_READ.to_owned().into()),
-        Some(Side::Without(why)) => return Err(why.to_string().into()),
+        None => return Err(views::not_recorded(NO_COUNTRIES_READ)),
+        Some(Side::Without(why)) => return Err(views::not_recorded(why)),
         Some(Side::Read(countries)) => {
             if let Some(why) = &countries.missing {
-                return Err(why.to_string().into());
+                return Err(views::not_recorded(why));
             }
         }
     }
     let labels = Labels::of(beside);
     let slot = match labels.slots(tag).as_slice() {
         [] => return Err(views::common::country_absent()),
-        [one] => u32::try_from(*one).map_err(|_| format!("world.countries slot {one} does not fit a country slot"))?,
+        [one] => u32::try_from(*one).map_err(|_| format!("world.countries slot {one} does not fit a country slot")).map_err(views::not_recorded)?,
         [_, _, ..] => return Err(views::common::shared_tag()),
     };
     let (name, paint, _) = labels.who(u64::from(slot));
@@ -218,12 +218,12 @@ struct ViewpointEntry {
 
 fn project_viewpoint(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32, theatres: Option<&BTreeSet<u32>>) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let viewer = resolve_viewer(options, beside)?;
     let order = RegionOrder::of(options);
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("air.superiority is missing column {name}"));
-    let (viewer_col, region_col, name_col, friendly_col, enemy_col) = (col(COL_VIEWER)?, col(COL_REGION)?, col(COL_NAME)?, col(COL_FRIENDLY)?, col(COL_ENEMY)?);
+    let (viewer_col, region_col, name_col, friendly_col, enemy_col) = (col(COL_VIEWER).map_err(views::not_recorded)?, col(COL_REGION).map_err(views::not_recorded)?, col(COL_NAME).map_err(views::not_recorded)?, col(COL_FRIENDLY).map_err(views::not_recorded)?, col(COL_ENEMY).map_err(views::not_recorded)?);
 
     let mut entries = Vec::new();
     for row in 0..state.table.len() {
@@ -331,24 +331,24 @@ struct SideRegion {
 fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Option<&BTreeSet<u32>>) -> Result<Valid<BarsModel>, views::Blocked> {
     let kept = views::choices::any(options, beside, &SIDES_OPTION)?;
     let sides_state = match beside.of(&SUPERIORITY_SIDES) {
-        None => return Err(NO_SIDES_READ.to_owned().into()),
-        Some(Side::Without(why)) => return Err(why.to_string().into()),
+        None => return Err(views::not_recorded(NO_SIDES_READ)),
+        Some(Side::Without(why)) => return Err(views::not_recorded(why)),
         Some(Side::Read(state)) => {
             if let Some(why) = &state.missing {
-                return Err(why.to_string().into());
+                return Err(views::not_recorded(why));
             }
             state
         }
     };
     let order = RegionOrder::of(options);
     let col = |name: &str| sides_state.table.column(name).ok_or_else(|| format!("air.superiority-sides is missing column {name}"));
-    let region_col = col(superiority_sides::COL_REGION)?;
-    let name_col = col(superiority_sides::COL_NAME)?;
-    let side_col = col(COL_SIDE)?;
-    let side_name_col = col(COL_SIDE_NAME)?;
-    let side_paint_col = col(COL_SIDE_PAINT)?;
-    let score_col = col(COL_SCORE)?;
-    let faction_col = col(COL_FACTION)?;
+    let region_col = col(superiority_sides::COL_REGION).map_err(views::not_recorded)?;
+    let name_col = col(superiority_sides::COL_NAME).map_err(views::not_recorded)?;
+    let side_col = col(COL_SIDE).map_err(views::not_recorded)?;
+    let side_name_col = col(COL_SIDE_NAME).map_err(views::not_recorded)?;
+    let side_paint_col = col(COL_SIDE_PAINT).map_err(views::not_recorded)?;
+    let score_col = col(COL_SCORE).map_err(views::not_recorded)?;
+    let faction_col = col(COL_FACTION).map_err(views::not_recorded)?;
     let excluded = sides_state.table.column(COL_EXCLUDED).and_then(|c| (0..sides_state.table.len()).find_map(|row| u32_cell(sides_state.table.cell(row, c))));
 
     let mut side_info: HashMap<String, SideMeta> = HashMap::new();
@@ -556,7 +556,7 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
 }
 
 pub fn project(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    let theatres = regions_of_chosen(options, beside)?;
+    let theatres = regions_of_chosen(options, beside).map_err(views::not_recorded)?;
     match options.choice(MODE.name) {
         "viewpoint" => project_viewpoint(options, state, population, beside, hour, theatres.as_ref()),
         _ => project_sides(options, beside, hour, theatres.as_ref()),

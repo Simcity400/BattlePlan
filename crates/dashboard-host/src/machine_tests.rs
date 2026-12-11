@@ -59,13 +59,13 @@ fn drawable(widget: usize, hour: i32) -> bool {
 
 fn table(_: &Options, state: &State, _: &dataset::rows::Population, _: &views::Beside<'_>, hour: i32) -> Result<widget_core::model::Valid<TableModel>, views::Blocked> {
     let t = &state.table;
-    let total = t.column("all.available").ok_or("the dataset holds no factory totals")?;
-    t.position(&RowKey::from("AAA")).ok_or_else(|| format!("The recording holds no row for AAA at {hour}"))?;
+    let total = t.column("all.available").ok_or("the dataset holds no factory totals").map_err(views::not_recorded)?;
+    t.position(&RowKey::from("AAA")).ok_or_else(|| format!("The recording holds no row for AAA at {hour}")).map_err(views::not_recorded)?;
     let mut b = TableBuilder::new(hour);
     let value = b.figure("value", "Factories", Format::Integer).id();
     b.sort(value, Direction::Descending);
     for (i, row) in t.rows().iter().enumerate() {
-        b.row(row.key.as_str()).value(value, t.cell(i, total).value().cloned().ok_or("a total is missing")?);
+        b.row(row.key.as_str()).value(value, t.cell(i, total).value().cloned().ok_or("a total is missing").map_err(views::not_recorded)?);
     }
     b.build().map_err(views::not_built)
 }
@@ -532,7 +532,7 @@ impl Run {
 
     fn bars(&self, widget: usize, content: &Content, hour: i32) -> Result<widget_core::model::Valid<widget_bars::BarsModel>, views::Blocked> {
         let (view, options) = &self.views[widget];
-        let state = content.table().ok_or("a bars widget reads a table")?;
+        let state = content.table().ok_or("a bars widget reads a table").map_err(views::not_recorded)?;
         projected(&BuiltProgram::of(view, options), options, state, &dataset::rows::population(state), &views::Beside::NONE, hour)
     }
 
@@ -743,10 +743,10 @@ impl Run {
             return self.clean(widget, panel, at, |s, n| self.bars(widget, s, n));
         }
         if let Some(panel) = self.page.panel_of::<TimeChart>(index) {
-            return self.clean(widget, panel, at, |s, n| chart(&self.views[widget].1, s.slice().ok_or("a chart reads a window")?, &views::Beside::NONE, n));
+            return self.clean(widget, panel, at, |s, n| chart(&self.views[widget].1, s.slice().ok_or("a chart reads a window").map_err(views::not_recorded)?, &views::Beside::NONE, n));
         }
         self.clean(widget, self.page.panel_of::<TableFamily>(index).expect("a table widget"), at, |s, n| {
-            let state = s.table().ok_or("a table reads a table")?;
+            let state = s.table().ok_or("a table reads a table").map_err(views::not_recorded)?;
             table(&self.views[widget].1, state, &dataset::rows::population(state), &views::Beside::NONE, n)
         })
     }

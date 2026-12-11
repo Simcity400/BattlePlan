@@ -181,7 +181,7 @@ fn read_meta(beside: &Beside<'_>) -> HashMap<String, WarMeta> {
 
 pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<views::Followed<SelectedWar>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let explicit = match options.row(WAR_OPTION.name) {
         Some(_) => Some(views::choices::one(options, beside, &WAR_OPTION)?),
@@ -190,10 +190,10 @@ pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i
     let table = &state.table;
     let column = |key: &str| table.column(key).ok_or_else(|| format!("wars.contributions holds no {key} column"));
     let (war_at, side_at, attacks_at, participants_at, active_at, as_of_at, outside_at, slot_at) =
-        (column(WAR.key)?, column(SIDE.key)?, column(ATTACKS.key)?, column(PARTICIPANTS.key)?, column(ACTIVE.key)?, column(AS_OF.key)?, column(OUTSIDE.key)?, column(SLOT.key)?);
+        (column(WAR.key).map_err(views::not_recorded)?, column(SIDE.key).map_err(views::not_recorded)?, column(ATTACKS.key).map_err(views::not_recorded)?, column(PARTICIPANTS.key).map_err(views::not_recorded)?, column(ACTIVE.key).map_err(views::not_recorded)?, column(AS_OF.key).map_err(views::not_recorded)?, column(OUTSIDE.key).map_err(views::not_recorded)?, column(SLOT.key).map_err(views::not_recorded)?);
     let measure_cols: [usize; 12] = std::array::from_fn(|i| table.column(MEASURE_COLUMNS[i].key).unwrap_or(usize::MAX));
     if let Some((i, _)) = measure_cols.iter().enumerate().find(|&(_, &c)| c == usize::MAX) {
-        return Err(format!("wars.contributions holds no {} column", MEASURE_COLUMNS[i].key).into());
+        return Err(views::not_recorded(format!("wars.contributions holds no {} column", MEASURE_COLUMNS[i].key)));
     }
     let name_at = table.column(dataset::NAME.key);
     let paint_at = table.column(dataset::PAINT.key);
