@@ -1162,7 +1162,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             data = Tween::new(data.from.max(target.from), data.to.max(target.to));
             let hi = fixed.unwrap_or_else(|| if want_axis { nice_ceiling(f64::from(data.from), tick_count, whole) as f32 } else { data.from });
             let hi = if hi > 0.0 { hi } else { 1.0 };
-            axes.push(AxisPlace { origin: geo.plot_left, sign: 1.0, span: geo.plot_right - geo.plot_left, target: hi, data: if fixed.is_some() { Tween::from(hi) } else { data } });
+            axes.push(AxisPlace { origin: geo.plot_left, sign: 1.0, span: geo.plot_right - geo.plot_left, target: hi, data: if fixed.is_some() { Tween::new(hi.max(data.from), hi.max(data.to)) } else { data } });
         }
         Form::Shares if spec.counts => {
             let data = span_max(|c| c.whole, false);
@@ -1178,7 +1178,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             let data = Tween::new(l.from.max(r.from), l.to.max(r.to));
             let hi = fixed.unwrap_or(data.from);
             let hi = if hi > 0.0 { hi } else { 1.0 };
-            let d = if fixed.is_some() { Tween::from(hi) } else { data };
+            let d = if fixed.is_some() { Tween::new(hi.max(data.from), hi.max(data.to)) } else { data };
             let (left_origin, right_origin) = (geo.centre - geo.gap, geo.centre + cx.hairline() + geo.gap);
             axes.push(AxisPlace { origin: left_origin, sign: -1.0, span: left_origin - geo.plot_left, target: hi, data: d });
             axes.push(AxisPlace { origin: right_origin, sign: 1.0, span: geo.plot_right - right_origin, target: hi, data: d });
@@ -1189,7 +1189,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             let data = Tween::new(l.from.max(r.from), l.to.max(r.to));
             let hi = fixed.unwrap_or(data.from);
             let hi = if hi > 0.0 { hi } else { 1.0 };
-            axes.push(AxisPlace { origin: geo.plot_left, sign: 1.0, span: geo.plot_right - geo.plot_left, target: hi, data: if fixed.is_some() { Tween::from(hi) } else { data } });
+            axes.push(AxisPlace { origin: geo.plot_left, sign: 1.0, span: geo.plot_right - geo.plot_left, target: hi, data: if fixed.is_some() { Tween::new(hi.max(data.from), hi.max(data.to)) } else { data } });
         }
         Form::Split => {
             let l = span_max(|c| c.value, false);
@@ -1197,7 +1197,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             let data = Tween::new(l.from.max(r.from), l.to.max(r.to));
             let hi = fixed.unwrap_or(data.from);
             let hi = if hi > 0.0 { hi } else { 1.0 };
-            let d = if fixed.is_some() { Tween::from(hi) } else { data };
+            let d = if fixed.is_some() { Tween::new(hi.max(data.from), hi.max(data.to)) } else { data };
             axes.push(AxisPlace { origin: geo.plot_right, sign: -1.0, span: geo.plot_right - geo.plot_left, target: hi, data: d });
             axes.push(AxisPlace { origin: geo.right_plot_left, sign: 1.0, span: geo.right_plot_right - geo.right_plot_left, target: hi, data: d });
         }
@@ -1206,7 +1206,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             let hi = fixed.unwrap_or(data.from);
             let hi = if hi > 0.0 { hi } else { 1.0 };
             let span = f32::midpoint(geo.plot_right - geo.plot_left, 0.0);
-            axes.push(AxisPlace { origin: geo.centre, sign: 1.0, span, target: hi, data: if fixed.is_some() { Tween::from(hi) } else { data } });
+            axes.push(AxisPlace { origin: geo.centre, sign: 1.0, span, target: hi, data: if fixed.is_some() { Tween::new(hi.max(data.from), hi.max(data.to)) } else { data } });
         }
     }
 

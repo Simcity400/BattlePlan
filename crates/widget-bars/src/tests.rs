@@ -3357,3 +3357,25 @@ fn a_bar_row_shows_a_countrys_name_whole_or_its_flag_alone() {
     let narrow = layout_of(&kit, &m, None, 200.0, 200.0);
     assert!(texts(&narrow, "INF").iter().any(|t| t.starts_with("Inf")), "a row with no flag keeps a shortened name: {:?}", texts(&narrow, "INF"));
 }
+
+#[test]
+fn a_race_on_a_fixed_scale_keeps_a_larger_value_and_its_figure_inside_the_plot() {
+    let kit = Kit::new();
+    let signed = Format::Number(NumberFormat::new(2).signed().percent(widget_core::format::Percent::Points));
+    let mut b = BarsBuilder::race(1, "World Tension", signed);
+    b.scale_max(Fixed::integer(100));
+    b.row("GER", who("German Reich", 0), Value::known(Fixed::new(14_153, 2).unwrap()));
+    b.row("ITA", who("Greater Italy", 1), Value::known(Fixed::new(2_844, 2).unwrap()));
+    let m = b.build().unwrap();
+    for w in [360.0, 300.0, 260.0] {
+        let l = layout_of(&kit, &m, None, w, 200.0);
+        let p = l.placed(&RowKey::from("GER")).unwrap();
+        let shift = p.marks.iter().find_map(|m| match m {
+            Mark::Text { text, .. } if glyph_string(text).contains("141") => text.glyphs.first().map(|g| g.x),
+            _ => None,
+        }).expect("the figure is drawn");
+        assert!(shift >= 0, "at {w} px the longest bar's figure is pushed back over its bar: its glyphs start at {shift}");
+        let end = bar_rects(p).iter().map(|r| l.axes[0].px(r.from.x1)).fold(0.0, f32::max);
+        assert!(end <= l.geo.plot_right + 0.5, "at {w} px a value above the scale's maximum runs its bar to {end}, past the plot's end at {}", l.geo.plot_right);
+    }
+}
