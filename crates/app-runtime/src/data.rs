@@ -179,6 +179,7 @@ fn refusal(instance: &Instance, hour: i32, found: Found) -> Failure {
         Found::Outside => Failure::usage("hour.outside", format!("Hour {} {OUTSIDE}", dated(hour))),
         Found::Gap(gap) => Failure::failed("data.notRecorded", gap.reason.to_string()),
         Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) => Failure::failed(if why.contains("was written without") { "facts.notGiven" } else { "data.unreadable" }, why),
+        Found::NotUpToDate(reason) => Failure::failed("data.notUpToDate", reason),
     }
 }
 
@@ -206,7 +207,7 @@ pub fn table_at(store: &mut dyn Reads, instance: &Instance, hour: i32) -> Result
     let side = match store.ask(&holders(), &request(hour, 0, None)) {
         Found::Reading { content: Content::Table(held), .. } => Side::Read(held),
         Found::Nothing => Side::Without(Arc::from("world.holders was not recorded at this hour, so who held each slot is not known.")),
-        Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) => Side::Without(Arc::from(why)),
+        Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) | Found::NotUpToDate(why) => Side::Without(Arc::from(why)),
         Found::Gap(gap) => Side::Without(gap.reason),
         Found::Outside | Found::Reading { .. } => Side::Without(Arc::from("world.holders gave no table at this hour.")),
     };

@@ -242,7 +242,7 @@ const OUTSIDE: &str = "The hour is outside the recording";
 const UNREASONED: &str = "The recording gives no reason";
 
 fn refusal(body: &Body) -> Option<Body> {
-    matches!(body, Body::NotOverTime { .. } | Body::NotShown { .. }).then(|| body.clone())
+    matches!(body, Body::NotOverTime { .. } | Body::NotShown { .. } | Body::NotUpToDate { .. }).then(|| body.clone())
 }
 
 fn side(decision: &Decision) -> Option<Sided> {
@@ -257,6 +257,7 @@ fn side(decision: &Decision) -> Option<Sided> {
         Body::OutsideRecording { .. } => without(OUTSIDE),
         Body::Unavailable { message } => without(message),
         Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail),
+        Body::NotUpToDate { reason } => without(reason),
         Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
         _ => None,
     }
@@ -270,6 +271,7 @@ fn window_side(decision: &Decision) -> Option<WindowSided> {
         Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
         Body::OutsideRecording { .. } => without(OUTSIDE),
         Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail),
+        Body::NotUpToDate { reason } => without(reason),
         Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
         _ => None,
     }
