@@ -204,6 +204,10 @@ pub fn mark_floor() -> f32 {
     crate::generated::GATE.marks as f32
 }
 
+pub fn text_floor() -> f32 {
+    crate::generated::GATE.text as f32
+}
+
 pub fn contrast_ratio(a: Srgb8, b: Srgb8) -> f32 {
     ratio_encoded(a.encoded(), b.encoded()) as f32
 }

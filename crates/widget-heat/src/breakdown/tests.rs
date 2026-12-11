@@ -1115,3 +1115,22 @@ fn a_rows_figures_sit_beside_its_name_however_wide_the_list() {
         }
     }
 }
+
+#[test]
+fn every_series_colour_dimmed_over_the_panel_takes_a_label_ink_that_clears_the_text_floor() {
+    for mode in [Mode::Dark, Mode::Light] {
+        let kit = Kit { tokens: Tokens::resolve(Theme::built_in(mode), Scale::ONE), ..Kit::new() };
+        let cx = kit.cx();
+        let s = |c: scene_marks::Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
+        for slot in 0..u8::try_from(scene_style::SERIES_SLOTS).unwrap() {
+            let fill = Paint::Series(slot).resolve(&kit.tokens);
+            for dim in [false, true] {
+                let drawn = crate::breakdown::layout::drawn_over(fill, dim, crate::breakdown::layout::ground(&cx), &cx);
+                let ink = crate::breakdown::layout::ink_on(fill, dim, &cx);
+                let ratio = scene_style::contrast_ratio(s(widget_core::ctx::over(ink, drawn)), s(drawn));
+                let floor = if dim { scene_style::text_floor() } else { scene_style::mark_floor() };
+                assert!(ratio >= floor, "{mode:?} slot {slot} dimmed {dim}: its label reads at {ratio:.2}:1");
+            }
+        }
+    }
+}

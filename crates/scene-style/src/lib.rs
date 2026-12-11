@@ -14,7 +14,7 @@ mod tokens;
 mod type_scale;
 
 pub use appearance::{Appearance, ChartMotion};
-pub use colour::{Colour, HexError, Hsv, Srgb8, ArtContent, art_content, art_lift, art_luminance, art_opaque, contrast_ratio, mark_floor, pack_alpha, relative_luminance};
+pub use colour::{Colour, HexError, Hsv, Srgb8, ArtContent, art_content, art_lift, art_luminance, art_opaque, contrast_ratio, mark_floor, pack_alpha, text_floor, relative_luminance};
 pub use gate::{GateReport, InkContrast, MarkContrast, MarkGround, PaletteReport, PendingFigure, SurfaceColours, WeakestMark};
 pub use generated::*;
 pub use library::{BackdropStyle, BuiltInTheme, Corners, Overrides, PanelStyle, Pattern, ThemeFonts, ThemeHalf, ThemeKind, ThemeStyle};

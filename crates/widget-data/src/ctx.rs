@@ -268,6 +268,7 @@ pub fn over(top: Color, under: Color) -> Color {
 pub fn readable_on(fill: Color, light: Color, dark: Color) -> Color {
     let srgb = |c: Color| scene_style::Srgb8 { r: c.r(), g: c.g(), b: c.b() };
     let f = srgb(fill);
-    let on_light = scene_style::contrast_ratio(srgb(light), f);
-    if on_light >= scene_style::mark_floor() || on_light >= scene_style::contrast_ratio(srgb(dark), f) { light } else { dark }
+    let seen = |ink: Color| scene_style::contrast_ratio(srgb(over(ink, fill)), f);
+    let on_light = seen(light);
+    if on_light >= scene_style::text_floor() || on_light >= seen(dark) { light } else { dark }
 }

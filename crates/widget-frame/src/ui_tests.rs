@@ -1422,16 +1422,18 @@ fn an_eased_mark_rides_its_row_and_trails_its_recorded_shape_by_a_nudge_that_sna
 }
 
 #[test]
-fn a_label_on_a_fill_takes_the_light_ink_whenever_it_clears_the_mark_floor() {
+fn a_label_on_a_fill_takes_the_light_ink_only_where_it_reads_as_text() {
     crate::install();
     use scene_marks::Color;
     let srgb = |c: Color| scene_style::Srgb8 { r: c.r(), g: c.g(), b: c.b() };
     let (light, dark) = (Color::rgba(255, 255, 255, 245), Color::rgba(24, 24, 27, 224));
     let mid = Color::rgba(0x4a, 0x9a, 0x4a, 255);
     let (on_light, on_dark) = (scene_style::contrast_ratio(srgb(light), srgb(mid)), scene_style::contrast_ratio(srgb(dark), srgb(mid)));
-    assert!(on_light >= scene_style::mark_floor() && on_dark > on_light, "a mid-tone fill where dark ink wins by contrast yet light ink still clears 3:1: {on_light} and {on_dark}");
-    assert_eq!(widget_core::ctx::readable_on(mid, light, dark), light, "so every bar in a row of mid-tone fills keeps the same light ink");
-    assert_eq!(widget_core::ctx::readable_on(Color::rgba(0xc8, 0xe6, 0xc8, 255), light, dark), dark, "below the floor the stronger ink wins");
+    assert!(on_light >= scene_style::mark_floor() && on_light < scene_style::text_floor() && on_dark > on_light, "a mid-tone fill where light ink clears 3:1 but not 4.5:1, and dark ink reads better: {on_light} and {on_dark}");
+    assert_eq!(widget_core::ctx::readable_on(mid, light, dark), dark, "so a label on it takes the dark ink, for a label is text");
+    let deep = Color::rgba(0x1f, 0x4f, 0x8f, 255);
+    assert_eq!(widget_core::ctx::readable_on(deep, light, dark), light, "a fill light ink reads on as text keeps it");
+    assert_eq!(widget_core::ctx::readable_on(Color::rgba(0xc8, 0xe6, 0xc8, 255), light, dark), dark, "a pale fill takes the dark ink");
 }
 
 #[test]
