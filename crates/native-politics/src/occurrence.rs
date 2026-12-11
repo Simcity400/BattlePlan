@@ -45,10 +45,17 @@ fn node(holding: &Holding, recorded: &EventFeedScope) -> (Holds, Option<[Arc<str
         .chain(recorded.strategic_region.map(|_| "a strategic region"))
         .chain(recorded.combat_context_unrecorded.then_some("a combat"))
         .collect();
+    let state = u32::try_from(recorded.state).ok().filter(|&state| state > 0);
+    if let [character] = carried.as_slice()
+        && *character == OBJECTS[0]
+        && state.is_none()
+        && recorded.country as i32 <= 0
+    {
+        return (Holds::Character((recorded.references[0] >> 32) as u32), None);
+    }
     if !carried.is_empty() {
         return unproven(format!("it carries {}", carried.join(" and ")));
     }
-    let state = u32::try_from(recorded.state).ok().filter(|&state| state > 0);
     if recorded.country as i32 <= 0 {
         return state.map_or_else(|| unproven(EMPTY), |state| (Holds::State(state), None));
     }

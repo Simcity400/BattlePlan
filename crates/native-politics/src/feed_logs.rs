@@ -158,7 +158,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 11,
+    version: 13,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every pending event the recording saw fire for a country, born at its firing; the option chosen is its child row, linked by the game's instance of the pending event",

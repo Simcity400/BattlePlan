@@ -39,6 +39,7 @@ fn occurrence_scopes(occurrence: &dataset::Occurrence) -> EventScopes {
                 dataset::Holds::Country(slot) => (EventObject::Country(*slot), recorded(&held.names)),
                 dataset::Holds::CountryState { country, state } => (EventObject::CountryState { country: *country, state: *state }, recorded(&held.names)),
                 dataset::Holds::State(state) => (EventObject::State(*state), ScopeName::Hour),
+                dataset::Holds::Character(character) => (EventObject::Character(*character), ScopeName::Hour),
                 dataset::Holds::Unproven(why) => (EventObject::Country(0), ScopeName::Unproven(why.to_string())),
             };
             let scope = EventScope { root: link(held.root), from: link(held.from), prev: link(held.prev), random_seed_refusal: Some(OCCURRENCE_RANDOM), ..EventScope::of(this) };

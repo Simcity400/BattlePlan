@@ -110,6 +110,7 @@ pub enum Holds {
     Country(u32),
     State(u32),
     CountryState { country: u32, state: u32 },
+    Character(u32),
     Unproven(Arc<str>),
 }
 
@@ -131,6 +132,7 @@ const HOLDS_COUNTRY: u8 = 0;
 const HOLDS_STATE: u8 = 1;
 const HOLDS_COUNTRY_STATE: u8 = 2;
 const HOLDS_UNPROVEN: u8 = 3;
+const HOLDS_CHARACTER: u8 = 4;
 
 impl Occurrence {
     pub fn bytes(&self) -> Vec<u8> {
@@ -149,6 +151,10 @@ impl Occurrence {
                     w.u8(HOLDS_COUNTRY_STATE);
                     w.u64(u64::from(*country));
                     w.u64(u64::from(*state));
+                }
+                Holds::Character(character) => {
+                    w.u8(HOLDS_CHARACTER);
+                    w.u64(u64::from(*character));
                 }
                 Holds::Unproven(why) => {
                     w.u8(HOLDS_UNPROVEN);
@@ -173,6 +179,7 @@ impl Occurrence {
                 HOLDS_STATE => Holds::State(word(r)?),
                 HOLDS_COUNTRY_STATE => Holds::CountryState { country: word(r)?, state: word(r)? },
                 HOLDS_UNPROVEN => Holds::Unproven(r.str()?),
+                HOLDS_CHARACTER => Holds::Character(word(r)?),
                 tag => return Err(CodecError::BadTag(tag)),
             };
             let (root, from, prev) = (word(r)?, word(r)?, word(r)?);
