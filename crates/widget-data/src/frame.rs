@@ -99,7 +99,6 @@ pub fn unsaid_part(text: &str) -> Option<&str> {
     text.strip_suffix(PART_NOT_RECORDED).and_then(|t| t.strip_suffix(" \u{b7} "))
 }
 
-/// The foot's left slot as said: the scope, then Part Not Recorded once when a shown figure is a lower bound or read in part and the shown Total does not already say it, with the reason on the slot's note.
 pub fn counted_scope(scope: Option<&Scope>, counted: Option<&Scope>) -> Option<Scope> {
     match (scope, counted) {
         (scope, None) => scope.cloned(),
@@ -114,6 +113,7 @@ pub fn counted_scope(scope: Option<&Scope>, counted: Option<&Scope>) -> Option<S
     }
 }
 
+/// The foot's left slot as said: the scope, then Part Not Recorded once when a shown figure is a lower bound or read in part and the shown Total does not already say it, with the reason on the slot's note.
 pub fn said_scope(scope: Option<&Scope>, part: Option<&str>, total: Option<&Total>) -> Option<Scope> {
     let part = part.filter(|_| total.is_none_or(|t| t.lower().is_none()));
     match (scope, part) {
