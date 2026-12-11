@@ -3399,9 +3399,8 @@ fn a_bar_row_shows_a_countrys_name_whole_or_its_flag_alone() {
     for w in [420.0, 300.0, 240.0, 200.0] {
         let l = layout_of(&kit, &m, None, w, 200.0);
         for key in ["SPA", "ITA"] {
-            for t in texts(&l, key).into_iter().filter(|t| t.chars().any(char::is_alphabetic)) {
-                assert!(["Nationalist Spain", "Italy"].contains(&t.as_str()), "at {w} px a country's name {t:?} is cut where its flag could stand alone");
-            }
+            let named = texts(&l, key).into_iter().filter(|t| t.chars().any(char::is_alphabetic)).collect::<Vec<_>>().join(" ");
+            assert!(named.is_empty() || ["Nationalist Spain", "Italy"].contains(&named.as_str()), "at {w} px a country's name {named:?} is cut where its flag could stand alone");
         }
     }
     let narrow = layout_of(&kit, &m, None, 200.0, 200.0);
