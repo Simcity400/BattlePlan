@@ -560,6 +560,10 @@ impl App {
         self.header(role).map_or(Followed::Player, Header::followed)
     }
 
+    pub fn header_choosing(&self, role: Role) -> bool {
+        self.header(role).is_some_and(|header| matches!(header.state(), crate::country::HeaderCountry::Choosing { .. }))
+    }
+
     pub fn header_resolving(&self) -> bool {
         self.headers.values().any(|(_, header)| {
             matches!(

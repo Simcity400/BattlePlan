@@ -2309,7 +2309,9 @@ impl Shell {
         self.passes.begin();
         let _in = InFrame::enter();
         let _unheld = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.unheld.enter());
-        self.counts.frames += 1;
+        if target.is_some() {
+            self.counts.frames += 1;
+        }
         let dt = self.resting + input.dt;
         self.time += input.dt;
         self.renderer.set_clock(self.time);
@@ -3274,11 +3276,16 @@ impl Shell {
             );
         }
         let read = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
-        let pending = read.is_none() && failed_here.is_none();
+        let choosing = self.app.header_choosing(role);
+        let pending = (read.is_none() && failed_here.is_none()) || choosing;
         let list = read.unwrap_or_else(|| Arc::from([]));
         let player_slot = self.app.campaigns().shown().and_then(|(recording, _)| recording.player_slot);
         let player = player_slot.and_then(|slot| list.iter().find(|country| country.slot == slot).cloned());
-        let followed = self.app.followed(role);
+        let followed = if choosing {
+            self.app.header(role).map_or(app_state::country::Followed::Player, app_state::country::Header::asked)
+        } else {
+            self.app.followed(role)
+        };
         let gone = matches!(followed, app_state::country::Followed::Gone { .. });
         let chosen = match followed {
             app_state::country::Followed::Player => None,
@@ -4090,6 +4097,7 @@ impl Shell {
         let compared = self.compared_tracks(role);
         let editing = crate::arrange::editing(&self.app).is_some();
         let expanded = self.app.expanded();
+        let choosing: Vec<bool> = placements.iter().map(|placement| self.app.header_choosing(self.app.role_for(placement.reads))).collect();
         let shown = crate::dashboard::Shown {
             placements: &placements,
             page: self.app.pages().shown(),
@@ -4105,8 +4113,16 @@ impl Shell {
             groups: &held_groups,
             group_hours,
             compared: compared.clone(),
+            choosing,
         };
-        let followed = |placement: &app_state::layout::Placement| self.app.followed(self.app.role_for(placement.reads));
+        let followed = |placement: &app_state::layout::Placement| {
+            let role = self.app.role_for(placement.reads);
+            if self.app.header_choosing(role) {
+                self.app.header(role).map_or(app_state::country::Followed::Player, app_state::country::Header::asked)
+            } else {
+                self.app.followed(role)
+            }
+        };
         let rects = owned_rects.as_ref().unwrap_or_else(|| &self.rects_cache.as_ref().expect("cached above").4);
         let header_reads = self.header_reads(&placements);
         if self.dashboard.holds(&shown, followed) && header_reads == self.header_reads {
@@ -4121,7 +4137,12 @@ impl Shell {
             };
             let catalogue = self.app.pages().catalogue();
             let groups = |placement: &app_state::layout::Placement| (held_groups.get(&self.app.role_for(placement.reads)), self.group_hour(placement.reads, placement.time).unwrap_or_else(|| sample.hour()));
-            let (effective_options, mut presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, &groups, editing);
+            let (effective_options, mut presentations, unavailable, mut waiting) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, &groups, editing);
+            for placement in placements.iter() {
+                if self.app.header_choosing(self.app.role_for(placement.reads)) && catalogue.follows_header(placement) && !unavailable.contains_key(&placement.id) {
+                    waiting.insert(placement.id);
+                }
+            }
             for (id, presentation) in presentations.iter_mut().filter(|_| !editing) {
                 let expand = if expanded == Some(*id) { widget_core::Expand::Restore } else { widget_core::Expand::Expand };
                 presentation.expand = Some(expand);

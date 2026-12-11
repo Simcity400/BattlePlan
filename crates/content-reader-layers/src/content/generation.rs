@@ -54,10 +54,8 @@ impl Loading {
     pub fn finish(&self) -> bool {
         if self.open.swap(false, std::sync::atomic::Ordering::AcqRel) {
             self.graph.release();
-            if !self.graph.is_loading() {
-                for pack in &self.packs {
-                    pack.set_keeps(super::facts::KEPT_CHUNKS);
-                }
+            for pack in &self.packs {
+                pack.release_loading();
             }
             true
         } else {

@@ -2855,12 +2855,8 @@ impl ResolvedLayers {
             .values
             .clear();
         self.generation.release_all();
-        let loading = self.is_loading();
         for layer in &self.layers {
             if let Some(facts) = &layer.facts {
-                if !loading {
-                    facts.pack.set_keeps(facts::KEPT_CHUNKS);
-                }
                 facts.pack.clear_kept();
             }
         }
@@ -3251,7 +3247,7 @@ impl ResolvedLayers {
             .filter_map(|layer| layer.facts.as_ref().map(|facts| Arc::clone(&facts.pack)))
             .collect();
         for pack in &packs {
-            pack.set_keeps(facts::LOADING_KEPT_CHUNKS);
+            pack.acquire_loading();
         }
         Loading::with_packs(Arc::clone(&self.generation), packs)
     }

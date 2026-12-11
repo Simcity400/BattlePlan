@@ -187,6 +187,7 @@ fn same_groups(held: &BTreeMap<Role, crate::groups::Held>, now: &BTreeMap<Role, 
 
 struct Inputs {
     follows: Vec<Follows>,
+    choosing: Vec<bool>,
     player: Option<String>,
     countries: Option<Arc<[crate::header::Country]>>,
     editing: bool,
@@ -212,6 +213,7 @@ pub struct Shown<'a> {
     pub groups: &'a BTreeMap<Role, crate::groups::Held>,
     pub group_hours: Vec<Option<i32>>,
     pub compared: Vec<Track>,
+    pub choosing: Vec<bool>,
 }
 
 pub struct Asks {
@@ -639,6 +641,7 @@ impl Dashboard {
             && same_groups(&inputs.groups, shown.groups)
             && inputs.group_hours == shown.group_hours
             && inputs.compared == shown.compared
+            && inputs.choosing == shown.choosing
             && inputs.follows.len() == shown.placements.len()
             && inputs.follows.iter().zip(shown.placements).all(|(held, placement)| held.is(&followed(placement)))
             && self.same_lane_counts(shown.placements, &inputs.lanes)
@@ -668,6 +671,7 @@ impl Dashboard {
     pub fn remember<'a>(&mut self, shown: &Shown<'_>, followed: impl Fn(&Placement) -> app_state::country::Followed<'a>) {
         self.inputs = Some(Inputs {
             follows: shown.placements.iter().map(|placement| Follows::of(&followed(placement))).collect(),
+            choosing: shown.choosing.clone(),
             player: shown.player.map(str::to_owned),
             countries: shown.countries.map(Arc::clone),
             editing: shown.editing,

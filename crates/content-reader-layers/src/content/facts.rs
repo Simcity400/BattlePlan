@@ -189,6 +189,7 @@ pub struct Pack {
     kept: Mutex<Vec<(usize, Arc<Vec<u8>>)>>,
     chunk_locks: Vec<Mutex<()>>,
     keeps: AtomicUsize,
+    loading_holders: AtomicUsize,
     tables: std::sync::OnceLock<Result<engine_executable::executable_tables::Tables, String>>,
 }
 
@@ -447,6 +448,7 @@ impl Pack {
             source,
             kept: Mutex::new(Vec::new()),
             keeps: AtomicUsize::new(KEPT_CHUNKS),
+            loading_holders: AtomicUsize::new(0),
             tables: Default::default(),
         })
     }
@@ -492,6 +494,7 @@ impl Pack {
             source: Arc::new(Vec::new()),
             kept: Mutex::new(Vec::new()),
             keeps: AtomicUsize::new(KEPT_CHUNKS),
+            loading_holders: AtomicUsize::new(0),
             tables: Default::default(),
         }
     }
@@ -525,10 +528,28 @@ impl Pack {
     }
 
     pub fn set_keeps(&self, chunks: usize) {
-        self.keeps.store(chunks, Ordering::Release);
         let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+        self.keeps.store(chunks, Ordering::Release);
         while kept.len() > chunks {
             kept.remove(0);
+        }
+    }
+
+    pub(crate) fn acquire_loading(&self) {
+        let kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+        if self.loading_holders.fetch_add(1, Ordering::AcqRel) == 0 {
+            self.keeps.store(LOADING_KEPT_CHUNKS, Ordering::Release);
+        }
+        drop(kept);
+    }
+
+    pub(crate) fn release_loading(&self) {
+        let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+        if self.loading_holders.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.keeps.store(KEPT_CHUNKS, Ordering::Release);
+            while kept.len() > KEPT_CHUNKS {
+                kept.remove(0);
+            }
         }
     }
 
@@ -1326,6 +1347,7 @@ mod tests {
             source: Arc::new(bytes),
             kept: Mutex::new(Vec::new()),
             keeps: AtomicUsize::new(KEPT_CHUNKS),
+            loading_holders: AtomicUsize::new(0),
             tables: Default::default(),
         }
     }
