@@ -1435,6 +1435,19 @@ pub(super) fn into_view(rest: [i32; 2], size: [i32; 2], view: [i32; 2]) -> [i32;
     })
 }
 
+const CLEARANCE: i32 = 16;
+
+pub(super) fn clear_of([left, top, width, height]: [i32; 4], view: [i32; 2], opener: [i32; 2]) -> i32 {
+    let covers = (left..left + width).contains(&opener[0]) && (top..top + height).contains(&opener[1]);
+    if !covers {
+        return 0;
+    }
+    let after = opener[0] + CLEARANCE;
+    let before = opener[0] - CLEARANCE - width;
+    let moves = [before, after].into_iter().filter(|&at| at >= 0 && at + width <= view[0]).map(|at| at - left);
+    moves.min_by_key(|shift| shift.abs()).unwrap_or(0)
+}
+
 pub(super) fn window_name(selection: Selection) -> &'static str {
     match selection {
         Selection::Land(_) => "landcombatview",
@@ -1539,6 +1552,7 @@ impl Windows {
         generation: u64,
         selection: Selection,
         offset: [f32; 2],
+        opener: Option<[f32; 2]>,
         tactics_open: bool,
         tactics_position: &mut Option<[f32; 2]>,
         extent: [f32; 2],
@@ -1611,11 +1625,15 @@ impl Windows {
         retained.pending.extend(actions);
         self.pending = popup_actions;
         let offset = offset.map(truncate_f32);
+        let opener = opener.filter(|_| offset == [0, 0]).map(|at| at.map(truncate_f32));
         let dragged = |at: [i32; 2]| [0, 1].map(|axis| at[axis].wrapping_add(offset[axis]));
         let placed = |instance: &Instance, extent: Option<[i32; 4]>| {
             let shift = extent.map_or([0, 0], |[x0, y0, x1, y1]| {
                 let rest = dragged(instance.resting());
-                into_view([rest[0].wrapping_add(x0), rest[1].wrapping_add(y0)], [x1 - x0, y1 - y0], viewport)
+                let (at, size) = ([rest[0].wrapping_add(x0), rest[1].wrapping_add(y0)], [x1 - x0, y1 - y0]);
+                let [x, y] = into_view(at, size, viewport);
+                let clear = opener.map_or(0, |opener| clear_of([at[0] + x, at[1] + y, size[0], size[1]], viewport, opener));
+                [x + clear, y]
             });
             let at = dragged(instance.position());
             [0, 1].map(|axis| at[axis].wrapping_add(shift[axis]))

@@ -884,6 +884,7 @@ pub struct Viewer {
     map_mode: viewer_map_modes::map_mode::MapMode,
     diplomatic_selected: Option<u32>,
     ground_selection: Option<ground_click::Outline>,
+    map_click_at: Option<[f32; 2]>,
     picker: picker::PickerState,
     picker_error: Option<String>,
     picker_refused: std::collections::BTreeMap<String, usize>,
@@ -1566,6 +1567,7 @@ impl Viewer {
             map_mode,
             diplomatic_selected: None,
             ground_selection: None,
+            map_click_at: None,
             picker: Default::default(),
             picker_error: None,
             picker_refused: Default::default(),
@@ -6619,6 +6621,7 @@ impl Viewer {
                     }
                     Act::Box(from, to) => self.select_box(document, from, to, ours, frame, modifiers, ui.ctx(), order),
                     Act::Map(point) => {
+                        self.map_click_at = Some(point);
                         if self.map_hit(point).is_none() {
                             match self.model_at(document, point, true) {
                                 Ok(Some(picked)) => {
@@ -6704,7 +6707,7 @@ impl Viewer {
                                     AirMissionClick::SelectMission(mission) => mission,
                                     AirMissionClick::Nothing => continue,
                                     AirMissionClick::OpenRegion => {
-                                        self.combat.open(viewer_engagements::combat_selection::Selection::AirRegion(hit.region));
+                                        self.combat.open_at(viewer_engagements::combat_selection::Selection::AirRegion(hit.region), Some(point));
                                         continue;
                                     }
                                 };
@@ -6715,7 +6718,7 @@ impl Viewer {
                             }
                             Some(MapHit::Combat(index)) => self
                                 .combat
-                                .open(self.counter_report.combat_hits[index].selection),
+                                .open_at(self.counter_report.combat_hits[index].selection, Some(point)),
                             Some(MapHit::Raid) => {
                                 let Some(hit) = self.raid_hit(point).cloned() else {
                                     continue;

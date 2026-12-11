@@ -209,6 +209,7 @@ pub struct Window {
     strict: bool,
     pub selection: Option<Selection>,
     pub offset: [f32; 2],
+    opener: Option<[f32; 2]>,
     air_offset: [f32; 2],
     pub dragging: bool,
     pub tactics_open: bool,
@@ -483,6 +484,11 @@ impl Window {
     pub fn gui_active(&self) -> bool {
         self.showing() && self.gui.active()
     }
+    pub fn open_at(&mut self, selection: Selection, opener: Option<[f32; 2]>) {
+        self.open(selection);
+        self.opener = opener;
+    }
+
     pub fn open(&mut self, selection: Selection) {
         if matches!(self.selection, Some(Selection::AirRegion(_))) {
             self.air_offset = self.offset;
@@ -918,6 +924,7 @@ impl Window {
             cached.generation,
             selection,
             self.offset,
+            self.opener,
             self.tactics_open,
             &mut self.tactics_position,
             extent,

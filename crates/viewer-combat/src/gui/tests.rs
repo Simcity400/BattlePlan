@@ -1165,7 +1165,7 @@ fn a_flag_whose_art_arrives_is_drawn_at_the_same_hour() {
     bindings.values.insert("flag".into(), crate::Widget { flag: Some("GER".into()), ..Default::default() });
     let mut gui = Windows::default();
     let draw = |gui: &mut Windows| {
-        gui.draw(&windows, &resources, &bindings, 1, Selection::State(9904), [0.0; 2], false, &mut None, [1920.0, 1080.0], false, Tick { time: 0.0, dt: 0.0 }, true, true, None)
+        gui.draw(&windows, &resources, &bindings, 1, Selection::State(9904), [0.0; 2], None, false, &mut None, [1920.0, 1080.0], false, Tick { time: 0.0, dt: 0.0 }, true, true, None)
             .unwrap()
             .batch
             .quads
@@ -1226,7 +1226,7 @@ fn a_window_whose_template_is_missing_is_refused_by_name() {
     let windows = windows(br#"guiTypes={containerWindowType={name=another size={width=10 height=10}}}"#);
     let resources = fixture();
     let drawn = Windows::default()
-        .draw(&windows, &resources, &Bindings::default(), 1, Selection::State(9904), [0.0; 2], false, &mut None, [1920.0, 1080.0], false, Tick { time: 0.0, dt: 0.0 }, true, true, None)
+        .draw(&windows, &resources, &Bindings::default(), 1, Selection::State(9904), [0.0; 2], None, false, &mut None, [1920.0, 1080.0], false, Tick { time: 0.0, dt: 0.0 }, true, true, None)
         .unwrap();
     assert!(drawn.batch.quads.is_empty());
     assert!(drawn.missing().is_some_and(|why| why.contains("countrystateview")), "{:?}", drawn.missing());
@@ -1250,6 +1250,7 @@ fn a_window_takes_the_pointer_over_every_child_it_draws_beyond_its_own_size() {
             1,
             Selection::State(9904),
             [0.0; 2],
+            None,
             false,
             &mut None,
             [1920.0, 1080.0],
@@ -1280,4 +1281,16 @@ fn a_pane_rests_inside_the_view_with_its_title_and_close_in_view_when_taller() {
     assert_eq!(into_view([12, 81], [567, 617], [1048, 675]), [0, -23], "a pane that fits is moved only as far as it overflows");
     assert_eq!(into_view([300, 30], [200, 200], view), [0, 0], "a pane inside the view stays");
     assert_eq!(into_view([700, 400], [200, 200], view), [-108, -85], "past the far edges it comes back in");
+}
+
+#[test]
+fn a_window_rests_clear_of_the_place_that_opened_it_where_the_view_has_room() {
+    let view = [792, 515];
+    let state = [6, 0, 455, 515];
+    assert_eq!(clear_of(state, view, [300, 240]), 310, "the clicked state was under its own window: the window moves to its right");
+    assert_eq!(clear_of([337, 0, 455, 515], view, [500, 240]), -308, "a window at the right moves to the place's left");
+    assert_eq!(clear_of([400, 0, 455, 515], [1400, 515], [500, 240]), 116, "with room on both sides it moves the shorter way");
+    assert_eq!(clear_of(state, view, [620, 240]), 0, "a place the window does not cover keeps the game's place");
+    assert_eq!(clear_of(state, view, [300, 600]), 0, "nor one below it");
+    assert_eq!(clear_of(state, view, [440, 240]), 0, "with no room on either side the window stays where the game puts it");
 }
