@@ -91,7 +91,7 @@ mod tests {
     #[test]
     fn a_law_not_established_says_why_and_is_never_a_guess() {
         let unresolved = LawInputs { key_resolved: false, ..inputs(Some("state".as_bytes()), GroupLaw::Law(None), None) };
-        assert!(law_for(unresolved, never).unwrap_err().contains("unresolved"));
+        assert!(law_for(unresolved, never).unwrap_err().contains("its controller or occupied country is not known"));
         let incomplete = LawInputs { overrides_missing: Some("state occupation laws: not available (read failed)".into()), ..inputs(None, GroupLaw::Law(Some("group".as_bytes())), None) };
         let error = law_for(incomplete, never).unwrap_err();
         assert!(error.contains("overrides are incomplete") && error.contains("read failed"), "{error}");
