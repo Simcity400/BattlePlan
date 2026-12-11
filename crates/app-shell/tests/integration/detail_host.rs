@@ -94,7 +94,7 @@ impl Bench {
     fn sync(&mut self) {
         let view = self.details.viewport().expect("viewport");
         let px = Rect::new(view.x * self.ppp, view.y * self.ppp, view.right() * self.ppp, view.bottom() * self.ppp);
-        self.host.sync(&self.details, px, &mut self.renderer, &self.tokens, &self.styles.chrome, &*self.text, self.ppp, 1).expect("windows draw");
+        self.host.sync(&self.details, px, &mut self.renderer, &self.tokens, &self.styles, self.styles.chrome.detail_row_height, &*self.text, self.ppp, 1).expect("windows draw");
     }
 
     fn at(&self, x: f32, y: f32) -> Option<(DetailId, Part)> {

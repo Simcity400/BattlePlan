@@ -846,6 +846,7 @@ pub struct Shell {
     text: Arc<TextSystem>,
     pub(crate) tokens: Tokens,
     styles: FamilyStyles,
+    measures: scene_controls::runtime::Measures,
     pub(crate) look: crate::style::Look,
     revision: u64,
     grid: app_state::layout::GridMetrics,
@@ -1555,6 +1556,7 @@ impl Shell {
             grid,
             unavailable,
             window_ppp: pixels_per_point,
+            measures: scene_controls::runtime::Measures::of(&tokens, &styles),
             tokens,
             styles,
             renderer,
@@ -2385,6 +2387,7 @@ impl Shell {
         self.look = look;
         self.tokens = styled.tokens;
         self.styles = styled.styles;
+        self.measures = scene_controls::runtime::Measures::of(&self.tokens, &self.styles);
         self.revision = self.revision.wrapping_add(1);
         self.chrome.restyle(&styled.logical, &styled.logical_styles, self.look.reduced);
         self.map.restyle(&styled.logical, &styled.logical_styles, self.look.reduced);
@@ -2542,7 +2545,7 @@ impl Shell {
             for placement in timed {
                 self.timed_since.entry(placement).or_insert(now);
             }
-            let delays = [self.styles.frame.loading_label_delay_ms, self.styles.frame.held_badge_delay_ms, self.styles.frame.held_dim_ms].map(|ms| f64::from(ms) / 1000.0);
+            let delays = self.measures.frame_states;
             if let Some(next) = self.timed_since.values().flat_map(|since| delays.map(|delay| since + delay)).filter(|at| *at > now).reduce(f64::min) {
                 self.due_for("widget timer", next - now);
             }
@@ -2778,7 +2781,7 @@ impl Shell {
             app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::View, .. } => Some(*placement),
             _ => None,
         });
-        self.seen.follow(&self.dashboard, &self.app, self.pixels_per_point, self.styles.frame.header_height, feed_counts.as_ref());
+        self.seen.follow(&self.dashboard, &self.app, self.pixels_per_point, self.measures.header, feed_counts.as_ref());
         let tooltips = self.tooltips();
         let row_choices = self.row_choices();
         let aircraft_flags = self.aircraft_pass(header.as_ref());
@@ -3888,10 +3891,10 @@ impl Shell {
             MapAt::PopOut { .. } => self.full_screen == Some(FullScreen::PopOut),
             MapAt::Tile(_) | MapAt::Lend(_) => false,
         };
-        let canvas = self.tokens.colour(scene_style::ColourRole::SurfaceCanvas);
+        let canvas = scene_controls::paint::canvas(&self.tokens);
         self.map.canvas(egui::Color32::from_rgb(canvas.srgb.r, canvas.srgb.g, canvas.srgb.b));
         self.map.set_tile(matches!(at, MapAt::Tile(..)));
-        let reveal = if self.look.reduced { 0.0 } else { self.tokens.motion.page.seconds() };
+        let reveal = if self.look.reduced { 0.0 } else { self.measures.page_turn };
         let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing, apart, reveal, text: self.app.settings().value().typography.factor() });
         if let Some(delay) = frame.repaint {
             self.due_for("map repaint", delay.as_secs_f64());
@@ -4359,7 +4362,7 @@ impl Shell {
         let clock_speed = if clock.playing { clock.speed } else { 0.0 };
         let reduced = self.look.reduced;
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
-        let fades = if dt > 0.0 && !reduced { app_capture::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
+        let fades = if dt > 0.0 && !reduced { scene_controls::runtime::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
         let max_passes = if self.first_frame_drawn { 1 } else { 3 };
         for pass in 0..max_passes {
             let mut waits: Vec<u64> = Vec::new();
@@ -4424,7 +4427,7 @@ impl Shell {
             } else {
                 crate::dashboard::update_budget(frame_rate(self.app.settings().value(), self.display_rate), self.passes.frame_ns())
             };
-            let turn = if reduced { 0.0 } else { self.tokens.motion.page.seconds() };
+            let turn = if reduced { 0.0 } else { self.measures.page_turn };
             self.dashboard.set_bar_occupied(self.analytics_page_note().is_some());
             let updated = self.dashboard.update(&cx, pool, &clock, dt as f32, fades, turn, reduced, budget, &mut self.renderer);
             if let Err(why) = updated {
@@ -4516,7 +4519,7 @@ impl Shell {
         } else {
             crate::details::stacked(page, map_pass, panes, Some(&mut self.chrome))
         };
-        let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(scene_style::ColourRole::SurfaceCanvas)), renderers: if apart { Vec::new() } else { vec![&mut self.renderer] }, layers };
+        let passes = DrawPasses { canvas_clear: Some(scene_controls::paint::canvas(&self.tokens)), renderers: if apart { Vec::new() } else { vec![&mut self.renderer] }, layers };
         let drawn = DrawLayout::screen(size, self.pixels_per_point).and_then(|layout| {
             crate::headless::draw::draw_frame_timed(
                 &device,
@@ -4709,7 +4712,7 @@ impl Shell {
         let ask = self.chrome.usage_ask();
         let paints = ask.as_ref().map(|ask| ask.paints.clone());
         let changes = self.app.changes();
-        let refresh = f64::from(self.styles.chrome.usage_refresh_ms) / 1000.0;
+        let refresh = self.measures.usage_refresh;
         let changed = changes != self.usage.changes || self.redraw || self.dashboard.patched;
         if paints != self.usage.asked {
             self.usage.asked.clone_from(&paints);
@@ -4895,11 +4898,9 @@ impl Shell {
         let events: Vec<egui::Event> = frame.events.into_iter().map(|event| in_map_points(event, 1.0 / interface)).collect();
         let open = self.map.is_open();
         let full_screen = self.full_screen == Some(FullScreen::PopOut);
-        let tokens = self.chrome.tokens();
-        let reduced = self.chrome.reduced();
         let text = Arc::clone(&self.text);
         let chrome = self.popout_chrome.get_or_insert_with(|| {
-            let mut chrome = crate::chrome::new_chrome(self.gpu.device(), self.gpu.format, &tokens, &FamilyStyles::at(Scale::new(1.0).expect("a unit scale")), reduced);
+            let mut chrome = self.chrome.pop_out(self.gpu.device(), self.gpu.format);
             chrome.measure_with(text as Arc<dyn scene_marks::TextMeasure + Send + Sync>);
             chrome
         });
@@ -4966,7 +4967,7 @@ impl Shell {
                 }
             }
             let renderers = if !apart && menus.is_some() { vec![&mut self.renderer] } else { Vec::new() };
-            let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(scene_style::ColourRole::SurfaceCanvas)), renderers, layers };
+            let passes = DrawPasses { canvas_clear: Some(scene_controls::paint::canvas(&self.tokens)), renderers, layers };
             let drawn = DrawLayout::screen(frame.size, chrome_ppp).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture, layout, frame: app_capture::capture::FrameKey::screen(self.counts.frames) }, passes));
             match drawn {
                 Ok(_) => output.drawn = true,
@@ -5481,7 +5482,7 @@ impl Shell {
                     }
                     Some(Hit::Body) if on_map => self.battle_map_input(event),
                     _ => {
-                        let line = scene_style::FamilyStyles::at(self.tokens.scale).chrome.battle_scroll_step;
+                        let line = self.measures.battle_line;
                         if let Some(held) = self.battles.get_mut(id) {
                             let page = held.pane().map_or(line, |pane| pane.height());
                             let dy = match unit {
@@ -5563,7 +5564,7 @@ impl Shell {
                 .find(|country| country.slot == slot)
                 .map(|country| crate::details::battle::Country { name: country.display_name().unwrap_or(&country.tag).to_owned(), art: country.art.clone() })
         };
-        let synced = self.details.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles.chrome, &*self.text, self.pixels_per_point, self.revision).and_then(|()| {
+        let synced = self.details.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles, self.measures.detail_row, &*self.text, self.pixels_per_point, self.revision).and_then(|()| {
             let lent = self.lent.as_ref().map(|(id, _)| *id);
             self.battles.set_reduced(self.look.reduced);
             self.battles.sync(
@@ -5600,7 +5601,7 @@ impl Shell {
                     |window, held| crate::details::leaders::plan_pin(&held.subject, held.following, held.hour, window.from, window_shown, shown, pages),
                 )
             })
-            .and_then(|()| self.tables.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles.chrome, &*self.text, &self.art, self.pixels_per_point, self.revision))
+            .and_then(|()| self.tables.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles, &*self.text, &self.art, self.pixels_per_point, self.revision))
             .and_then(|()| self.army.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles, &*self.text, &self.art, self.pixels_per_point, self.revision));
         if let Err(why) = synced {
             self.post(About::Fact(FRAME.into()), format!("A detail window couldn’t be drawn: {why}"), Dismissal::ByUser);
@@ -5729,7 +5730,7 @@ impl Shell {
 
     fn table_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
         let dragging = self.routing.drag.filter(|(dragged, _)| *dragged == id).map(|(_, from)| from);
-        let effects = self.tables.input(self.app.details(), id, event, self.pixels_per_point, self.styles.chrome.detail_row_height, dragging);
+        let effects = self.tables.input(self.app.details(), id, event, self.pixels_per_point, self.measures.detail_row, dragging);
         self.table_effects(id, effects);
     }
 
@@ -5777,7 +5778,7 @@ impl Shell {
                 }
             }
             egui::Event::MouseWheel { unit, delta, .. } => {
-                let step = self.styles.chrome.dossier_scroll_step;
+                let step = self.measures.dossier_line;
                 let by = match unit {
                     egui::MouseWheelUnit::Point => -delta.y * ppp,
                     egui::MouseWheelUnit::Line => -delta.y * step,
@@ -5795,7 +5796,7 @@ impl Shell {
         use crate::details::army::Hit;
         use egui::Key;
         let nudge = app_state::details::NUDGE;
-        let step = self.styles.chrome.dossier_scroll_step;
+        let step = self.measures.dossier_line;
         let focus = self.army.get(id).and_then(|held| held.focus);
         match key {
             Key::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
@@ -6020,7 +6021,7 @@ impl Shell {
                 }
             }
             egui::Event::MouseWheel { unit, delta, .. } => {
-                let step = self.styles.chrome.dossier_scroll_step;
+                let step = self.measures.dossier_line;
                 let by = match unit {
                     egui::MouseWheelUnit::Point => -delta.y * ppp,
                     egui::MouseWheelUnit::Line => -delta.y * step,
@@ -6042,7 +6043,7 @@ impl Shell {
     fn leader_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
         use egui::Key;
         let nudge = app_state::details::NUDGE;
-        let step = self.styles.chrome.dossier_scroll_step;
+        let step = self.measures.dossier_line;
         let focus = self.leaders.get(id).and_then(|held| held.focus);
         match key {
             Key::Escape => {
@@ -6321,7 +6322,7 @@ impl Shell {
                 }
             }
             egui::Event::MouseWheel { unit, delta, .. } => {
-                let line = self.styles.chrome.detail_row_height;
+                let line = self.measures.detail_row;
                 let by = match unit {
                     egui::MouseWheelUnit::Point => -delta.y * ppp,
                     egui::MouseWheelUnit::Line => -delta.y * line,
@@ -6340,7 +6341,7 @@ impl Shell {
         use egui::Key;
         let nudge = app_state::details::NUDGE;
         let rows = self.details.facts(id).map_or(0, |facts| facts.rows.len());
-        let line = self.styles.chrome.detail_row_height;
+        let line = self.measures.detail_row;
         let focused = self.details.focused(id);
         let menu = self.menus.contains_key(&id);
         match key {
@@ -6785,7 +6786,7 @@ impl Shell {
                     && let Some(over) = focused
                 {
                     let rect = self.dashboard.widgets()[over].rect;
-                    let converted = widget_wheel_delta(*unit, *delta, ppp, self.styles.table.row_height.normal, self.dashboard.zoom_of(over), rect);
+                    let converted = widget_wheel_delta(*unit, *delta, ppp, self.measures.table_row, self.dashboard.zoom_of(over), rect);
                     let input = dashboard_engine::Input::Wheel { at: self.dashboard.page_point(px(at)), delta: converted, step: widget_wheel_step(*unit, *delta) };
                     let handled = self.dashboard.input(over, &cx, input);
                     used_wheel = handled.used;
@@ -6871,7 +6872,7 @@ impl Shell {
         {
             let per = match unit {
                 egui::MouseWheelUnit::Point => 1.0,
-                egui::MouseWheelUnit::Line => self.tokens.space.get(scene_style::SpaceRole::Xxl) / self.pixels_per_point,
+                egui::MouseWheelUnit::Line => self.measures.page_line / self.pixels_per_point,
                 egui::MouseWheelUnit::Page => self.central.height(),
             };
             self.chrome.scroll_by(-delta.y * per);
@@ -6899,7 +6900,7 @@ impl Shell {
             return;
         }
         let page = self.central.height();
-        let step = self.tokens.space.get(scene_style::SpaceRole::Xxl) / self.pixels_per_point;
+        let step = self.measures.page_line / self.pixels_per_point;
         let by = match key {
             egui::Key::PageDown => page,
             egui::Key::PageUp => -page,
@@ -6973,7 +6974,7 @@ impl Shell {
                         let rect = self.points(self.dashboard.shown_rect(widget));
                         let anchor = match at {
                             Some((x, y)) => egui::pos2(rect.min.x + x as f32 / self.pixels_per_point, rect.min.y + y as f32 / self.pixels_per_point),
-                            None => egui::pos2(rect.min.x + 18.0, rect.min.y + self.styles.frame.header_height / self.pixels_per_point),
+                            None => egui::pos2(rect.min.x + 18.0, rect.min.y + self.measures.header / self.pixels_per_point),
                         };
                         self.icon_menu = Some(crate::popovers::IconMenu {
                             placement,

@@ -362,10 +362,12 @@ def bench_task(args):
     scratch_dir = scratch.root(args.scratch) if args.scratch or os.environ.get(scratch.SCRATCH_ENV) else None
     cargo, slots = app_loop.load_cargo_scheduler()
     print(f"Local warm dev-app benchmark on {platform.system()} {platform.machine()}, {os.cpu_count()} logical CPUs", flush=True)
-    with tempfile.TemporaryDirectory(prefix="battleplan-bench-", dir=scratch_dir) as folder, contextlib.chdir(ROOT), cargo.admission(slots, lambda: False) as slot:
+    args = app_loop.cargo_args()
+    with tempfile.TemporaryDirectory(prefix="battleplan-bench-", dir=scratch_dir) as folder, contextlib.chdir(ROOT), \
+            cargo.admission(slots, lambda: False, heavy=cargo.is_heavy_build(args)) as slot:
         def build():
             start = time.monotonic()
-            code = cargo.run_local(app_loop.cargo_args(), slot)
+            code = cargo.run_local(args, slot)
             return code == 0, time.monotonic() - start
 
         if not build()[0]:

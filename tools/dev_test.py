@@ -95,6 +95,18 @@ class AppLoop(unittest.TestCase):
                 self.assertTrue((dest / f"{prefix}{stem}{ext}").is_file())
             self.assertTrue((dest / f"{prefix}std-test{ext}").is_file())
 
+    def test_app_loop_build_requests_a_heavy_slot(self):
+        import contextlib
+        from unittest.mock import Mock
+        cargo_tool = Mock()
+        cargo_tool.is_heavy_build.return_value = True
+        cargo_tool.admission.return_value = contextlib.nullcontext("slot")
+        cargo_tool.run_local.return_value = 0
+        ok, _ = dev.app_loop.build(scheduler=(cargo_tool, Path("slots")))
+        self.assertTrue(ok)
+        cargo_tool.is_heavy_build.assert_called_once_with(dev.app_loop.cargo_args())
+        self.assertTrue(cargo_tool.admission.call_args.kwargs.get("heavy"))
+
 
 class Shot(unittest.TestCase):
     def test_benchmark_reports_failure_for_over_budget_shot_or_missing_picture(self):
@@ -112,6 +124,7 @@ class Shot(unittest.TestCase):
             original = br'format!("{READING} \u{b7} ")'
             leaf.write_bytes(original)
             cargo = Mock()
+            cargo.is_heavy_build.return_value = True
             cargo.admission.return_value = contextlib.nullcontext(None)
             cargo.run_local.return_value = 0
             for duration, picture, result in [(1, True, 0), (100, True, 1), (1, False, 1)]:

@@ -813,7 +813,7 @@ fn two_overlapping_detail_windows_over_a_map_pass_draw_the_same_frame_on_screen_
         let rows = vec![widget_core::TipRow::new("Total", widget_core::TipValue::Figure("300".into())), widget_core::TipRow::new("Unknown", widget_core::TipValue::NotRecorded("not named".into()))];
         host.adopt(details.top().unwrap().id, Arc::new(widget_core::Tooltip::new(format!("{subject} partners"), Some(12), rows, Rect::new(0.0, 0.0, 1.0, 1.0))));
     }
-    host.sync(&details, Rect::new(0.0, 40.0, 640.0, 400.0), &mut renderer, &tokens, &scene_style::FamilyStyles::at(Scale::ONE).chrome, &*text, 1.0, 1).expect("windows draw");
+    host.sync(&details, Rect::new(0.0, 40.0, 640.0, 400.0), &mut renderer, &tokens, &scene_style::FamilyStyles::at(Scale::ONE), scene_style::FamilyStyles::at(Scale::ONE).chrome.detail_row_height, &*text, 1.0, 1).expect("windows draw");
     let order = host.order(&details, size);
     assert_eq!(order.len(), 2);
     let central = Some(PixelClip { x: 0, y: 40, width: 640, height: 360 });

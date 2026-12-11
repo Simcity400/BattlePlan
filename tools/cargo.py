@@ -1,4 +1,5 @@
 """Schedule a Cargo command across this repository's local worktrees."""
+import importlib.util
 import json
 import os
 from contextlib import contextmanager, ExitStack
@@ -7,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 
@@ -25,7 +27,7 @@ def settings(root):
     try:
         return json.loads((root / "settings.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"cap": 6, "boat": False}
+        return {"cap": 4, "boat": False}
 
 
 def live(root, prefix):
@@ -242,21 +244,72 @@ def expand_changed_clippy(args, checkout):
     return [*expanded, *rest, *tail]
 
 
+def installed_path(root):
+    return root / "cargo.py"
+
+
+def load_installed(root):
+    """Load the machine-wide installed scheduler in `root` when present and distinct from this file."""
+    if os.environ.get("BATTLEPLAN_CARGO_LOCAL"):
+        return None
+    target = installed_path(root)
+    if not target.is_file():
+        return None
+    try:
+        if target.resolve() == Path(__file__).resolve():
+            return None
+    except OSError:
+        return None
+    spec = importlib.util.spec_from_file_location("cargo_installed", target)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def install_global(root):
+    """Copy this scheduler atomically into the shared git-common-dir slot folder so every worktree uses it."""
+    target = installed_path(root)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source = Path(__file__).read_bytes()
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix="cargo-", suffix=".tmp", delete=False) as staged:
+        temp = Path(staged.name)
+        staged.write(source)
+    try:
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
+    return target
+
+
 def main(args):
     root = git_directory("--git-common-dir") / "cargo-slots"
     if args[:1] == ["config"]:
         with gate(root):
             config = settings(root)
+            if args[1:] == ["install"]:
+                target = install_global(root)
+                print(f"Installed global Cargo scheduler at {target}")
+                return 0
+            if args[1:] == ["uninstall"]:
+                target = installed_path(root)
+                target.unlink(missing_ok=True)
+                print(f"Removed global Cargo scheduler at {target}")
+                return 0
             if args[1:2] == ["cap"] and len(args) == 3 and args[2].isdecimal() and int(args[2]) > 0:
                 config["cap"] = int(args[2])
             elif args[1:] in (["boat", "on"], ["boat", "off"]):
                 config["boat"] = args[2] == "on"
             elif len(args) != 1:
-                sys.exit("usage: cargo.py config [cap COUNT | boat on|off]")
+                sys.exit("usage: cargo.py config [cap COUNT | boat on|off | install | uninstall]")
             if len(args) != 1:
                 write_json(root / "settings.json", config)
             print(f"Local Cargo cap {config['cap']}, Boat {'on' if config['boat'] else 'off'}")
         return 0
+    installed = load_installed(root)
+    if installed is not None:
+        return installed.main(args)
     local_only = args[:1] == ["--local"]
     portable = args[:1] == ["--portable"]
     if local_only or portable:
@@ -271,8 +324,6 @@ def main(args):
         args = expanded
 
     heavy = is_heavy_build(args)
-    if not heavy and not settings(root).get("boat", False):
-        return run_local(args, None)
 
     @cache
     def can_spill():
@@ -284,7 +335,7 @@ def main(args):
     with admission(root, can_spill, heavy=heavy) as slot:
         if slot is not None:
             return run_local(args, slot)
-    command = [sys.executable, str(Path(__file__).with_name("boat.py")), *args]
+    command = [sys.executable, str(git_directory("--show-toplevel") / "tools" / "boat.py"), *args]
     if args[0] == "build":
         command.extend(["--out", str(Path.cwd() / "target" / "release")])
     return subprocess.call(command)
