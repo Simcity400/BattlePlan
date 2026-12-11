@@ -489,6 +489,13 @@ fn whole_at(state: &State, key: &str, column: &str) -> Option<i64> {
     state.table.row(&RowKey::new(key.to_owned()))?.cells[at].value().and_then(widget_data::Value::exact).and_then(|f| i64::try_from(f.trunc()).ok())
 }
 
+fn figure_at(state: &State, key: &str) -> Option<i64> {
+    match amount_at(state, key)? {
+        widget_data::Value::Partial { value, .. } => i64::try_from(value.trunc()).ok(),
+        value => value.exact().and_then(|f| i64::try_from(f.trunc()).ok()),
+    }
+}
+
 fn name_at(state: &State, key: &str) -> Option<TextValue> {
     let at = state.table.column("name")?;
     state.table.row(&RowKey::new(key.to_owned()))?.cells[at].text().cloned()
@@ -506,7 +513,7 @@ fn land_losses_month_totals_keeps_each_month_the_combat_log_held_by_source_and_a
     let source = dataset_fixtures::states(&campaign, reg, &LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.defaults()));
     let at = &source[&(LOSSES_FEB_START + 2)];
     assert!(at.missing.is_none());
-    let mut rows: Vec<(String, Option<i64>)> = at.table.rows().iter().map(|row| (row.key.as_str().to_owned(), whole_at(at, row.key.as_str(), "amount"))).collect();
+    let mut rows: Vec<(String, Option<i64>)> = at.table.rows().iter().map(|row| (row.key.as_str().to_owned(), figure_at(at, row.key.as_str()))).collect();
     rows.sort();
     let mut expected: Vec<(String, Option<i64>)> = [(jan, "ground", 1488), (jan, "air", 988), (jan, "navy", 908), (feb, "ground", 310), (feb, "air", 45), (feb, "navy", 0)]
         .into_iter()
@@ -516,6 +523,13 @@ fn land_losses_month_totals_keeps_each_month_the_combat_log_held_by_source_and_a
     expected.sort();
     assert_eq!(rows, expected, "every month the log holds at the hour, by source; army groups are left out, and an army with a log but no order counts; a country with nothing in a month the recording began late in is not recorded for it, and its month in progress has a row of its own");
     assert!(matches!(amount_at(at, &format!("s1/m{jan}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str().contains("first day")));
+    for part in ["ground", "air", "navy"] {
+        assert!(
+            matches!(amount_at(at, &format!("s0/m{jan}/{part}")), Some(widget_data::Value::Partial { bound: widget_data::Bound::AtLeast, reason, .. }) if reason.as_str().contains("first day")),
+            "January was read only from late in the month, so an army disbanded before then may be missing: its figure is a lower bound, never exact"
+        );
+        assert!(whole_at(at, &format!("s0/m{feb}/{part}"), "amount").is_some(), "February was read from its first day, so its figure is exact");
+    }
     assert_eq!(whole_at(at, &format!("s0/m{jan}/ground"), "slot"), Some(0));
     assert_eq!(whole_at(at, &format!("s0/m{jan}/ground"), "month"), Some(i64::from(jan)));
     assert_eq!(named(name_at(at, &format!("s0/m{feb}/air"))), Some("Air".to_owned()));
@@ -523,16 +537,16 @@ fn land_losses_month_totals_keeps_each_month_the_combat_log_held_by_source_and_a
     assert!(source[&(LOSSES_FEB_START + 5)].missing.as_deref().is_some_and(|why| why.ends_with("at this hour")), "an incomplete combat log refuses the hour");
     assert!(source[&(LOSSES_FEB_START + 8)].missing.is_some(), "a gap refuses the hour");
     let after = &source[&(LOSSES_FEB_START + 12)];
-    let mut rows: Vec<(String, Option<i64>)> = after.table.rows().iter().map(|row| (row.key.as_str().to_owned(), whole_at(after, row.key.as_str(), "amount"))).collect();
+    let mut rows: Vec<(String, Option<i64>)> = after.table.rows().iter().map(|row| (row.key.as_str().to_owned(), figure_at(after, row.key.as_str()))).collect();
     rows.sort();
     assert_eq!(rows, expected, "January keeps its figure at its last hour after an army's row leaves it, a gap passes and the log drops the month");
 
     let grouped = dataset_fixtures::states(&campaign, reg, &LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.params([("stack", "army-group")]).unwrap()));
     let at = &grouped[&(LOSSES_FEB_START + 2)];
     let northern = format!("g{}", 3u64 << 32 | 1);
-    assert_eq!(whole_at(at, &format!("s0/m{jan}/{northern}"), "amount"), Some(515), "an army's three sources add up under its army group");
+    assert_eq!(figure_at(at, &format!("s0/m{jan}/{northern}")), Some(515), "an army's three sources add up under its army group");
     assert_eq!(whole_at(at, &format!("s0/m{feb}/{northern}"), "amount"), Some(355));
-    assert_eq!(whole_at(at, &format!("s0/m{jan}/unresolved"), "amount"), Some(2869), "armies whose group was never read, one with an unread parent and one with no order, share their own bucket");
+    assert_eq!(figure_at(at, &format!("s0/m{jan}/unresolved")), Some(2869), "armies whose group was never read, one with an unread parent and one with no order, share their own bucket");
     assert_eq!(at.table.rows().len(), 5, "the three army-group rows and MNN's two months, as by source");
     assert_eq!(named(name_at(at, &format!("s0/m{jan}/{northern}"))), Some("Northern Group".to_owned()));
     assert!(matches!(name_at(at, &format!("s0/m{jan}/unresolved")), Some(TextValue::NotRecorded(_))), "the unread army group has no name, never a guess");
@@ -592,9 +606,13 @@ type Chart = widget_data::model::Valid<widget_models::time_chart::TimeChartModel
 
 fn bar(model: &Chart, key: &str, at: i32) -> Option<i64> {
     match model.answer(&RowKey::new(key.to_owned()), at) {
-        Some(Answer::At { value, .. }) => value.exact().and_then(|f| i64::try_from(f.trunc()).ok()),
+        Some(Answer::At { value, .. }) => value.measured().and_then(|f| i64::try_from(f.trunc()).ok()),
         other => panic!("{key} at {at}: {other:?}"),
     }
+}
+
+fn bar_exact(model: &Chart, key: &str, at: i32) -> bool {
+    matches!(model.answer(&RowKey::new(key.to_owned()), at), Some(Answer::At { value, .. }) if value.exact().is_some())
 }
 
 #[test]
@@ -632,6 +650,8 @@ fn army_losses_by_month_view_draws_each_months_bar_on_a_month_axis_by_source_or_
     assert_eq!(keys, ["ground", "air", "navy"]);
     assert_eq!(model.name(&RowKey::new("air")).and_then(TextValue::text).map(|t| t.as_str()), Some("Air"));
     assert_eq!((bar(&model, "ground", jan_close), bar(&model, "air", jan_close), bar(&model, "navy", jan_close)), (Some(1488), Some(988), Some(908)), "January's bar is its closing as the log holds it");
+    assert!(!bar_exact(&model, "ground", jan_close), "January was read only from late in the month, so its bar is a lower bound");
+    assert!(bar_exact(&model, "ground", hour), "February was read from its first day");
     assert_eq!((bar(&model, "ground", hour), bar(&model, "air", hour), bar(&model, "navy", hour)), (Some(310), Some(45), Some(0)), "the open month reads at the chart's hour");
 
     let true_time = (stepping.project)(&options("source", "true", "KRR"), &slice, &beside, hour).unwrap();
@@ -943,10 +963,10 @@ fn a_retired_army_s_months_stay_with_the_army_group_it_was_last_read_in_after_it
     let equipment = dataset_fixtures::states(&campaign, Registration::Chain(&equipment_losses_months::DATASET), &EQUIPMENT_LOSSES_MONTHS.instance(EQUIPMENT_LOSSES_MONTHS.params([("ledger", "combat"), ("stack", "army-group")]).unwrap()));
     for hour in [LOSSES_FEB_START + 1, retired, retired + 1, pruned, last] {
         let (totals, equipment) = (&totals[&hour], &equipment[&hour]);
-        assert_eq!(whole_at(totals, &northern, "amount"), Some(515), "hour {hour}: a retired army's month stays with the army group it was last read in");
+        assert_eq!(figure_at(totals, &northern), Some(515), "hour {hour}: a retired army's month stays with the army group it was last read in");
         assert_eq!(named(name_at(totals, &northern)), Some("Northern Group".to_owned()), "hour {hour}: the army group keeps the name last read after the game deletes it");
         assert!(totals.table.row(&RowKey::new(unresolved.clone())).is_none(), "hour {hour}: a known army group is never re-filed as not read");
-        assert_eq!(amount_at(equipment, &northern), items(150_000), "hour {hour}: the equipment months keep the same army group");
+        assert_eq!(amount_at(equipment, &northern).and_then(|value| value.measured()), Fixed::new(150_000, 5).ok(), "hour {hour}: the equipment months keep the same army group");
         assert_eq!(named(name_at(equipment, &northern)), Some("Northern Group".to_owned()), "hour {hour}");
         assert!(equipment.table.row(&RowKey::new(unresolved.clone())).is_none(), "hour {hour}: the equipment months never re-file it as not read");
     }

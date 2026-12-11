@@ -123,7 +123,7 @@ fn parts_of(spec: &MonthTable<'_>, state: &State, slot: u64, first: i32, last: i
     let mut ordered: Vec<Part> = match spec.fixed {
         Some(keys) => keys.iter().filter_map(|key| parts.remove(*key)).collect(),
         None => {
-            let total = |p: &Part| p.months.values().filter_map(Value::exact).map(|f| scaled(f, spec.decimals).saturating_abs()).fold(0i128, i128::saturating_add);
+            let total = |p: &Part| p.months.values().filter_map(Value::measured).map(|f| scaled(f, spec.decimals).saturating_abs()).fold(0i128, i128::saturating_add);
             let mut all: Vec<Part> = parts.into_values().collect();
             all.sort_by(|a, b| total(b).cmp(&total(a)).then_with(|| a.key.cmp(&b.key)));
             all

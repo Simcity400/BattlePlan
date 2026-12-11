@@ -42,7 +42,7 @@ pub const STACK: ParamSpec = ParamSpec {
 
 pub static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
     name: "land.losses-month-totals",
-    version: 5,
+    version: 6,
     title: "Army manpower losses of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month the log holds nothing for, for each slot held in it",
@@ -586,15 +586,18 @@ impl Carried {
         self.published = Some(current);
         let since = *self.since.get_or_insert(hour);
         for (&(slot, month, _), (_, _, amount)) in rows.iter_mut() {
-            if let (Some(&code), Some(exact)) = (self.unlogged.get(&(slot, month)), amount.exact()) {
-                *amount = Value::partial(exact, reason(unlogged_reason(code)), Bound::AtLeast);
+            let Some(exact) = amount.exact() else { continue };
+            let late = since >= month_first_hour(month).saturating_add(HOURS_PER_DAY);
+            let why = if late { Some(READ_LATE) } else { self.unlogged.get(&(slot, month)).map(|&code| unlogged_reason(code)) };
+            if let Some(why) = why {
+                *amount = Value::partial(exact, reason(why), Bound::AtLeast);
             }
         }
         self.add_quiet(&mut rows, current, since, held);
         let mut live: BTreeMap<Group, bool> = BTreeMap::new();
         for (&(slot, month, _), (_, _, amount)) in &rows {
             if !self.frozen.contains_key(&(slot, month)) {
-                *live.entry((slot, month)).or_insert(true) &= amount.exact().is_some();
+                *live.entry((slot, month)).or_insert(true) &= amount.measured().is_some();
             }
         }
         let promote: Vec<Id> = self.open_rows.keys().copied().filter(|id| id.1 < current || !live.contains_key(&(id.0, id.1))).collect();
