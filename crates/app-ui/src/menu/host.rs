@@ -127,7 +127,7 @@ pub fn cover(ctx: &egui::Context, scrim: egui::Color32) {
     if shown.is_empty() {
         return;
     }
-    let keep = 1.0 - f32::from(scrim.a()) / 255.0;
+    let keep = 1.0 - f32::from(scrim.a()) / f32::from(u8::MAX);
     let mut layers = vec![egui::LayerId::background()];
     layers.extend(ctx.memory(|memory| memory.layer_ids().filter(|layer| *layer != egui::LayerId::background()).collect::<Vec<_>>()));
     ctx.graphics_mut(|graphics| {

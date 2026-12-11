@@ -1164,11 +1164,12 @@ fn tip_value(c: &ChromeStyle, value: &TipValue, tone: Tone) -> (String, TypeRole
 }
 
 fn causes(reason: &str) -> Vec<&str> {
+    const JOIN: &str = "; ";
     let mut out = Vec::new();
     let mut rest = reason;
-    while let Some(at) = rest.match_indices("; ").map(|(at, _)| at).find(|&at| rest[at + 2..].chars().next().is_some_and(char::is_uppercase)) {
+    while let Some(at) = rest.match_indices(JOIN).map(|(at, _)| at).find(|&at| rest[at + JOIN.len()..].chars().next().is_some_and(char::is_uppercase)) {
         out.push(&rest[..at]);
-        rest = &rest[at + 2..];
+        rest = &rest[at + JOIN.len()..];
     }
     out.push(rest);
     out

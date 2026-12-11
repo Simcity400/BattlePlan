@@ -646,7 +646,7 @@ fn preview_pane(m: &mut Menu<'_>, f: &Form<'_>, preview: Option<&Preview>, room:
             _ => String::new(),
         };
         let hour = widget_core::date::format_date_time(job.preview_hour());
-        let caption = preview_caption(&hour, [job.config.width, job.config.height], &framing);
+        let caption = preview_caption(&hour, job.config.width, job.config.height, &framing);
         let needed = creator::needed(&job.framed.camera).filter(|_| map);
         let state = match (&needed, preview) {
             (Some(needed), _) => needed.title.to_owned(),
@@ -677,7 +677,7 @@ fn preview_pane(m: &mut Menu<'_>, f: &Form<'_>, preview: Option<&Preview>, room:
     });
 }
 
-fn preview_caption(hour: &str, [width, height]: [u32; 2], framing: &str) -> String {
+fn preview_caption(hour: &str, width: u32, height: u32, framing: &str) -> String {
     format!("{PREVIEW} · {hour} · {width} × {height}{framing}")
 }
 

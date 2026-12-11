@@ -32,7 +32,11 @@ fn faded(color: Color, opacity: f32) -> Color {
 
 impl Paint<'_> {
     pub fn ink(&self, role: ColourRole) -> Color {
-        faded(self.tokens.colour(role).into(), self.opacity)
+        self.layered(&[role])
+    }
+
+    fn layered(&self, roles: &[ColourRole]) -> Color {
+        roles.iter().map(|role| self.tokens.colour(*role)).reduce(|under, over| over.over(under)).map_or(Color::TRANSPARENT, |colour| faded(colour.into(), self.opacity))
     }
 
     fn held(self, live: Live) -> Self {
@@ -79,15 +83,13 @@ pub fn switch(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, value: 
     let shown = p.held(live);
     let round = f32::midpoint(rect.height(), 0.0);
     let style = if value == Toggle::On {
-        RectStyle::fill(shown.ink(c.switch_on_band))
+        let band = if live.active() { shown.layered(&[c.switch_on_band, c.button_hover_band]) } else { shown.ink(c.switch_on_band) };
+        RectStyle::fill(band)
     } else {
         let band = if live.active() { c.button_hover_band } else { c.switch_band };
         RectStyle::fill(shown.ink(band)).stroke(p.line(), shown.ink(c.switch_line))
     };
     b.rect(key, rect, &style.radius(round));
-    if value == Toggle::On && live.active() {
-        b.rect(key.child("hover"), rect, &RectStyle::fill(shown.ink(c.button_hover_band)).radius(round));
-    }
     let knob = f32::midpoint(c.switch_knob_size, 0.0) * p.scale;
     let inset = c.switch_knob_inset * p.scale;
     let x = match value {
