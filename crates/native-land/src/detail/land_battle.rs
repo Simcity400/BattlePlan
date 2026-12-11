@@ -60,7 +60,7 @@ const BUILD_COST_FIELD: &str = stringify!(values[9]);
 
 pub static BATTLE_DETAILS: Descriptor = Descriptor {
     name: "land.battle-details",
-    version: 3,
+    version: 4,
     title: "Land battle details",
     shape: Shape::Log,
     key: "One occurrence per land battle incarnation (land:<combat>:<start> or land:<combat>:<start>:<written>) indexed by combat handle, with dated child rows for division/manpower runs, live or terminal casualty and equipment-design reads, and the attacker's progress derived from every participant's organisation; a battle seen only by its result takes its sides from the combat's opening roster and exits in LandCombatEdges, each division named for its owner in Divisions, and its peak divisions from them when no division joined after the opening",
@@ -1306,8 +1306,13 @@ impl Stream for LandBattleDetailsFold {
             state.end_seen = true;
             state.end_cell = end_cell;
             state.result = result_text;
-            state.attackers = slots_cell(&att_slots, att_unk);
-            state.defenders = slots_cell(&def_slots, def_unk);
+            let read_live = |cell: &Cell| matches!(cell, Cell::Text(TextValue::Known(_) | TextValue::Partial { .. }));
+            if !att_slots.is_empty() || !read_live(&state.attackers) {
+                state.attackers = slots_cell(&att_slots, att_unk);
+            }
+            if !def_slots.is_empty() || !read_live(&state.defenders) {
+                state.defenders = slots_cell(&def_slots, def_unk);
+            }
             if province.is_some() || created {
                 state.named = Some(named.clone());
                 self.keyed.set(&RowKey::new(state.id.to_string()), named);

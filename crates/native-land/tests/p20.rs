@@ -589,6 +589,49 @@ fn land_battles_log_refreshes_live_battles_after_a_dark_hour() {
     assert_eq!(at2.rows[0].occurrence.cells[battles_log::ATTACKER_DIVISIONS], Cell::Value(Value::known(Fixed::integer(40))));
 }
 
+#[test]
+fn a_battle_read_live_keeps_the_side_its_end_no_longer_lists() {
+    let rec = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
+        snapshot(synthetic, TableId::Provinces, &[ProvinceRow { id: 10, state: 1, ..ProvinceRow::default() }]);
+        snapshot(synthetic, TableId::ProvinceNames, &[ProvinceNameRow { province: 10, name: b"Vorn Crossing".to_vec() }]);
+        snapshot(synthetic, TableId::States, &[StateRow { id: 1, custom_name: b"Vorn Lowlands".to_vec(), ..StateRow::default() }]);
+        snapshot(synthetic, TableId::VariantStats, &[] as &[VariantStatsRow]);
+        let live = hour < 2;
+        snapshot(synthetic, TableId::LandBattles, &if live { vec![LandBattleRow { combat: 1, start_hour: 0, peak_attackers: Recorded::Value(1), peak_defenders: Recorded::Value(2), ..LandBattleRow::default() }] } else { Vec::new() });
+        snapshot(synthetic, TableId::LandCombats, &if live { vec![LandCombatRow { id: 1, province: 10, attackers: vec![1], defenders: vec![3, 4], ..LandCombatRow::default() }] } else { Vec::new() });
+        snapshot(synthetic, TableId::LandCombatSides, &if live { vec![LandCombatSideRow { combat: 1, attacker_primary: vec![100], defender_primary: vec![101], ..LandCombatSideRow::default() }] } else { Vec::new() });
+        snapshot(synthetic, TableId::LandCombatProgress, &[] as &[LandCombatProgressRow]);
+        let end = LandBattleEndRow {
+            combat: 1,
+            start_hour: 0,
+            result_only: false,
+            kind: LandBattleEndRow::FINALIZED,
+            end_hour: 2,
+            province: 10,
+            peak_attackers: Recorded::Value(1),
+            peak_defenders: Recorded::Value(2),
+            attackers: Recorded::Value(Vec::new()),
+            defenders: Recorded::Value(vec![1]),
+            result_read: true,
+            winners: Recorded::Value(2),
+            result_attackers: Recorded::Value(Vec::new()),
+            result_defenders: Recorded::Value(vec![1]),
+            ..LandBattleEndRow::default()
+        };
+        snapshot(synthetic, TableId::LandBattleEnds, &if live { Vec::new() } else { vec![end] });
+    });
+    let campaign = Campaign { facts: Facts::default(), recording: rec, stretches: vec![(0, 0, 3)], span: Span::new(0, 3).unwrap(), witnessed: BTreeMap::new() };
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&battles_log::DATASET), &BATTLES_LOG.instance(BATTLES_LOG.defaults()));
+    let mut side = |hour: i32, column: usize| baked.page(hour, Ask { offset: 0, limit: 10, filter: None }).rows[0].occurrence.cells[column].clone();
+    let known = |text: &str| Cell::Text(TextValue::Known(Text::new(text).unwrap()));
+    assert_eq!(side(1, battles_log::ATTACKERS), known("0"), "read live, the attacker is known");
+    assert_eq!(side(3, battles_log::ATTACKERS), known("0"), "an end that lists no attacker leaves the one read while the battle was live");
+    assert_eq!(side(3, battles_log::DEFENDERS), known("1"), "a side the end lists is the end's");
+}
+
 fn result_only_end(combat: u64, hour: i32) -> LandBattleEndRow {
     LandBattleEndRow {
         combat,

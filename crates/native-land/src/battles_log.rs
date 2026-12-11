@@ -60,7 +60,7 @@ const NO_PLACE: &str = "Battle province not recorded";
 
 pub static BATTLES_LOG: Descriptor = Descriptor {
     name: "land.battles-log",
-    version: 3,
+    version: 4,
     title: "Land battles",
     shape: Shape::Log,
     key: "One occurrence per land battle (combat, start_hour), born when first observed in LandBattles or LandBattleEnds and amended as casualties, sides, divisions and the outcome arrive; a battle seen only by its result takes its sides and division counts from the combat's opening roster and exits in LandCombatEdges, each division named for its owner in Divisions",
@@ -145,6 +145,16 @@ fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
 
 fn decode_end_key(key: u128) -> (u64, bool, i32) {
     ((key >> 33) as u64, ((key >> 32) & 1) == 1, key as u32 as i32)
+}
+
+fn held_slots(cell: &Cell) -> Option<(Vec<u32>, bool)> {
+    let (text, partial) = match cell {
+        Cell::Text(TextValue::Known(text)) => (text, false),
+        Cell::Text(TextValue::Partial { text, .. }) => (text, true),
+        _ => return None,
+    };
+    let slots = text.as_str().split(',').map(|slot| slot.parse().ok()).collect::<Option<Vec<u32>>>()?;
+    (!slots.is_empty()).then_some((slots, partial))
 }
 
 fn slots_cell(slots: &[u32], unknown: bool) -> Cell {
@@ -907,6 +917,15 @@ impl Stream for BattlesLog {
                 result_only_hour: result_only.then_some(at.hour),
             };
             let tracked = tracked_key(battle_key);
+            if let Some(held) = self.tracked.get(&tracked) {
+                for (slots, unknown, column) in [(&mut att_slots, &mut att_unk, ATTACKERS), (&mut def_slots, &mut def_unk, DEFENDERS)] {
+                    if slots.is_empty()
+                        && let Some((live, partial)) = held_slots(&held.cells[column])
+                    {
+                        (*slots, *unknown) = (live, partial);
+                    }
+                }
+            }
             let naming = self.naming(&tracked, query.as_ref());
             let cells = vec![
                 Cell::Int(i64::from(start)),
