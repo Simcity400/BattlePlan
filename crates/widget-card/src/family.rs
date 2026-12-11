@@ -152,10 +152,14 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
             let meters = Meters { model: &model.meters, cols: &l.meter_cols };
             let unshown = l.placed(key).map(|p| p.unshown.clone()).unwrap_or_default();
             let anchor = l.row_rect(i);
-            let (title, rows, note, art, sub) = match compose(&model.rows, &l.cols, i, &meters) {
+            let (title, rows, note, art, sub, exact) = match compose(&model.rows, &l.cols, i, &meters) {
                 RowFacts::Section(_) => return None,
                 RowFacts::Item(mut item) => {
                     item.unshown = unshown;
+                    let exact = match item.date {
+                        Some(widget_models::card::facts::DateFact::Hour(hour)) => Some(hour),
+                        _ => None,
+                    };
                     let note = item.tip.map(|s| text_of(s, "Description").spoken);
                     let sub = item.sub.map(|s| text_of(s, "Detail").drawn);
                     let art = item.flag.or(item.art).cloned();
@@ -168,9 +172,9 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
                     };
                     let mut rows = item.tip_rows();
                     rows.retain(|r| !(drawn(&r.label) && matches!(r.value, TipValue::Text(_) | TipValue::Figure(_))));
-                    (text_of(item.title, "Name").drawn, rows, note, art, sub)
+                    (text_of(item.title, "Name").drawn, rows, note, art, sub, exact)
                 }
-                RowFacts::List(list) => (list.label(), list.tip_rows(), None, None, None),
+                RowFacts::List(list) => (list.label(), list.tip_rows(), None, None, None, None),
                 RowFacts::Meter(mut m) => {
                     m.meter.unshown = unshown.iter().map(|(_, a)| a.clone()).collect();
                     let mut rows = m.meter.tip_rows();
@@ -182,12 +186,13 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
                     if let Some(g) = m.gutter {
                         rows.insert(0, TipRow::new("Label", shown_text(g, "Label")));
                     }
-                    (title, rows, None, m.meter.picture.cloned(), note)
+                    (title, rows, None, m.meter.picture.cloned(), note, None)
                 }
             };
             let mut rows = rows;
             rows.extend(crate::facts::tip_rows(&model.tips, key.as_str()));
-            Some(Tooltip::new(title, None, rows, anchor).art(art).sub(sub).note(note))
+            let hour = exact.filter(|_| rows.is_empty() && note.is_none() && sub.is_none());
+            Some(Tooltip::new(title, hour, rows, anchor).art(art).sub(sub).note(note))
         }
     }
 }
