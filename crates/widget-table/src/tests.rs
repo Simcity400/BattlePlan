@@ -4075,3 +4075,21 @@ fn a_pictures_column_gives_way_before_a_sorted_heading_is_clipped() {
         assert!(l.fit.cols.iter().any(|c| c.column == item.index()), "at {w} px the names are kept");
     }
 }
+
+#[test]
+fn a_log_keeps_what_each_row_is_beside_its_date() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::log(1000, Some(64));
+    let date = t.date("date", "Date").id();
+    let battle = t.who("battle", "Battle").id();
+    let province = t.text("province", "Province").id();
+    let lost = t.figure("lost", "Losses", Format::Integer).id();
+    for (k, at, name) in [("a", 900, "17th Battle of Cataluña"), ("b", 880, "16th Battle of Cataluña")] {
+        t.row(k).at(date, at).who(battle, Who::named(name)).label(province, "Lleida").value(lost, known(1200));
+    }
+    let m = t.build().unwrap().into_model();
+    for w in [400.0, 300.0, 240.0, 200.0] {
+        let l = draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout;
+        assert!(l.fit.cols.iter().any(|c| c.column == battle.index()), "at {w} px the log shows its dates without what happened: {:?}", l.fit.cols.iter().map(|c| c.column).collect::<Vec<_>>());
+    }
+}

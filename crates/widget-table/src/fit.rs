@@ -503,6 +503,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
     let rank = std::cell::Cell::new(ranked);
     let (candidates, idle, folded) = kept(model, choices);
     let identity = candidates.first().copied();
+    let logged = model.spec().log.and_then(|_| candidates.iter().skip(1).copied().find(|&c| matches!(model.look(c).kind, Kind::Who | Kind::Text)));
     let tree = candidates.iter().copied().find(|&c| model.look(c).kind != Kind::Mark);
     let lanes = tree_lanes(model, placed, st);
     let names = |c: usize| choices.names(model, c);
@@ -578,7 +579,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
                 .enumerate()
                 .filter(|(_, (c, _))| {
                     let l = model.look(*c);
-                    l.hideable && !l.pinned && Some(*c) != sorted && Some(*c) != identity
+                    l.hideable && !l.pinned && Some(*c) != sorted && Some(*c) != identity && Some(*c) != logged
                 })
                 .max_by(|(ia, (a, _)), (ib, (b, _))| {
                     let (la, lb) = (model.look(*a), model.look(*b));
