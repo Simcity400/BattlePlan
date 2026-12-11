@@ -3080,7 +3080,9 @@ fn shown_truly(m: &TableModel, s: &TableState, l: &TableLayout) -> Result<(), St
     }
     let Some(n) = s.top.or(m.spec().top) else { return Ok(()) };
     let followed = m.spec().followed.as_ref().and_then(|k| m.rows.position(k)).and_then(|r| o.line_of(r));
+    let nothing_ranked = l.panes.iter().any(|p| p.nothing.is_some());
     if let Some(f) = followed
+        && !nothing_ranked
         && !l.nav.iter().any(|&(_, x)| x == f)
     {
         return Err(format!("the followed row {:?} is not kept under top {n}", o.lines[f].id));
@@ -4500,4 +4502,23 @@ fn a_cell_turning_not_recorded_in_a_paned_top_one_table_redraws_no_more_than_a_r
         (KStep::Resize(620.962, 463.4967), vec![]),
     ];
     kept_case(spec, &changes, false, (669.702_76, 172.301_77), 1_617_629_089_054_075_340).unwrap();
+}
+
+#[test]
+fn a_followed_row_is_not_pinned_when_its_top_ranks_nothing_and_the_body_says_so() {
+    let spec = KSpec {
+        rows: vec![KRow { id: 0, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None }],
+        hour: 1000, gaps: vec![], sorted: Some(false), grouped: false, ranks: 0, top: Some(1), shape: 0, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't'],
+    };
+    let changes = vec![(KStep::Follow(Some(26_234_086_024_942_898)), vec![KPoke::Click(0.638_475_1, 0.129_245_92)]), (KStep::Follow(Some(16_874_147_734_159_375_315)), vec![])];
+    kept_case(spec, &changes, false, (605.0253, 432.42404), 5_979_439_201_652_882_412).unwrap();
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("country", "Country").pinned().id();
+    let b = t.figure("b", "B", Format::Integer).id();
+    t.sort(b, Direction::Descending).top(1).follow("R0");
+    t.row("R0").who(who, Who::named("Vessin")).value(b, Value::Zero);
+    let m = t.build().unwrap().into_model();
+    let l = draw(&kit, &m, None, &TableState::default(), body(605.0, 432.0)).layout;
+    assert!(l.panes.iter().any(|p| p.nothing.is_some()) && l.nav.is_empty(), "a top that every row ranks zero in says nothing is ranked rather than pinning the followed row");
 }
