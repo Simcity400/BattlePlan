@@ -2047,8 +2047,11 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &Detai
         }
         let unheld = reader.map(|reader| reader.unheld.as_slice()).unwrap_or_default();
         if !unheld.is_empty() {
-            m.wrapped(&format!("{} · {}", crate::missing::NOT_RECORDED, unheld.len()), TypeRole::BodyStrong, c.row_ink);
-            for group in unheld {
+            m.wrapped(&format!("{} · {}", widget_core::body::STATE_NOT_RECORDED, unheld.len()), TypeRole::BodyStrong, c.row_ink);
+            let all_id = egui::Id::new(("recording details", "all"));
+            let all = m.ctx().data(|data| data.get_temp::<bool>(all_id)).unwrap_or(false);
+            let shown = if all { unheld.len() } else { unheld.len().min(limit) };
+            for group in &unheld[..shown] {
                 m.wrapped(&unheld_title(group), TypeRole::Body, c.quiet_ink);
                 let names: Vec<String> = group.data.iter().map(|(data, hour)| match hour {
                     Some(hour) => format!("{data} · {}", widget_core::date::format_date_time(*hour)),
@@ -2058,9 +2061,14 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &Detai
                     m.wrapped(&format!("  {name}"), TypeRole::Body, c.quiet_ink);
                 }
             }
+            if shown < unheld.len() && m.link(all_id, &format!("{SHOW_ALL} · {}", unheld.len())).clicked() {
+                m.ctx().data_mut(|data| data.insert_temp(all_id, true));
+            }
         }
     });
 }
+
+pub const SHOW_ALL: &str = "Show All";
 
 pub(crate) struct NoticeLine {
     pub title: String,

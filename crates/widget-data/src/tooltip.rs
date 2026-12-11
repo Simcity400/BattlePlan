@@ -221,6 +221,17 @@ impl Tooltip {
         (!kept.is_empty()).then(|| kept.join("\n"))
     }
 
+    pub fn heading(&self) -> (String, Option<String>, Option<String>) {
+        let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+        let dated = self.hour.map(crate::date::format_date_time);
+        let (title, dated) = match dated {
+            Some(line) if line.starts_with(self.title.trim()) && !self.title.trim().is_empty() => (line, None),
+            dated => (self.title.clone(), dated),
+        };
+        let sub = self.sub.clone().filter(|sub| !same(sub, &title) && dated.as_deref().is_none_or(|d| !same(sub, d)));
+        (title, sub, dated)
+    }
+
     pub fn row_hour(&self, row: &TipRow) -> Option<i32> {
         row.hour.filter(|&h| self.hour != Some(h))
     }
@@ -315,6 +326,18 @@ mod tests {
         assert_eq!(repeated.shown_note(), None, "a note that only repeats a stated reason is left out");
         let own = Tooltip { note: Some("Counted at noon".to_owned()), ..tip };
         assert_eq!(own.shown_note().as_deref(), Some("Counted at noon"));
+    }
+
+    #[test]
+    fn a_cards_title_subtitle_and_hour_line_never_say_the_same_thing() {
+        let at = Rect::new(0.0, 0.0, 1.0, 1.0);
+        let hour = crate::date::HOUR_EPOCH + 24 * (365 * 1937 + 313);
+        let dated = Tooltip::new(crate::date::format_day(hour), Some(hour), Vec::new(), at);
+        assert_eq!(dated.heading(), (crate::date::format_date_time(hour), None, None), "a title that is the hour's own day takes the hour, and the hour line goes");
+        let named = Tooltip::new("Northeastern Iberia", Some(hour), Vec::new(), at).sub(Some("Northeastern Iberia".to_owned()));
+        assert_eq!(named.heading(), ("Northeastern Iberia".to_owned(), None, Some(crate::date::format_date_time(hour))), "a subtitle that repeats the title is dropped");
+        let kept = Tooltip::new("Northeastern Iberia", None, Vec::new(), at).sub(Some("Air region".to_owned()));
+        assert_eq!(kept.heading(), ("Northeastern Iberia".to_owned(), Some("Air region".to_owned()), None));
     }
 
     #[test]

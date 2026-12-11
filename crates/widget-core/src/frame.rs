@@ -275,6 +275,7 @@ pub struct Placed {
     pub hit: Rect,
     pub look: Look,
     pub name: String,
+    pub label: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

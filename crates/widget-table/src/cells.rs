@@ -109,15 +109,15 @@ impl CellCx<'_, '_> {
 
     fn whole_figure(&mut self, right: f32, f: &Formatted, value: Option<&Value>, role: TypeRole, ink: Color, room: f32) -> f32 {
         let style = self.cx.ty(role);
-        let shown = if !self.col.compact && self.cx.text.width(&f.drawn, &style) <= room {
-            f.drawn.clone()
+        let format = &self.model.columns()[self.column].format;
+        let column = crate::fit::printed(f, value, format, &self.col.form);
+        let shown = if self.cx.text.width(&column, &style) <= room {
+            column
         } else {
-            let format = &self.model.columns()[self.column].format;
             let forms = value.and_then(Value::measured).map(|v| widget_core::format::shorter_forms(v, format)).unwrap_or_default();
-            let fitting = if self.col.compact { forms.last() } else { forms.iter().find(|form| self.cx.text.width(form, &style) <= room).or(forms.last()) };
-            fitting.cloned().unwrap_or_else(|| f.drawn.clone())
+            forms.iter().find(|form| self.cx.text.width(form, &style) <= room).or(forms.last()).cloned().unwrap_or(column)
         };
-        self.partial |= shown != f.unabbreviated;
+        self.partial |= widget_core::format::unpadded(&shown) != widget_core::format::unpadded(&f.unabbreviated);
         let t = self.shape(&shown, role, None);
         let x = right - t.width;
         self.text_at(x, t, ink);
@@ -544,6 +544,9 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         return format!("{}, {}", f.drawn, sub.drawn);
     }
     cc.partial |= flag_only;
+    if let Some(n) = note.filter(|_| who.is_none()) {
+        return status_note(cc, f, n, x, right, role, ink);
+    }
     let end = if flag_only { x } else { cc.left_text(x, &f.drawn, role, ink, right - x) };
     let mut printed = f.drawn.clone();
     if let Some(n) = note {
@@ -555,6 +558,23 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         }
         printed.push_str(&s);
     }
+    printed
+}
+
+fn status_note(cc: &mut CellCx<'_, '_>, f: &Formatted, n: &Item<'_>, x: f32, right: f32, role: TypeRole, ink: Color) -> String {
+    let st = &cc.cx.styles.table;
+    let figure = n.text().drawn.clone();
+    let printed = format!("{} \u{b7} {figure}", f.drawn);
+    let room = (right - x).max(0.0);
+    let note_ink = cc.secondary();
+    if cc.cx.text.width(&f.drawn, &cc.cx.ty(role)) + cc.cx.text.width(&format!(" \u{b7} {figure}"), &cc.cx.ty(st.note_font)) <= room {
+        let end = cc.left_text(x, &f.drawn, role, ink, room);
+        cc.left_text(end, &format!(" \u{b7} {figure}"), st.note_font, note_ink, right - end);
+    } else {
+        cc.partial = true;
+        cc.left_text(x, &figure, st.note_font, note_ink, room);
+    }
+    cc.shown(Field::Note, Shown::Exact);
     printed
 }
 

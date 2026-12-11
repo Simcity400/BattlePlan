@@ -181,6 +181,7 @@ fn a_butterfly_heads_its_columns_paints_left_orange_and_right_blue_and_prints_va
     let l = &d.layout;
     let t = texts(l, "ETH");
     assert!(t.contains(&"0".to_owned()), "zero prints as 0");
+    assert!(t.contains(&"6,781.5".to_owned()) && texts(l, "ITA").contains(&"1,166.0".to_owned()) && texts(l, "ITA").contains(&"400.0".to_owned()), "every figure of one quantity takes the most decimals any shown row needs: {t:?} {:?}", texts(l, "ITA"));
     let bars = |key: &str| -> Vec<(usize, Corners, scene_marks::Color)> {
         l.placed(&RowKey::from(key)).unwrap().marks.iter().filter_map(|m| if let Mark::Bar { axis, corners, colour, .. } = m { Some((*axis, *corners, *colour)) } else { None }).collect()
     };
@@ -198,9 +199,9 @@ fn a_butterfly_heads_its_columns_paints_left_orange_and_right_blue_and_prints_va
             _ => None,
         })
     };
-    assert!(x_of("ITA", "1,166").is_some_and(|x| x < l.geo.plot_left), "the left value sits outside the left bars: {:?}", texts(l, "ITA"));
-    assert!(x_of("ITA", "400").is_some_and(|x| x > l.geo.plot_right), "the right value sits outside the right bars");
-    assert_eq!(x_of("ITA", "400"), x_of("ETH", "0"), "values sit in a column, not at their bar's end");
+    assert!(x_of("ITA", "1,166.0").is_some_and(|x| x < l.geo.plot_left), "the left value sits outside the left bars: {:?}", texts(l, "ITA"));
+    assert!(x_of("ITA", "400.0").is_some_and(|x| x > l.geo.plot_right), "the right value sits outside the right bars");
+    assert_eq!(x_of("ITA", "400.0"), x_of("ETH", "0"), "values sit in a column, not at their bar's end");
 }
 
 #[test]
@@ -455,6 +456,17 @@ fn share_rows_label_parts_with_their_share_and_drop_the_count_column_when_small(
     assert!(!narrow.layout.geo.show_readout, "the count column drops to the tooltip at minimum size");
     assert_eq!(shown_as(&m, &narrow.layout, "reg:poland", "readout"), None);
     assert_eq!(wide.layout.legend.as_ref().map(|(_, e)| e.len()), Some(2));
+
+    let parts = [PartSpec::new("allies", "Allies", Paint::Series(0)), PartSpec::new("enemies", "Enemies", Paint::Series(1))];
+    let mut b = BarsBuilder::shares(9, "Air superiority score", Format::Integer, &parts);
+    b.readout_header("State");
+    b.share_row("reg:england", who("Southern England", 1), known(100), [(Arc::from("allies"), known(100)), (Arc::from("enemies"), Value::Zero)]).readout(Readout::of(tv("Allies: Air Superiority")));
+    let long = b.build().unwrap();
+    for width in [520.0, 680.0] {
+        let d = draw(&kit, &long, None, &BarsState::default(), canvas(&kit, width, 220.0));
+        let said = texts(&d.layout, "reg:england");
+        assert!(said.contains(&"Allies: Air Superiority".to_owned()), "at {width} px the bar gives up length before the state is cut: {said:?}");
+    }
 }
 
 #[test]

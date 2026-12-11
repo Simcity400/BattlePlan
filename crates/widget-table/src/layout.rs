@@ -317,6 +317,7 @@ pub struct Head {
     pub sortable: bool,
     pub parts: Vec<(f32, ShapedText)>,
     pub scrolled: bool,
+    pub whole: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1197,7 +1198,8 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     }
     let lead = if sorted.is_some() { arrow } else { 0.0 };
     let room = (x1 - x0 - lead).max(0.0);
-    let text = cx.fit_whole(crate::fit::head_label(model, c.column, room, cx), st.head_font, room);
+    let drawn = crate::fit::head_label(model, c.column, room, cx);
+    let text = cx.fit_whole(drawn, st.head_font, room);
     let ink = if sorted.is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.tertiary_ink) };
     let x = if c.end { x1 - text.width } else { x0 + lead };
     let unit = head_unit(&col.label, look.unit.as_deref()).and_then(|u| cx.fit_entire(u, TypeRole::Label, room)).map(|t| {
@@ -1225,7 +1227,8 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
         }
     }
     let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
-    Head { column: c.column, rect, text, x: x.round(), unit, arrow_x, ink, sorted, sortable, parts, scrolled: !c.pinned }
+    let whole = drawn == &*col.label && !text.truncated && !text.glyphs.is_empty() && (unit.is_some() || head_unit(&col.label, look.unit.as_deref()).is_none());
+    Head { column: c.column, rect, text, x: x.round(), unit, arrow_x, ink, sorted, sortable, parts, scrolled: !c.pinned, whole }
 }
 
 pub const FRESH: &str = "New Events";

@@ -394,7 +394,7 @@ fn laid(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx:
                 Look::Chip { text: None, flag: None, chevron: true, mark: None, glyph: Some((glyph, Icon::Sliders)), date: None }
             }
         };
-        Placed { control: FrameControl::Measure, rect, hit: hit_of(rect, f.hit_target, f.header_height), look, name: format!("{}: measure, {label}", content.title) }
+        Placed { control: FrameControl::Measure, rect, hit: hit_of(rect, f.hit_target, f.header_height), look, name: format!("{}: measure, {label}", content.title), label: None }
     });
     let folded: Vec<FrameControl> = [(content.measure.is_some() && st.measure.is_none(), FrameControl::Measure), (content.views.as_ref().is_some_and(|v| v.choices.len() > 1) && st.view.is_none(), FrameControl::ViewMenu)]
         .into_iter()
@@ -451,7 +451,7 @@ fn exported_layout(content: &FrameContent, shown: Exported, width: f32, height: 
         let rect = Rect::new((right - w).round(), (mid - f32::midpoint(chip_slot.height, 0.0)).round(), right, (mid + f32::midpoint(chip_slot.height, 0.0)).round());
         let flag = flag.map(|(fw, fh)| Rect::from_size(rect.x0, (rect.centre().y - f32::midpoint(fh, 0.0)).round(), fw, fh));
         right = rect.x0 - f.title_gap;
-        out.controls.push(Placed { control: FrameControl::Country, rect, hit: rect, name: c.label.clone(), look: Look::Chip { text: Some(text), flag, chevron: false, mark: None, glyph: None, date: None } });
+        out.controls.push(Placed { control: FrameControl::Country, rect, hit: rect, name: c.label.clone(), look: Look::Chip { text: Some(text), flag, chevron: false, mark: None, glyph: None, date: None }, label: Some(c.label.clone()) });
     }
     if shown.title {
         let t = cx.shape(&shown_title(content), f.title_font, Some((right - left).max(0.0)));
@@ -482,19 +482,21 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
             } else {
                 (Some(cx.shape(&current, chip_slot.font, None)), None)
             };
-            Placed { control, rect, hit, name: format!("{}: {current}", v.label), look: Look::Chip { text, flag: None, chevron: true, mark: None, glyph, date: None } }
+            let label = text.as_ref().map(|_| current.clone());
+            Placed { control, rect, hit, name: format!("{}: {current}", v.label), look: Look::Chip { text, flag: None, chevron: true, mark: None, glyph, date: None }, label }
         }
         FrameControl::Country => {
             let c = content.country.as_ref().expect("country chip");
             let compact = st.country != Form::Full;
             let flag = country_art_size(c, st.country, cx).map(|(w, h)| centred_box(rect.x0 + f.country_pad_left, w, h));
             let glyph = (st.country == Form::Icon && flag.is_none()).then(|| (centred_box(rect.x0 + f.country_pad_left, chip_slot.glyph, chip_slot.glyph), Icon::Flag));
-            let text = match (compact && (flag.is_some() || glyph.is_some()), c.count) {
-                (false, _) => Some(cx.shape(&c.label, chip_slot.font, None)),
-                (true, Some(n)) => Some(cx.shape(&n.to_string(), chip_slot.font, None)),
+            let label = match (compact && (flag.is_some() || glyph.is_some()), c.count) {
+                (false, _) => Some(c.label.clone()),
+                (true, Some(n)) => Some(n.to_string()),
                 (true, None) => None,
             };
-            Placed { control, rect, hit, name: format!("{title}: choose countries"), look: Look::Chip { text, flag, chevron: true, mark: None, glyph, date: None } }
+            let text = label.as_deref().map(|label| cx.shape(label, chip_slot.font, None));
+            Placed { control, rect, hit, name: format!("{title}: choose countries"), look: Look::Chip { text, flag, chevron: true, mark: None, glyph, date: None }, label }
         }
         FrameControl::Time => {
             let t = content.time.expect("time chip");
@@ -515,11 +517,11 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
             let text = (!label.is_empty()).then(|| cx.shape(dated.as_ref().map_or(label.as_str(), |(lead, _)| lead.as_str()), f.time_font, None));
             let date = dated.map(|(_, hour)| states::slotted_date(hour, true, f.time_font, cx, None));
             let name = if content.busy { format!("{title}: time, {}, {}", t.label(), READING.to_lowercase()) } else { format!("{title}: time, {}", t.label()) };
-            Placed { control, rect, hit, name, look: Look::Chip { text, flag: None, chevron: !is_static, mark, glyph: None, date } }
+            Placed { control, rect, hit, name, look: Look::Chip { text, flag: None, chevron: !is_static, mark, glyph: None, date }, label: None }
         }
-        FrameControl::Menu => Placed { control, rect, hit, name: format!("Configure {title}"), look: Look::Menu },
-        FrameControl::Expand => Placed { control, rect, hit, name: format!("{} {title}", expand_of(content).map_or(widget_core::frame::EXPAND, widget_core::Expand::label)), look: Look::Menu },
-        FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Measure | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total | FrameControl::Scope => Placed { control, rect, hit, name: title.clone(), look: Look::Menu },
+        FrameControl::Menu => Placed { control, rect, hit, name: format!("Configure {title}"), look: Look::Menu, label: None },
+        FrameControl::Expand => Placed { control, rect, hit, name: format!("{} {title}", expand_of(content).map_or(widget_core::frame::EXPAND, widget_core::Expand::label)), look: Look::Menu, label: None },
+        FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Measure | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total | FrameControl::Scope => Placed { control, rect, hit, name: title.clone(), look: Look::Menu, label: None },
     }
 }
 
@@ -757,6 +759,9 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             let mut node = Node::new(node_of(p.control), Role::Button, p.rect).name(p.name.clone());
             if let (FrameControl::Country, Some(c)) = (p.control, &content.country) {
                 node = node.value(c.label.clone(), c.label.clone());
+            }
+            if let Some(label) = &p.label {
+                node = node.label(label.clone());
             }
             out.node(node);
         }

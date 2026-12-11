@@ -482,6 +482,14 @@ fn a_meter_note_shows_whole_then_its_short_form_and_is_never_cut() {
     let fallback = drawn_note(long, Some("13K / 16.2K"));
     assert!(fallback.contains(&"13K / 16.2K".to_owned()) && !fallback.iter().any(|t| t.starts_with("13,023")), "a note too wide shows its short form: {fallback:?}");
     assert!(!drawn_note(long, None).iter().any(|t| t.starts_with("13,023")), "a note too wide with no short form is left to the hover");
+
+    let mut b = MeterBuilder::new(1, "Progress", Format::Integer);
+    let _ = b.meter("wide", Who::named("Greater Italy"), known(80), known(100)).note(text(long)).short_note(text("13.0K / 16.2K"));
+    let _ = b.meter("fits", Who::named("Greater Italy"), known(92), known(100)).note(text("11 / 12")).short_note(text("11/12"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 900.0, 160.0);
+    let notes = |key: &str| placed(&d.layout, key).row.marks.iter().filter_map(|mk| if let crate::meter::row::Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()) } else { None }).filter(|t| t.contains('/')).collect::<Vec<_>>();
+    assert_eq!((notes("wide"), notes("fits")), (vec!["13.0K / 16.2K".to_owned()], vec!["11/12".to_owned()]), "when one row's note takes its short form, every row's does, so the column reads one way");
 }
 
 #[test]

@@ -6,7 +6,7 @@ use scene_marks::{Color, Corners, Hatch, Key, Point, Rect, ShapedText, Stamp, Tw
 use scene_style::{BarsStyle, ColourRole, Density, SpaceRole, TypeRole};
 use widget_core::ctx::{Ctx, baseline, readable_on};
 use widget_core::fit::{Priority, Slot, allocate, longest_indices};
-use widget_core::format::{FormatOptions, format_text};
+use widget_core::format::{FormatOptions, Shared, format_shared, format_text, shared_form};
 use widget_core::model::{Cell, Paint, RowKey, Table};
 use widget_core::legend_at::LegendAt;
 use widget_core::paint::{LegendEntry, Pattern, legend_height, missing_stub, tick_labels};
@@ -457,6 +457,33 @@ pub struct Geo {
     pub short: bool,
     pub ranked: bool,
     pub gap: f32,
+    pub forms: Forms,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Forms(Vec<(Format, Shared, Shared)>);
+
+impl Forms {
+    pub fn of(t: &Table, shown: usize) -> Forms {
+        let mut by: Vec<(Format, Vec<widget_core::Fixed>)> = Vec::new();
+        for c in 0..t.columns().len() {
+            let format = &t.columns()[c].format;
+            let values = (0..shown.min(t.len())).filter_map(|i| t.cell(i, c).value()).filter_map(Value::measured);
+            match by.iter_mut().find(|(f, _)| f == format) {
+                Some((_, held)) => held.extend(values),
+                None => by.push((format.clone(), values.collect())),
+            }
+        }
+        Forms(by.into_iter().map(|(format, values)| {
+            let plain = shared_form(values.iter().copied(), &format, false);
+            let compact = shared_form(values, &format, true);
+            (format, plain, compact)
+        }).collect())
+    }
+
+    fn get(&self, format: &Format, short: bool) -> Option<&Shared> {
+        self.0.iter().find(|(f, ..)| f == format).map(|(_, plain, compact)| if short { compact } else { plain })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1545,15 +1572,23 @@ fn sample_name_width(
     widest
 }
 
-pub fn shown_value(v: &Value, format: &Format, short: bool) -> Formatted {
-    if short {
+pub fn shown_value(v: &Value, format: &Format, short: bool, forms: &Forms) -> Formatted {
+    let f = if short {
         widget_core::format::format_value(v, format, &FormatOptions { compact: true, ..FormatOptions::default() }).unwrap_or_else(|_| formatted(v, format))
     } else {
         formatted(v, format)
+    };
+    let plain = |m: &widget_core::Fixed| !f.look.is_missing() && f.look != Look::Zero && widget_core::format::format_shown(*m, format).is_ok_and(|shown| short || shown == f.drawn);
+    match (v.measured().filter(plain), forms.get(format, short)) {
+        (Some(m), Some(form)) => match format_shared(m, format, form) {
+            Ok(drawn) => Formatted { drawn, ..f },
+            Err(_) => f,
+        },
+        _ => f,
     }
 }
 
-fn sample_value_width(t: &Table, col: Option<usize>, shown: usize, sample: usize, short: bool, role: TypeRole, cx: &Ctx<'_>) -> f32 {
+fn sample_value_width(t: &Table, col: Option<usize>, shown: usize, sample: usize, short: bool, forms: &Forms, role: TypeRole, cx: &Ctx<'_>) -> f32 {
     let Some(c) = col else { return 0.0 };
     let fmt = &t.columns()[c].format;
     let style = cx.ty(role);
@@ -1566,16 +1601,16 @@ fn sample_value_width(t: &Table, col: Option<usize>, shown: usize, sample: usize
     let mut widest = 0.0f32;
     for &(i, _) in longest_indices(&mut lengths, sample) {
         let Cell::Value(v) = t.cell(i, c) else { continue };
-        widest = widest.max(cx.text.width(&shown_value(v, fmt, short).drawn, &style));
+        widest = widest.max(cx.text.width(&shown_value(v, fmt, short, forms).drawn, &style));
     }
     widest
 }
 
-fn widest_value(t: &Table, col: Option<usize>, shown: usize, short: bool, role: TypeRole, cx: &Ctx<'_>) -> f32 {
+fn widest_value(t: &Table, col: Option<usize>, shown: usize, short: bool, forms: &Forms, role: TypeRole, cx: &Ctx<'_>) -> f32 {
     let Some(c) = col else { return 0.0 };
     let fmt = &t.columns()[c].format;
     let style = cx.ty(role);
-    (0..shown).filter_map(|i| t.cell(i, c).value()).map(|v| cx.text.width(&shown_value(v, fmt, short).drawn, &style)).fold(0.0, f32::max)
+    (0..shown).filter_map(|i| t.cell(i, c).value()).map(|v| cx.text.width(&shown_value(v, fmt, short, forms).drawn, &style)).fold(0.0, f32::max)
 }
 
 fn widest_ratio(t: &Table, cols: &Cols, shown: usize, sample: usize, decimals: u8, cx: &Ctx<'_>) -> f32 {
@@ -1588,12 +1623,12 @@ fn widest_ratio(t: &Table, cols: &Cols, shown: usize, sample: usize, decimals: u
 
 const RATIO_FONT: TypeRole = TypeRole::DataStrong;
 
-fn sample_total_width(t: &Table, col: Option<usize>, shown: usize, sample: usize, short: bool, cx: &Ctx<'_>) -> f32 {
+fn sample_total_width(t: &Table, col: Option<usize>, shown: usize, sample: usize, short: bool, forms: &Forms, cx: &Ctx<'_>) -> f32 {
     let Some(c) = col else { return 0.0 };
     let style = cx.ty(cx.styles.bars.share_total_font);
     let format = &t.columns()[c].format;
-    let mut lengths: Vec<(usize, usize)> = (0..shown).filter_map(|i| t.cell(i, c).value().map(|v| (i, shown_value(v, format, short).drawn.chars().count()))).collect();
-    longest_indices(&mut lengths, sample).iter().filter_map(|&(i, _)| t.cell(i, c).value()).map(|v| cx.text.width(&shown_value(v, format, short).drawn, &style)).fold(0.0, f32::max)
+    let mut lengths: Vec<(usize, usize)> = (0..shown).filter_map(|i| t.cell(i, c).value().map(|v| (i, shown_value(v, format, short, forms).drawn.chars().count()))).collect();
+    longest_indices(&mut lengths, sample).iter().filter_map(|&(i, _)| t.cell(i, c).value()).map(|v| cx.text.width(&shown_value(v, format, short, forms).drawn, &style)).fold(0.0, f32::max)
 }
 
 fn fit_name_plot(avail: f32, name_min: f32, name_desired: f32, name_max: f32, min_plot: f32) -> f32 {
@@ -1630,7 +1665,8 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
     let media_x = left + rank_w;
     let name_x = media_x + media_w + media_gap;
     let any_readout = cols.readout.is_some_and(|c| (0..shown).any(|i| !matches!(t.cell(i, c), Cell::Empty)));
-    let mut g = Geo { left, right, rank_x: left, media_x, media_w, name_x, centre: (f32::midpoint(left, right)).round(), ranked, ..Geo::default() };
+    let forms = Forms::of(t, shown);
+    let mut g = Geo { left, right, rank_x: left, media_x, media_w, name_x, centre: (f32::midpoint(left, right)).round(), ranked, forms: forms.clone(), ..Geo::default() };
     g.readout_x = right;
     g.right_plot_left = g.centre;
     g.right_plot_right = right;
@@ -1645,7 +1681,7 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
             g.show_pair = !narrow && pair;
             g.show_readout = true;
             let column = if narrow { st.net_column_narrow } else { st.net_column };
-            let fits = |c: Option<usize>| column.max(sample_value_width(t, c, shown, sample, g.short, TypeRole::DataStrong, cx).ceil());
+            let fits = |c: Option<usize>| column.max(sample_value_width(t, c, shown, sample, g.short, &forms, TypeRole::DataStrong, cx).ceil());
             g.readout_w = fits(cols.value);
             let pair = fits(cols.inflow).max(fits(cols.outflow));
             g.pair_w = if g.show_pair { pair + st.net_gap + pair } else { 0.0 };
@@ -1664,14 +1700,15 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
         Form::Shares => {
             let narrow = w < st.share_narrow_below;
             g.short = narrow;
-            let readout_w = match (narrow && any_readout, any_readout) {
-                (true, _) => None,
-                (false, true) => Some(st.share_readout),
-                (false, false) => Some(sample_total_width(t, cols.whole, shown, sample, narrow, cx).ceil().clamp(st.share_total_min, st.share_readout)),
-            };
-            let widest = sample_name_width(t, cols.name, shown, sample, st.name_font, cx, name_widths);
             let min = if narrow { st.share_name_narrow } else { st.share_name_min };
             let name_max = st.share_name_max.min(ratio(st.ordered_name_room_ratio).max(min));
+            let readout_room = (right - name_x - min.min(name_max) - st.name_gap - st.name_gap - st.min_plot).floor();
+            let readout_w = match (narrow && any_readout, any_readout) {
+                (true, _) => None,
+                (false, true) => Some(readout_width(t, cols, shown, cx).ceil().min(readout_room).max(st.share_readout)),
+                (false, false) => Some(sample_total_width(t, cols.whole, shown, sample, narrow, &forms, cx).ceil().clamp(st.share_total_min, st.share_readout)),
+            };
+            let widest = sample_name_width(t, cols.name, shown, sample, st.name_font, cx, name_widths);
             let desired = if widest > 0.0 { (widest + st.ordered_name_pad).ceil() } else { ratio(st.share_name_ratio) };
             let fit = |readout_w: Option<f32>| {
                 let plot_end = readout_w.map_or(right, |w| right - w - st.name_gap);
@@ -1748,8 +1785,8 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
             } else {
                 st.paired_value
             };
-            g.gutter_left = column.max(sample_value_width(t, cols.left, shown, sample, g.short, st.value_font, cx).ceil());
-            g.gutter_right = column.max(sample_value_width(t, cols.right, shown, sample, g.short, st.value_font, cx).ceil());
+            g.gutter_left = column.max(sample_value_width(t, cols.left, shown, sample, g.short, &forms, st.value_font, cx).ceil());
+            g.gutter_right = column.max(sample_value_width(t, cols.right, shown, sample, g.short, &forms, st.value_font, cx).ceil());
             g.show_readout = spec.ratio.is_some() && !narrow;
             g.readout_w = match spec.ratio.filter(|_| g.show_readout) {
                 Some((_, decimals)) => {
@@ -1802,7 +1839,7 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
                 }
             } else {
                 let usable = ((right - name_x) * st.race_plot_ratio).round();
-                let gutter = |short: bool| (st.value_gap + widest_value(t, cols.value, shown, short, st.value_font, cx)).ceil();
+                let gutter = |short: bool| (st.value_gap + widest_value(t, cols.value, shown, short, &forms, st.value_font, cx)).ceil();
                 let plot = |gutter: f32, name_w: f32| right - gutter - (name_x + name_w + st.name_gap);
                 g.short = plot(gutter(false), g.name_w) < usable;
                 g.gutter_right = gutter(g.short);
@@ -2113,7 +2150,7 @@ fn place(
                     r.readout(&facts.readout, g);
                     r.shows_as(Field::Readout, facts.readout.shown());
                 } else {
-                    let drawn = if g.short { shown_value(value.value(), value.format(), true).drawn } else { f.drawn.clone() };
+                    let drawn = shown_value(value.value(), value.format(), g.short, &g.forms).drawn;
                     let text = cx.shape(&drawn, value_style, None);
                     let label_w = text.width;
                     let end_px = a.px(end.from);
@@ -2248,7 +2285,7 @@ fn place(
             match (g.show_readout, facts.readout.primary.is_some()) {
                 (true, true) => r.side_readout(&facts.readout, g, TypeRole::Data, muted),
                 (true, false) => {
-                    let drawn = if g.short { shown_value(whole.value(), whole.format(), true).drawn } else { wf.drawn.clone() };
+                    let drawn = shown_value(whole.value(), whole.format(), g.short, &g.forms).drawn;
                     let shaped = cx.shape(&drawn, st.share_total_font, Some(g.readout_w.max(0.0)));
                     let (w, x1) = (shaped.width, g.readout_x + g.readout_w);
                     r.text(None, Tween::from((x1 - w).round()), shaped, if wf.look.is_missing() { cx.ink(st.missing_ink) } else { ink }, (x1 - w, x1));
@@ -2272,7 +2309,7 @@ fn place(
                 for (side, axis, fact, now, later, paint) in [(Side::Left, 0usize, left, l_now, l_later, SWATCH_LEFT), (Side::Right, 1usize, right, r_now, r_later, SWATCH_RIGHT)] {
                     let field = if side == Side::Left { Field::Left } else { Field::Right };
                     let right_side = side == Side::Right;
-                    let f = shown_value(fact.value(), fact.format(), g.short);
+                    let f = shown_value(fact.value(), fact.format(), g.short, &g.forms);
                     if !f.look.is_missing() {
                         let min = axes[axis].data(st.min_bar);
                         let len = |x: f32| if x > 0.0 { x.max(min) } else { 0.0 };
@@ -2358,7 +2395,7 @@ fn place(
                     let later = next.and_then(|n| n.0).and_then(Fact::amount).map_or(now, |x| x.max(0.0) as f32);
                     let by = r.bar_y(bar_h);
                     r.marks.push(Mark::Bar { axis: 0, rect: Tween::new(Rect::new(0.0, by, now, by + bar_h), Rect::new(0.0, by, later, by + bar_h)), colour: bar_colour, corners: Corners::ROUND_LEFT, radius, sign: Sign::Any });
-                    let text = cx.shape(&lf.drawn, value_style, None);
+                    let text = cx.shape(&shown_value(v.value(), v.format(), false, &g.forms).drawn, value_style, None);
                     let x1 = g.centre - st.split_value_inset;
                     let w = text.width;
                     r.text(None, Tween::from((x1 - w).round()), text, if lf.look == Look::Zero { muted } else { ink }, (x1 - w, x1));
@@ -2378,7 +2415,7 @@ fn place(
                     let later = next.and_then(|n| n.1).and_then(Fact::amount).map_or(now, |x| x.max(0.0) as f32);
                     let by = r.bar_y(bar_h);
                     r.marks.push(Mark::Bar { axis: 1, rect: Tween::new(Rect::new(0.0, by, now, by + bar_h), Rect::new(0.0, by, later, by + bar_h)), colour: opaint, corners: Corners::ROUND_RIGHT, radius, sign: Sign::Any });
-                    let text = cx.shape(&of.drawn, value_style, None);
+                    let text = cx.shape(&shown_value(v.value(), v.format(), false, &g.forms).drawn, value_style, None);
                     let x0 = g.centre + st.split_value_inset;
                     let w = text.width;
                     r.text(None, Tween::from(x0.round()), text, if of.look == Look::Zero { muted } else { ink }, (x0, x0 + w));
@@ -2401,7 +2438,7 @@ fn place(
         }
         Shape::Net { value, inflow, outflow, .. } => {
             let a = axes[0];
-            let f = shown_value(value.value(), value.format(), g.short);
+            let f = shown_value(value.value(), value.format(), g.short, &g.forms);
             let (rising, falling) = if spec.balance { (cx.ink(st.surplus_mark), cx.ink(st.shortage_mark)) } else { (bar_colour, cx.ink(st.negative_mark)) };
             if f.look.is_missing() {
                 r.missing(Rect::new(g.plot_left, 0.0, g.plot_right, height), &f, false);
@@ -2443,7 +2480,7 @@ fn place(
                 let col_w = f32::midpoint(g.pair_w - st.net_gap, 0.0);
                 for (fact, x1, field) in [(inflow, g.pair_x + col_w, Field::Inflow), (outflow, g.pair_x + g.pair_w, Field::Outflow)] {
                     let Some(pf) = fact else { continue };
-                    let shown = shown_value(pf.value(), pf.format(), g.short);
+                    let shown = shown_value(pf.value(), pf.format(), g.short, &g.forms);
                     let vt = cx.shape(&shown.drawn, TypeRole::Data, None);
                     let x0 = x1 - vt.width;
                     let ink = if shown.look.is_missing() { cx.ink(st.missing_ink) } else { muted };

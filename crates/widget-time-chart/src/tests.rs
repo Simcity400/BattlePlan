@@ -153,11 +153,17 @@ fn a_whole_number_axis_keeps_whole_ticks_and_a_decimal_one_keeps_fractions() {
         b.line("USA", who("United States", 0)).readings([(H1936, known(0)), (H1936 + 200 * 24, known(top))]);
         b.build().unwrap().into_model()
     };
-    for (top, want) in [(2, vec![0.0, 1.0, 2.0]), (1, vec![0.0, 1.0]), (0, vec![0.0, 1.0]), (10, vec![0.0, 5.0, 10.0])] {
+    for (top, want) in [(2, vec![0.0, 1.0, 2.0]), (1, vec![0.0, 1.0]), (0, vec![0.0]), (10, vec![0.0, 5.0, 10.0])] {
         assert_eq!(y_ticks(&draw(&kit, &model(top, Format::Integer), None, &ChartState::default(), 722.0, 378.0).layout), want, "top {top}");
     }
     let fractional = draw(&kit, &model(2, Format::Number(NumberFormat::new(2))), None, &ChartState::default(), 722.0, 378.0);
     assert!(y_ticks(&fractional.layout).iter().any(|t| t.fract() != 0.0));
+    for (level, format) in [(1, Format::Integer), (0, Format::Integer), (7, Format::Decimal1)] {
+        let mut b = TimeChartBuilder::lines(H1936, H1936 + 1, "Divisions engaged", format.clone());
+        b.line("GER", who("German Reich", 0)).readings([(H1936, known(level)), (H1936 + 1, known(level))]);
+        let flat = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 722.0, 378.0);
+        assert_eq!(y_ticks(&flat.layout), vec![level as f64], "a domain of one value gets one labelled tick at that value, {format:?}");
+    }
 }
 
 fn percent(v: i64, min: Option<i64>, max: Option<i64>) -> TimeChartModel {
@@ -237,6 +243,19 @@ fn a_line_that_has_not_changed_for_months_still_has_its_end_label() {
 }
 
 #[test]
+fn an_end_label_name_takes_plot_width_before_it_is_cut() {
+    let kit = Kit::new();
+    let play = H1936 + 400 * 24;
+    let mut b = TimeChartBuilder::lines(H1936, play, "Command power", Format::Integer);
+    b.line("now", who("Command Power", 0)).readings([(H1936, known(0)), (play, known(180))]);
+    b.line("max", who("Maximum", 1)).readings([(H1936, known(80)), (play, known(180))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 380.0, 300.0);
+    let label = d.layout.labels.iter().find(|e| e.key.as_str() == "now").expect("an end label");
+    assert!(label.name.as_ref().is_some_and(|n| !n.truncated && glyphs(n) == "Command Power"), "a short name beside its value is whole while the plot keeps its room: {:?}", label.name.as_ref().map(glyphs));
+}
+
+#[test]
 fn end_labels_print_compact_figures_keep_names_whole_or_cut_after_a_whole_word_and_no_line_is_filled() {
     let kit = Kit::new();
     let cx = kit.cx();
@@ -281,6 +300,12 @@ fn end_labels_print_compact_figures_keep_names_whole_or_cut_after_a_whole_word_a
         let d = draw(&kit, &share, None, &ChartState::default(), width, 320.0);
         assert!(d.layout.labels.iter().all(|e| e.name.is_some() || e.art.is_some()), "at {width} px every area label names its band, or is left to the hover: {:?}", d.layout.labels.iter().map(|e| (&e.full_name, e.name.is_some())).collect::<Vec<_>>());
     }
+    let mut b = TimeChartBuilder::lines(H1936, play, "Cipher progress", Format::Integer);
+    b.line("ITA", who("Greater Italy", 0)).readings([(H1936, known(0)), (play, known(16_250))]);
+    b.line("ENG", who("United Kingdom", 1)).readings([(H1936, known(0)), (play, known(13_000))]);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
+    let label = |key: &str| d.layout.labels.iter().find(|e| e.key.as_str() == key).expect("a label for every line").value.width;
+    assert_eq!((label("ITA"), label("ENG")), (cx.shape("16.2K", scene_style::TypeRole::Data, None).width, cx.shape("13.0K", scene_style::TypeRole::Data, None).width), "end labels compact to one precision, 13.0K beside 16.2K, never 13K");
 }
 
 #[test]

@@ -442,6 +442,67 @@ fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_sca
 }
 
 #[test]
+fn a_status_cell_keeps_its_figure_and_gives_up_words_first() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let status = t.text("status", "Completed").id();
+    t.row("A").text_note(status, TextValue::Known(Text::new("Researching").unwrap()), "43.9%");
+    let model = t.build().unwrap().into_model();
+    let said = |w: f32| texts(draw(&kit, &model, None, &TableState::default(), body(w, 200.0)).layout.placed(&RowKey::from("A")).unwrap());
+    let roomy = said(400.0);
+    assert!(roomy.contains(&"Researching".to_owned()) && roomy.iter().any(|t| t.ends_with("\u{b7} 43.9%")), "with room the word and its figure both show: {roomy:?}");
+    for w in [70.0, 100.0, 120.0] {
+        let tight = said(w);
+        assert!(tight.iter().any(|t| t.ends_with("43.9%")), "the figure stays whole at {w}: {tight:?}");
+        assert!(!tight.iter().any(|t| t.ends_with('\u{2026}')), "a word is dropped whole, never cut, before the figure gives way at {w}: {tight:?}");
+    }
+}
+
+#[test]
+fn a_figure_column_prints_every_row_at_one_precision_and_one_compaction() {
+    let kit = Kit::new();
+    let amount = |x: f64| Value::known(Fixed::from_f64(x).unwrap());
+    let build = || {
+        let mut t = TableBuilder::new(1);
+        let name = t.who("giver", "Giver").pinned().id();
+        let balance = t.figure("balance", "Balance", Format::Amount).id();
+        t.sort(balance, Direction::Descending);
+        for (key, x) in [("A", 24_659.6), ("B", 16_984.14), ("C", 8_000.0), ("D", 0.0)] {
+            t.row(key).who(name, Who::named("United Kingdom")).value(balance, amount(x));
+        }
+        t.build().unwrap().into_model()
+    };
+    let model = build();
+    let shown = |l: &TableLayout, key: &str| texts(l.placed(&RowKey::from(key)).unwrap()).into_iter().filter(|t| t.chars().any(|c| c.is_ascii_digit())).collect::<Vec<_>>();
+    let roomy = draw(&kit, &model, None, &TableState::default(), body(600.0, 300.0)).layout;
+    assert_eq!([shown(&roomy, "A"), shown(&roomy, "B"), shown(&roomy, "C"), shown(&roomy, "D")], [vec!["24,659.60".to_owned()], vec!["16,984.14".to_owned()], vec!["8,000.00".to_owned()], vec!["0".to_owned()]], "every row of the column takes the most decimals any row shows");
+    let tip = tooltip(&model, &roomy, &TableTarget::Row(RowKey::from("A")));
+    assert!(tip.is_none_or(|tip| tip.rows.iter().all(|r| r.label != "Balance")), "a padded figure is shown whole, so the row's card does not repeat it");
+    let cx = kit.cx();
+    let at_rest = crate::fit::natural(&model, 2, Some(2), &cx);
+    let name = crate::fit::natural(&model, 1, Some(2), &cx);
+    let narrow = draw(&kit, &model, None, &TableState::default(), body(name + at_rest * 0.6, 300.0)).layout;
+    let compact = [shown(&narrow, "A"), shown(&narrow, "B"), shown(&narrow, "C")];
+    assert_eq!(compact, [vec!["24.6K".to_owned()], vec!["16.9K".to_owned()], vec!["8.0K".to_owned()]], "a compacted column gives every row the decimals the others need, up to three significant digits");
+
+    let mut t = TableBuilder::new(1);
+    let name = t.who("giver", "Giver").pinned().id();
+    let delivered = t.figure("delivered", "Delivered", Format::Number(NumberFormat::new(5))).id();
+    t.sort(delivered, Direction::Descending);
+    for (key, x) in [("A", 8_343_333.2), ("B", 99.559_02), ("C", 20.0)] {
+        t.row(key).who(name, Who::named("United Kingdom")).value(delivered, amount(x));
+    }
+    let fuel = t.build().unwrap().into_model();
+    let decimals = |text: &str| text.split_once('.').map_or(0, |(_, f)| f.chars().take_while(char::is_ascii_digit).count());
+    for width in [260.0, 300.0, 340.0, 600.0] {
+        let l = draw(&kit, &fuel, None, &TableState::default(), body(width, 300.0)).layout;
+        let shown: Vec<String> = ["A", "B", "C"].iter().flat_map(|k| shown(&l, k)).collect();
+        let first = shown.first().map(|t| (t.ends_with('K') || t.ends_with('M'), decimals(t)));
+        assert!(shown.iter().all(|t| Some((t.ends_with('K') || t.ends_with('M'), decimals(t))) == first || (!t.contains('.') && !t.ends_with('K') && !t.ends_with('M'))), "at {width} px a column that must give way drops decimals or compacts every row together: {shown:?}");
+    }
+}
+
+#[test]
 fn a_narrow_table_compacts_its_least_important_figures_before_it_hides_a_column() {
     let kit = Kit::new();
     let build = |value: i64| {
@@ -2086,11 +2147,14 @@ fn a_keyed_table_without_an_initial_sort_sorts_on_a_header_click() {
     let mut t = TableBuilder::new(1);
     let name = t.who("c", "Country").id();
     let v = t.figure("v", "Value", Format::Integer).id();
-    t.row("a").who(name, Who::named("A")).value(v, known(1));
-    t.row("b").who(name, Who::named("B")).value(v, known(5));
+    let defined = t.figure("d", "Factories", Format::Integer).hint("Factories available after damage and other commitments").id();
+    t.row("a").who(name, Who::named("A")).value(v, known(1)).value(defined, known(2));
+    t.row("b").who(name, Who::named("B")).value(v, known(5)).value(defined, known(3));
     let m = t.build().unwrap().into_model();
     assert_eq!(sorted_names(&m, &TableState::default()), ["a", "b"], "insertion order until the first click");
     let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 300.0));
+    assert!(tooltip(&m, &d.layout, &TableTarget::Head("c".into())).is_none() && tooltip(&m, &d.layout, &TableTarget::Head("v".into())).is_none(), "a head shown whole with no definition has no tooltip repeating it");
+    assert!(tooltip(&m, &d.layout, &TableTarget::Head("d".into())).is_some_and(|tip| tip.note.is_some()), "a head's tooltip gives its definition");
     let head = d.layout.heads.iter().find(|h| h.column == v.index()).unwrap();
     assert!(head.sortable);
     let target = TableTarget::Head("v".into());
@@ -2424,7 +2488,7 @@ fn a_hovered_header_and_a_focused_cell_have_their_own_tooltips() {
     let head = p.layout().unwrap().heads.iter().find(|h| h.column == 3).unwrap().rect;
     p.pointer_move(&cx, head.centre());
     p.rebuild(&cx, Fades::NONE);
-    assert_eq!(p.tooltip().map(|t| t.title), Some("Divisions".to_owned()), "the header's tooltip");
+    assert_eq!(p.tooltip().map(|t| t.title), None, "a header shown whole with no definition has no tooltip repeating it");
     p.pointer_leave(&cx);
     p.key(&cx, Nav::Down, Mods::default(), 0);
     p.key(&cx, Nav::Right, Mods::default(), 1);
@@ -3700,7 +3764,7 @@ fn a_repeated_column_heading_anchors_in_the_hovered_pane() {
     let cx = kit.cx();
     let mut t = TableBuilder::new(1);
     let name = t.who("c", "Country").id();
-    let score = t.figure("s", "Contribution", Format::Integer).id();
+    let score = t.figure("s", "Contribution", Format::Integer).hint("What each country adds to world tension").id();
     let left = t.pane("allies", TextValue::Known(Text::new("Allies").unwrap()), None);
     let right = t.pane("axis", TextValue::Known(Text::new("Axis").unwrap()), None);
     t.row("ENG").who(name, Who::named("United Kingdom")).value(score, known(5)).pane(left);

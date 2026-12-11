@@ -443,7 +443,21 @@ pub fn tick_labels(ticks: &[Decimal], format: &Format) -> Vec<String> {
         })
         .collect();
     let labels = compact.filter(|labels| ticks.iter().zip(labels).any(|(d, l)| l.len() < tick_label(*d, format).len())).unwrap_or_else(|| ticks.iter().map(|d| tick_label(*d, format)).collect());
-    whole_ticks(labels)
+    let labels = whole_ticks(labels);
+    if !blurred(&labels) {
+        return labels;
+    }
+    let exact: Vec<String> = ticks.iter().map(|d| crate::format::format_exact(Fixed::new(d.units, d.scale).unwrap_or(Fixed::ZERO), format).unwrap_or_else(|_| tick_label(*d, format))).collect();
+    let mut kept: Vec<String> = Vec::with_capacity(exact.len());
+    for label in exact {
+        let repeated = kept.contains(&label);
+        kept.push(if repeated { String::new() } else { label });
+    }
+    kept
+}
+
+fn blurred(labels: &[String]) -> bool {
+    labels.iter().enumerate().any(|(i, l)| l.starts_with('<') || l.starts_with(&format!("{}<", crate::format::MINUS)) || labels[..i].contains(l))
 }
 
 fn zero_decimals(label: &str) -> Option<(usize, usize)> {
