@@ -996,8 +996,15 @@ pub fn catalogue(layers: &ResolvedLayers, officers: &[String]) -> io::Result<Arc
 
 pub fn characters(layers: &ResolvedLayers, officers: &[String]) -> io::Result<Arc<CharacterCatalogue>> {
     layers.retained_product("characters with political advisor templates", 1, &officer_key(officers), |layers| {
-        let ideas = catalogue(layers, officers)?;
-        let (characters, warnings) = characters::read(layers, (*ideas.advisors).clone())?;
+        let (ideas, per_file) = std::thread::scope(|scope| {
+            let ideas_task = content_reader_layers::parallel::spawn(scope, || catalogue(layers, officers));
+            let per_file = characters::read_files(layers);
+            let ideas = content_reader_layers::parallel::join(ideas_task);
+            (ideas, per_file)
+        });
+        let ideas = ideas?;
+        let per_file = per_file?;
+        let (characters, warnings) = characters::merge_files((*ideas.advisors).clone(), per_file);
         Ok(CharacterCatalogue { characters: Arc::new(characters), warnings })
     })
 }

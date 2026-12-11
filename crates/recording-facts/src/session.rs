@@ -79,6 +79,12 @@ impl Localised {
     pub fn scoped<T>(&self, work: impl FnOnce() -> T) -> T {
         engine_executable::executable_tables::scope(self.0.as_ref().ok().and_then(|content| content.tables()), work)
     }
+
+    pub fn release_caches(&self) {
+        if let Ok(content) = &self.0 {
+            content.release_caches();
+        }
+    }
 }
 
 pub fn on_reader(reader: &Reader, line: &Line, session: Option<&Identity>, withheld: Option<&str>) -> (Facts, Localised) {

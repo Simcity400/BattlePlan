@@ -639,7 +639,7 @@ impl std::ops::Deref for LazyScripted {
 }
 
 pub struct ScriptedContent {
-    pub names: content_reader_scripted_localisation::scripted_localisation::Names,
+    names: std::sync::OnceLock<Result<content_reader_scripted_localisation::scripted_localisation::LazyNames, String>>,
     pub recursion: i32,
     pub tag_aliases: std::sync::Arc<content_reader_key_names::tag_aliases::TagAliases>,
     pub recorded_language: String,
@@ -672,32 +672,49 @@ impl ScriptedContent {
         Self::read_inner(content, recorded_language, false)
     }
 
+    pub fn names(
+        &self,
+    ) -> Result<&content_reader_scripted_localisation::scripted_localisation::LazyNames, &str> {
+        self.names
+            .get_or_init(|| {
+                content_reader_scripted_localisation::scripted_localisation::lazy_names(
+                    &self.layers.layers,
+                )
+                .map_err(|error| format!("common/scripted_localisation is unreadable: {error}"))
+            })
+            .as_ref()
+            .map_err(String::as_str)
+    }
+
+    pub fn loaded_names(
+        &self,
+    ) -> Option<&content_reader_scripted_localisation::scripted_localisation::LazyNames> {
+        self.names.get().and_then(|res| res.as_ref().ok())
+    }
+
     fn read_inner(
         content: std::sync::Arc<content_reader_layers::content::ResolvedContent>,
         recorded_language: String,
-        load_names: bool,
+        allow_names: bool,
     ) -> Result<Self, String> {
         let layers = &content.layers;
-        let (names, env_res, tag_aliases) = std::thread::scope(|scope| {
+        let (env_res, tag_aliases) = std::thread::scope(|scope| {
             use content_reader_layers::parallel::{join, spawn};
             let t_aliases = spawn(scope, || {
                 content_reader_key_names::tag_aliases::read(layers)
                     .map_err(|error| format!("common/country_tag_aliases is unreadable: {error}"))
             });
-            let t_env = spawn(scope, || {
-                Environment::read(layers).map_err(|error| {
-                    format!("NGame.MAX_SCRIPTED_LOC_RECURSION is unavailable: {error}")
-                })
+            let env_res = Environment::read(layers).map_err(|error| {
+                format!("NGame.MAX_SCRIPTED_LOC_RECURSION is unavailable: {error}")
             });
-            let names = if load_names {
-                content_reader_scripted_localisation::scripted_localisation::names(layers)
-                    .map_err(|error| format!("common/scripted_localisation is unreadable: {error}"))
-            } else {
-                Ok(content_reader_scripted_localisation::scripted_localisation::Names::default())
-            };
-            (names, join(t_env), join(t_aliases))
+            (env_res, join(t_aliases))
         });
-        let names = names?;
+        let names = std::sync::OnceLock::new();
+        if !allow_names {
+            let _ = names.set(Ok(
+                content_reader_scripted_localisation::scripted_localisation::LazyNames::default(),
+            ));
+        }
         let environment = content_reader_layers::content::diagnostics::Once::new();
         let recursion = environment
             .get_or_init(|| env_res)

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
@@ -10,7 +10,7 @@ use replay_data::rows::{Recorded, TableId, VariantDesignState, VariantStatsRow};
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, TextValue, Value};
 
-use crate::designs::{as_listed, equipment_type};
+use crate::designs::{UNLISTED, equipment_type};
 use crate::organisations::{known_text, stirred};
 
 pub const DESIGN: ColumnSpec = ColumnSpec::new(NAME.key, CellKind::Text, "The design's name at the hour, from the recording's own design definitions and localisation, or not recorded naming why").label("Design");
@@ -40,7 +40,7 @@ const LEXICAL: usize = FIRST + 1;
 const EXTRA: usize = FIRST + designs::INPUTS.len();
 const STATS: usize = EXTRA + 1;
 
-const STAT_COUNT: u32 = (VariantStatsRow::LANE_STATS.len() + VariantStatsRow::CACHE_STAT_COUNT) as u32;
+const STAT_COUNT: usize = VariantStatsRow::LANE_STATS.len() + VariantStatsRow::CACHE_STAT_COUNT;
 const BUILD_COST: u32 = VariantStatsRow::LANE_STATS[VariantStatsRow::BUILD_COST_IC];
 const DESIGN_FIELDS: [&str; 1] = ["design"];
 const LANE_FIELDS: [&str; 10] = ["values[0]", "values[1]", "values[2]", "values[3]", "values[4]", "values[5]", "values[6]", "values[7]", "values[8]", "values[9]"];
@@ -84,7 +84,7 @@ struct StatName {
 }
 
 fn stat_names(names: &Names, definitions: &Definitions) -> Vec<StatName> {
-    (0..STAT_COUNT)
+    (0..STAT_COUNT as u32)
         .map(|index| match definitions.equipment_stat(index) {
             Ok(Some(stat)) => {
                 let label = match names.get(&stat.label_key) {
@@ -106,8 +106,8 @@ fn stat_names(names: &Names, definitions: &Definitions) -> Vec<StatName> {
         .collect()
 }
 
-fn fixed(raw: i64) -> Value {
-    Fixed::from_i64(raw, 5).map_or_else(|_| Value::NotRecorded(reason("The value is too large to show")), Value::known)
+fn fixed_with(raw: i64, too_large: &Value) -> Value {
+    Fixed::from_i64(raw, 5).map_or_else(|_| too_large.clone(), Value::known)
 }
 
 fn table_columns() -> Vec<Column> {
@@ -153,43 +153,66 @@ impl DesignStats {
         self.refused = true;
     }
 
-    fn values(&self, extra: &In<'_>, stats: &In<'_>, variant: u64) -> BTreeMap<u32, Value> {
+    fn fill_values(
+        &self,
+        extra: &In<'_>,
+        stats: &In<'_>,
+        variant: u64,
+        cache_stats: &[u32],
+        shared: (&Value, &Value, &Value, &Value, &Value),
+        out: &mut [Value; STAT_COUNT],
+    ) {
+        let (withheld, no_stats_row, no_cache, no_design_state, too_large) = shared;
         let key = u128::from(variant);
-        let mut values = BTreeMap::new();
         let lanes = if stats.complete() { Ok(stats.find(key)) } else { Err(stats.refusal(TableId::VariantStats)) };
         match lanes {
             Ok(Some(slot)) => {
                 for (lane, &stat) in VariantStatsRow::LANE_STATS.iter().enumerate() {
-                    let value = stats.number(self.lane_cols[lane], slot).map_or_else(|| Value::NotRecorded(reason(WITHHELD)), fixed);
-                    values.insert(stat, value);
+                    out[stat as usize] = stats.number(self.lane_cols[lane], slot).map_or_else(|| withheld.clone(), |raw| fixed_with(raw, too_large));
                 }
             }
             Ok(None) => {
                 for &stat in &VariantStatsRow::LANE_STATS {
-                    values.insert(stat, Value::NotRecorded(reason(NO_STATS_ROW)));
+                    out[stat as usize] = no_stats_row.clone();
                 }
             }
             Err(why) => {
+                let missing = Value::NotRecorded(reason(&why));
                 for &stat in &VariantStatsRow::LANE_STATS {
-                    values.insert(stat, Value::NotRecorded(reason(&why)));
+                    out[stat as usize] = missing.clone();
                 }
             }
         }
         let design = extra.find(key).and_then(|slot| extra.opaque::<Recorded<VariantDesignState>>(self.design_col, slot));
-        let cache: Result<HashMap<u32, i64>, String> = match design {
-            Some(Ok(Recorded::Value(state))) if !state.stat_cache.is_empty() => Ok(state.stat_cache.iter().map(|entry| (entry.index, entry.value)).collect()),
-            Some(Ok(Recorded::Value(_))) => Err(NO_CACHE.to_owned()),
-            Some(Err(why)) => Err(format!("The design's recorded state could not be read: {why}")),
-            Some(Ok(Recorded::NotRecorded)) | None => Err(format!("{NO_CACHE}: its design state was not recorded at this hour")),
-        };
-        for stat in VariantStatsRow::cache_stats() {
-            let value = match &cache {
-                Ok(cache) => cache.get(&stat).copied().map_or_else(|| Value::NotRecorded(reason(NO_CACHE)), fixed),
-                Err(why) => Value::NotRecorded(reason(why)),
-            };
-            values.insert(stat, value);
+        match design {
+            Some(Ok(Recorded::Value(state))) if !state.stat_cache.is_empty() => {
+                for &stat in cache_stats {
+                    out[stat as usize] = no_cache.clone();
+                }
+                for entry in &state.stat_cache {
+                    let idx = entry.index as usize;
+                    if idx < STAT_COUNT && !VariantStatsRow::LANE_STATS.contains(&entry.index) {
+                        out[idx] = fixed_with(entry.value, too_large);
+                    }
+                }
+            }
+            Some(Ok(Recorded::Value(_))) => {
+                for &stat in cache_stats {
+                    out[stat as usize] = no_cache.clone();
+                }
+            }
+            Some(Err(why)) => {
+                let missing = Value::NotRecorded(reason(&format!("The design's recorded state could not be read: {why}")));
+                for &stat in cache_stats {
+                    out[stat as usize] = missing.clone();
+                }
+            }
+            Some(Ok(Recorded::NotRecorded)) | None => {
+                for &stat in cache_stats {
+                    out[stat as usize] = no_design_state.clone();
+                }
+            }
         }
-        values
     }
 
     fn rebuild(&mut self, at: &Hour<'_>) {
@@ -199,8 +222,27 @@ impl DesignStats {
         let stats = at.input(STATS);
         let lexical = at.input(LEXICAL);
         let stat_names = self.stat_names.get_or_insert_with(|| stat_names(&self.names, &self.definitions));
-        let stat_names: Vec<(TextValue, TextValue)> = stat_names.iter().map(|name| (name.label.clone(), name.keyword.clone())).collect();
-        let mut rows: BTreeMap<(u32, u64, u32), (RowKey, Vec<Cell>)> = BTreeMap::new();
+        let stat_cells: Vec<(Cell, Cell, String)> = stat_names
+            .iter()
+            .enumerate()
+            .map(|(idx, name)| {
+                let spelled = match &name.keyword {
+                    TextValue::Known(text) => text.as_str().to_owned(),
+                    _ => idx.to_string(),
+                };
+                (Cell::Text(name.label.clone()), Cell::Text(name.keyword.clone()), spelled)
+            })
+            .collect();
+        let cache_stats: Vec<u32> = VariantStatsRow::cache_stats().collect();
+        let withheld = Value::NotRecorded(reason(WITHHELD));
+        let no_stats_row = Value::NotRecorded(reason(NO_STATS_ROW));
+        let no_cache = Value::NotRecorded(reason(NO_CACHE));
+        let no_design_state = Value::NotRecorded(reason(&format!("{NO_CACHE}: its design state was not recorded at this hour")));
+        let too_large = Value::NotRecorded(reason("The value is too large to show"));
+        let unlisted = Value::NotApplicable(reason(UNLISTED));
+        let shared = (&withheld, &no_stats_row, &no_cache, &no_design_state, &too_large);
+        let mut equip_cache: HashMap<u32, Cell> = HashMap::new();
+        let mut ordered: Vec<(u32, u64, u32)> = Vec::new();
         let mut unplaced: BTreeSet<u64> = BTreeSet::new();
         for (slot_row, key) in definitions.rows() {
             let variant = key as u64;
@@ -212,32 +254,48 @@ impl DesignStats {
                 unplaced.insert(variant);
                 continue;
             };
-            let Some(country) = holders.country(country_slot) else {
+            if holders.country(country_slot).is_none() {
                 unplaced.insert(variant);
                 continue;
-            };
-            let design = self.designs.design(at, holders, variant);
+            }
+            ordered.push((country_slot, variant, slot_row));
+        }
+        ordered.sort_unstable_by_key(|&(country_slot, variant, _)| (country_slot, variant));
+        let mut vals: [Value; STAT_COUNT] = std::array::from_fn(|_| Value::Zero);
+        self.shown.clear();
+        let mut rows: Vec<((u32, u64, u32), RowKey, Vec<Cell>)> = Vec::with_capacity(ordered.len() * STAT_COUNT);
+        for (country_slot, variant, slot_row) in ordered {
+            let Some(country) = holders.country(country_slot) else { continue };
+            let design_name = Cell::Text(self.designs.design_name(at, holders, variant));
             let token_id = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
-            let equipment = equipment_type(&self.names, &lexical, self.literal_col, token_id);
-            for (stat, value) in self.values(&extra, &stats, variant) {
-                let value = if stat == BUILD_COST { value } else { as_listed(value) };
-                let (label, keyword) = stat_names.get(stat as usize).cloned().unwrap_or_else(|| {
-                    let why = reason(&format!("The recording's executable stat table has no stat {stat}"));
-                    (TextValue::NotRecorded(why.clone()), TextValue::NotRecorded(why))
-                });
-                let spelled = match &keyword {
-                    TextValue::Known(text) => text.as_str().to_owned(),
-                    _ => stat.to_string(),
+            let equipment = equip_cache
+                .entry(token_id)
+                .or_insert_with(|| Cell::Text(equipment_type(&self.names, &lexical, self.literal_col, token_id)))
+                .clone();
+            let prefix = format!("{}/{variant}/", country.key.as_str());
+            self.fill_values(&extra, &stats, variant, &cache_stats, shared, &mut vals);
+            for (stat_idx, val) in vals.iter_mut().enumerate() {
+                let stat = stat_idx as u32;
+                let raw = std::mem::replace(val, Value::Zero);
+                let value = match raw {
+                    Value::Zero if stat != BUILD_COST => unlisted.clone(),
+                    other => other,
                 };
-                let row_key = RowKey::new(format!("{}/{variant}/{spelled}", country.key.as_str()));
-                let cells = vec![design.name_cell(), Cell::Text(equipment.clone()), Cell::Text(label), Cell::Text(keyword), Cell::Value(value)];
-                rows.insert((country_slot, variant, stat), (row_key, cells));
+                if let Some((label, keyword, spelled)) = stat_cells.get(stat_idx) {
+                    let mut key_buf = String::with_capacity(prefix.len() + spelled.len());
+                    key_buf.push_str(&prefix);
+                    key_buf.push_str(spelled);
+                    let cells = vec![design_name.clone(), equipment.clone(), label.clone(), keyword.clone(), Cell::Value(value)];
+                    rows.push(((country_slot, variant, stat), RowKey::new(key_buf), cells));
+                } else {
+                    let why = reason(&format!("The recording's executable stat table has no stat {stat}"));
+                    let row_key = RowKey::new(format!("{prefix}{stat}"));
+                    let cells = vec![design_name.clone(), equipment.clone(), Cell::Text(TextValue::NotRecorded(why.clone())), Cell::Text(TextValue::NotRecorded(why)), Cell::Value(value)];
+                    rows.push(((country_slot, variant, stat), row_key, cells));
+                }
             }
         }
-        self.shown.clear();
-        for (id, (row_key, cells)) in rows {
-            self.shown.set(id, row_key, cells);
-        }
+        self.shown.set_sorted(rows);
         let unplaced = u32::try_from(unplaced.len()).unwrap_or(u32::MAX);
         let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
         self.shown.populate(Population { unplaced, refused, ..Population::default() });

@@ -441,10 +441,145 @@ pub fn key_reader(token: u32) -> KeyReader {
     }
 }
 pub fn registered_trigger(text: &[u8]) -> Option<u32> {
-    REGISTERED_TRIGGERS
-        .iter()
-        .find(|(_, name)| text.eq_ignore_ascii_case(name.as_bytes()))
-        .map(|(token, _)| *token)
+    let table = *REGISTERED_TRIGGERS;
+    lookup_name_table(table, &TRIGGER_NAME_INDEX, &LOCAL_TRIGGER_NAME_INDEX, text)
+}
+
+pub(crate) struct NameTableIndex {
+    ptr: usize,
+    len: usize,
+    map: std::sync::Arc<std::collections::HashMap<Box<[u8]>, u32>>,
+}
+
+static TRIGGER_NAME_INDEX: std::sync::Mutex<Vec<NameTableIndex>> = std::sync::Mutex::new(Vec::new());
+thread_local! {
+    static LOCAL_TRIGGER_NAME_INDEX: std::cell::RefCell<Option<NameTableIndex>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn lookup_name_table(
+    table: &'static [(u32, &'static str)],
+    global: &std::sync::Mutex<Vec<NameTableIndex>>,
+    local: &'static std::thread::LocalKey<std::cell::RefCell<Option<NameTableIndex>>>,
+    text: &[u8],
+) -> Option<u32> {
+    let (ptr, len) = (table.as_ptr() as usize, table.len());
+    let map = local.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some(held) = slot.as_ref()
+            && held.ptr == ptr
+            && held.len == len
+        {
+            return std::sync::Arc::clone(&held.map);
+        }
+        let found = {
+            let mut guard = global.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(held) = guard.iter().find(|e| e.ptr == ptr && e.len == len) {
+                std::sync::Arc::clone(&held.map)
+            } else {
+                let mut map = std::collections::HashMap::with_capacity(table.len());
+                for &(token, name) in table {
+                    map.entry(name.as_bytes().to_ascii_lowercase().into_boxed_slice())
+                        .or_insert(token);
+                }
+                let map = std::sync::Arc::new(map);
+                guard.push(NameTableIndex {
+                    ptr,
+                    len,
+                    map: std::sync::Arc::clone(&map),
+                });
+                map
+            }
+        };
+        *slot = Some(NameTableIndex {
+            ptr,
+            len,
+            map: std::sync::Arc::clone(&found),
+        });
+        found
+    });
+    if text.len() <= 64 {
+        let mut buf = [0u8; 64];
+        for (dst, &src) in buf[..text.len()].iter_mut().zip(text) {
+            *dst = src.to_ascii_lowercase();
+        }
+        map.get(&buf[..text.len()]).copied()
+    } else {
+        map.get(text.to_ascii_lowercase().as_slice()).copied()
+    }
+}
+
+struct EquipmentNameIndex {
+    eq_ptr: usize,
+    eq_len: usize,
+    trig_ptr: usize,
+    trig_len: usize,
+    names: std::sync::Arc<std::collections::HashSet<Box<[u8]>>>,
+}
+
+static EQUIPMENT_NAME_INDEX: std::sync::Mutex<Vec<EquipmentNameIndex>> =
+    std::sync::Mutex::new(Vec::new());
+thread_local! {
+    static LOCAL_EQUIPMENT_NAME_INDEX: std::cell::RefCell<Option<EquipmentNameIndex>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn is_equipment_count_category(
+    categories: &'static [(u32, u64, &'static str)],
+    triggers: &'static [(u32, &'static str)],
+    folded: &[u8],
+) -> bool {
+    let (eq_ptr, eq_len) = (categories.as_ptr() as usize, categories.len());
+    let (trig_ptr, trig_len) = (triggers.as_ptr() as usize, triggers.len());
+    let names = LOCAL_EQUIPMENT_NAME_INDEX.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some(held) = slot.as_ref()
+            && held.eq_ptr == eq_ptr
+            && held.eq_len == eq_len
+            && held.trig_ptr == trig_ptr
+            && held.trig_len == trig_len
+        {
+            return std::sync::Arc::clone(&held.names);
+        }
+        let found = {
+            let mut guard = EQUIPMENT_NAME_INDEX
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(held) = guard.iter().find(|e| {
+                e.eq_ptr == eq_ptr
+                    && e.eq_len == eq_len
+                    && e.trig_ptr == trig_ptr
+                    && e.trig_len == trig_len
+            }) {
+                std::sync::Arc::clone(&held.names)
+            } else {
+                let trigger_ids: std::collections::HashSet<u32> =
+                    triggers.iter().map(|&(id, _)| id).collect();
+                let set: std::collections::HashSet<Box<[u8]>> = categories
+                    .iter()
+                    .filter(|(token, _, _)| !trigger_ids.contains(token))
+                    .map(|(_, _, name)| name.as_bytes().to_vec().into_boxed_slice())
+                    .collect();
+                let names = std::sync::Arc::new(set);
+                guard.push(EquipmentNameIndex {
+                    eq_ptr,
+                    eq_len,
+                    trig_ptr,
+                    trig_len,
+                    names: std::sync::Arc::clone(&names),
+                });
+                names
+            }
+        };
+        *slot = Some(EquipmentNameIndex {
+            eq_ptr,
+            eq_len,
+            trig_ptr,
+            trig_len,
+            names: std::sync::Arc::clone(&found),
+        });
+        found
+    });
+    names.contains(folded)
 }
 pub static EQUIPMENT_CATEGORIES: RuntimeTable<&'static [(u32, u64, &'static str)]> =
     RuntimeTable::new(|| {
@@ -503,20 +638,14 @@ impl CountTriggerNames {
         } else if self.is_ideology(text)? {
             Some(CountKind::Ideology)
         } else {
-            EQUIPMENT_CATEGORIES
-                .get()
-                .map_err(|withheld| {
-                    format!(
-                        "whether {} names an equipment category is unknown: {withheld}",
-                        String::from_utf8_lossy(text)
-                    )
-                })?
-                .iter()
-                .find(|(token, _, name)| {
-                    name.as_bytes() == folded
-                        && !REGISTERED_TRIGGERS.iter().any(|(id, _)| id == token)
-                })
-                .map(|_| CountKind::Equipment)
+            let categories = EQUIPMENT_CATEGORIES.get().map_err(|withheld| {
+                format!(
+                    "whether {} names an equipment category is unknown: {withheld}",
+                    String::from_utf8_lossy(text)
+                )
+            })?;
+            is_equipment_count_category(*categories, *REGISTERED_TRIGGERS, &folded)
+                .then_some(CountKind::Equipment)
         })
     }
     pub fn is_building(&self, text: &[u8]) -> bool {

@@ -1,10 +1,10 @@
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use content_reader_events::events::LazyEvents;
 use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::facts::{Pack, PackSource};
-use content_reader_layers::content::{ResolveOptions, ResolvedContent, playback_shared};
+use content_reader_layers::content::{Loading, ResolveOptions, ResolvedContent, playback_shared};
 use content_reader_politics::ideas::{CharacterCatalogue, IdeaCatalogue, IdeaTags};
 use content_reader_politics::names::NameLists;
 use content_reader_localisation::localisation::{self, Localisation};
@@ -31,6 +31,7 @@ impl PackSource for SlicePackSource {
 struct Opened {
     content: Arc<ResolvedContent>,
     tables: Option<Tables>,
+    loading: Mutex<Option<Loading>>,
 }
 
 pub struct Scripting<'a> {
@@ -72,9 +73,8 @@ impl Content {
                 let tables = pack.tables().ok();
                 let options = ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: PathBuf::new() };
                 let content = playback_shared(&self.identity, Ok(pack), &options).map_err(|error| format!("The recording's content stack is unreadable: {error}"))?;
-                content.layers.release_caches();
-                self.pack.release();
-                Ok(Opened { content, tables })
+                let loading = content.layers.loading();
+                Ok(Opened { content, tables, loading: Mutex::new(Some(loading)) })
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -107,13 +107,10 @@ impl Content {
     fn localised(&self) -> &Result<Arc<Localisation>, String> {
         self.localisation.get_or_init(|| {
             let opened = self.opened()?;
-            let result = executable_tables::scope(opened.tables, || {
+            executable_tables::scope(opened.tables, || {
                 localisation::read_shared(&opened.content.layers, self.language(), |layers, language| localisation::read(layers, language).and_then(Localisation::packed))
             })
-            .map_err(|error| format!("The recording's localisation is unreadable: {error}"));
-            opened.content.layers.release_caches();
-            self.pack.release();
-            result
+            .map_err(|error| format!("The recording's localisation is unreadable: {error}"))
         })
     }
 
@@ -147,9 +144,17 @@ impl Content {
             let units = content_reader_key_names::unit_leader::sub_units(&opened.content.layers).ok();
             crate::groups::groups(units.as_ref(), localisation.as_deref())
         });
-        opened.content.layers.release_caches();
-        self.pack.release();
         groups
+    }
+
+    pub(crate) fn release_caches(&self) {
+        if let Some(Ok(opened)) = self.opened.get() {
+            if let Some(loading) = opened.loading.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                loading.finish();
+            }
+            opened.content.layers.release_caches();
+        }
+        self.pack.release();
     }
 }
 
@@ -177,8 +182,6 @@ impl Holder for Content {
                 executable_tables::scope(opened.tables, || {
                     crate::definitions::registries().map_err(std::io::Error::other)?;
                     let tags = content_reader_politics::ideas::read_tags(layers)?;
-                    layers.release_caches();
-                    self.pack.release();
                     std::io::Result::Ok(tags)
                 })
                 .map_err(|error| format!("The recording's politics content is unreadable: {error}"))
@@ -198,8 +201,6 @@ impl Holder for Content {
                     let defines = content_reader_defines::defines::for_layers(layers)?;
                     let officers = crate::definitions::officers(&defines)?;
                     let ideas = content_reader_politics::ideas::catalogue(layers, &officers)?;
-                    layers.release_caches();
-                    self.pack.release();
                     std::io::Result::Ok(ideas)
                 })
                 .map_err(|error| format!("The recording's politics content is unreadable: {error}"))
@@ -220,8 +221,6 @@ impl Holder for Content {
                     let defines = content_reader_defines::defines::for_layers(layers)?;
                     let officers = crate::definitions::officers(&defines)?;
                     let characters = content_reader_politics::ideas::characters(layers, &officers)?;
-                    layers.release_caches();
-                    self.pack.release();
                     std::io::Result::Ok(characters)
                 })
                 .map_err(|error| format!("The recording's politics content is unreadable: {error}"))
@@ -239,8 +238,6 @@ impl Holder for Content {
                 executable_tables::scope(opened.tables, || {
                     crate::definitions::registries().map_err(std::io::Error::other)?;
                     let names = content_reader_politics::names::read(layers)?;
-                    layers.release_caches();
-                    self.pack.release();
                     std::io::Result::Ok(names)
                 })
                 .map_err(|error| format!("The recording's politics content is unreadable: {error}"))

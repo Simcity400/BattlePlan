@@ -1113,13 +1113,14 @@ impl Catalogue {
         read_shared();
         let mut lines = Vec::new();
         let environment_warnings = if let Some(Ok(scripted)) = self.scripted.get() {
-            lines.extend(
-                scripted
-                    .names
-                    .warnings
-                    .iter()
-                    .map(|(_, message)| message.clone()),
-            );
+            if let Some(names) = scripted.loaded_names() {
+                lines.extend(
+                    names
+                        .warnings
+                        .iter()
+                        .map(|(_, message)| message.clone()),
+                );
+            }
             let environment_warnings = scripted
                 .environment
                 .get()
@@ -1150,10 +1151,10 @@ impl Catalogue {
         let mut lines = Vec::new();
         if readers.contains(&Reader::Scripted)
             && let Ok(scripted) = self.scripted_content()
+            && let Ok(names) = scripted.names()
         {
             lines.extend(
-                scripted
-                    .names
+                names
                     .warnings
                     .iter()
                     .map(|(_, message)| message.clone()),

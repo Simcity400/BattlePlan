@@ -51,11 +51,39 @@ impl Token {
         }
     }
 
+    fn bytes(&self) -> &[u8] {
+        if !self.text.is_empty() {
+            return &self.text;
+        }
+        match self.kind {
+            Kind::Equals => b"=",
+            Kind::Less => b"<",
+            Kind::Greater => b">",
+            Kind::Open => b"{",
+            Kind::Close => b"}",
+            _ => &[],
+        }
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        if !self.text.is_empty() {
+            return self.text;
+        }
+        match self.kind {
+            Kind::Equals => b"=".to_vec(),
+            Kind::Less => b"<".to_vec(),
+            Kind::Greater => b">".to_vec(),
+            Kind::Open => b"{".to_vec(),
+            Kind::Close => b"}".to_vec(),
+            _ => self.text,
+        }
+    }
+
     fn shown(&self) -> String {
         match self.kind {
             Kind::End => "the end of the file".into(),
             Kind::Quoted => format!("\"{}\"", String::from_utf8_lossy(&self.text)),
-            _ => format!("`{}`", String::from_utf8_lossy(&self.text)),
+            _ => format!("`{}`", String::from_utf8_lossy(self.bytes())),
         }
     }
 
@@ -84,7 +112,7 @@ impl Token {
     }
 
     pub fn c_str(&self) -> &[u8] {
-        content_reader_parser::parser::c_string(&self.text)
+        content_reader_parser::parser::c_string(self.bytes())
     }
 
     pub fn is_number(&self) -> bool {
@@ -138,19 +166,19 @@ fn next(bytes: &[u8], at: &mut usize) -> Option<u8> {
 }
 
 pub fn lex(bytes: &[u8], mode: Mode) -> Lexed<'_> {
-    lex_with(bytes, mode, false)
+    lex_with(bytes, mode, false, false)
 }
 
 pub fn lex_effect(bytes: &[u8], mode: Mode) -> Lexed<'_> {
-    lex_with(bytes, mode, true)
+    lex_with(bytes, mode, true, false)
 }
 
-fn lex_with(bytes: &[u8], mode: Mode, code: bool) -> Lexed<'_> {
+fn lex_with(bytes: &[u8], mode: Mode, code: bool, sparse_punct: bool) -> Lexed<'_> {
     let bytes = match mode {
         Mode::KeepMark => bytes,
         Mode::SkipMark => bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes),
     };
-    let mut tokens = Vec::new();
+    let mut tokens = Vec::with_capacity(bytes.len() / 6);
     let mut at = 0;
     let mut line = 1_u32;
     let single = |byte: u8| match byte {
@@ -249,9 +277,14 @@ fn lex_with(bytes: &[u8], mode: Mode, code: bool) -> Lexed<'_> {
             },
             _ => {
                 if let Some(kind) = single(byte) {
+                    let text = if sparse_punct && kind != Kind::Other {
+                        Vec::new()
+                    } else {
+                        vec![byte]
+                    };
                     tokens.push(Token {
                         kind,
-                        text: vec![byte],
+                        text,
                         line,
                         quoted: false,
                         byte_end: at.min(bytes.len()),
@@ -351,6 +384,7 @@ pub enum Shape<S> {
     Discard,
     SkipIfOpen,
     Body(S),
+    DiscardBody(S),
     Trigger,
     MtthModifier,
     Effect,
@@ -405,6 +439,7 @@ impl<S> Shape<S> {
             Self::Discard => Shape::Discard,
             Self::SkipIfOpen => Shape::SkipIfOpen,
             Self::Body(s) => Shape::Body(node(s)),
+            Self::DiscardBody(s) => Shape::DiscardBody(node(s)),
             Self::Trigger => Shape::Trigger,
             Self::MtthModifier => Shape::MtthModifier,
             Self::Effect => Shape::Effect,
@@ -472,15 +507,32 @@ pub struct Field<'a> {
     pub effect_scope: Option<u32>,
 }
 
+pub fn fold_ascii<R>(bytes: &[u8], f: impl FnOnce(&[u8]) -> R) -> R {
+    if bytes.len() <= 64 {
+        let mut stack = [0_u8; 64];
+        for (dst, &src) in stack.iter_mut().zip(bytes) {
+            *dst = src.to_ascii_lowercase();
+        }
+        f(&stack[..bytes.len()])
+    } else {
+        let owned = bytes.to_ascii_lowercase();
+        f(&owned)
+    }
+}
+
 impl Field<'_> {
-    pub fn keyword(&self) -> Option<Vec<u8>> {
+    pub fn keyword_bytes(&self) -> Option<&[u8]> {
         let key = self.key.c_str();
-        content_reader_parser::parser::looked_up(key, self.key.kind == Kind::Quoted).then(|| key.to_ascii_lowercase())
+        content_reader_parser::parser::looked_up(key, self.key.kind == Kind::Quoted).then_some(key)
+    }
+
+    pub fn keyword(&self) -> Option<Vec<u8>> {
+        self.keyword_bytes().map(<[u8]>::to_ascii_lowercase)
     }
 
     pub fn keyword_is(&self, name: &str) -> bool {
-        self.keyword()
-            .is_some_and(|keyword| keyword == name.as_bytes())
+        self.keyword_bytes()
+            .is_some_and(|keyword| keyword.eq_ignore_ascii_case(name.as_bytes()))
     }
 
     pub fn value_keyword(&self) -> Option<Vec<u8>> {
@@ -519,6 +571,8 @@ impl std::fmt::Display for Misread {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Read {
     pub items: Vec<Item>,
+    pub item_spans: Vec<(usize, usize)>,
+    pub has_variables: bool,
     pub misreads: Vec<Misread>,
     pub item_misreads: Vec<Vec<Misread>>,
     pub unattributed_misreads: Vec<Misread>,
@@ -555,9 +609,11 @@ pub struct Reader<'n> {
     misreads: Vec<Misread>,
     reading_notes: Vec<Misread>,
     item_misreads: Vec<Vec<Misread>>,
+    item_spans: Vec<(usize, usize)>,
     unattributed_misreads: Vec<Misread>,
     unsettled: Option<Misread>,
     broken: bool,
+    discard_items: bool,
     names: Option<&'n KeyNames>,
     stopped: bool,
     effect_scope: Option<u32>,
@@ -599,7 +655,7 @@ fn read_scoped<S: Copy>(
     dispatch: &mut dyn FnMut(S, &Field<'_>) -> Shape<S>,
 ) -> Read {
     content_reader_parser::parse_counts::parse(std::any::type_name::<S>(), bytes);
-    let mut reader = Reader::new(lex(bytes, mode));
+    let mut reader = Reader::new(lex_with(bytes, mode, false, true));
     reader.names = names;
     reader.effect_scope = scope;
     let items = match top {
@@ -613,6 +669,8 @@ fn read_scoped<S: Copy>(
     }
     Read {
         items,
+        item_spans: reader.item_spans,
+        has_variables: !reader.variables.is_empty(),
         misreads: reader.misreads,
         item_misreads: reader.item_misreads,
         unattributed_misreads: reader
@@ -645,9 +703,11 @@ impl<'n> Reader<'n> {
             misreads: Vec::new(),
             reading_notes: Vec::new(),
             item_misreads: Vec::new(),
+            item_spans: Vec::new(),
             unattributed_misreads: Vec::new(),
             unsettled: None,
             broken: false,
+            discard_items: false,
             names: None,
             stopped: false,
             effect_scope: None,
@@ -706,22 +766,32 @@ impl<'n> Reader<'n> {
     }
 
     fn advance_raw(&mut self) -> bool {
-        let Some(token) = self.tokens.get(self.next) else {
+        let Some(token) = self.tokens.get_mut(self.next) else {
             return false;
         };
         self.next += 1;
+        let text = std::mem::take(&mut token.text);
         if token.kind != Kind::End {
-            self.current = token.clone();
+            self.current = Token {
+                kind: token.kind,
+                text,
+                line: token.line,
+                quoted: token.quoted,
+                byte_end: token.byte_end,
+            };
             return true;
         }
-        if !token.text.is_empty() {
-            let kind = match token.text.as_slice() {
+        if !text.is_empty() {
+            let kind = match text.as_slice() {
                 b"!" | b"#" | b";" => Kind::Comment,
                 _ => Kind::Bare,
             };
             self.current = Token {
                 kind,
-                ..token.clone()
+                text,
+                line: token.line,
+                quoted: token.quoted,
+                byte_end: token.byte_end,
             };
         }
         false
@@ -958,7 +1028,7 @@ impl<'n> Reader<'n> {
             if !self.advance() {
                 return Slots::Ended;
             }
-            if self.current().starts_with_at() {
+            if self.current.starts_with_at() {
                 let defined_name = self.current();
                 self.define();
                 if self.unsettled.is_some() {
@@ -1009,10 +1079,10 @@ impl<'n> Reader<'n> {
                     return Slots::Ended;
                 }
             }
-            if !self.advance() || !self.current().operator() {
+            if !self.advance() || !self.current.operator() {
                 return Slots::NoOperator;
             }
-            self.operator = self.current().as_operator();
+            self.operator = self.current.as_operator();
             let (peek_kind, peek_line) = {
                 let peek = self.peek();
                 (peek.kind, peek.line)
@@ -1024,7 +1094,14 @@ impl<'n> Reader<'n> {
                 if self.unsettled.is_some() {
                     return Slots::Ended;
                 }
-                let resolved = self.resolve(self.current());
+                let resolved = if !self.current.quoted
+                    && self.current.kind != Kind::Code
+                    && self.current.text.starts_with(b"@")
+                {
+                    self.resolve(self.current())
+                } else {
+                    self.current()
+                };
                 if self.unsettled.is_some() {
                     return Slots::Ended;
                 }
@@ -1034,15 +1111,35 @@ impl<'n> Reader<'n> {
         }
     }
 
+    fn consumed_byte_end(&self) -> usize {
+        let consumed = if self.pending {
+            self.next.saturating_sub(1)
+        } else {
+            self.next
+        };
+        consumed
+            .checked_sub(1)
+            .and_then(|i| self.tokens.get(i))
+            .map_or(0, |t| t.byte_end)
+    }
+
     fn file<S: Copy>(
         &mut self,
         top: S,
         dispatch: &mut dyn FnMut(S, &Field<'_>) -> Shape<S>,
     ) -> Vec<Item> {
         let mut items = Vec::new();
+        let mut last_end = 0_usize;
         while !self.stopped && self.unsettled.is_none() && self.peek().kind != Kind::End {
+            let start = last_end;
             let item = self.field(top, dispatch);
+            let end = self.consumed_byte_end();
+            last_end = end;
+            let kept = item.is_some();
             self.keep_item_with_notes(item, &mut items);
+            if kept {
+                self.item_spans.push((start, end));
+            }
             self.broken = false;
         }
         items
@@ -1109,7 +1206,13 @@ impl<'n> Reader<'n> {
             return false;
         }
         self.advance();
-        self.current = self.resolve(self.current());
+        if !self.current.quoted
+            && self.current.kind != Kind::Code
+            && self.current.text.starts_with(b"@")
+        {
+            let cur = std::mem::replace(&mut self.current, Token::slot());
+            self.current = self.resolve(cur);
+        }
         true
     }
 
@@ -1152,17 +1255,15 @@ impl<'n> Reader<'n> {
             return None;
         }
         let fresh = slots == Slots::Fresh;
-        let key = self.key.clone();
         match slots {
             Slots::Fresh => {}
             Slots::NoOperator => {
-                let consumed = self.current();
                 self.misread(
-                    key.line,
+                    self.key.line,
                     format!(
                         "key {} has no operator: the reader consumes {} as its operator and hands the key the previous value {}",
-                        key.shown(),
-                        consumed.shown(),
+                        self.key.shown(),
+                        self.current.shown(),
                         self.value.shown()
                     ),
                 );
@@ -1173,42 +1274,86 @@ impl<'n> Reader<'n> {
                     line,
                     format!(
                         "the text ends after a definition, so no key is read and the reader takes the key slot {} again, with the value {}",
-                        key.shown(),
+                        self.key.shown(),
                         self.value.shown()
                     ),
                 );
             }
         }
-        let value = self.value.clone();
-        let current = self.current();
         let shape = dispatch(
             schema,
             &Field {
-                key: &key,
-                value: &value,
+                key: &self.key,
+                value: &self.value,
                 fresh,
                 operator: self.operator,
-                current: &current,
+                current: &self.current,
                 effect_scope: self.effect_scope,
             },
         );
-        let (shape, stored_key) = match shape {
-            Shape::ObjectAs(schema, key) => (Shape::Object(schema), key),
-            Shape::Discard => {
-                self.skip_reported();
+        if matches!(shape, Shape::Discard) {
+            self.skip_reported();
+            return None;
+        }
+        if self.discard_items {
+            if matches!(shape, Shape::One) && self.value.kind != Kind::Open {
                 return None;
             }
-            shape => (shape, key.text.clone()),
-        };
+            if matches!(shape, Shape::Skip) {
+                if self.current.kind == Kind::Open {
+                    self.skip_reported();
+                }
+                return None;
+            }
+            let shape = match shape {
+                Shape::ObjectAs(schema, _) => Shape::Object(schema),
+                shape => shape,
+            };
+            let key = self.key.clone();
+            let value = self.value.clone();
+            let _ = self.apply(shape, &key, &value, dispatch);
+            return None;
+        }
         let operator = self.operator;
         let kind = match shape {
-            Shape::Current | Shape::Color => current.kind,
-            _ => value.kind,
+            Shape::Current | Shape::Color => self.current.kind,
+            _ => self.value.kind,
         };
+        let key_quoted = self.key.kind == Kind::Quoted;
+        let (shape, stored_key) = match shape {
+            Shape::ObjectAs(schema, key) => (Shape::Object(schema), key),
+            shape => (shape, self.key.bytes().to_vec()),
+        };
+        if matches!(shape, Shape::One) && self.value.kind != Kind::Open {
+            return Some(Item {
+                key: Some(stored_key),
+                key_quoted,
+                operator,
+                value: Value::Scalar(self.value.bytes().to_vec()),
+                kind,
+            });
+        }
+        if matches!(shape, Shape::Skip) {
+            let value = if self.current.kind == Kind::Open {
+                self.skip_reported();
+                Value::Block(Vec::new())
+            } else {
+                Value::Scalar(self.value.bytes().to_vec())
+            };
+            return Some(Item {
+                key: Some(stored_key),
+                key_quoted,
+                operator,
+                value,
+                kind,
+            });
+        }
+        let key = self.key.clone();
+        let value = self.value.clone();
         let value = self.apply(shape, &key, &value, dispatch);
         Some(Item {
             key: Some(stored_key),
-            key_quoted: key.kind == Kind::Quoted,
+            key_quoted,
             operator,
             value,
             kind,
@@ -1236,9 +1381,9 @@ impl<'n> Reader<'n> {
                     );
                 }
                 Value::Scalar(if matches!(shape, Shape::Current) {
-                    self.current.text.clone()
+                    self.current.bytes().to_vec()
                 } else {
-                    value.text.clone()
+                    value.bytes().to_vec()
                 })
             }
             Shape::ObjectOrSkip(schema) if opens => Value::Block(self.object(schema, dispatch)),
@@ -1340,6 +1485,13 @@ impl<'n> Reader<'n> {
                 }
             }
             Shape::Body(schema) if opens => Value::Block(self.object(schema, dispatch)),
+            Shape::DiscardBody(schema) if opens => {
+                let prev = self.discard_items;
+                self.discard_items = true;
+                let _ = self.object(schema, dispatch);
+                self.discard_items = prev;
+                Value::Block(Vec::new())
+            }
             Shape::Trigger | Shape::MtthModifier if opens => {
                 let mut shaper = crate::trigger_grammar::Shaper::new(self.names);
                 let node = if matches!(shape, Shape::MtthModifier) {
@@ -1351,7 +1503,7 @@ impl<'n> Reader<'n> {
                     shaper.shape(node, field)
                 }))
             }
-            Shape::Body(_) | Shape::Trigger | Shape::MtthModifier => {
+            Shape::Body(_) | Shape::DiscardBody(_) | Shape::Trigger | Shape::MtthModifier => {
                 self.misread(
                     key.line,
                     format!(
@@ -1630,7 +1782,7 @@ impl<'n> Reader<'n> {
         }
         valid &= !parameter;
         let text = source.bytes[start..at.saturating_sub(usize::from(depth == 0))].to_vec();
-        let mut tail = lex_with(&source.bytes[at..], Mode::KeepMark, source.code);
+        let mut tail = lex_with(&source.bytes[at..], Mode::KeepMark, source.code, true);
         let line_offset = source.bytes[..at]
             .iter()
             .filter(|byte| **byte == b'\n')
@@ -1697,7 +1849,7 @@ impl<'n> Reader<'n> {
                 key_quoted: false,
                 operator: Operator::Equals,
                 kind: token.kind,
-                value: Value::Scalar(token.text),
+                value: Value::Scalar(token.into_bytes()),
             });
             if self.peek().ends_block() {
                 self.advance();
@@ -1780,7 +1932,7 @@ impl<'n> Reader<'n> {
                 key_quoted: false,
                 operator: Operator::Equals,
                 kind: token.kind,
-                value: Value::Scalar(token.text),
+                value: Value::Scalar(token.into_bytes()),
             });
         }
         items
@@ -1979,7 +2131,7 @@ impl<'n> Reader<'n> {
                 key_quoted: false,
                 operator: Operator::Equals,
                 kind: token.kind,
-                value: Value::Scalar(token.text),
+                value: Value::Scalar(token.into_bytes()),
             });
         }
         items
@@ -2095,7 +2247,7 @@ impl<'n> Reader<'n> {
                 key_quoted: false,
                 operator: Operator::Equals,
                 kind: token.kind,
-                value: Value::Scalar(token.text.clone()),
+                value: Value::Scalar(token.bytes().to_vec()),
             });
             self.value = token;
         }
@@ -2127,7 +2279,7 @@ impl<'n> Reader<'n> {
                 key_quoted: false,
                 operator: Operator::Equals,
                 kind: token.kind,
-                value: Value::Scalar(token.text),
+                value: Value::Scalar(token.into_bytes()),
             });
         }
         items
@@ -2150,7 +2302,7 @@ impl<'n> Reader<'n> {
                     key_quoted: false,
                     operator: Operator::Equals,
                     kind: token.kind,
-                    value: Value::Scalar(token.text),
+                    value: Value::Scalar(token.into_bytes()),
                 }),
             }
         }
@@ -2161,7 +2313,13 @@ impl<'n> Reader<'n> {
         while self.unsettled.is_none() {
             let end = matches!(self.peek().kind, Kind::Close | Kind::End);
             self.advance();
-            self.current = self.resolve_in_skip(self.current());
+            if !self.current.quoted
+                && self.current.kind != Kind::Code
+                && self.current.text.starts_with(b"@")
+            {
+                let cur = std::mem::replace(&mut self.current, Token::slot());
+                self.current = self.resolve_in_skip(cur);
+            }
             if end || self.unsettled.is_some() {
                 return;
             }
@@ -2341,11 +2499,12 @@ impl<'n> Reader<'n> {
                         let value = if kind == Kind::Open {
                             Value::Block(self.balanced())
                         } else {
-                            Value::Scalar(value.text)
+                            Value::Scalar(value.into_bytes())
                         };
+                        let key_quoted = token.kind == Kind::Quoted;
                         items.push(Item {
-                            key: Some(token.text),
-                            key_quoted: token.kind == Kind::Quoted,
+                            key: Some(token.into_bytes()),
+                            key_quoted,
                             operator,
                             kind,
                             value,
@@ -2356,7 +2515,7 @@ impl<'n> Reader<'n> {
                             key_quoted: false,
                             operator: Operator::Equals,
                             kind: token.kind,
-                            value: Value::Scalar(token.text.clone()),
+                            value: Value::Scalar(token.bytes().to_vec()),
                         });
                         self.value = token;
                     }

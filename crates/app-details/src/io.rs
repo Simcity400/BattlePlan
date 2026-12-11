@@ -111,6 +111,10 @@ impl Reader {
         self.native.live(branch)
     }
 
+    pub fn release_content_caches(&self) {
+        self.native.release_content_caches();
+    }
+
     pub fn idea_presets(&self, branch: u64) -> Vec<app_state::layout::PresetEntry> {
         off_frame();
         if let Some((held, presets)) = self.idea_presets.lock().unwrap_or_else(PoisonError::into_inner).as_ref()

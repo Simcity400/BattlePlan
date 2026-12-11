@@ -141,7 +141,7 @@ pub struct Page {
     widgets: Vec<Box<dyn Hosted>>,
     times: Vec<TimeBind>,
     due: Vec<(SourceId, Reading)>,
-    hidden: Vec<u64>,
+    hidden: std::collections::HashSet<u64>,
     reduced: bool,
     sides: Vec<(SourceId, HeldSide)>,
     window_sides: Vec<(SourceId, WindowSided)>,
@@ -313,7 +313,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None, measure: None };
+        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: std::collections::HashSet::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None, measure: None };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -473,29 +473,55 @@ impl Page {
     }
 
     pub fn show(&mut self, widget: usize, shown: bool) {
+        if self.set_shown(widget, shown) {
+            self.hush();
+        }
+    }
+
+    pub fn show_batch(&mut self, updates: impl IntoIterator<Item = (usize, bool)>) {
+        let mut changed = false;
+        for (widget, shown) in updates {
+            changed |= self.set_shown(widget, shown);
+        }
+        if changed {
+            self.hush();
+        }
+    }
+
+    fn set_shown(&mut self, widget: usize, shown: bool) -> bool {
         let key = self.widgets[widget].placement().key;
         let was = !self.hidden.contains(&key);
         if shown == was {
-            return;
+            return false;
         }
         if shown {
-            self.hidden.retain(|k| *k != key);
+            self.hidden.remove(&key);
             if let Some(reading) = self.engine.held(self.widgets[widget].source()) {
                 self.widgets[widget].offer(reading);
             }
         } else {
-            self.hidden.push(key);
+            self.hidden.insert(key);
         }
         self.refilter_all = true;
-        self.hush();
+        true
     }
 
     fn hush(&mut self) {
+        let mut heard = std::collections::HashSet::with_capacity(self.widgets.len());
+        for widget in &self.widgets {
+            if !self.hidden.contains(&widget.placement().key) {
+                heard.insert(widget.source());
+                heard.extend(widget.sides().iter().copied());
+            }
+        }
+        for hover in &self.hovers {
+            if !hover.given {
+                heard.insert(hover.source);
+            }
+        }
         let live: Vec<SourceId> = self.engine.live().collect();
         for source in live {
-            let heard = self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).any(|w| w.source() == source || w.sides().contains(&source));
-            let hovered = self.hovers.iter().any(|h| h.source == source && !h.given);
-            self.engine.quiet(source, !heard && !hovered);
+            self.engine.quiet(source, !heard.contains(&source));
         }
     }
 

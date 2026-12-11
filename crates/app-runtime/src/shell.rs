@@ -363,6 +363,7 @@ struct StartupPrewarm {
     launch_hour: Option<i32>,
     size: [u32; 2],
     ppp: f32,
+    sidebar_width: f32,
     grid: app_state::layout::GridMetrics,
     want_groups: bool,
 }
@@ -401,12 +402,12 @@ fn prewarm_analytics(reader: &Arc<Reader>, recording: &Recording, role: Role, pr
     };
 
     let ppp = prewarm.ppp.max(0.5);
-    let logical_w = (prewarm.size[0] as f32 / ppp - 200.0).max(320.0);
+    let logical_w = (prewarm.size[0] as f32 / ppp - prewarm.sidebar_width).max(320.0);
     let logical_h = (prewarm.size[1] as f32 / ppp - 48.0).max(240.0);
     let grid_w = crate::arrange::grid_width(logical_w, prewarm.grid) as u32;
     let arrangement = app_state::layout::arranged(&prewarm.placements, grid_w, prewarm.grid);
     let inset = crate::arrange::inset(prewarm.grid);
-    let area = scene_marks::Rect::new(0.0, 0.0, logical_w * ppp, (logical_h + 160.0) * ppp);
+    let area = scene_marks::Rect::new(0.0, 0.0, logical_w * ppp, (logical_h + 240.0) * ppp);
     let (gx, gy) = (inset * ppp, inset * ppp);
     let rects: BTreeMap<app_state::layout::PlacementId, scene_marks::Rect> = arrangement
         .widgets
@@ -469,24 +470,38 @@ fn prewarm_analytics(reader: &Arc<Reader>, recording: &Recording, role: Role, pr
                 page.set_time(at, time);
             }
             let clock = dashboard_engine::Clock { position: f64::from(hour), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
-            let frame = page.frame(&clock);
-            let wanted = page.wanted();
-            let all_asks: Vec<(Instance, dashboard_engine::Request)> = frame.requests.into_iter().map(|req| (page.engine().instance(req.source).clone(), req)).collect();
-            let (win_asks, tbl_asks): (Vec<_>, Vec<_>) = all_asks.into_iter().partition(|(_, req)| req.window.is_some());
-            let t_win = (!win_asks.is_empty()).then(|| {
-                let live_w = Arc::clone(&live);
-                let wanted_w = wanted.clone();
-                scope.spawn(move || dashboard_base::stamps::span("prewarm: windows", || live_w.deliver(&win_asks, &wanted_w)))
-            });
-            let tbl_out = if tbl_asks.is_empty() {
-                Vec::new()
-            } else {
-                dashboard_base::stamps::span("prewarm: tables", || live.deliver(&tbl_asks, &wanted))
-            };
-            let win_out = t_win.and_then(|t| t.join().ok()).unwrap_or_default();
-            for delivery in tbl_out.into_iter().chain(win_out) {
-                let instance = page.engine().instance(delivery.request.source).clone();
-                deliveries.push((instance, delivery.request.hour, delivery.request.window, delivery.found));
+            for pass in 0..2 {
+                let frame = page.frame(&clock);
+                if frame.requests.is_empty() {
+                    break;
+                }
+                let wanted = page.wanted();
+                let all_asks: Vec<(Instance, dashboard_engine::Request)> = frame.requests.into_iter().map(|req| (page.engine().instance(req.source).clone(), req)).collect();
+                let (win_asks, tbl_asks): (Vec<_>, Vec<_>) = all_asks.into_iter().partition(|(_, req)| req.window.is_some());
+                let t_win = (!win_asks.is_empty()).then(|| {
+                    let live_w = Arc::clone(&live);
+                    let wanted_w = wanted.clone();
+                    scope.spawn(move || {
+                        if pass == 0 {
+                            dashboard_base::stamps::span("prewarm: windows", || live_w.deliver(&win_asks, &wanted_w))
+                        } else {
+                            live_w.deliver(&win_asks, &wanted_w)
+                        }
+                    })
+                });
+                let tbl_out = if tbl_asks.is_empty() {
+                    Vec::new()
+                } else if pass == 0 {
+                    dashboard_base::stamps::span("prewarm: tables", || live.deliver(&tbl_asks, &wanted))
+                } else {
+                    live.deliver(&tbl_asks, &wanted)
+                };
+                let win_out = t_win.and_then(|t| t.join().ok()).unwrap_or_default();
+                for delivery in tbl_out.into_iter().chain(win_out) {
+                    let instance = page.engine().instance(delivery.request.source).clone();
+                    deliveries.push((instance, delivery.request.hour, delivery.request.window.clone(), delivery.found.clone()));
+                    let _ = page.deliver(delivery);
+                }
             }
         }
         let countries_res = t_countries.and_then(|t| t.join().ok());
@@ -1218,6 +1233,8 @@ impl Shell {
                         let placements = app.pages().placements().to_vec();
                         let catalogue = app.pages().catalogue().clone();
                         let want_groups = placements.iter().any(|p| crate::groups::wants(&catalogue, p));
+                        let sidebar = &app.settings().value().sidebar;
+                        let sidebar_width = if sidebar.shown { f32::from(sidebar.width) } else { 0.0 };
                         StartupPrewarm {
                             placements,
                             catalogue,
@@ -1226,6 +1243,7 @@ impl Shell {
                             launch_hour: launch_target.and_then(|l| l.hour),
                             size,
                             ppp,
+                            sidebar_width,
                             grid,
                             want_groups,
                         }
@@ -2469,7 +2487,11 @@ impl Shell {
                         let branch_id = branch.id;
                         let reader_bg = Arc::clone(&reader);
                         self.pool.run(
-                            move || Done::IdeaPresets { key, presets: reader_bg.idea_presets(branch_id) },
+                            move || {
+                                let presets = reader_bg.idea_presets(branch_id);
+                                reader_bg.release_content_caches();
+                                Done::IdeaPresets { key, presets }
+                            },
                             move |_| Done::IdeaPresets { key, presets: Vec::new() },
                         );
                     }

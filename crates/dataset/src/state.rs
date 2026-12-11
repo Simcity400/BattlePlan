@@ -533,12 +533,12 @@ impl timeline::Codec for StateCodec {
 type Image = Option<(RowKey, Vec<Cell>)>;
 
 pub struct Shown<K> {
-    state: State,
-    cached: std::sync::OnceLock<Arc<State>>,
+    state: Arc<State>,
     ids: Vec<K>,
     row_keys: KeySet,
     handles: Handles<K>,
     rows: BTreeMap<K, Image>,
+    bulk_sorted: Option<Vec<(K, RowKey, Vec<Cell>)>>,
     cells: Vec<(K, u32, Cell)>,
     missing: Option<Option<Arc<str>>>,
     population: Option<Population>,
@@ -721,7 +721,7 @@ enum DeltaOut<'a> {
 }
 
 #[expect(clippy::too_many_arguments, reason = "an hour's take hands over its row changes, its single cells, the refusal, the population, the day's record, the rows' handles and the output together")]
-fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, row_keys: &mut KeySet, handles: &mut Handles<K>, changes: BTreeMap<K, Image>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, out: DeltaOut<'_>) -> bool {
+fn advance<K: Ord + Copy + Debug>(base: &mut Arc<State>, ids: &mut Vec<K>, row_keys: &mut KeySet, handles: &mut Handles<K>, changes: BTreeMap<K, Image>, bulk_sorted: Option<Vec<(K, RowKey, Vec<Cell>)>>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, out: DeltaOut<'_>) -> bool {
     let rows = base.table.rows();
     let width = base.table.columns().len();
     let mut removed: Vec<usize> = Vec::new();
@@ -729,7 +729,7 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, row_keys: 
     let mut changed: Vec<(usize, usize, Cell)> = Vec::with_capacity(singles.len());
     singles.sort_by_key(|&(id, column, _)| (id, column));
     #[cfg(test)]
-    crate::fold::visit(changes.len() + singles.chunk_by(|a, b| a.0 == b.0).count());
+    crate::fold::visit(changes.len() + bulk_sorted.as_ref().map_or(0, Vec::len) + singles.chunk_by(|a, b| a.0 == b.0).count());
     let mut found: Option<(K, Result<usize, usize>)> = None;
     let mut cursor = 0usize;
     let mut set = singles.drain(..).peekable();
@@ -783,9 +783,24 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, row_keys: 
         }
     }
     drop(set);
-    let singles_only = changes.is_empty();
+    let singles_only = changes.is_empty() && bulk_sorted.is_none();
+    if let Some(bulk) = bulk_sorted {
+        for (id, _, cells) in &bulk {
+            if cells.len() != width {
+                misplaced(fault, || format!("row {id:?} was set with {} cells for {width} columns", cells.len()));
+            }
+        }
+        if fault.is_none()
+            && let Some(day) = day.as_deref_mut()
+        {
+            for (id, ..) in &bulk {
+                day.arrive(*id);
+            }
+        }
+        inserted = bulk;
+    }
     if let Some(day) = day.as_deref_mut()
-        && !singles_only
+        && !changes.is_empty()
     {
         let leaving: Vec<(K, usize)> = changes
             .iter()
@@ -827,24 +842,42 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, row_keys: 
             }
         }
     }
+    let mut keys_inserted = false;
     if !inserted.is_empty() {
-        let mut gone_keys: HashSet<&RowKey, FastHash> = HashSet::with_capacity_and_hasher(removed.len(), FastHash);
-        for &at in &removed {
-            gone_keys.insert(&rows[at].key);
-        }
-        let doubled: Vec<K> = {
-            let mut taken: HashSet<&RowKey, FastHash> = HashSet::with_capacity_and_hasher(inserted.len(), FastHash);
-            inserted
-                .iter()
-                .filter(|(_, key, _)| !taken.insert(key) || (row_keys.contains(key) && !gone_keys.contains(key)))
-                .map(|(id, ..)| *id)
-                .collect()
-        };
-        for id in doubled {
-            misplaced(fault, || format!("row {id:?} was set with a key another row already shows"));
+        if removed.is_empty() && row_keys.is_empty() && fault.is_none() {
+            row_keys.reserve(inserted.len());
+            for (id, key, _) in &inserted {
+                if !row_keys.insert(key.clone()) {
+                    misplaced(fault, || format!("row {id:?} was set with a key another row already shows"));
+                }
+            }
+            if fault.is_some() {
+                row_keys.clear();
+            } else {
+                keys_inserted = true;
+            }
+        } else {
+            let mut gone_keys: HashSet<&RowKey, FastHash> = HashSet::with_capacity_and_hasher(removed.len(), FastHash);
+            for &at in &removed {
+                gone_keys.insert(&rows[at].key);
+            }
+            let doubled: Vec<K> = {
+                let mut taken: HashSet<&RowKey, FastHash> = HashSet::with_capacity_and_hasher(inserted.len(), FastHash);
+                inserted
+                    .iter()
+                    .filter(|(_, key, _)| !taken.insert(key) || (row_keys.contains(key) && !gone_keys.contains(key)))
+                    .map(|(id, ..)| *id)
+                    .collect()
+            };
+            for id in doubled {
+                misplaced(fault, || format!("row {id:?} was set with a key another row already shows"));
+            }
         }
     }
     if fault.is_some() {
+        if keys_inserted {
+            row_keys.clear();
+        }
         return false;
     }
     if missing.is_none() && population.is_none() && removed.is_empty() && inserted.is_empty() && changed.is_empty() {
@@ -857,6 +890,8 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, row_keys: 
     let new_before = |id: &K| inserted.partition_point(|(other, ..)| other < id);
     let placed: Vec<usize> = if inserted.is_empty() {
         Vec::new()
+    } else if ids.is_empty() && removed.is_empty() {
+        (0..inserted.len()).collect()
     } else {
         inserted
             .iter()
@@ -903,6 +938,7 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, row_keys: 
     if missing.is_some() || population.is_some() {
         handles.header();
     }
+    let base = Arc::make_mut(base);
     if let Some(missing) = missing {
         base.missing = missing;
     }
@@ -922,10 +958,23 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, row_keys: 
         let handle = handles.of[at];
         handles.gone(handle);
     }
-    for (_, key, _) in &inserted {
-        row_keys.insert(key.clone());
+    if !keys_inserted {
+        row_keys.reserve(inserted.len());
+        for (_, key, _) in &inserted {
+            row_keys.insert(key.clone());
+        }
     }
     let fresh = handles.fresh(inserted.len());
+    if ids.is_empty() && removed.is_empty() {
+        *ids = inserted.iter().map(|(id, ..)| *id).collect();
+        handles.of = fresh.collect();
+        if let Some(day) = day {
+            day.marks = vec![0; ids.len()];
+        }
+        let inserted_rows: Vec<(usize, Row)> = inserted.into_iter().enumerate().map(|(at, (_, key, cells))| (at, Row::new(key, cells))).collect();
+        base.table.apply_sorted(&[], inserted_rows, changed);
+        return true;
+    }
     if removed.len() + inserted.len() <= 16 {
         let track_marks = day.is_some() || day.as_deref().is_some_and(|d| !d.marks.is_empty());
         for &at in removed.iter().rev() {
@@ -987,7 +1036,15 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, row_keys: 
 
 impl<K: Ord + Copy + Debug> Shown<K> {
     pub fn new(columns: Vec<Column>) -> Self {
-        Self { state: State::new(Table::new(columns)), cached: std::sync::OnceLock::new(), ids: Vec::new(), row_keys: KeySet::with_hasher(FastHash), handles: Handles::new(), rows: BTreeMap::new(), cells: Vec::new(), missing: None, population: None, reset: None, day: Day::new(), fault: None }
+        Self { state: Arc::new(State::new(Table::new(columns))), ids: Vec::new(), row_keys: KeySet::with_hasher(FastHash), handles: Handles::new(), rows: BTreeMap::new(), bulk_sorted: None, cells: Vec::new(), missing: None, population: None, reset: None, day: Day::new(), fault: None }
+    }
+
+    fn flush_bulk(&mut self) {
+        if let Some(bulk) = self.bulk_sorted.take() {
+            for (id, key, cells) in bulk {
+                self.rows.insert(id, Some((key, cells)));
+            }
+        }
     }
 
     pub fn columns(&self) -> &[Column] {
@@ -995,10 +1052,31 @@ impl<K: Ord + Copy + Debug> Shown<K> {
     }
 
     pub fn set(&mut self, id: K, key: RowKey, cells: Vec<Cell>) {
+        self.flush_bulk();
         self.rows.insert(id, Some((key, cells)));
     }
 
+    pub fn set_sorted(&mut self, rows: Vec<(K, RowKey, Vec<Cell>)>) {
+        if rows.is_empty() {
+            return;
+        }
+        if self.ids.is_empty()
+            && self.rows.is_empty()
+            && self.cells.is_empty()
+            && self.bulk_sorted.is_none()
+            && rows.windows(2).all(|w| w[0].0 < w[1].0)
+        {
+            self.bulk_sorted = Some(rows);
+            return;
+        }
+        self.flush_bulk();
+        for (id, key, cells) in rows {
+            self.rows.insert(id, Some((key, cells)));
+        }
+    }
+
     pub fn set_cell(&mut self, id: K, column: usize, cell: Cell) {
+        self.flush_bulk();
         match self.rows.get_mut(&id) {
             Some(Some((_, cells))) => match cells.get_mut(column) {
                 Some(at) => *at = cell,
@@ -1022,6 +1100,9 @@ impl<K: Ord + Copy + Debug> Shown<K> {
     }
 
     pub fn has(&self, id: K) -> bool {
+        if let Some(bulk) = &self.bulk_sorted {
+            return bulk.binary_search_by_key(&id, |(k, ..)| *k).is_ok();
+        }
         match self.rows.get(&id) {
             Some(row) => row.is_some(),
             None => self.reset.is_none() && self.ids.binary_search(&id).is_ok(),
@@ -1029,6 +1110,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
     }
 
     pub fn remove(&mut self, id: K) {
+        self.flush_bulk();
         self.rows.insert(id, None);
     }
 
@@ -1036,6 +1118,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         crate::fold::visit(self.ids.len());
         self.cells.clear();
         self.rows.clear();
+        self.bulk_sorted = None;
         self.rows.extend(self.ids.iter().map(|&id| (id, None)));
     }
 
@@ -1067,6 +1150,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
     pub fn take(&mut self, out: &mut Vec<u8>) -> bool {
         if self.fault.is_some() {
             self.rows.clear();
+            self.bulk_sorted = None;
             self.cells.clear();
             self.reset = None;
             return false;
@@ -1089,6 +1173,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         out.cells.clear();
         if self.fault.is_some() {
             self.rows.clear();
+            self.bulk_sorted = None;
             self.cells.clear();
             self.reset = None;
             return false;
@@ -1109,6 +1194,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
     pub fn settle(&mut self) -> bool {
         if self.fault.is_some() {
             self.rows.clear();
+            self.bulk_sorted = None;
             self.cells.clear();
             self.reset = None;
             return false;
@@ -1138,7 +1224,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
                 crate::fold::visit(self.ids.len());
                 w.u8(RESET);
                 put_full(&mut w, &[], &self.state);
-                start != self.state
+                start != *self.state
             }
             None => {
                 self.day.cells.sort_unstable_by_key(|&(id, column, _)| (id, column));
@@ -1250,6 +1336,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
     }
 
     fn take_reset(&mut self, columns: Vec<Column>, w: Option<&mut Writer>) -> bool {
+        self.flush_bulk();
         let width = columns.len();
         let mut table = Table::new(columns);
         let mut ids = Vec::new();
@@ -1317,16 +1404,12 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         let missing = self.missing.take().unwrap_or_else(|| self.state.missing.clone());
         let population = self.population.take().unwrap_or_else(|| self.state.population.clone());
         let next = State { table, missing, population };
-        let changed = next != self.state;
+        let changed = next != *self.state;
         if next.table.columns() != self.state.table.columns() || next.missing != self.state.missing || next.population != self.state.population {
             self.handles.header();
         }
-        if changed {
-            if let Some(old) = self.cached.take() {
-                retire_state(old);
-            }
-        }
-        self.state = next;
+        let old = std::mem::replace(&mut self.state, Arc::new(next));
+        retire_state(old);
         if let Some(w) = w {
             w.u8(RESET);
             put_full(w, &[], &self.state);
@@ -1336,22 +1419,18 @@ impl<K: Ord + Copy + Debug> Shown<K> {
 
     fn take_delta(&mut self, out: DeltaOut<'_>, daily: bool) -> bool {
         let changes = std::mem::take(&mut self.rows);
+        let bulk_sorted = self.bulk_sorted.take();
         let mut singles = std::mem::take(&mut self.cells);
         let missing = self.missing.take().filter(|m| *m != self.state.missing);
         let population = self.population.take().filter(|p| *p != self.state.population);
         let day = (daily && self.day.start.is_none()).then_some(&mut self.day);
-        let changed = advance(&mut self.state, &mut self.ids, &mut self.row_keys, &mut self.handles, changes, &mut singles, missing, population, day, &mut self.fault, out);
-        if changed {
-            if let Some(old) = self.cached.take() {
-                retire_state(old);
-            }
-        }
+        let changed = advance(&mut self.state, &mut self.ids, &mut self.row_keys, &mut self.handles, changes, bulk_sorted, &mut singles, missing, population, day, &mut self.fault, out);
         self.cells = singles;
         changed
     }
 
     pub fn state(&self) -> Arc<State> {
-        Arc::clone(self.cached.get_or_init(|| Arc::new(self.state.clone())))
+        Arc::clone(&self.state)
     }
 
     pub fn shown(&self) -> &State {
@@ -1363,7 +1442,7 @@ type Header = (Vec<Column>, Option<Arc<str>>, Population, u64, Option<String>);
 
 impl<K: Ord + Copy + Debug + StateKey> Shown<K> {
     fn pending(&self) -> bool {
-        self.fault.is_none() && (!self.rows.is_empty() || !self.cells.is_empty() || self.missing.is_some() || self.population.is_some() || self.reset.is_some())
+        self.fault.is_none() && (!self.rows.is_empty() || self.bulk_sorted.is_some() || !self.cells.is_empty() || self.missing.is_some() || self.population.is_some() || self.reset.is_some())
     }
 
     fn header(&self) -> Vec<u8> {
@@ -1451,15 +1530,15 @@ impl<K: Ord + Copy + Debug + StateKey> Shown<K> {
         self.row_keys.clear();
         self.row_keys.reserve(table.len());
         self.row_keys.extend(table.rows().iter().map(|r| r.key.clone()));
-        self.state = State { table, missing, population };
-        self.cached = std::sync::OnceLock::new();
+        self.state = Arc::new(State { table, missing, population });
+        self.bulk_sorted = None;
         self.ids = ids;
         self.handles = Handles { of, next, told: None };
         self.fault = fault;
         self.day.began(self.ids.len());
         self.day.missing.clone_from(&self.state.missing);
         self.day.population.clone_from(&self.state.population);
-        self.day.start = Some(self.state.clone());
+        self.day.start = Some((*self.state).clone());
         Ok(())
     }
 

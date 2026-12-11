@@ -699,7 +699,7 @@ impl<'r> Rows<'r> {
         self.plans.into_iter().filter_map(|plan| plan.kept).collect()
     }
 
-    pub fn assemble(self, answers: &mut Answers<'r>, reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, facts: &Facts, work: &mut Work) -> Result<Vec<Followed>, (Refusal, Vec<Followed>)> {
+    pub fn take(self, answers: &mut Answers<'r>) -> Result<ReadyRows<'r>, (Refusal, Vec<Followed>)> {
         let Rows { mut plans, revision, line, run, before, hour } = self;
         let mut reads: Vec<Vec<Took<'r>>> = Vec::with_capacity(plans.len());
         let mut refused_here: Option<Refusal> = None;
@@ -717,6 +717,26 @@ impl<'r> Rows<'r> {
             return Err((refusal, plans.into_iter().filter_map(|plan| plan.kept).collect()));
         }
         let jobs: Vec<(Plan<'r>, Vec<Took<'r>>)> = plans.into_iter().zip(reads).collect();
+        Ok(ReadyRows { jobs, revision, line, run, before, hour })
+    }
+
+    pub fn assemble(self, answers: &mut Answers<'r>, reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, facts: &Facts, work: &mut Work) -> Result<Vec<Followed>, (Refusal, Vec<Followed>)> {
+        self.take(answers)?.run(reader, generation, deadline, facts, work)
+    }
+}
+
+pub struct ReadyRows<'r> {
+    jobs: Vec<(Plan<'r>, Vec<Took<'r>>)>,
+    revision: Revision,
+    line: recording::LineId,
+    run: RunId,
+    before: Option<i32>,
+    hour: i32,
+}
+
+impl<'r> ReadyRows<'r> {
+    pub fn run(self, reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, facts: &Facts, work: &mut Work) -> Result<Vec<Followed>, (Refusal, Vec<Followed>)> {
+        let ReadyRows { jobs, revision, line, run, before, hour } = self;
         let made = reader.spread(jobs, |(plan, read)| {
             let mut spent = Work::default();
             let Plan { registration, instance, kept, way, .. } = plan;
@@ -746,6 +766,9 @@ impl<'r> Rows<'r> {
             None => Ok(out),
         }
     }
+}
+
+impl<'r> Rows<'r> {
 
     #[expect(clippy::too_many_arguments, reason = "the reader, generation and deadline a step that cannot be taken rebuilds with, the facts, the hours, the dataset and its kept state, the hour's read and the work it counts")]
     fn made(

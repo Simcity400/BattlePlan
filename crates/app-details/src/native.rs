@@ -231,11 +231,20 @@ impl Native {
         made
     }
 
+    pub fn release_content_caches(&self) {
+        for held in self.lives.lock().unwrap_or_else(PoisonError::into_inner).values() {
+            if let Ok((_, facts)) = held {
+                facts.definitions.release_caches();
+            }
+        }
+    }
+
     pub fn release_map_caches(&self) {
         *self.map.lock().unwrap_or_else(PoisonError::into_inner) = None;
         for held in self.lives.lock().unwrap_or_else(PoisonError::into_inner).values() {
-            if let Ok((live, _)) = held {
+            if let Ok((live, facts)) = held {
                 live.release_inactive_caches();
+                facts.definitions.release_caches();
             }
         }
         self.reader().release_inactive_caches();

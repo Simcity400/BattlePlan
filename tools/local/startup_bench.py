@@ -245,6 +245,8 @@ def run_benchmark(exe: Path, work_dir: Path, recording_path: Path | None,
             {"frames": {"count": 1, "dt": 0.0}},
             {"app": {"Pages": {"Show": "overview"}}},
             {"frames": {"count": 1, "dt": 0.0}},
+            "settle",
+            {"startup-report": {"name": "save"}},
             {"app": {"Leave": "Close"}},
         ]), encoding="utf-8")
         run_once(exe, all_widgets_data, rec_lib, save_pages_script, work_dir)

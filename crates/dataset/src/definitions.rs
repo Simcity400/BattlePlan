@@ -668,6 +668,8 @@ pub trait DefinitionSource: Send + Sync {
         None
     }
 
+    fn release_caches(&self) {}
+
     fn doctrine_folders(&self) -> Result<Vec<String>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -1032,6 +1034,12 @@ impl Definitions {
 
     pub fn recorded_stack(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
         self.source().ok()?.recorded_stack()
+    }
+
+    pub fn release_caches(&self) {
+        if let Ok(source) = self.source() {
+            source.release_caches();
+        }
     }
 
     pub fn doctrine_folders(&self) -> Result<Vec<String>, String> {

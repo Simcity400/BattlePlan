@@ -22,11 +22,63 @@ pub static EFFECT_CLASSES: RuntimeTable<&'static [(u32, u64, u64)]> = RuntimeTab
         |table| &table.effect_classes[..],
     )
 });
+static EFFECT_NAME_INDEX: std::sync::Mutex<Vec<EffectNameIndex>> = std::sync::Mutex::new(Vec::new());
+thread_local! {
+    static LOCAL_EFFECT_NAME_INDEX: std::cell::RefCell<Option<EffectNameIndex>> = const { std::cell::RefCell::new(None) };
+}
+
+struct EffectNameIndex {
+    ptr: usize,
+    len: usize,
+    map: std::sync::Arc<std::collections::HashMap<Box<[u8]>, u32>>,
+}
+
 pub fn registered(keyword: &[u8]) -> Option<u32> {
-    REGISTERED_EFFECTS
-        .iter()
-        .find(|(_, name)| name.as_bytes().eq_ignore_ascii_case(keyword))
-        .map(|(token, _)| *token)
+    let table = *REGISTERED_EFFECTS;
+    let (ptr, len) = (table.as_ptr() as usize, table.len());
+    let map = LOCAL_EFFECT_NAME_INDEX.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some(held) = slot.as_ref()
+            && held.ptr == ptr
+            && held.len == len
+        {
+            return std::sync::Arc::clone(&held.map);
+        }
+        let found = {
+            let mut guard = EFFECT_NAME_INDEX.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(held) = guard.iter().find(|e| e.ptr == ptr && e.len == len) {
+                std::sync::Arc::clone(&held.map)
+            } else {
+                let mut map = std::collections::HashMap::with_capacity(table.len());
+                for &(token, name) in table {
+                    map.entry(name.as_bytes().to_ascii_lowercase().into_boxed_slice())
+                        .or_insert(token);
+                }
+                let map = std::sync::Arc::new(map);
+                guard.push(EffectNameIndex {
+                    ptr,
+                    len,
+                    map: std::sync::Arc::clone(&map),
+                });
+                map
+            }
+        };
+        *slot = Some(EffectNameIndex {
+            ptr,
+            len,
+            map: std::sync::Arc::clone(&found),
+        });
+        found
+    });
+    if keyword.len() <= 64 {
+        let mut buf = [0u8; 64];
+        for (dst, &src) in buf[..keyword.len()].iter_mut().zip(keyword) {
+            *dst = src.to_ascii_lowercase();
+        }
+        map.get(&buf[..keyword.len()]).copied()
+    } else {
+        map.get(keyword.to_ascii_lowercase().as_slice()).copied()
+    }
 }
 pub fn class(token: u32) -> Option<(u64, u64)> {
     EFFECT_CLASSES

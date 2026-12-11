@@ -808,12 +808,26 @@ impl Dashboard {
     fn reveal(&mut self) {
         let area = self.area;
         let offset = self.offset;
+        let mut main_updates: Vec<(usize, bool)> = Vec::new();
+        let mut part_updates: Vec<Vec<(usize, bool)>> = vec![Vec::new(); self.parts.len()];
         for widget in &mut self.widgets {
             let rect = Rect::new(widget.rect.x0, widget.rect.y0 - offset, widget.rect.x1, widget.rect.y1 - offset);
             widget.hidden = widget.excluded || (!is_preview(widget.placement) && !rect.intersects(&area));
-            if let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &widget.drawn) {
-                page.show(index, !widget.hidden);
+            match widget.drawn {
+                Drawn::Engine(index) => main_updates.push((index, !widget.hidden)),
+                Drawn::Part(part, index) => {
+                    if let Some(updates) = part_updates.get_mut(part) {
+                        updates.push((index, !widget.hidden));
+                    }
+                }
+                Drawn::Alone(_) => {}
             }
+        }
+        if let Some(page) = self.page.as_mut() {
+            page.show_batch(main_updates);
+        }
+        for (part, updates) in self.parts.iter_mut().zip(part_updates) {
+            part.page.show_batch(updates);
         }
     }
 

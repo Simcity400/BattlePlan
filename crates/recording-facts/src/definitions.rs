@@ -449,9 +449,7 @@ impl Decoded {
     pub fn sprites(&self, from: &dyn Holder) -> Result<&SpriteSet, String> {
         loaded(&self.sprites, || {
             let layers = from.layers()?;
-            let result = scoped(from, || content_reader_gfx::gfx::read(layers)).map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"));
-            layers.release_caches();
-            result
+            scoped(from, || content_reader_gfx::gfx::read(layers)).map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"))
         })
     }
 
@@ -1880,6 +1878,10 @@ mod source {
 
         fn province_terrain(&self, province: u32) -> Result<Option<String>, String> {
             self.decoded.province_terrain(&*self.content, province)
+        }
+
+        fn release_caches(&self) {
+            self.content.release_caches();
         }
 
         fn digest(&self, hash: &mut Hasher) {

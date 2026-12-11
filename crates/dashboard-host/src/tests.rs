@@ -1741,3 +1741,48 @@ fn a_colour_probe_reads_the_repainted_marks_and_leaves_the_scene_and_its_motion_
     assert_eq!(probed.scene().painted(), before, "the live scene comes back");
     assert!(probed.patch() == untouched.patch(), "and nothing it was easing jumps: the pending patch is the one an unprobed panel sends");
 }
+
+#[test]
+fn show_batch_matches_sequential_show_and_quiets_hidden_sources() {
+    crate::install();
+    widget_frame::install();
+    let extent = timeline::Span::new(0, 24).unwrap();
+    let owner_opts = views::Options::defaults(views::army_size::TABLE.options);
+    let host_opts = views::Options::of(views::army_size::TABLE.options, [("countFor".to_owned(), views::OptionValue::Choice("host".into()))]).unwrap();
+    let placements = || {
+        vec![
+            Placement { key: 1, view: &views::army_size::TABLE, options: owner_opts.clone(), rect: Rect::new(0.0, 0.0, 400.0, 300.0) },
+            Placement { key: 2, view: &views::army_size::TABLE, options: host_opts.clone(), rect: Rect::new(0.0, 320.0, 400.0, 620.0) },
+            Placement { key: 3, view: &views::army_size::TABLE, options: owner_opts.clone(), rect: Rect::new(0.0, 640.0, 400.0, 940.0) },
+        ]
+    };
+    let c = clock(0.0, 0.0, false, 0);
+
+    let mut batched = Page::new(placements(), extent).unwrap();
+    let mut sequential = Page::new(placements(), extent).unwrap();
+    batched.show_batch([(0, false), (1, false), (2, true)]);
+    sequential.show(0, false);
+    sequential.show(1, false);
+    sequential.show(2, true);
+    let reqs = batched.frame(&c).requests;
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs, sequential.frame(&c).requests);
+
+    batched.show_batch([(2, false)]);
+    sequential.show(2, false);
+    let reqs = batched.frame(&c).requests;
+    assert!(reqs.is_empty());
+    assert_eq!(reqs, sequential.frame(&c).requests);
+
+    batched.show_batch([(0, true), (1, true)]);
+    sequential.show(0, true);
+    sequential.show(1, true);
+    let reqs = batched.frame(&c).requests;
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs, sequential.frame(&c).requests);
+
+    let c1 = clock(1.0, 0.0, false, 1);
+    let reqs = batched.frame(&c1).requests;
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs, sequential.frame(&c1).requests);
+}

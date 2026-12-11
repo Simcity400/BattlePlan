@@ -308,6 +308,11 @@ impl<C: Clone> Table<C> {
         if removed.is_empty() && inserted.is_empty() {
             return;
         }
+        if self.rows.is_empty() && removed.is_empty() {
+            self.rows = inserted.into_iter().map(|(_, row)| row).collect();
+            self.index = OnceLock::new();
+            return;
+        }
         let first_changed = removed.first().copied().unwrap_or(usize::MAX).min(inserted.first().map_or(usize::MAX, |&(pos, _)| pos));
         let edits = removed.len() + inserted.len();
         if edits.saturating_mul(edits) <= self.rows.len() {

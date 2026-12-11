@@ -1224,15 +1224,12 @@ pub fn officer_template(
     Ok(template)
 }
 
-pub fn read(
-    layers: &ResolvedLayers,
-    templates: Characters,
-) -> io::Result<(Characters, Vec<content_reader_parser::Diagnostic>)> {
-    let mut result = templates;
-    let mut warnings = Vec::new();
+pub type ParsedFile = (String, std::sync::Arc<Result<(Characters, Option<String>), String>>);
+
+pub fn read_files(layers: &ResolvedLayers) -> io::Result<Vec<ParsedFile>> {
     let names = layers.key_names()?;
     let listed_paths = paths(layers)?;
-    let per_file: Vec<io::Result<_>> =
+    let per_file: Vec<io::Result<ParsedFile>> =
         content_reader_layers::parallel::map(&listed_paths, |listed| {
             let path = listed.to_string();
             let parsed =
@@ -1247,8 +1244,16 @@ pub fn read(
                 })?;
             Ok((path, parsed))
         });
-    for item in per_file {
-        let (path, parsed) = item?;
+    per_file.into_iter().collect()
+}
+
+pub fn merge_files(
+    templates: Characters,
+    per_file: Vec<ParsedFile>,
+) -> (Characters, Vec<content_reader_parser::Diagnostic>) {
+    let mut result = templates;
+    let mut warnings = Vec::new();
+    for (path, parsed) in per_file {
         result.next_file();
         match parsed.as_ref() {
             Ok((file, stop)) => {
@@ -1273,7 +1278,15 @@ pub fn read(
             }
         }
     }
-    Ok((result, warnings))
+    (result, warnings)
+}
+
+pub fn read(
+    layers: &ResolvedLayers,
+    templates: Characters,
+) -> io::Result<(Characters, Vec<content_reader_parser::Diagnostic>)> {
+    let per_file = read_files(layers)?;
+    Ok(merge_files(templates, per_file))
 }
 
 const UNIT_LEADER_ROLES: [&str; 3] = ["corps_commander", "field_marshal", "navy_leader"];

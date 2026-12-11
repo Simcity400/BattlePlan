@@ -346,6 +346,29 @@ impl Designs {
         self.held(at, holders, variant).0.clone()
     }
 
+    pub fn design_name(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> TextValue {
+        if let Some((design, _, _)) = self.memo.get(&variant) {
+            return design.name.clone();
+        }
+        let definitions = self.input(at, DEFINITIONS);
+        if !definitions.complete() {
+            return TextValue::NotRecorded(reason(&definitions.refusal(TableId::VariantDefinitions)));
+        }
+        let Some(slot) = definitions.find(u128::from(variant)) else {
+            return TextValue::NotRecorded(reason(NOT_NAMED));
+        };
+        let token = definitions.number(self.variant[0], slot).unwrap_or(0) as u32;
+        let equipment = self.token_cached(at, token);
+        let name_query = self.name_with(at, holders, &definitions, slot, &equipment);
+        if let Some(cached) = self.name_cache.get(&name_query) {
+            cached.clone()
+        } else {
+            let made = name_query.text(&self.names);
+            self.name_cache.insert(name_query, made.clone());
+            made
+        }
+    }
+
     pub fn design_keyed(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (Design, NameKey) {
         let (design, key, _) = self.held(at, holders, variant);
         (design.clone(), key.key().clone())
