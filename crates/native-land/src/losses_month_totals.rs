@@ -253,7 +253,7 @@ impl<K: Ord + Copy, V> Default for Mirror<K, V> {
     }
 }
 
-impl<K: Ord + Copy, V> Mirror<K, V> {
+impl<K: Ord + Copy, V: PartialEq> Mirror<K, V> {
     pub fn update(&mut self, input: &In<'_>, stale: bool, key: impl Fn(u128) -> K, read: impl Fn(&In<'_>, u32) -> Option<V>) -> bool {
         self.update_filtered(input, stale, key, |_| true, read)
     }
@@ -280,8 +280,7 @@ impl<K: Ord + Copy, V> Mirror<K, V> {
         let mut dirty = false;
         for &(_, k) in input.deleted() {
             let k = key(k);
-            if keep(&k) {
-                self.rows.remove(&k);
+            if keep(&k) && self.rows.remove(&k).is_some() {
                 dirty = true;
             }
         }
@@ -289,17 +288,25 @@ impl<K: Ord + Copy, V> Mirror<K, V> {
             let k = key(k);
             if keep(&k) {
                 match read(input, row) {
-                    Some(value) => self.rows.insert(k, value),
-                    None => self.rows.remove(&k),
-                };
-                dirty = true;
+                    Some(value) => {
+                        if self.rows.get(&k) != Some(&value) {
+                            self.rows.insert(k, value);
+                            dirty = true;
+                        }
+                    }
+                    None => {
+                        if self.rows.remove(&k).is_some() {
+                            dirty = true;
+                        }
+                    }
+                }
             }
         }
         dirty
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Order {
     group: bool,
     parent: u64,
@@ -315,6 +322,7 @@ pub struct Armies {
     link_col: usize,
     order_cols: [usize; 3],
     logging: Logging,
+    logged_cache: Option<Option<BTreeSet<u32>>>,
 }
 
 const PLACED: u8 = handover::OWN + 3;
@@ -345,6 +353,7 @@ impl Armies {
             link_col: fold::column(TableId::CountryLinks, "canonical_slot"),
             order_cols: ["is_army_group", "parent", "name"].map(|c| fold::column(TableId::OrdersGroups, c)),
             logging: Logging::new(),
+            logged_cache: None,
         }
     }
 
@@ -352,12 +361,16 @@ impl Armies {
         self.links.rows.clear();
         self.orders.rows.clear();
         self.groups.rows.clear();
+        self.logged_cache = None;
     }
 
     pub fn update(&mut self, links: &In<'_>, orders: &In<'_>, groups: &In<'_>, stale: bool) -> bool {
         let link_col = self.link_col;
         let [group_col, parent_col, name_col] = self.order_cols;
         let a = self.links.update(links, stale, |k| k as u32, |rows, row| u32::try_from(rows.number(link_col, row)?).ok());
+        if a {
+            self.logged_cache = None;
+        }
         let b = self.orders.update(orders, stale, |k| k as u64, |rows, row| {
             Some(Order {
                 group: rows.number(group_col, row)? != 0,
@@ -376,13 +389,38 @@ impl Armies {
         Some(self.logging.countries(state, players, local)?.into_iter().filter_map(|raw| self.links.rows.get(&raw).copied()).collect())
     }
 
+    pub fn logged_cached(&mut self, state: &In<'_>, players: &In<'_>, local: &In<'_>, stale: bool) -> (Option<&BTreeSet<u32>>, bool) {
+        let refresh = stale
+            || self.logged_cache.is_none()
+            || state.whole
+            || state.moved
+            || !state.quiet()
+            || players.whole
+            || players.moved
+            || !players.quiet()
+            || local.whole
+            || local.moved
+            || !local.quiet();
+        let mut changed = false;
+        if refresh {
+            let next = self.logged(state, players, local);
+            changed = self.logged_cache.as_ref() != Some(&next);
+            self.logged_cache = Some(next);
+        }
+        (self.logged_cache.as_ref().and_then(Option::as_ref), changed)
+    }
+
     fn remember(&mut self) {
         for (&handle, order) in self.orders.rows.iter().filter(|(_, order)| order.group) {
-            self.group_names.insert(handle, order.name.clone());
+            if self.group_names.get(&handle) != Some(&order.name) {
+                self.group_names.insert(handle, order.name.clone());
+            }
         }
         let placed: Vec<(u64, u64)> = self.orders.rows.iter().filter(|(_, order)| !order.group).map(|(&handle, order)| (handle, self.resolve(order.parent))).filter(|&(_, group)| group != UNRESOLVED).collect();
         for (handle, group) in placed {
-            self.placed.insert(handle, group);
+            if self.placed.get(&handle) != Some(&group) {
+                self.placed.insert(handle, group);
+            }
         }
         let logged: BTreeSet<u64> = self.groups.rows.keys().map(|&(_, handle)| handle).collect();
         let orders = &self.orders.rows;
@@ -409,6 +447,7 @@ impl Armies {
     }
 
     pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.logged_cache = None;
         self.placed.import_by_key(PLACED, records, |r| r.u64())?;
         self.group_names.import_by_key(GROUP_NAMES, records, name_of)
     }
@@ -419,6 +458,14 @@ impl Armies {
         placed && names
     }
 
+    pub fn link_of(&self, country: u32) -> Option<u32> {
+        self.links.rows.get(&country).copied()
+    }
+
+    pub fn countries_of_slot(&self, slot: u32) -> Vec<u32> {
+        self.links.rows.iter().filter_map(|(&c, &s)| (s == slot).then_some(c)).collect()
+    }
+
     pub fn active(&self, held: &Holding) -> HashMap<(u32, u32), (u32, u64)> {
         let mut active = HashMap::new();
         for &(country, handle) in self.groups.rows.keys() {
@@ -426,6 +473,20 @@ impl Armies {
                 continue;
             }
             if let Some(&slot) = self.links.rows.get(&country).filter(|&&slot| held.held(slot)) {
+                active.insert((country, (handle >> 32) as u32), (slot, handle));
+            }
+        }
+        active
+    }
+
+    pub fn active_for(&self, held: &Holding, countries: &BTreeSet<u32>) -> HashMap<(u32, u32), (u32, u64)> {
+        let mut active = HashMap::new();
+        for &country in countries {
+            let Some(&slot) = self.links.rows.get(&country).filter(|&&slot| held.held(slot)) else { continue };
+            for &(_, handle) in self.groups.rows.range((country, 0)..=(country, u64::MAX)).map(|(k, _)| k) {
+                if self.orders.rows.get(&handle).is_some_and(|order| order.group) {
+                    continue;
+                }
                 active.insert((country, (handle >> 32) as u32), (slot, handle));
             }
         }
@@ -498,6 +559,7 @@ pub struct Carried {
     since: Option<i32>,
     told_since: Scalars,
     told_since_kept: Scalars,
+    logged_month: Option<i32>,
 }
 
 impl Carried {
@@ -518,6 +580,7 @@ impl Carried {
             since: None,
             told_since: Scalars::default(),
             told_since_kept: Scalars::default(),
+            logged_month: None,
         }
     }
 
@@ -548,9 +611,17 @@ impl Carried {
         self.open_rows.get(&id).or_else(|| self.kept_rows.get(&id)).is_some_and(|entry| entry.1 == NameKey::Code(QUIET_NAME))
     }
 
-    fn add_quiet(&mut self, rows: &mut Rows, month: i32, since: i32, held: &Holding) {
+    fn add_quiet(&mut self, rows: &mut Rows, month: i32, since: i32, held: &Holding, only_slots: Option<&BTreeSet<u32>>) {
         let quiet = NameKey::Code(QUIET_NAME);
-        let ended: Vec<Id> = self.open_rows.iter().filter(|(id, entry)| entry.1 == quiet && (id.1 < month || !held.held(id.0))).map(|(&id, _)| id).collect();
+        let ended: Vec<Id> = match only_slots {
+            None => self.open_rows.iter().filter(|(id, entry)| entry.1 == quiet && (id.1 < month || !held.held(id.0))).map(|(&id, _)| id).collect(),
+            Some(slots) => slots
+                .iter()
+                .flat_map(|&slot| self.open_rows.range((slot, i32::MIN, 0)..=(slot, i32::MAX, u64::MAX)))
+                .filter(|(id, entry)| entry.1 == quiet && (id.1 < month || !held.held(id.0)))
+                .map(|(&id, _)| id)
+                .collect(),
+        };
         for id in ended {
             if id.1 == month {
                 self.drop_row(id);
@@ -562,24 +633,42 @@ impl Carried {
         }
         let whole = since < month_first_hour(month).saturating_add(HOURS_PER_DAY);
         let read = if whole { self.empty.clone() } else { Value::NotRecorded(reason(READ_LATE)) };
-        for slot in held.slots() {
+        let mut insert_quiet = |slot: u32| {
             let amount = match self.unlogged.get(&(slot, month)) {
                 Some(&code) if whole => Value::NotRecorded(reason(unlogged_reason(code))),
                 _ => read.clone(),
             };
             let (group, id) = ((slot, month), (slot, month, WHOLE_MONTH));
             if self.frozen.contains_key(&group) || rows.range((slot, month, 0)..=(slot, month, u64::MAX)).next().is_some() {
-                continue;
+                return;
             }
             if self.set.range((slot, month, 0)..=(slot, month, u64::MAX)).any(|(&held_id, _)| held_id != id || !self.quiet_id(id)) {
-                continue;
+                return;
             }
             rows.insert(id, (String::new(), quiet.clone(), amount));
+        };
+        match only_slots {
+            None => {
+                for slot in held.slots() {
+                    insert_quiet(slot);
+                }
+            }
+            Some(slots) => {
+                for &slot in slots {
+                    if held.held(slot) {
+                        insert_quiet(slot);
+                    }
+                }
+            }
         }
     }
 
-    pub fn note_logged(&mut self, hour: i32, logged: Option<&BTreeSet<u32>>, held: &Holding) -> bool {
+    pub fn note_logged(&mut self, hour: i32, logged: Option<&BTreeSet<u32>>, held: &Holding, inputs_changed: bool) -> bool {
         let month = month_index(hour);
+        if !inputs_changed && self.logged_month == Some(month) {
+            return false;
+        }
+        self.logged_month = Some(month);
         let mut marked = false;
         for slot in held.slots() {
             let code = match logged {
@@ -606,6 +695,7 @@ impl Carried {
 
     pub fn refuse(&mut self, why: Option<&str>) {
         self.refused = why.is_some();
+        self.logged_month = None;
         if self.refused {
             self.since = None;
         }
@@ -622,7 +712,11 @@ impl Carried {
         self.set.insert(id, row);
     }
 
-    pub fn publish(&mut self, hour: i32, mut rows: Rows, held: &Holding) {
+    pub fn publish(&mut self, hour: i32, rows: Rows, held: &Holding) {
+        self.publish_slots(hour, rows, held, None);
+    }
+
+    pub fn publish_slots(&mut self, hour: i32, mut rows: Rows, held: &Holding, only_slots: Option<&BTreeSet<u32>>) {
         let current = month_index(hour);
         self.published = Some(current);
         let since = *self.since.get_or_insert(hour);
@@ -634,14 +728,21 @@ impl Carried {
                 *amount = Value::partial(exact, reason(why), Bound::AtLeast);
             }
         }
-        self.add_quiet(&mut rows, current, since, held);
+        self.add_quiet(&mut rows, current, since, held, only_slots);
         let mut live: BTreeMap<Group, bool> = BTreeMap::new();
         for (&(slot, month, _), (_, _, amount)) in &rows {
             if !self.frozen.contains_key(&(slot, month)) {
                 *live.entry((slot, month)).or_insert(true) &= amount.measured().is_some();
             }
         }
-        let promote: Vec<Id> = self.open_rows.keys().copied().filter(|id| id.1 < current || !live.contains_key(&(id.0, id.1))).collect();
+        let promote: Vec<Id> = match only_slots {
+            None => self.open_rows.keys().copied().filter(|id| id.1 < current || !live.contains_key(&(id.0, id.1))).collect(),
+            Some(slots) => slots
+                .iter()
+                .flat_map(|&slot| self.open_rows.range((slot, i32::MIN, 0)..=(slot, i32::MAX, u64::MAX)).map(|(&id, _)| id))
+                .filter(|id| id.1 < current || !live.contains_key(&(id.0, id.1)))
+                .collect(),
+        };
         for id in promote {
             if let Some(entry) = self.open_rows.remove(&id) {
                 self.kept_rows.insert(id, entry);
@@ -758,6 +859,7 @@ impl Carried {
         self.unlogged.import(UNLOGGED, records, |r| r.u8())?;
         self.keyed.import(records)?;
         self.refused = self.shown.shown().missing.is_some();
+        self.logged_month = None;
         self.set = self.shown.ids().zip(self.shown.shown().table.rows()).map(|(id, row)| (id, row.key.clone())).collect();
         Ok(())
     }
@@ -809,6 +911,7 @@ impl Carried {
             }
         }
         self.kept_open = had_open;
+        self.logged_month = None;
         Ok(())
     }
 
@@ -842,6 +945,7 @@ pub struct MonthTotals {
     carried: Carried,
     armies: Armies,
     manpower: Mirror<(u32, u32, u32), ManpowerRow>,
+    undated: usize,
     stale: bool,
     refused: bool,
     mp_cols: [usize; 4],
@@ -854,6 +958,7 @@ impl MonthTotals {
             carried: Carried::new(facts, &COLUMNS),
             armies: Armies::new(),
             manpower: Mirror::default(),
+            undated: 0,
             stale: true,
             refused: false,
             mp_cols: ["date", "losses_0", "losses_1", "losses_2"].map(|c| fold::column(TableId::CombatLogManpower, c)),
@@ -863,6 +968,7 @@ impl MonthTotals {
     fn refuse(&mut self, why: &str) {
         self.armies.clear();
         self.manpower.rows.clear();
+        self.undated = 0;
         self.stale = true;
         self.refused = true;
         self.carried.refuse(Some(why));
@@ -881,18 +987,38 @@ impl MonthTotals {
         if self.by_group { self.armies.group_key(part) } else { source_key(part) }
     }
 
-    fn rebuild(&mut self, held: &Holding, hour: i32) {
-        let active = self.armies.active(held);
+    fn rebuild(&mut self, held: &Holding, hour: i32, only_countries: Option<&BTreeSet<u32>>) {
         let mut sums: BTreeMap<Id, Result<i32, &'static str>> = BTreeMap::new();
         let mut undated: BTreeSet<u32> = BTreeSet::new();
         let current = month_index(hour);
-        for (&(country, group, _), row) in &self.manpower.rows {
-            let Some(&(slot, handle)) = active.get(&(country, group)) else { continue };
+        let mut only_slots: Option<BTreeSet<u32>> = None;
+        let countries: Option<BTreeSet<u32>> = only_countries.map(|dirty| {
+            let mut slots = BTreeSet::new();
+            let mut expanded = BTreeSet::new();
+            for &country in dirty {
+                if let Some(slot) = self.armies.link_of(country)
+                    && slots.insert(slot)
+                {
+                    expanded.extend(self.armies.countries_of_slot(slot));
+                }
+            }
+            only_slots = Some(slots);
+            expanded
+        });
+        if only_slots.as_ref().is_some_and(BTreeSet::is_empty) {
+            return;
+        }
+        let active = match &countries {
+            None => self.armies.active(held),
+            Some(cs) => self.armies.active_for(held, cs),
+        };
+        let mut visit = |country: u32, group: u32, row: &ManpowerRow| {
+            let Some(&(slot, handle)) = active.get(&(country, group)) else { return };
             let month = match row.date {
                 Some(date) => {
                     let m = month_index(date);
                     if self.carried.is_frozen((slot, m)) {
-                        continue;
+                        return;
                     }
                     m
                 }
@@ -916,6 +1042,20 @@ impl MonthTotals {
                     add(part as u64, value.ok_or(why));
                 }
             }
+        };
+        match &countries {
+            None => {
+                for (&(country, group, _), row) in &self.manpower.rows {
+                    visit(country, group, row);
+                }
+            }
+            Some(cs) => {
+                for &c in cs {
+                    for (&(country, group, _), row) in self.manpower.rows.range((c, 0, 0)..=(c, u32::MAX, u32::MAX)) {
+                        visit(country, group, row);
+                    }
+                }
+            }
         }
         let rows = sums
             .into_iter()
@@ -928,7 +1068,7 @@ impl MonthTotals {
                 (id, (self.part_text(id.2), self.part_key(id.2), amount))
             })
             .collect();
-        self.carried.publish(hour, rows, held);
+        self.carried.publish_slots(hour, rows, held, only_slots.as_ref());
     }
 }
 
@@ -947,18 +1087,50 @@ impl Fold for MonthTotals {
             }
         }
         let stale = self.stale;
-        let mut dirty = stale || held.whole() || !held.changed().is_empty();
-        dirty |= self.armies.update(&links, &orders, &groups, stale);
+        let held_changed = held.whole() || !held.changed().is_empty();
+        let mut dirty_all = stale || held_changed;
+        dirty_all |= self.armies.update(&links, &orders, &groups, stale);
         let cols = self.mp_cols;
-        dirty |= self.manpower.update(
-            &manpower,
-            stale,
-            |k| ((k >> 64) as u32, (k >> 32) as u32, k as u32),
-            |rows, row| {
-                let number = |col: usize| rows.number(col, row).and_then(|v| i32::try_from(v).ok());
-                Some(ManpowerRow { date: number(cols[0]), losses: [number(cols[1]), number(cols[2]), number(cols[3])] })
-            },
-        );
+        let mut dirty_countries: BTreeSet<u32> = BTreeSet::new();
+        if manpower.whole || stale {
+            self.manpower.rows.clear();
+            self.undated = 0;
+            for (row, k) in manpower.rows() {
+                let number = |col: usize| manpower.number(col, row).and_then(|v| i32::try_from(v).ok());
+                let entry = ManpowerRow { date: number(cols[0]), losses: [number(cols[1]), number(cols[2]), number(cols[3])] };
+                if entry.date.is_none() {
+                    self.undated += 1;
+                }
+                self.manpower.rows.insert(((k >> 64) as u32, (k >> 32) as u32, k as u32), entry);
+            }
+            dirty_all = true;
+        } else {
+            for &(_, k) in manpower.deleted() {
+                let key = ((k >> 64) as u32, (k >> 32) as u32, k as u32);
+                if let Some(old) = self.manpower.rows.remove(&key) {
+                    if old.date.is_none() {
+                        self.undated = self.undated.saturating_sub(1);
+                    }
+                    dirty_countries.insert(key.0);
+                }
+            }
+            for (row, k) in manpower.touched() {
+                let key = ((k >> 64) as u32, (k >> 32) as u32, k as u32);
+                let number = |col: usize| manpower.number(col, row).and_then(|v| i32::try_from(v).ok());
+                let entry = ManpowerRow { date: number(cols[0]), losses: [number(cols[1]), number(cols[2]), number(cols[3])] };
+                if self.manpower.rows.get(&key) != Some(&entry) {
+                    if entry.date.is_none() {
+                        self.undated += 1;
+                    }
+                    if let Some(old) = self.manpower.rows.insert(key, entry)
+                        && old.date.is_none()
+                    {
+                        self.undated = self.undated.saturating_sub(1);
+                    }
+                    dirty_countries.insert(key.0);
+                }
+            }
+        }
         self.stale = false;
 
         if let Some(why) = held.holding().refused() {
@@ -969,12 +1141,14 @@ impl Fold for MonthTotals {
         if self.refused {
             self.refused = false;
             self.carried.refuse(None);
-            dirty = true;
+            dirty_all = true;
         }
-        let logged = self.armies.logged(&at.input(6), &at.input(7), &at.input(8));
-        dirty |= self.carried.note_logged(at.hour, logged.as_ref(), held.holding());
-        if dirty || self.carried.due(at.hour) || self.manpower.rows.values().any(|row| row.date.is_none()) {
-            self.rebuild(held.holding(), at.hour);
+        let (logged, logged_changed) = self.armies.logged_cached(&at.input(6), &at.input(7), &at.input(8), stale);
+        dirty_all |= self.carried.note_logged(at.hour, logged, held.holding(), stale || held_changed || logged_changed);
+        if dirty_all || self.carried.due(at.hour) || self.undated > 0 {
+            self.rebuild(held.holding(), at.hour, None);
+        } else if !dirty_countries.is_empty() {
+            self.rebuild(held.holding(), at.hour, Some(&dirty_countries));
         }
     }
 

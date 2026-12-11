@@ -9,7 +9,7 @@ use game_model::calendar::{month_first_hour, month_index, month_last_hour};
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
-use crate::months::{Amount, CLAIMED, COUNTED_LATE, Counting, FIRST_FREE, INPUTS, KEPT_CLAIMED, MONTHS, SCOPE, Scope, Tally};
+use crate::months::{Amount, CLAIMED, COUNTED_LATE, Counting, FIRST_FREE, INPUTS, KEPT_CLAIMED, MONTHS, SCOPE, Scope};
 
 pub const SLOT: ColumnSpec = ColumnSpec::new(views::months::SLOT, CellKind::Value, "The holder's slot (the slot of world.countries' TAG#slot rows)").label("Slot");
 pub const MONTH: ColumnSpec = ColumnSpec::new(views::months::MONTH, CellKind::Value, "The calendar month, counted as year × 12 + month − 1 on the game's calendar").label("Month");
@@ -189,38 +189,81 @@ impl MonthTotals {
         }
     }
 
-    fn publish(&mut self, hour: i32, tally: &Tally) {
+    fn publish(&mut self, hour: i32) {
         let month = month_index(hour);
         if self.closed.is_some_and(|closed| closed >= month) {
             return;
         }
         let standing = self.standing(month);
-        let holding = self.counting.holding();
-        let mut rows: BTreeMap<Id, Value> = holding.slots().filter(|&slot| holding.held(slot)).map(|slot| ((slot, month, WHOLE), standing.whole_row())).collect();
-        if !matches!(standing, Standing::Unknown(_)) {
-            rows.extend(tally.iter().map(|(&(slot, part), amount)| ((slot, month, part), standing.part(ic(amount)))));
-        }
-        let stale: Vec<Id> = self.open.keys().filter(|id| !rows.contains_key(id)).copied().collect();
-        for id in stale {
-            self.open.remove(&id);
-            self.shown.remove(id);
-        }
         let closing = month_last_hour(month) == hour;
-        for (id, amount) in rows {
-            let unchanged = self.open.get(&id) == Some(&amount);
+        let unknown = matches!(standing, Standing::Unknown(_));
+        let whole_val = standing.whole_row();
+        let mut live_count = 0usize;
+        let mut updates: Vec<(Id, Value)> = Vec::new();
+        for slot in self.counting.holding().slots() {
+            if !self.counting.holding().held(slot) {
+                continue;
+            }
+            live_count += 1;
+            let id = (slot, month, WHOLE);
+            let unchanged = self.open.get(&id) == Some(&whole_val);
             if closing {
-                self.closed_rows.insert(id, amount.clone());
+                self.closed_rows.insert(id, whole_val.clone());
                 if !unchanged {
-                    self.set(id, amount);
+                    updates.push((id, whole_val.clone()));
                 }
             } else if !unchanged {
-                self.open.insert(id, amount.clone());
-                self.set(id, amount);
+                self.open.insert(id, whole_val.clone());
+                updates.push((id, whole_val.clone()));
+            }
+        }
+        if !unknown {
+            for (&(slot, part), amount) in self.counting.cached_tally() {
+                live_count += 1;
+                let id = (slot, month, part);
+                let val = standing.part(ic(amount));
+                let unchanged = self.open.get(&id) == Some(&val);
+                if closing {
+                    self.closed_rows.insert(id, val.clone());
+                    if !unchanged {
+                        updates.push((id, val));
+                    }
+                } else if !unchanged {
+                    self.open.insert(id, val.clone());
+                    updates.push((id, val));
+                }
             }
         }
         if closing {
+            let holding = self.counting.holding();
+            let tally = self.counting.cached_tally();
+            let stale: Vec<Id> = self
+                .open
+                .keys()
+                .copied()
+                .filter(|&(slot, m, part)| m != month || if part == WHOLE { !holding.held(slot) } else { unknown || !tally.contains_key(&(slot, part)) })
+                .collect();
+            for id in stale {
+                self.shown.remove(id);
+            }
             self.open.clear();
             self.closed = Some(month);
+        } else if self.open.len() > live_count {
+            let holding = self.counting.holding();
+            let tally = self.counting.cached_tally();
+            let stale: Vec<Id> = self
+                .open
+                .keys()
+                .copied()
+                .filter(|&(slot, m, part)| m != month || if part == WHOLE { !holding.held(slot) } else { unknown || !tally.contains_key(&(slot, part)) })
+                .collect();
+            for id in stale {
+                self.open.remove(&id);
+                self.shown.remove(id);
+            }
+        }
+        for (id, amount) in updates {
+            self.set(id, amount);
         }
     }
 
@@ -262,16 +305,11 @@ impl Fold for MonthTotals {
                 self.refused = true;
                 self.shown.refuse(Some(why));
             }
-            Ok((tally, changed)) => {
+            Ok((_, changed)) => {
                 self.refused = false;
                 self.shown.refuse(None);
-                let tally_owned = (need_publish || changed).then(|| tally.clone());
-                let now_unknown = tally_owned.is_none().then(|| self.standing(month));
-                if let Some(tally) = tally_owned {
-                    self.publish(at.hour, &tally);
-                } else if prev_unknown != now_unknown {
-                    let tally = self.counting.cached_tally().clone();
-                    self.publish(at.hour, &tally);
+                if need_publish || changed || prev_unknown != Some(self.standing(month)) {
+                    self.publish(at.hour);
                 }
             }
         }
