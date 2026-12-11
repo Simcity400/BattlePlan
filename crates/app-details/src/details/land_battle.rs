@@ -417,9 +417,9 @@ pub fn lay_details(
     };
     let (result_text, result_missing) = match data.result_at(local_hour, settled) {
         ResultAt::Ongoing => ("Ongoing".to_owned(), false),
-        ResultAt::UnderWay => ("Under way at this hour".to_owned(), false),
-        ResultAt::AttackerWon => ("Attacker won".to_owned(), false),
-        ResultAt::DefenderWon => ("Defender won".to_owned(), false),
+        ResultAt::UnderWay => ("Under Way At This Hour".to_owned(), false),
+        ResultAt::AttackerWon => ("Attacker Won".to_owned(), false),
+        ResultAt::DefenderWon => ("Defender Won".to_owned(), false),
         ResultAt::Unknown { reason } => {
             crate::missing::met(RESULT_LABEL, &reason, Some(local_hour));
             (crate::missing::RESULT_UNKNOWN.to_owned(), true)
