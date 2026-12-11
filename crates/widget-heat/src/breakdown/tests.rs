@@ -385,8 +385,8 @@ fn a_row_keyed_by_its_swatch_draws_no_category_picture_and_a_country_keeps_its_f
     let kit = Kit::new();
     let mut b = BreakdownBuilder::new(10, Form::Parts, "Used", Format::Integer);
     b.title("Military Factory Spending").unit("IC").whole(known(900)).basis("all");
-    b.part("land", plain("Infantry & Artillery Equipment").art(widget_core::Art::new("equipment:land", "INF")), known(500));
-    b.part("esp", plain("Nationalist Spain").art(widget_core::Art::new("flag:ESP", "SPA")), known(400)).country("SPA");
+    b.part("land", plain("Marsh Pike Kit").art(widget_core::Art::new("equipment:land", "MPK")), known(500));
+    b.part("esp", plain("Velmora Commune").art(widget_core::Art::new("flag:VLM", "VLM")), known(400)).country("VLM");
     let model = b.build().unwrap();
     for w in [600.0, 360.0, 260.0, 200.0] {
         let p = panel(&kit, model.clone(), (w, 300.0));
@@ -759,7 +759,7 @@ fn a_level_never_shows_more_colours_than_the_ramp_holds_apart_nor_repeats_one() 
     let l = level_of(&parts(false), &[], &[]);
     let names: Vec<&str> = l.parts.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names[..colours], largest, "one part more than colours ranks by size");
-    assert_eq!(names[colours], "Other (1)", "and the last goes into Other rather than repeat a colour");
+    assert_eq!((names[colours], l.parts[colours].colour), ("Part 0", Colour::Other), "and the last keeps its name in Other's ink, for Other never stands for one part and no colour repeats");
     let slots: Vec<usize> = l.parts.iter().filter_map(|p| match p.colour {
         Colour::Slot(s) => Some(usize::from(s)),
         _ => None,
@@ -779,7 +779,7 @@ fn a_level_never_shows_more_colours_than_the_ramp_holds_apart_nor_repeats_one() 
     let own = &l.parts.iter().find(|p| p.name == "A").unwrap().own;
     let steps: Vec<u8> = own.iter().filter_map(|o| o.shade.map(|s| s.step)).collect();
     assert_eq!(steps, [0, 1, 2, 3, 4, 5, 6], "a part's own parts take seven distinct shades");
-    assert_eq!(own.last().map(|o| (o.name.as_str(), o.colour)), Some(("Other (1)", Colour::Other)));
+    assert_eq!(own.last().map(|o| (o.name.as_str(), o.colour)), Some(("Kid 0", Colour::Other)), "the smallest, one past the shades, keeps its name in Other's ink");
 }
 
 #[test]
@@ -890,4 +890,61 @@ fn rows_that_never_fold_into_other_do_not_keep_a_cramped_breakdown_asking_for_ro
         let l = crate::breakdown::layout::layout(&m, None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, 120.0, 60.0), &cx);
         assert!(!l.level.parts.is_empty(), "{form:?}: a breakdown too small for its rest rows still lays out");
     }
+}
+
+fn named_rows(l: &level::Level) -> Vec<String> {
+    l.parts.iter().flat_map(|p| std::iter::once(p).chain(p.own.iter().filter(|_| p.listed || p.open))).filter(|s| !matches!(s.piece, Piece::Unaccounted(_))).map(|s| s.name.clone()).collect()
+}
+
+#[test]
+fn a_breakdown_grows_its_type_only_as_far_as_every_part_named_at_its_base_size_still_fits() {
+    let kit = Kit::new();
+    let mut b = BreakdownBuilder::new(1, Form::Parts, "Lost", Format::Integer);
+    b.title("Casualties Breakdown").unit("Casualties").whole(known(21_544));
+    let wars = [("Arvenian War", &[("Belmar", 6641), ("Cordia", 4203), ("Falkmark", 1881)][..]), ("Belmar Crisis", &[("Galdor", 4650)][..]), ("Cordia Liberation", &[("Hesperine", 3056), ("Ilvany", 1113)][..])];
+    for (i, (war, kids)) in wars.iter().enumerate() {
+        let key = format!("war:{i}");
+        b.part(&key, plain(war), known(kids.iter().map(|k| k.1).sum()));
+        for (j, (name, v)) in kids.iter().enumerate() {
+            b.child(&key, &format!("slot:{j}"), Who::new(TextValue::Known(widget_core::Text::new(*name).unwrap()), Paint::Series(u8::try_from(i * 3 + j).unwrap())), known(*v)).country("TAG");
+        }
+    }
+    let m = b.build().unwrap();
+    let mut grown = false;
+    for height in (300..=360).step_by(4) {
+        let p = panel(&kit, m.clone(), (560.0, height as f32));
+        let base = crate::breakdown::layout::layout(&m, None, &BreakdownState::default(), p.layout().unwrap().body, &kit.cx());
+        assert!(base.level.parts.iter().all(|s| !matches!(s.piece, Piece::Other { .. })), "at {height}: a lone war whose last country runs past the room keeps its name: {:?}", named_rows(&base.level));
+        assert_eq!(named_rows(&p.layout().unwrap().level), named_rows(&base.level), "at {height}: the fitted type (factor {}) names every part the base size names", p.fit());
+        grown |= p.fit() > 1.0;
+    }
+    assert!(grown, "some of these frames grow the type");
+    let tokens = light();
+    let tree = Tree::of(&m.rows);
+    let two = level::level(&m, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 12, small: true, rules: Rules { named: 2, ..rules(&tokens) }, tokens: &tokens });
+    assert_eq!(two.parts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Arvenian War", "Belmar Crisis", "Cordia Liberation"], "Other never stands for a single part");
+}
+
+#[test]
+fn a_mosaic_folds_no_named_part_because_a_part_held_by_no_country_is_too_small_for_its_name() {
+    let kit = Kit::new();
+    let territory = |unheld: bool| {
+        let mut b = BreakdownBuilder::new(1, Form::Mosaic, "Controlled", Format::Integer);
+        b.title("Territory").unit("States").whole(known(113));
+        for (k, (name, v)) in [("Arvenia", Some(20)), ("Belmar", None), ("Cordia", Some(14)), ("Dravia", Some(15)), ("Estrel", Some(22)), ("Falkmark", Some(15)), ("Galdor", Some(13))].into_iter().enumerate() {
+            let value = v.map_or_else(|| Value::NotRecorded(reason("Belmar was not read at this hour.")), known);
+            b.part(&format!("slot:{k}"), Who::new(TextValue::Known(widget_core::Text::new(name).unwrap()), Paint::Series(u8::try_from(k).unwrap())), value).country("TAG");
+        }
+        if unheld {
+            b.part("~unheld", plain("Held By No Country"), known(4)).rest();
+        }
+        b.build().unwrap()
+    };
+    let named = |m: &Valid<BreakdownModel>| {
+        let p = panel(&kit, m.clone(), (560.0, 300.0));
+        p.layout().unwrap().level.parts.iter().filter(|s| matches!(s.piece, Piece::Row(_) | Piece::Other { .. }) && s.name != "Held By No Country").map(|s| s.name.clone()).collect::<Vec<_>>()
+    };
+    let without = named(&territory(false));
+    assert!(without.iter().all(|n| !n.starts_with("Other")), "every holder is named: {without:?}");
+    assert_eq!(named(&territory(true)), without, "the part held by no country changes nothing about which named parts fold");
 }

@@ -180,7 +180,7 @@ pub fn drills(m: &BreakdownModel, tree: &Tree, i: usize) -> bool {
 }
 
 fn crowded(t: &Table, rows: &[usize], rules: Rules) -> bool {
-    rows.iter().filter(|&&i| kind_of(t, i) == Kind::Part && !matches!(paint_of(t, i), Some(Paint::Recorded(_)))).count() > rules.top()
+    rows.iter().filter(|&&i| kind_of(t, i) == Kind::Part && !matches!(paint_of(t, i), Some(Paint::Recorded(_)))).count() > rules.colours
 }
 
 fn by_size(t: &Table, rows: &[usize], rules: Rules) -> bool {
@@ -215,9 +215,10 @@ pub fn members(t: &Table, rows: &[usize], from: usize) -> Vec<usize> {
     plain.get(from..).map(<[usize]>::to_vec).unwrap_or_default()
 }
 
-pub fn split(t: &Table, rows: &[usize], keep: usize, strict: bool, by_size: bool) -> Split {
-    let cut = rows.iter().filter(|&&i| kind_of(t, i) == Kind::Part).count() > keep + usize::from(!strict);
-    let ordered = ranked(t, rows, by_size || cut);
+pub fn split(t: &Table, rows: &[usize], keep: usize, by_size: bool) -> Split {
+    let parts = rows.iter().filter(|&&i| kind_of(t, i) == Kind::Part).count();
+    let cut = parts > keep + 1;
+    let ordered = ranked(t, rows, by_size || parts > keep);
     let (plain, rest): (Vec<usize>, Vec<usize>) = ordered.into_iter().partition(|&i| kind_of(t, i) == Kind::Part);
     if !cut {
         return Split { shown: plain, other: Vec::new(), rest };
@@ -463,7 +464,10 @@ fn own_parts(m: &BreakdownModel, tree: &Tree, of: &Shown, level_base: Option<f64
         let mut s = row_shown(m, tree, k, base, colour);
         s.within = share(amount(&s.value), parent);
         if held.is_none() {
-            s.shade = Some(Shade { base: of.colour, step: u8::try_from(n % rules.shades).unwrap_or(0) });
+            match u8::try_from(n).ok().filter(|_| n < rules.shades) {
+                Some(step) => s.shade = Some(Shade { base: of.colour, step }),
+                None => s.colour = Colour::Other,
+            }
         }
         out.push(s);
     }
@@ -500,7 +504,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let base = base_of(&whole, &values);
     let rules = room.rules;
     let unlisted = rows.len() > room.sub_rows;
-    let cut = split(t, &rows, rules.top(), crowded(t, &rows, rules), unlisted || by_size(t, &rows, rules));
+    let cut = split(t, &rows, rules.top(), unlisted || by_size(t, &rows, rules));
     let parent_key = parent.map(|p| t.rows()[p].key.clone());
     let missing = if resolved.other.is_none() { unaccounted(&whole, &values, base, parent_key.clone()) } else { None };
     let level_parts = cut.shown.len() + usize::from(!cut.other.is_empty()) + cut.rest.len() + usize::from(missing.is_some());
@@ -518,7 +522,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let dominant = dominant.filter(|_| spare >= rules.open_parts);
     let open_cut = dominant.map(|d| {
         let kids = &tree.kids[d];
-        split(t, kids, room.sub_rows.saturating_sub(level_parts).max(rules.open_parts).min(spare), true, by_size(t, kids, rules))
+        split(t, kids, room.sub_rows.saturating_sub(level_parts).max(rules.open_parts).min(spare), by_size(t, kids, rules))
     });
     if let Some(c) = &open_cut {
         reserve(t, &c.shown, &mut book, &mut held);
@@ -553,7 +557,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
             }
             _ => {
                 let kids = &tree.kids[i];
-                p.own = own_parts(m, tree, &snapshot, base, &split(t, kids, rules.shades, true, by_size(t, kids, rules)), None, rules);
+                p.own = own_parts(m, tree, &snapshot, base, &split(t, kids, rules.shades, by_size(t, kids, rules)), None, rules);
                 p.listed = room.small && level_parts <= rules.small && !p.own.is_empty();
             }
         }

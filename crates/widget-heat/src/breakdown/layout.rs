@@ -10,7 +10,7 @@ use widget_core::{Art, ListState, Previous, Rows, Shown as Seen, Value};
 use crate::breakdown::facts;
 use crate::breakdown::family::Breakdown;
 use crate::breakdown::level::{self, Colour, Level, Memory, Piece, Room, Rules, Shade, Shown, Step, Tree};
-use crate::breakdown::model::{BreakdownModel, BreakdownSpec, Detail, Form, col};
+use crate::breakdown::model::{BreakdownModel, BreakdownSpec, Detail, Form, Kind, col};
 use widget_core::model::Spec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -112,6 +112,7 @@ pub struct ListArea {
     pub scroll: f32,
     pub whole: f32,
     pub rows: Vec<ListRow>,
+    pub cut: Vec<Piece>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -140,14 +141,14 @@ pub struct BreakdownLayout {
     pub tip_parts: usize,
     pub more: Option<widget_core::paint::LegendEntry>,
     pub natural: widget_core::natural::Natural,
-    pub cut: bool,
+    pub cut: Vec<Piece>,
 }
 
 pub const NOT_IN_RECORDING: &str = "Is Not In This Recording";
 
 impl BreakdownLayout {
-    pub fn names_cut(&self) -> bool {
-        self.cut || self.list.as_ref().is_some_and(|l| l.extent - l.rect.height() > f32::EPSILON)
+    pub fn shows_whole(&self, piece: &Piece) -> bool {
+        !self.cut.iter().chain(self.list.iter().flat_map(|l| &l.cut)).any(|p| p == piece)
     }
 
     pub fn rows(&self) -> EntryRows<'_> {
@@ -354,19 +355,30 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
     let unhidden = (!model.spec.0.hidden.is_empty()).then(|| BreakdownModel { spec: Spec(BreakdownSpec { hidden: Vec::new(), ..model.spec.0.clone() }), ..model.clone() });
     let sizing = unhidden.as_ref().unwrap_or(model);
     let mut named = rules.colours;
+    let mut given_up = None;
     loop {
         let level = level::level(sizing, &tree, &state.path, &memory, &room(named));
-        let shown = level.parts.iter().filter(|s| matches!(s.piece, Piece::Row(_))).count();
         let c = Cx { model: sizing, state, cx, size, level: fit_small(level, rows, size) };
-        if shown > 1 && named > 1 && form_layout(&c, body).names_cut() {
-            named = named.min(shown) - 1;
-        } else {
+        let laid = form_layout(&c, body);
+        let folds = |s: &&Shown| match s.piece {
+            Piece::Other { .. } => true,
+            Piece::Row(_) => s.row.is_some_and(|i| level::kind_of(&sizing.rows, i) == Kind::Part),
+            _ => false,
+        };
+        let shown = c.level.parts.iter().filter(folds).filter(|s| matches!(s.piece, Piece::Row(_))).count();
+        let cut = c.level.parts.iter().filter(folds).filter(|s| !laid.shows_whole(&s.piece)).count();
+        let other = c.level.parts.iter().any(|s| matches!(s.piece, Piece::Other { .. }));
+        let next = shown.saturating_sub(cut).max(1);
+        if cut == 0 || (cut == 1 && !other) || next >= named.min(shown) {
             break;
         }
+        given_up = Some(laid.natural);
+        named = next;
     }
     let level = level::level(model, &tree, &state.path, &memory, &room(named));
     let c = Cx { model, state, cx, size, level: fit_small(level, rows, size) };
     let mut l = form_layout(&c, body);
+    l.natural = given_up.unwrap_or(l.natural);
     let drilled = drilled(&c);
     l.drilled = drilled;
     l.fresh = fresh;
@@ -710,7 +722,17 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
             place: u32::try_from(n).unwrap_or(u32::MAX),
         });
     }
-    (ListArea { rect, extent, scroll, whole, rows }, entries)
+    let mut cut: Vec<Piece> = Vec::new();
+    let mut owner = None;
+    for (s, &(top, h)) in specs.iter().zip(&tops) {
+        if !s.sub {
+            owner = Some(&s.shown.piece);
+        }
+        if let Some(o) = owner.filter(|o| top + h - rect.height() > f32::EPSILON && cut.last() != Some(*o)) {
+            cut.push(o.clone());
+        }
+    }
+    (ListArea { rect, extent, scroll, whole, rows, cut }, entries)
 }
 
 pub fn missing_whole(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>) {
@@ -783,7 +805,7 @@ pub fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         tip_parts: c.cx.styles.breakdown.tip_parts_count as usize,
         more: None,
         natural: widget_core::natural::Natural::FILLS,
-        cut: false,
+        cut: Vec::new(),
     }
 }
 
