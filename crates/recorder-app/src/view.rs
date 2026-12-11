@@ -203,10 +203,10 @@ impl Draw<'_> {
         let hooks = Hooks { reduced: self.kit.reduced, face: status::Face::Warnings, ..Hooks::plain() };
         let id = ui.id().with(("status", key));
         let pressed = if notice.tone == Tone::Error {
-            let [r, g, b, _] = self.kit.ink(ColourRole::Negative).to_srgba_unmultiplied();
-            let alpha = if self.dark() { 0.10 } else { 0.07 };
-            let plate = Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255.0_f32).round() as u8);
-            egui::Frame::new().fill(plate).corner_radius(egui::CornerRadius::same(CARD_RADIUS)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            let c = &self.kit.c;
+            let plate = self.kit.ink(c.error_band).gamma_multiply(c.notice_opacity);
+            let pad = egui::Margin::symmetric(c.notice_pad_x.round() as i8, c.notice_pad_y.round() as i8);
+            egui::Frame::new().fill(plate).corner_radius(self.kit.radius(c.control_radius)).inner_margin(pad).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 status::status(ui, self.kit.status_theme(), id, &shown, Layout::Inline, &hooks)
             })

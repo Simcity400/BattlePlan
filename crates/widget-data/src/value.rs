@@ -620,6 +620,15 @@ pub enum TextValue {
 }
 
 impl TextValue {
+    pub fn relabelled(&self, shown: String) -> TextValue {
+        let Ok(text) = Text::new(shown) else { return self.clone() };
+        match self {
+            TextValue::Known(_) => TextValue::Known(text),
+            TextValue::Partial { reason, bound, .. } => TextValue::Partial { text, reason: reason.clone(), bound: *bound },
+            other => other.clone(),
+        }
+    }
+
     pub fn same_storage(&self, other: &TextValue) -> bool {
         match (self, other) {
             (TextValue::Known(a), TextValue::Known(b)) => Arc::ptr_eq(&a.0, &b.0),

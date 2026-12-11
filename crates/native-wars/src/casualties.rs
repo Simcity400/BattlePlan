@@ -83,15 +83,6 @@ fn base_name_str(text: &TextValue, key: &RowKey) -> String {
     text.text().map_or_else(|| key.as_str().to_owned(), |t| t.as_str().to_owned())
 }
 
-fn with_label(original: &TextValue, shown: String) -> TextValue {
-    let Ok(text) = Text::new(shown) else { return original.clone() };
-    match original {
-        TextValue::Known(_) => TextValue::Known(text),
-        TextValue::Partial { reason: why, bound, .. } => TextValue::Partial { text, reason: why.clone(), bound: *bound },
-        other => other.clone(),
-    }
-}
-
 fn incomplete(n: usize, why: &str) -> String {
     if n == 1 { format!("The ranking is incomplete: 1 contender is {why}.") } else { format!("The ranking is incomplete: {n} contenders are {why}.") }
 }
@@ -305,7 +296,7 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         b.empty_state(nothing);
     }
     for (entry, label) in selected.into_iter().zip(labels) {
-        let name = with_label(&entry.base_name, label);
+        let name = entry.base_name.relabelled(label);
         let who = match entry.paint {
             Some(paint) => Who::new(name, paint),
             None => Who::unpainted(name),

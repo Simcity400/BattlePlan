@@ -135,15 +135,6 @@ fn matches_owner(owner: &Owner, want: &str) -> bool {
     owner.tag.split_once('#').map_or(owner.tag.as_str(), |(base, _)| base) == want
 }
 
-fn with_label(original: &TextValue, shown: String) -> TextValue {
-    let Ok(text) = Text::new(shown) else { return original.clone() };
-    match original {
-        TextValue::Known(_) => TextValue::Known(text),
-        TextValue::Partial { reason: why, bound, .. } => TextValue::Partial { text, reason: why.clone(), bound: *bound },
-        other => other.clone(),
-    }
-}
-
 fn base_label(owner: &Owner) -> String {
     owner.name.text().map_or_else(|| owner.tag.clone(), |t| t.as_str().to_owned())
 }
@@ -277,7 +268,7 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
         .iter()
         .zip(&labels)
         .map(|(end, label)| {
-            let mut head = Head::new(with_label(&end.base_name, label.clone())).short(&end.tag);
+            let mut head = Head::new(end.base_name.relabelled(label.clone())).short(&end.tag);
             if let Some(art) = &end.art {
                 head = head.art(art.clone());
             }
@@ -415,7 +406,7 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
         b.caption(TextValue::Known(text), None);
     }
     for ((owner, taken, dealt), label) in rows.into_iter().zip(labels) {
-        let name = with_label(&owner.name, label);
+        let name = owner.name.relabelled(label);
         let who = match data_paint(owner.paint) {
             Some(paint) => Who::new(name, paint),
             None => Who::unpainted(name),
