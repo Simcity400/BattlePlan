@@ -4093,3 +4093,22 @@ fn a_log_keeps_what_each_row_is_beside_its_date() {
         assert!(l.fit.cols.iter().any(|c| c.column == battle.index()), "at {w} px the log shows its dates without what happened: {:?}", l.fit.cols.iter().map(|c| c.column).collect::<Vec<_>>());
     }
 }
+
+#[test]
+fn a_name_cut_for_room_drops_its_note_first() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let division = t.who("division", "Division").pinned().id();
+    let medals = t.figure("medals", "Medals", Format::Integer).id();
+    t.sort(medals, Direction::Descending);
+    t.row("a").who(division, Who::named("6. Kavallerie-Division").note(".REAL")).value(medals, known(2));
+    let m = t.build().unwrap().into_model();
+    for w in [420.0, 260.0, 200.0, 160.0] {
+        let l = draw(&kit, &m, None, &TableState::default(), body(w, 200.0)).layout;
+        let drawn = texts(l.placed(&RowKey::from("a")).unwrap());
+        let name = drawn.iter().find(|t| t.starts_with('6'));
+        if name.is_some_and(|n| n.ends_with('\u{2026}')) {
+            assert!(!drawn.iter().any(|t| t.contains("REAL")), "at {w} px the name is cut but its note is drawn: {drawn:?}");
+        }
+    }
+}

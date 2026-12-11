@@ -544,12 +544,14 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         return format!("{}, {}", f.drawn, sub.drawn);
     }
     cc.partial |= flag_only;
+    let whole = !flag_only && cc.cx.text.width(&f.drawn, &cc.cx.ty(role)) <= right - x;
     let end = if flag_only { x } else { cc.left_text(x, &f.drawn, role, ink, right - x) };
     let mut printed = f.drawn.clone();
     if let Some(n) = note {
         let ink = cc.secondary();
         let s = if who.is_some() { format!(" \u{b7} {}", n.text().drawn) } else { format!(" {}", n.text().drawn) };
-        if !flag_only {
+        cc.partial |= !whole;
+        if whole {
             cc.left_text(end, &s, st.note_font, ink, right - end);
             cc.shown(Field::Note, Shown::Exact);
         }
