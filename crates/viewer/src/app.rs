@@ -573,18 +573,6 @@ pub(crate) enum MapHit {
     Blocked,
 }
 
-fn scaled_tooltip(position: viewer_native_gui::tooltip_state::TooltipPosition, combat::TextScale(scale): combat::TextScale) -> viewer_native_gui::tooltip_state::TooltipPosition {
-    use viewer_native_gui::tooltip_state::{Explicit, TooltipPosition};
-    let at = |point: [f32; 2]| point.map(|value| value / scale);
-    TooltipPosition {
-        point: at(position.point),
-        anchor: position.anchor.map(|anchor| match anchor {
-            Explicit::NavalWindow(rect) => Explicit::NavalWindow(rect.map(|value| value / scale)),
-            Explicit::At { at: point, below } => Explicit::At { at: at(point), below },
-        }),
-    }
-}
-
 fn prepared_naval_tooltip(
     report: &CounterReport,
     target: Option<MapHit>,
@@ -6896,12 +6884,12 @@ impl Viewer {
                         ),
                 );
                 let first = additions.quads.len();
+                let view = self.text_scale.tooltip(anchor, extent);
                 let refused = match self.prepared_overlay.as_ref() {
-                    Some(prepared) => prepared.draw_tooltip(&now, &mut additions, text, scaled_tooltip(anchor, self.text_scale), extent.map(|side| side / self.text_scale.0), animation_time).map_err(|error| error.to_string())?,
+                    Some(prepared) => prepared.draw_tooltip(&now, &mut additions, text, view.position, view.extent, animation_time).map_err(|error| error.to_string())?,
                     None => [("the overlay is not laid out yet".to_owned(), 1)].into_iter().collect(),
                 };
-                if self.text_scale != combat::TextScale::default() {
-                    let zoom = viewer_native_gui::sprites::Zoom { pivot: [0.0; 2], scale: self.text_scale.0, shift: [0.0; 2] };
+                if let Some(zoom) = view.zoom {
                     additions.quads[first..].iter_mut().for_each(|quad| quad.zoom = Some(zoom));
                 }
                 self.shown_tooltip = (refused.is_empty()

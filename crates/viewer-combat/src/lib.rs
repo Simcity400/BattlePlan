@@ -207,6 +207,30 @@ impl Default for TextScale {
     }
 }
 
+pub struct TooltipView {
+    pub position: TooltipPosition,
+    pub extent: [f32; 2],
+    pub zoom: Option<viewer_native_gui::sprites::Zoom>,
+}
+
+impl TextScale {
+    pub fn tooltip(self, position: TooltipPosition, extent: [f32; 2]) -> TooltipView {
+        let Self(scale) = self;
+        let at = |point: [f32; 2]| point.map(|value| value / scale);
+        TooltipView {
+            position: TooltipPosition {
+                point: at(position.point),
+                anchor: position.anchor.map(|anchor| match anchor {
+                    Explicit::NavalWindow(rect) => Explicit::NavalWindow(rect.map(|value| value / scale)),
+                    Explicit::At { at: point, below } => Explicit::At { at: at(point), below },
+                }),
+            },
+            extent: at(extent),
+            zoom: (scale != 1.0).then_some(viewer_native_gui::sprites::Zoom { pivot: [0.0; 2], scale, shift: [0.0; 2] }),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Window {
     air: air_menu::State,
@@ -1581,6 +1605,27 @@ pub fn window_layer(quads: usize) -> u64 {
 mod capture_scope_tests;
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_grown_tooltip_is_laid_out_in_the_view_divided_by_the_factor_and_stays_inside_it_when_drawn() {
+        use super::{Explicit, TextScale, TooltipPosition};
+        let size = [180.0, 60.0];
+        for extent in [[1688.0, 956.0], [1048.0, 676.0], [947.0, 277.0]] {
+            let [w, h] = extent;
+            let pointers = [[2.0, h / 2.0], [w - 2.0, h / 2.0], [w / 2.0, 2.0], [w / 2.0, h - 2.0], [2.0, 2.0], [w - 2.0, h - 2.0], [w / 2.0, h / 2.0]];
+            for scale in [0.75, 1.0, 1.25] {
+                for point in pointers {
+                    for anchor in [None, Some(Explicit::At { at: point, below: false }), Some(Explicit::At { at: point, below: true })] {
+                        let view = TextScale(scale).tooltip(TooltipPosition { point, anchor }, extent);
+                        assert_eq!(view.zoom.map_or(1.0, |zoom| zoom.scale), scale, "drawn at the factor");
+                        let at = view.position.placed(size, view.extent, [0; 4], 0.0);
+                        let [x, y, bw, bh] = view.zoom.map_or([at[0], at[1], size[0], size[1]], |zoom| zoom.rect([at[0], at[1], size[0], size[1]]));
+                        assert!(x >= 0.0 && y >= 0.0 && x + bw <= w + 1e-3 && y + bh <= h + 1e-3, "at {scale} in {extent:?} with the pointer at {point:?} ({anchor:?}) the box {:?} leaves the view", [x, y, bw, bh]);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_window_updates_only_while_its_combat_is_engaged() {
         use std::collections::BTreeMap;
