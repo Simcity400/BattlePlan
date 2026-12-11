@@ -6,12 +6,11 @@ use std::io;
 pub fn sub_units(layers: &ResolvedLayers) -> io::Result<SubUnits> {
     layers
         .retained_product("sub-unit database", 1, &[], |layers| {
-            content_reader_layers::disk_cache::cached_content(
-                layers,
+            layers.cached_content(
                 "combat",
                 "sub_units",
                 1,
-                || read_sub_units(layers),
+                |layers| read_sub_units(layers),
             )
         })
         .map(|units| units.as_ref().clone())

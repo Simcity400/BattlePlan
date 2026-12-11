@@ -48,13 +48,12 @@ impl ProvinceGraph {
             crossings: BTreeMap<(u32, u32), Crossing>,
             geometry: ProvinceGeometry,
         }
-        let cached: CachedGraph = content_reader_layers::disk_cache::load_or_build_serde(
-            layers.cache_dir().as_deref(),
+        let cached: CachedGraph = layers.cached_serde(
             "map",
             "province_graph",
             1,
             key,
-            || {
+            |layers| {
                 let map = engine_map(
                     &layers.read(&files.file("definitions")?)?,
                     &layers.read(&files.file("provinces")?)?,

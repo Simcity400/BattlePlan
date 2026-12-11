@@ -1478,26 +1478,27 @@ fn packed_cache_key(
 }
 
 fn load_packed_localisation(
+    layers: &ResolvedLayers,
     cache_dir: &std::path::Path,
     key: content_reader_layers::disk_cache::Digest,
 ) -> Option<Localisation> {
     let path = content_reader_layers::disk_cache::entry_path(cache_dir, "localisation", "packed");
-    let (arc, offset) =
-        content_reader_layers::disk_cache::read_verified_arc(&path, PACKED_LOC_VERSION, key)?;
-    let (loc, end) = Localisation::from_kept(&arc, offset).ok()?;
-    (end == arc.len()).then_some(loc)
+    layers.cached_entry_at(&path, PACKED_LOC_VERSION, key, |arc, offset| {
+        let (loc, end) = Localisation::from_kept(arc, offset).ok()?;
+        (end == arc.len()).then_some(loc)
+    })
 }
 
 fn save_packed_localisation(
     cache_dir: &std::path::Path,
     key: content_reader_layers::disk_cache::Digest,
+    witnesses: &content_reader_layers::disk_cache::Witnesses,
     loc: &Localisation,
 ) {
     let path = content_reader_layers::disk_cache::entry_path(cache_dir, "localisation", "packed");
     let mut payload = Vec::with_capacity(loc.len() * 48);
     loc.keep(&mut payload);
-    let frame = content_reader_layers::disk_cache::encode_frame(PACKED_LOC_VERSION, key, &payload);
-    content_reader_layers::disk_cache::write_async(path, frame);
+    content_reader_layers::disk_cache::write_witnessed(path, PACKED_LOC_VERSION, key, witnesses, &payload);
 }
 
 pub fn read_cached(
@@ -1516,11 +1517,12 @@ pub fn read_cached(
         && !layers.shows_visual_mods();
     let packed_key = use_packed.then(|| packed_cache_key(&context, build, language));
     if let Some(key) = packed_key {
-        if let Some(hit) = load_packed_localisation(cache_dir, key) {
+        if let Some(hit) = load_packed_localisation(layers, cache_dir, key) {
             return Ok(hit);
         }
-        let packed = read(layers, language)?.packed()?;
-        save_packed_localisation(cache_dir, key, &packed);
+        let (built, witnesses) = layers.witnessed(|layers| read(layers, language));
+        let packed = built?.packed()?;
+        save_packed_localisation(cache_dir, key, &witnesses, &packed);
         return Ok(packed);
     }
     let path = cache_dir.join(format!("localisation-{language}-{program}.bin"));

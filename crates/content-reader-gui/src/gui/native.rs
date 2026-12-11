@@ -1860,7 +1860,6 @@ pub fn read_layers_kept_at(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::R
 }
 
 fn read_layers_kept_with(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Result<Guis> {
-    let cache_dir = layers.cache_dir();
     let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
     hasher.update_str("gui_windows_kept/v1");
     hasher.update_fixed(&layers.context_digest());
@@ -1868,15 +1867,15 @@ fn read_layers_kept_with(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Res
     hasher.update_u32(viewport[1] as u32);
     let key = hasher.finish();
     let cache_name = format!("windows_{}x{}", viewport[0], viewport[1]);
-    if let Some(cache_dir) = &cache_dir {
-        let path = content_reader_layers::disk_cache::entry_path(cache_dir, "gui", &cache_name);
-        if let Some(payload) = content_reader_layers::disk_cache::read_verified(&path, 1, key)
-            && let Some(guis) = Guis::from_kept_bytes(Arc::new(payload))
-        {
-            return Ok(guis);
-        }
+    if let Some(guis) = layers.cached_entry("gui", &cache_name, 1, key, |bytes, at| {
+        Guis::from_kept_bytes(Arc::new(bytes[at..].to_vec()))
+    }) {
+        return Ok(guis);
     }
-    let definitions = layers.product("GUI definitions before inheritance", 1, &[], read_layer_definitions)?;
+    let (definitions, witnesses) = layers.witnessed(|layers| {
+        layers.product("GUI definitions before inheritance", 1, &[], read_layer_definitions)
+    });
+    let definitions = definitions?;
     let mut files = definitions.as_ref().clone();
     let mut tested = inherit::Viewport::new(Some(viewport));
     if let Some((path, gui)) = files.first_mut()
@@ -1891,15 +1890,13 @@ fn read_layers_kept_with(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Res
     let mut guis = Guis::new(files);
     guis.needs_viewport = tested.needed;
     guis.viewport = Some(tested.comparisons);
-    if let Some(cache_dir) = cache_dir {
-        let path = content_reader_layers::disk_cache::entry_path(&cache_dir, "gui", &cache_name);
+    if let Some(path) = layers.cache_entry_path("gui", &cache_name) {
         let guis_clone = guis.clone();
         let _ = std::thread::Builder::new()
             .name("gui windows cache encode".into())
             .spawn(move || {
                 if let Some(payload) = guis_clone.to_kept_bytes() {
-                    let frame = content_reader_layers::disk_cache::encode_frame(1, key, &payload);
-                    content_reader_layers::disk_cache::write_async(path, frame);
+                    content_reader_layers::disk_cache::write_witnessed(path, 1, key, &witnesses, &payload);
                 }
             });
     }

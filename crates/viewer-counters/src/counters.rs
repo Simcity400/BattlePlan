@@ -632,13 +632,12 @@ impl CounterContent {
             let h_geo = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
                 let _s = viewer_runtime::load_record::stage("counters.geo");
                 layers.retained_product("counter-geo-v3", 1, &geo_key.0, |layers| {
-                    let wire = content_reader_layers::disk_cache::load_or_build_serde(
-                        layers.cache_dir().as_deref(),
+                    let wire = layers.cached_serde(
                         "counters",
                         "geo",
                         COUNTER_GEO_CACHE_VERSION,
                         geo_key,
-                        || {
+                        |layers| {
                             let built = build_counter_geo(
                                 products, layers, artwork, map, defines, &provinces, offsets,
                             )?;

@@ -51,13 +51,12 @@ impl KeyNameProducts {
         hasher.update_str("key_name_products/v1");
         hasher.update_fixed(&layers.context_digest());
         let key = hasher.finish();
-        let wire = content_reader_layers::disk_cache::load_or_build_serde(
-            layers.cache_dir().as_deref(),
+        let wire = layers.cached_serde(
             "key-names",
             "products",
             1,
             key,
-            || {
+            |layers| {
                 let built = Self::read_uncached(layers)?;
                 Ok(CachedKeyNameProducts {
                     names: built.names,
