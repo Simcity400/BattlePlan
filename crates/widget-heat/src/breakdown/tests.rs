@@ -420,7 +420,7 @@ fn a_row_keyed_by_its_swatch_draws_no_category_picture_and_a_country_keeps_its_f
 }
 
 #[test]
-fn a_part_list_shows_every_countrys_name_whole_or_every_flag_alone() {
+fn a_part_list_keeps_a_word_of_every_country_name_beside_its_flag() {
     let kit = Kit::new();
     let flag = |tag: &str| widget_core::Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
     let mut b = BreakdownBuilder::new(10, Form::Parts, "Used", Format::Integer);
@@ -439,11 +439,16 @@ fn a_part_list_shows_every_countrys_name_whole_or_every_flag_alone() {
             }).filter(|t| t.chars().any(char::is_alphabetic)).collect()
         };
         let (ita, boh) = (name("ita"), name("boh"));
+        let long = "Grand Duchy of the Western Marches and Isles";
         assert_eq!(ita.is_empty(), boh.is_empty(), "at {w} one part is named and another shows its flag alone: {ita:?} {boh:?}");
-        assert!(boh.is_empty() || boh == "Grand Duchy of the Western Marches and Isles", "at {w} a name beside a flag is whole: {boh:?}");
-        bare += usize::from(ita.is_empty());
+        if !ita.is_empty() {
+            assert_eq!(ita, "Vessin", "at {w} a name that fits stays whole");
+            let kept = boh.trim_end_matches('\u{2026}');
+            assert!(boh == long || (boh.ends_with('\u{2026}') && long.starts_with(&format!("{kept} "))), "at {w} the long name is whole or cut after a whole word: {boh:?}");
+            bare += usize::from(boh.ends_with('\u{2026}'));
+        }
     }
-    assert!(bare > 0, "a list too narrow for the long name shows Vessin's flag alone too");
+    assert!(bare > 0, "some width shortens the long name rather than dropping every name");
 }
 
 #[test]
@@ -1074,7 +1079,7 @@ fn a_ring_of_one_part_is_one_whole_band_in_its_colour_naming_the_part_whole_in_i
         if w > 500.0 {
             assert_eq!(name, ["Northern Winter", "Campaign"], "at {w}x{h}: the centre names the part whole, on a second line where one is too short");
         } else {
-            assert_eq!(name, ["Northern\u{2026}"], "at {w}x{h}: a centre too small for the whole name cuts it after a whole word");
+            assert_eq!(name, ["Northern", "Winter\u{2026}"], "at {w}x{h}: a centre too small for the whole name keeps the whole words two lines hold");
         }
         assert!(l.list.as_ref().is_some_and(|list| list.rows.len() == 2), "at {w}x{h}: the list still names both parts");
     }

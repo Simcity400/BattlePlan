@@ -46,6 +46,7 @@ fn content() -> FrameContent {
         exported: None,
         expand: None,
         counted: None,
+        campaign: None,
     }
 }
 

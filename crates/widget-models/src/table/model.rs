@@ -184,7 +184,7 @@ impl Look {
             narrow: Narrow::Keep,
             width: Width::Auto,
             grow: kind.grows(),
-            names: kind == Kind::Who,
+            names: matches!(kind, Kind::Who | Kind::Flags),
             icon: None,
             missing: None,
             partial: None,
