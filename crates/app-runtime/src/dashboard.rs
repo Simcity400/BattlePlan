@@ -470,6 +470,34 @@ impl Dashboard {
         self.epoch = self.epoch.wrapping_add(1);
     }
 
+    pub fn set_analytics_updating(&mut self, role: Role, updating: Option<(Option<String>, String)>) {
+        if self.content.as_ref().is_some_and(|content| content.role == role)
+            && let Some(page) = &mut self.page
+        {
+            page.set_analytics_updating(updating.clone());
+        }
+        for part in &mut self.parts {
+            if part.track.role == role {
+                part.page.set_analytics_updating(updating.clone());
+            }
+        }
+    }
+
+    pub fn refresh_not_up_to_date(&mut self, role: Role) -> bool {
+        let mut retried = false;
+        if self.content.as_ref().is_some_and(|content| content.role == role)
+            && let Some(page) = &mut self.page
+        {
+            retried |= page.retry_not_up_to_date();
+        }
+        for part in &mut self.parts {
+            if part.track.role == role {
+                retried |= part.page.retry_not_up_to_date();
+            }
+        }
+        retried
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation
     }

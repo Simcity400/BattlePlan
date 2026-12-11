@@ -635,6 +635,15 @@ impl Builder<'_> {
         if !actions.is_empty() {
             right.push(el(Style { flex_shrink: 0.0, ..row(c.bar_stub_gap) }, Kind::Region(Region::Actions), actions));
         }
+        if let Some(chip) = &bar.updating {
+            let lead = match chip.progress {
+                Some(progress) => el(Style { size: sq(c.bar_ring_size, c.bar_ring_size), flex_shrink: 0.0, ..Default::default() }, Kind::Ring(progress), vec![]),
+                None => self.icon(Icon::Refresh, slot.glyph, Ink::Tint),
+            };
+            let mut chip = self.chip(Ctl::Updating, vec![lead, self.fill_text(&chip.title, slot.font, Ink::Text)]);
+            chip.style.flex_shrink = 0.0;
+            right.push(chip);
+        }
         if let Some(chip) = &bar.exporting {
             let lead = match chip.progress {
                 Some(progress) => el(Style { size: sq(c.bar_ring_size, c.bar_ring_size), flex_shrink: 0.0, ..Default::default() }, Kind::Ring(progress), vec![]),
@@ -1043,6 +1052,7 @@ mod tests {
                 history: Some("Main History".into()),
                 page_actions: if location == Location::Analytics { crate::frame::PageActions::View } else { crate::frame::PageActions::None },
                 aircraft: None,
+                updating: None,
                 exporting: None,
                 agent: None,
                 notices: None,
@@ -1437,6 +1447,17 @@ mod tests {
         let export = l.rect_of(Ctl::ExportPage).expect("export");
         assert!(chip.x0 > speed.x1 && chip.x0 >= export.x1, "the chip sits at the right end of the bar, never beside play: {chip:?} {speed:?}");
         assert!(l.items.iter().any(|p| p.kind == Kind::Ring(0.23)), "with a progress ring");
+    }
+
+    #[test]
+    fn analytics_updating_in_background_shows_its_ring_chip_in_the_right_group() {
+        let mut m = model(Location::Analytics, 3, 3, false);
+        m.bar.updating = Some(crate::frame::UpdatingChip { title: "Updating 45%".into(), spoken: "Updating Analytics · 45%".into(), hover: Some("45 / 100 Hours".into()), progress: Some(0.45) });
+        let l = laid(&m, (1600.0, 900.0), &Scroll::default());
+        let chip = l.rect_of(Ctl::Updating).expect("the updating chip is in the bar");
+        let speed = l.rect_of(Ctl::Speed).expect("speed");
+        assert!(chip.x0 > speed.x1);
+        assert!(l.items.iter().any(|p| p.kind == Kind::Ring(0.45)));
     }
 
     #[test]

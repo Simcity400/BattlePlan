@@ -45,6 +45,7 @@ pub enum Ctl {
     Done,
     DoneMenu,
     Aircraft,
+    Updating,
     Exporting,
     Agent,
     Notices,
@@ -215,6 +216,14 @@ pub fn speed_parts(label: &str) -> (&str, &str) {
 pub use app_base::chrome_host::{AircraftChip, Dot};
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct UpdatingChip {
+    pub title: String,
+    pub spoken: String,
+    pub hover: Option<String>,
+    pub progress: Option<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ExportChip {
     pub title: String,
     pub spoken: String,
@@ -230,6 +239,7 @@ pub struct Bar {
     pub history: Option<String>,
     pub page_actions: PageActions,
     pub aircraft: Option<AircraftChip>,
+    pub updating: Option<UpdatingChip>,
     pub exporting: Option<ExportChip>,
     pub agent: Option<String>,
     pub tools: Option<Tools>,

@@ -14,10 +14,12 @@ pub fn app_name() -> &'static str {
     "BattlePlan"
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct UpdatingRecording {
     pub quantity: String,
     pub hover: Option<String>,
+    pub progress: Option<f32>,
+    pub waiting: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -231,6 +231,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             n.expanded = Some(kit_ui::popover_is_open(ctx, notices_id()));
             n.value = bar.notices.map(|(worst, count)| format!("{count} · {}", severity_name(worst)));
         }),
+        Ctl::Updating => Named::button(bar.updating.as_ref().map_or_else(|| crate::chrome::UPDATING_RECORDING.to_owned(), |chip| chip.spoken.clone())),
         Ctl::Exporting => Named::button(bar.exporting.as_ref().map_or_else(|| SHOW_EXPORT.to_owned(), |chip| chip.spoken.clone())),
         Ctl::Agent => Named::button(AGENT_CHIP).with(|n| n.value = bar.agent.as_ref().map(|agent| format!("{agent} is controlling BattlePlan"))),
         Ctl::Aircraft => match &bar.aircraft {
@@ -557,6 +558,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         let opened = (ctl == Ctl::More && laid.aircraft_folded && flying) || (ctl == Ctl::Aircraft && flying);
         let tip = match ctl {
             Ctl::Aircraft => model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()),
+            Ctl::Updating => model.bar.updating.as_ref().and_then(|chip| chip.hover.clone()).or_else(|| Some(crate::chrome::UPDATING_RECORDING.to_owned())),
             Ctl::Exporting => Some(SHOW_EXPORT.to_owned()),
             Ctl::Agent => model.bar.agent.as_ref().map(|agent| format!("{agent} is controlling this window. Stop ends its control until BattlePlan restarts.")),
             Ctl::Steps => model.bar.transport.as_ref().zip(look.step_hover.filter(|_| response.hovered())).map(|(t, k)| match &t.steps.missing {

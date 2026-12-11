@@ -1527,6 +1527,26 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
     lines
 }
 
+fn updating_chip(updating: Option<&app_base::ui_types::UpdatingRecording>, open: bool) -> Option<crate::frame::UpdatingChip> {
+    let updating = updating.filter(|_| open)?;
+    let title = match updating.progress {
+        Some(progress) => format!("Updating {}%", (f64::from(progress.clamp(0.0, 1.0)) * 100.0).floor()),
+        None => "Updating".to_owned(),
+    };
+    let spoken = if updating.quantity.is_empty() {
+        UPDATING_RECORDING.to_owned()
+    } else {
+        format!("{UPDATING_RECORDING} · {}", updating.quantity)
+    };
+    let hover = match (updating.quantity.is_empty(), updating.hover.as_deref()) {
+        (false, Some(detail)) if !detail.is_empty() => Some(format!("{}\n{detail}", updating.quantity)),
+        (false, _) => Some(updating.quantity.clone()),
+        (true, Some(detail)) if !detail.is_empty() => Some(detail.to_owned()),
+        _ => None,
+    };
+    Some(crate::frame::UpdatingChip { title, spoken, hover, progress: updating.progress })
+}
+
 fn export_chip(app: &App) -> Option<crate::frame::ExportChip> {
     if !app.export().behind() {
         return None;
@@ -1762,6 +1782,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         transport,
         page_actions: page_actions(app),
         aircraft: aircraft_chip(shown),
+        updating: updating_chip(shown.updating, !settings_page && open),
         exporting: export_chip(app),
         agent: shown.agent.map(str::to_owned),
         tools: frame_tools(shown),

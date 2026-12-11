@@ -162,22 +162,21 @@ fn notices(recorded: &Recorded) -> Vec<Notice> {
         replay_recording::control::ControlRecord::EventLoss { after_hour, hour, .. } => Some(Notice::EventLoss { after: after_hour, hour }),
         _ => None,
     }));
-    notices.extend(analytics(&recorded.views).map(|detail| Notice::Analytics { detail: detail.to_owned() }));
+    notices.extend(analytics_notice(&recorded.views).map(|detail| Notice::Analytics { detail: detail.to_owned() }));
     notices
 }
 
 pub const ANALYTICS_UPDATING: &str = "BattlePlan is bringing this recording's analytics up to date in the background.";
+pub const ANALYTICS_WAITING: &str = "Another BattlePlan window is bringing this recording's analytics up to date.";
 pub const ANALYTICS_STALE: &str = "This recording's analytics are not up to date yet. Opening it in BattlePlan brings them up to date.";
 pub const ANALYTICS_THIS_SESSION: &str = "This recording is read-only, so BattlePlan updates its analytics each time it opens. Make the file writable to keep the update.";
 pub const ANALYTICS_STILL_RECORDING: &str = "This recording is still open for recording, so BattlePlan has not updated its analytics, and views that need them say so. They update when it is opened after the recorder has finished it.";
 pub const ANALYTICS_NOT_UPDATED: &str = "BattlePlan could not update this recording's analytics, so views that need them say so. Opening it again tries once more.";
 
-fn analytics(views: &replay::campaign::recorded::Views) -> Option<&'static str> {
+pub fn analytics_notice(views: &replay::campaign::recorded::Views) -> Option<&'static str> {
     use replay::campaign::recorded::Views;
     match views {
-        Views::Current => None,
-        Views::Updating => Some(ANALYTICS_UPDATING),
-        Views::Stale { .. } => Some(ANALYTICS_STALE),
+        Views::Current | Views::Updating | Views::Stale { .. } => None,
         Views::ThisSession => Some(ANALYTICS_THIS_SESSION),
         Views::StillRecording => Some(ANALYTICS_STILL_RECORDING),
         Views::NotUpdated(_) => Some(ANALYTICS_NOT_UPDATED),
