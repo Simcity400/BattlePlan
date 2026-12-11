@@ -43,7 +43,7 @@ pub const COLUMNS: [ColumnSpec; 14] = [PARENT, NAME, ART, RANK, COUNTRY, FLAG, T
 
 pub static LEADERS: Descriptor = Descriptor {
     name: "land.leaders",
-    version: 1,
+    version: 2,
     title: "Commanders by country",
     shape: Shape::Table,
     key: "A commander's row is keyed by its recorded leader reference; each trait it holds is a row keyed by that reference and the trait's place in its list, with the commander's key as its parent. One commander row for every army (or navy) leader of a country the recording names, that is not a captured army leader and whose visibility needs no scripted condition, or that commands a formation (the game shows no hidden commander at the head of an army)",

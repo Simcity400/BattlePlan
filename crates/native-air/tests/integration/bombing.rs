@@ -193,7 +193,7 @@ fn bombing_dataset_accumulates_taken_and_dealt_with_names_unsupported_unattribut
     assert_eq!(cell(t5, "QRR#0/building:zq_airstrip/state:42", parts::NAME.key), &Cell::Text(TextValue::Known(Text::new("Southvale").unwrap())));
 
     assert!(taken[&6].missing.as_deref().is_some_and(|why| why.contains("Bombing damage is")));
-    let in_part = format!("May miss anything in an hour read only in part on {}", format_day(6));
+    let in_part = format!("An hour on {} was read only in part, so anything in it may not be counted", format_day(6));
     assert!(matches!(
         cell(&taken[&7], "QRR#0", parts::VALUE),
         Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().starts_with(&in_part)
@@ -205,7 +205,7 @@ fn bombing_dataset_accumulates_taken_and_dealt_with_names_unsupported_unattribut
     );
 
     assert!(taken[&8].missing.is_some());
-    let both = format!("May miss anything in an hour not recorded on {}; {in_part}", format_day(8));
+    let both = format!("An hour on {} was not recorded, so anything in it is not counted. {in_part}", format_day(8));
     let (Cell::Value(Value::Partial { value: before, .. }), Cell::Value(Value::Partial { value: after, reason, bound: Bound::AtLeast })) = (cell(&taken[&7], "QRR#0", parts::VALUE), cell(&taken[&9], "QRR#0", parts::VALUE)) else {
         panic!("the damage after the gap is not a lower bound: {:?}", cell(&taken[&9], "QRR#0", parts::VALUE));
     };
@@ -251,7 +251,7 @@ fn bombing_after_a_load_at_the_parents_last_hour_says_it_may_miss_what_was_done_
     next.import(&records).expect("the new run's fold takes the hand-over");
     next.joined(dataset::fold::Seam { last: 2, first: 2, handed: 1 });
     fed(&mut next, 1, 2..=4);
-    let paused = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", format_day(2));
+    let paused = format!("Anything in the hour of the load on {}, or done while the game was paused there, was not recorded", format_day(2));
     assert_eq!(
         cell(next.shown(), "KRR#0", parts::VALUE),
         &Cell::Value(Value::partial(Fixed::new(25_000_000, 7).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)),
@@ -297,7 +297,7 @@ fn bombing_handed_the_parents_reading_of_the_load_hour_counts_it_and_may_miss_on
     next.import(&records).expect("the new run's fold takes the hand-over");
     next.joined(dataset::fold::Seam { last: 2, first: 2, handed: 2 });
     fed(&mut next, 1, 2..=4);
-    let paused = format!("May miss anything done while the game was paused at the load on {}", format_day(2));
+    let paused = format!("Anything done while the game was paused at the load on {} was not recorded", format_day(2));
     assert_eq!(
         cell(next.shown(), "KRR#0", parts::VALUE),
         &Cell::Value(Value::partial(Fixed::new(30_000_000, 7).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)),

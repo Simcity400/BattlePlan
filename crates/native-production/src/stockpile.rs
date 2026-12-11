@@ -35,7 +35,7 @@ const COLUMNS: [ColumnSpec; 6] = [NAME, ART, STORED, PRODUCED, NEED, BALANCE];
 
 pub static STOCKPILE: Descriptor = Descriptor {
     name: "production.stockpile",
-    version: 3,
+    version: 4,
     title: "Equipment stockpile",
     shape: Shape::Table,
     key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token); the companion series is keyed by (slot << 32) | token and holds units stored in hundred-thousandths",
@@ -96,7 +96,7 @@ const NEED_UNAVAILABLE: &str = "Need unavailable.";
 const UNTYPED_HOLDS: &str = "Designs with no recorded type hold or make some of this; its total may miss them.";
 const STOCK_UNRECORDED: &str = "A design's stock was not recorded at this hour.";
 const NON_POSITIVE_COST: &str = "A line making it has no positive cost, so its output a day is unknown.";
-const TYPE_NOT_RECORDED: &str = "Equipment type not recorded";
+const TYPE_NOT_RECORDED: &str = "Equipment Type Not Recorded";
 const TOO_LARGE: &str = "The figure is too large to show";
 const UNPLACED: &str = "Some stockpile entries could not be placed on a country because no tag holds their country at this hour";
 

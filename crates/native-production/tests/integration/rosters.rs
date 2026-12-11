@@ -478,7 +478,7 @@ fn a_production_lines_output_carries_across_a_load() {
     let row_a = format!("KQA#0/{LINE_A}");
     let row_b = format!("KQA#0/{LINE_B}");
     assert_eq!(cell(&by_hour[&2], &row_a, lines::PRODUCED.key), &Cell::Value(Value::known(Fixed::from(450))));
-    let first_hour = format!("May miss anything in an hour read only in part on {}", widget_data::date::format_day(3));
+    let first_hour = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(3));
     assert_eq!(
         cell(&by_hour[&5], &row_a, lines::PRODUCED.key),
         &Cell::Value(Value::partial(Fixed::from(470), dataset::rows::reason(&first_hour), Bound::AtLeast)),
@@ -770,7 +770,7 @@ fn a_lines_output_handed_the_parents_reading_of_the_load_hour_counts_it() {
         cell(&state, &format!("KQA#0/{LINE_A}"), lines::PRODUCED.key).clone()
     };
     assert_eq!(produced(4), Cell::Value(Value::known(Fixed::from(100))), "handed the parent's reading of the hour of the load, the line's units count every hour an unbroken run would");
-    let load_hour = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", widget_data::date::format_day(4));
+    let load_hour = format!("Anything in the hour of the load on {}, or done while the game was paused there, was not recorded", widget_data::date::format_day(4));
     assert_eq!(
         produced(3),
         Cell::Value(Value::partial(Fixed::from(90), dataset::rows::reason(&load_hour), widget_data::Bound::AtLeast)),

@@ -454,7 +454,7 @@ fn produced_models_handed_the_parents_reading_of_the_load_hour_count_it() {
     let (taken, before) = (at(4), at(3));
     assert_eq!(units(&taken), (Some(100), None), "handed the parent's reading of the hour of the load, the branch counts every hour an unbroken run would");
     assert_eq!(units(&before), (Some(90), Some(ProducedUnknown::MissedAtLoad)), "handed the hour before, the run counts again from zero and misses what the parent counted in the hour of the load, so the total is a lower bound");
-    let load_hour = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", widget_data::date::format_day(4));
+    let load_hour = format!("Anything in the hour of the load on {}, or done while the game was paused there, was not recorded", widget_data::date::format_day(4));
     assert!(matches!(flags(&before), Some(widget_data::Value::Partial { reason, .. }) if reason.as_str() == load_hour), "the country row names that load: {:?}", flags(&before));
     assert!(matches!(flags(&taken), Some(widget_data::Value::Known(_))), "and says nothing when nothing was missed");
 }

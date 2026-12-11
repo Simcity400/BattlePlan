@@ -244,7 +244,7 @@ fn aces_dataset_tracks_wings_designs_first_seen_deaths_refusals_rekey_and_gap() 
     assert_eq!(cell(h0, "ace#101", SINCE.key), &Cell::Value(Value::known(Fixed::from(0))));
     assert_eq!(cell(h0, "ace#101", STATUS.key), &Cell::Text(TextValue::Known(Text::new("Alive").unwrap())));
     assert_eq!(cell(h0, "ace#101", KILLER.key), &Cell::Empty);
-    assert_eq!(cell(h0, "ace#102", WING.key), &Cell::Text(TextValue::Known(Text::new("No wing").unwrap())));
+    assert_eq!(cell(h0, "ace#102", WING.key), &Cell::Text(TextValue::Known(Text::new("No Wing").unwrap())));
     assert_eq!(cell(h0, "ace#102", AIRCRAFT.key), &Cell::Text(TextValue::Known(Text::new("None").unwrap())));
 
     let h3 = &by_hour[&3];

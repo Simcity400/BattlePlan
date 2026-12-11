@@ -34,7 +34,7 @@ pub const COLUMNS: [ColumnSpec; 9] = [OWNER, PART, PARENT, NAME, PAINT, ART, TAK
 
 pub static CASUALTY_BREAKDOWN: Descriptor = Descriptor {
     name: "wars.casualty-breakdown",
-    version: 2,
+    version: 3,
     title: "Casualties breakdown",
     shape: Shape::Table,
     key: "A parts table per witnessed country identity (owner TAG#slot while live, or TAG#slot@last when departed): whole row, level-1 war rows (hour.number for a war of the recording client's war overview, own:hour.number for a war of the owning country's own war overview, numbered per owner, ~war:not-read, or ~unread), and level-2 attacking-enemy rows under each war; plus a ~status sentinel row when CasualtyTotals is incomplete or CasualtyLifetimes is truncated",
@@ -90,7 +90,7 @@ pub const OWN_WAR: &str = "Grouped as this country's own war overview groups its
 const OWN_UNNAMED: &str = "The game names a war only in the recording country's war overview, and this war is not in it";
 const NOT_READ_NAME: &str = "Not Recorded";
 const STATUS_OWNER: &str = "~status";
-const STATUS_NAME: &str = "Casualties status";
+const STATUS_NAME: &str = "Casualties Status";
 pub const READ_IN_PART: &str = "The game's war casualty list was read only in part";
 pub const COUNTER_NOT_RECORDED: &str = "A war relation's casualties were not recorded at this hour";
 pub const ENDED_NOT_RECORDED: &str = "An ended war relation's final casualties were not recorded";
@@ -365,7 +365,7 @@ fn parts_cells(
 fn war_name(key: &str) -> TextValue {
     match key {
         WAR_NOT_READ => known_text(NOT_READ_NAME),
-        WAR_UNREAD => known_text("Unread war relations"),
+        WAR_UNREAD => known_text("Unread War Relations"),
         own if own.starts_with(OWN_PREFIX) => TextValue::NotRecorded(reason(OWN_UNNAMED)),
         _ => TextValue::NotRecorded(reason(NO_WAR_LABEL)),
     }

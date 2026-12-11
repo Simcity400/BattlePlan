@@ -62,7 +62,7 @@ const COLUMNS: [ColumnSpec; 11] = {
 
 pub static POWER_SPENDING: Descriptor = Descriptor {
     name: "politics.power-spending",
-    version: 5,
+    version: 6,
     title: "Power spending",
     shape: Shape::Table,
     key: "A parts table keyed by owner (TAG#slot), category (TAG#slot/category), the kind a category splits into where the recording's content definitions give one (TAG#slot/category/kind: a decision's category, an advisor's idea category) and item (TAG#slot/category/item, or TAG#slot/kind/item under a kind) for cumulative spending since the country's first covered hour in the branch",
@@ -126,7 +126,7 @@ const PAYMENTS_UNCOVERED: &str = "Some payments may be missing";
 const GAIN_NOT_RECORDED: &str = "Some gains were not recorded";
 const LOSS_NOT_RECORDED: &str = "Some losses at the cap were not recorded";
 const GAINS_NEVER_RECORDED: &str = "Gains were not recorded";
-const NOTHING_SPENT: &str = "Nothing spent yet";
+const NOTHING_SPENT: &str = "Nothing Spent Yet";
 pub const MISSED: &str = "Spending in hours the recording missed is not counted";
 const UNPLACED_WHY: &str = "Some power spending could not be placed on a country because who holds a tag is not known at this hour";
 const SERIES_SLOTS: u8 = 10;
