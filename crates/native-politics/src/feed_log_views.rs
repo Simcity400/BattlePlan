@@ -202,13 +202,10 @@ fn int_hour(cell: Option<&Cell>) -> Option<i32> {
     }
 }
 
-pub fn choice_state(cells: &[Cell], hour: i32) -> ChoiceState {
+pub fn choice_state(cells: &[Cell]) -> ChoiceState {
     let resolved = int_hour(cells.get(choice::RESOLVED));
     match (text(&cells[choice::OPTION]), resolved) {
-        (TextValue::NotApplicable(why), _) if why.as_str() == feed_logs::AWAITING => match int_hour(cells.get(choice::EXPIRES)) {
-            Some(due) if feed_logs::past_due(i64::from(due), i64::from(hour)) => ChoiceState::Offers(TextValue::NotRecorded(reason(feed_logs::UNSEEN_END))),
-            due => ChoiceState::Awaiting { due },
-        },
+        (TextValue::NotApplicable(why), _) if why.as_str() == feed_logs::AWAITING => ChoiceState::Awaiting { due: int_hour(cells.get(choice::EXPIRES)) },
         (TextValue::NotApplicable(why), Some(at)) if why.as_str() == feed_logs::EXPIRED => ChoiceState::Expired { at },
         (TextValue::Known(_) | TextValue::Partial { .. }, Some(at)) => ChoiceState::Chosen { at },
         (TextValue::NotRecorded(why), Some(at)) if why.as_str() == feed_logs::NO_OPTION => ChoiceState::Chosen { at },
@@ -437,7 +434,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
         let mut parties = Vec::new();
         parties.extend(who(&labels, &cells[choice::RECEIVER]));
         parties.extend(who(&labels, &cells[choice::SENDER]));
-        let state = choice_state(cells, hour);
+        let state = choice_state(cells);
         let picked = choice_words(&state, text(&cells[choice::OPTION]));
         let timing = |at: i32, what: &str| {
             let days = day_of(at) - day_of(when);

@@ -151,7 +151,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 5,
+    version: 6,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every pending event the recording saw fire for a country, born at its firing; the option chosen is its child row, linked by the game's instance of the pending event",
@@ -1794,17 +1794,15 @@ impl FeedLog {
 }
 
 impl FeedLog {
-    fn lose_track(&mut self, why: &str, lost: impl Fn(u64) -> bool) {
+    fn awaiting(&self) -> Vec<u64> {
+        self.occurrences.iter().filter(|(_, o)| o.card_status == Some(CardStatus::Active) && o.unread.is_none()).map(|(&id, _)| id).collect()
+    }
+
+    fn lose_track(&mut self, why: &str) {
         if self.which != Which::Choices {
             return;
         }
-        let awaiting: Vec<u64> = self
-            .open
-            .iter()
-            .filter(|&(&(generation, _), id)| lost(generation) && self.occurrences.get(id).is_some_and(|o| o.card_status == Some(CardStatus::Active) && o.unread.is_none()))
-            .map(|(_, &id)| id)
-            .collect();
-        for id in awaiting {
+        for id in self.awaiting() {
             if let Some(occurrence) = self.occurrences.get_mut(&id) {
                 occurrence.unread = Some(why.to_owned());
                 occurrence.touched = true;
@@ -1892,8 +1890,6 @@ impl Stream for FeedLog {
         self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
-            let world = self.history.decode_pack(&at.input(CHOICE_HISTORY)).ok().map(|pack| pack.generation);
-            self.lose_track(STOPPED, |generation| Some(generation) != world);
             self.reset();
         }
         self.first.get_or_insert(at.hour);
@@ -1951,7 +1947,7 @@ impl Stream for FeedLog {
 
     fn gap(&mut self, hour: i32, reason: &str) {
         self.out.begin(hour);
-        self.lose_track(&format!("Feed events were not recorded from {}", format_date_time(hour)), |_| true);
+        self.lose_track(&format!("Feed events were not recorded from {}", format_date_time(hour)));
         self.reset();
         self.out.dark(Dark::Gap(Arc::from(reason)));
     }
@@ -2008,6 +2004,29 @@ impl Stream for FeedLog {
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
         self.out.closed(out);
     }
+
+    fn ended(&mut self, hour: i32) -> bool {
+        if self.which != Which::Choices || self.awaiting().is_empty() {
+            return false;
+        }
+        self.keyed.clear();
+        self.out.begin(hour);
+        self.lose_track(STOPPED);
+        true
+    }
+
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        if seam.missed() {
+            return;
+        }
+        let stopped: Vec<u64> = self.occurrences.iter().filter(|(_, o)| o.card_status == Some(CardStatus::Active) && o.unread.as_deref() == Some(STOPPED)).map(|(&id, _)| id).collect();
+        for id in stopped {
+            if let Some(occurrence) = self.occurrences.get_mut(&id) {
+                occurrence.unread = None;
+                occurrence.touched = true;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2055,6 +2074,82 @@ mod tests {
         fn digest(&self, hash: &mut Hasher) {
             hash.update(b"untitled");
         }
+    }
+
+    fn awaiting(log: &mut super::FeedLog, id: u64, due: i64) {
+        let unanswered = super::Unanswered::Awaiting;
+        let mut cells = vec![widget_data::model::Cell::Empty; super::CHOICES.columns.len()];
+        cells[super::choice::EXPIRES] = widget_data::model::Cell::Int(due);
+        log.occurrences.insert(
+            id,
+            super::Occurrence {
+                born: 1,
+                cells,
+                children: Vec::new(),
+                token: None,
+                card_status: Some(game_model::decisions::CardStatus::Active),
+                latest_end: None,
+                has_timer: false,
+                has_active_edge: false,
+                has_selected_edge: false,
+                first_instance: None,
+                instance_mismatch: false,
+                end_lifecycle: None,
+                latest_lifecycle: None,
+                costs: Default::default(),
+                readings: Vec::new(),
+                unread: None,
+                touched: true,
+                index: None,
+                named: dataset::keyed::NameKey::List(vec![dataset::keyed::NameKey::Code(0), unanswered.key(), dataset::keyed::NameKey::Code(0)]),
+            },
+        );
+    }
+
+    fn option(log: &super::FeedLog, id: u64) -> TextValue {
+        match &log.occurrences.get(&id).expect("the occurrence").cells[super::choice::OPTION] {
+            widget_data::model::Cell::Text(text) => text.clone(),
+            other => panic!("the choice is text: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_awaiting_event_the_recording_stops_following_is_not_recorded_and_a_contiguous_carried_run_follows_it_again() {
+        use dataset::Stream;
+        let facts = dataset::Facts::default();
+        let mut log = super::FeedLog::new(super::Which::Choices, &facts);
+        awaiting(&mut log, 0, 1_000);
+        awaiting(&mut log, 1, 1_000);
+        assert!(log.ended(10));
+        let mut bytes = Vec::new();
+        assert!(log.take(&mut bytes), "the run's end writes what it can no longer follow");
+        let amended: Vec<u64> = dataset::log::decode(10, &bytes).unwrap().into_iter().filter_map(|entry| match entry {
+            dataset::log::Entry::Amend(amendment) => Some(amendment.id),
+            _ => None,
+        }).collect();
+        assert_eq!(amended, [0, 1]);
+        assert!(matches!(option(&log, 0), TextValue::NotRecorded(why) if why.as_str() == super::STOPPED), "{:?}", option(&log, 0));
+        log.joined(dataset::fold::Seam { last: 10, first: 11, handed: 10 });
+        log.settle();
+        assert!(matches!(option(&log, 0), TextValue::NotApplicable(why) if why.as_str() == super::AWAITING), "a carried run with no hour missed follows it again");
+        assert!(log.ended(20));
+        assert!(!log.ended(21), "nothing left to follow, nothing written");
+        log.joined(dataset::fold::Seam { last: 20, first: 40, handed: 20 });
+        log.settle();
+        assert!(matches!(option(&log, 0), TextValue::NotRecorded(why) if why.as_str() == super::STOPPED), "hours missed between the runs: it may have been answered unseen");
+    }
+
+    #[test]
+    fn an_awaiting_event_still_held_on_a_day_after_its_due_day_is_not_recorded() {
+        let facts = dataset::Facts::default();
+        let mut log = super::FeedLog::new(super::Which::Choices, &facts);
+        awaiting(&mut log, 0, 30);
+        log.overdue(47);
+        log.settle();
+        assert!(matches!(option(&log, 0), TextValue::NotApplicable(why) if why.as_str() == super::AWAITING), "the game removes it at its first daily check after the due day");
+        log.overdue(48);
+        log.settle();
+        assert!(matches!(option(&log, 0), TextValue::NotRecorded(why) if why.as_str() == super::UNSEEN_END));
     }
 
     #[test]
