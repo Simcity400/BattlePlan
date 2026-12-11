@@ -1059,7 +1059,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         (_, Some(beside)) => beside,
         _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &measured, &state.choices, cx),
     };
-    let fit = if fit_reused { fit } else { names_beside_flags(model, fit, &order, cx) };
+    let fit = if fit_reused { fit } else { names_beside_flags(model, fit, &order, &measured, cx) };
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
     let natural = match feed {
         Some(_) => Natural::size(cx.styles.card.row_max_width, tall),
@@ -1352,15 +1352,26 @@ pub fn view_width(cx: &Ctx<'_>) -> f32 {
     st.glyph_size + st.cell_pad_x + st.cell_pad_x
 }
 
-fn names_beside_flags(model: &TableModel, mut fit: Fit, order: &Ordered, cx: &Ctx<'_>) -> Fit {
+fn names_beside_flags(model: &TableModel, mut fit: Fit, order: &Ordered, drawn: &[usize], cx: &Ctx<'_>) -> Fit {
     let st = &cx.styles.table;
     let tree = fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark);
     for (ci, c) in fit.cols.iter_mut().enumerate() {
-        if model.look(c.column).kind != Kind::Who || !c.names {
+        let kind = model.look(c.column).kind;
+        if !matches!(kind, Kind::Who | Kind::Flags) || !c.names {
             continue;
         }
         let (a, b) = c.inner(st.cell_pad_x);
-        let whole = order.lines.iter().filter(|l| l.is_row()).all(|l| {
+        let shown: std::collections::HashSet<usize> = drawn.iter().copied().collect();
+        if kind == Kind::Flags {
+            c.names = shown.iter().all(|&row| match model.rows.cell(row, c.column) {
+                TableCell::Flags(crate::model::FlagList::Listed(items, _)) if items.len() == 1 => {
+                    items[0].name.text().is_none_or(|t| cx.shows_a_word(t.as_str(), st.name_font, b - a - st.flag_w - st.flag_gap))
+                }
+                _ => true,
+            });
+            continue;
+        }
+        let whole = order.lines.iter().filter(|l| l.is_row() && shown.contains(&(l.row as usize))).all(|l| {
             let row = l.row as usize;
             let TableCell::Who(w) = model.rows.cell(row, c.column) else { return true };
             let tag = c.country_who.then(|| fit::country_tag(model, row, w)).flatten();
@@ -1373,7 +1384,7 @@ fn names_beside_flags(model: &TableModel, mut fit: Fit, order: &Ordered, cx: &Ct
             let named = widget_core::format::name_or_tag(value.text().clone(), tag);
             let strong = info.total || model.rows.cell(row, c.column).figure().is_some_and(|f| f.strong);
             let role = if strong { TypeRole::BodyStrong } else { st.name_font };
-            cx.text.width(&named.drawn, &cx.ty(role)) <= b - a - indent - art_w
+            cx.shows_a_word(&named.drawn, role, b - a - indent - art_w)
         });
         c.names = whole;
     }

@@ -315,11 +315,11 @@ fn end_labels_print_compact_figures_keep_names_whole_or_cut_after_a_whole_word_a
         let d = draw(&kit, &flagged, None, &ChartState::default(), step as f32 * 20.0, 320.0);
         let named: Vec<bool> = d.layout.labels.iter().map(|e| e.name.is_some()).collect();
         assert!(named.iter().all(|&n| n == named[0]), "at {} px the end labels choose name or flag one by one: {:?}", step * 20, d.layout.labels.iter().map(|e| (&e.full_name, e.name.as_ref().map(glyphs))).collect::<Vec<_>>());
-        assert!(d.layout.labels.iter().all(|e| e.name.as_ref().is_none_or(|n| glyphs(n) == e.full_name)), "at {} px a name beside a flag is whole: {:?}", step * 20, d.layout.labels.iter().map(|e| (&e.full_name, e.name.as_ref().map(glyphs))).collect::<Vec<_>>());
-        bare += usize::from(named.iter().all(|&n| !n));
+        assert!(d.layout.labels.iter().all(|e| e.name.as_ref().is_none_or(|n| { let t = glyphs(n); let kept = t.trim_end_matches('\u{2026}').to_owned(); t == e.full_name || (t.ends_with('\u{2026}') && e.full_name.starts_with(&format!("{kept} "))) })), "at {} px a name beside a flag is whole or cut after a whole word: {:?}", step * 20, d.layout.labels.iter().map(|e| (&e.full_name, e.name.as_ref().map(glyphs))).collect::<Vec<_>>());
+        bare += usize::from(d.layout.labels.iter().any(|e| e.name.as_ref().is_some_and(|n| glyphs(n).ends_with('\u{2026}'))));
         named_all += usize::from(named.iter().all(|&n| n));
     }
-    assert!(bare > 0 && named_all > 0, "a width too narrow for the long name shows Vessin's flag alone too, and a wide one names both: {bare} {named_all}");
+    assert!(bare > 0 && named_all > 0, "a long end label is shortened after whole words beside a short one kept whole, rather than both dropped: {bare} {named_all}");
 
     let mut b = TimeChartBuilder::share(H1936, play, "Popularity", Format::Integer);
     b.line("F", who("Fascist", 0)).reading(play, known(64));

@@ -609,7 +609,7 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    fn loading(&self) -> bool {
+    pub fn loading(&self) -> bool {
         matches!(self.body, Body::Loading { .. } | Body::UpdatingAnalytics { .. }) || self.model.is_none() && self.body.shows_picture()
     }
 
@@ -724,6 +724,7 @@ impl<F: Family> Panel<F> {
         }
         self.ensure_zoom(cx);
         self.out.begin();
+        self.out.b.bind(&self.scene);
         let loading = Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: false };
         let shows = {
             let state_body = if self.model.is_none() && self.body.shows_picture() { &loading } else { &self.body };

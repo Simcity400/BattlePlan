@@ -341,13 +341,15 @@ fn a_narrow_lane_name_shows_whole_or_cut_after_a_whole_word_and_never_inside_one
     for w in [520.0, 360.0, 300.0, 280.0, 250.0, 220.0, 200.0, 180.0] {
         let d = draw::<HeatLanes>(&kit, &flagged, None, &LanesState::default(), body(w, 220.0));
         let named: Vec<String> = d.layout.visible.iter().filter_map(|p| p.name.as_ref()).map(|(_, _, t, _)| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()).collect();
+        let long = "Grand Duchy of the Western Marches and the Northern Coastal Isles";
         for t in &named {
-            assert!(t.is_empty() || t == "Grand Duchy of the Western Marches and the Northern Coastal Isles" || t == "Vessin", "at {w} px a country's name {t:?} is cut where its flag could stand alone");
+            let kept = t.trim_end_matches('\u{2026}');
+            assert!(t.is_empty() || t == long || t == "Vessin" || (t.ends_with('\u{2026}') && long.starts_with(&format!("{kept} "))), "at {w} px a country's name {t:?} is whole or cut after a whole word");
         }
         assert!(named.iter().all(String::is_empty) || named.iter().all(|t| !t.is_empty()), "at {w} px one lane is named and another shows its flag alone: {named:?}");
-        bare += usize::from(named.iter().all(String::is_empty));
+        bare += usize::from(named.iter().any(|t| t.ends_with('\u{2026}')));
     }
-    assert!(bare > 0, "some width is too narrow for the long name, so Vessin's flag stands alone with it");
+    assert!(bare > 0, "some width shortens the long name rather than dropping Vessin's with it");
     let tile = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(520.0, 220.0)).layout.geo.name_x1;
     let wide = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(1600.0, 600.0));
     for p in &wide.layout.visible {

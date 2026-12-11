@@ -1774,6 +1774,9 @@ fn a_colour_probe_reads_the_repainted_marks_and_leaves_the_scene_and_its_motion_
     assert_eq!(scene_marks::repainted(&before, &after), vec![scene_marks::Key::of("accent")], "the probe sees the mark painted in the swapped colour");
     assert_eq!(probed.scene().painted(), before, "the live scene comes back");
     assert!(probed.patch() == untouched.patch(), "and nothing it was easing jumps: the pending patch is the one an unprobed panel sends");
+    probed.set_model(widget_core::model::Valid::new(()).unwrap(), None);
+    assert!(probed.rebuild(&live, fading), "the next update after a probe rebuilds the scene that came back");
+    assert_eq!(probed.scene().painted(), before, "and paints it as before");
 }
 
 #[test]

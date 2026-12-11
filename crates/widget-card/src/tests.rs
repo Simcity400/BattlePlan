@@ -1894,3 +1894,64 @@ fn the_badge_level_is_upright_text_centred_on_the_badge_on_whole_pixels_with_its
     assert!((face.0.x + face.1 / 2.0 - (badge.x0 + badge.width() * st.badge_centre_x_ratio)).abs() <= 0.5, "centred on the badge: {face:?} on {badge:?}");
     assert_eq!((shadow.0.x - face.0.x, shadow.0.y - face.0.y), (cx.hairline(), cx.hairline()), "the shadow falls one pixel down and right, as the game's does");
 }
+
+fn row_words(p: &crate::Placed) -> Vec<String> {
+    let g = |t: &scene_marks::ShapedText| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>();
+    p.marks
+        .iter()
+        .flat_map(|m| match m {
+            crate::draw::Mark::Text { text, .. } => vec![g(text)],
+            crate::draw::Mark::Meter(row) => row.marks.iter().filter_map(|mk| match mk {
+                crate::meter::row::Mark::Text { text, .. } => Some(g(text)),
+                _ => None,
+            }).collect(),
+            _ => Vec::new(),
+        })
+        .filter(|t| t.chars().any(char::is_alphabetic))
+        .collect()
+}
+
+fn whole_or_cut(t: &str, names: &[&str]) -> bool {
+    let kept = t.trim_end_matches('\u{2026}');
+    names.contains(&t) || (t.ends_with('\u{2026}') && names.iter().any(|n| n.starts_with(&format!("{kept} "))))
+}
+
+#[test]
+fn card_tiles_and_card_meter_rows_keep_a_word_of_every_name_beside_its_flag() {
+    let kit = Kit::new();
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let long = "Grand Duchy of the Western Marches and Isles";
+    let names = ["Vessin", long];
+    let mut b = CardBuilder::new(HOUR, "Level", percent());
+    for (k, (tag, name)) in [("VES", "Vessin"), ("GDW", long)].into_iter().enumerate() {
+        b.item(&format!("tile:{k}"), text(name)).flag(flag(tag)).look(crate::model::ItemLook::Tile);
+    }
+    let tiles = b.build().unwrap().into_model();
+    let mut b = CardBuilder::new(HOUR, "Level", percent());
+    for (tag, name) in [("VES", "Vessin"), ("GDW", long)] {
+        b.meter(&format!("meter:{tag}"), None, Who::named(name).art(flag(tag)), fraction(450), known(1));
+    }
+    let meters = b.build().unwrap().into_model();
+    let (mut tile_cut, mut meter_cut) = (0, 0);
+    for w in [900.0, 600.0, 420.0, 330.0] {
+        let d = draw(&kit, &tiles, w, 400.0);
+        for k in ["tile:0", "tile:1"] {
+            let said = row_words(placed(&d.layout, k));
+            if d.layout.geo.tile_names.named() {
+                assert!(said.len() == 1 && whole_or_cut(&said[0], &names), "at {w} px tile {k} keeps a word of its name: {said:?}");
+                tile_cut += usize::from(said[0].ends_with('\u{2026}'));
+            }
+        }
+        let d = draw(&kit, &meters, w, 400.0);
+        for k in ["meter:VES", "meter:GDW"] {
+            let said = row_words(placed(&d.layout, k));
+            if d.layout.geo.meter_names.named() {
+                assert!(said.iter().any(|t| whole_or_cut(t, &names)), "at {w} px card meter row {k} keeps a word of its name: {said:?}");
+                meter_cut += usize::from(said.iter().any(|t| t.ends_with('\u{2026}')));
+            }
+        }
+    }
+    assert!(tile_cut > 0 && meter_cut > 0, "a long name is shortened after whole words rather than dropped, in tiles ({tile_cut}) and card meter rows ({meter_cut})");
+    let wide = draw(&kit, &tiles, 900.0, 400.0);
+    assert!(wide.layout.geo.tile_names.named() && row_words(placed(&wide.layout, "tile:0")) == ["Vessin"], "a short tile name stays whole beside a long one");
+}

@@ -204,7 +204,7 @@ fn division_event_status_maps_created_causes_dispositions_and_unknown() {
     assert_eq!(event_status(DivisionEventRow::CREATED, None, None).text().map(|t| t.as_str()), Some(CREATED_LABEL));
     assert_eq!(event_status(DivisionEventRow::LOST, Some(0), Some(Cause::DivisionDestroyed as i64)).text().map(|t| t.as_str()), Some("Destroyed"));
     assert_eq!(event_status(DivisionEventRow::LOST, Some(0), Some(Cause::DivisionOverrun as i64)).text().map(|t| t.as_str()), Some("Overrun"));
-    assert_eq!(event_status(DivisionEventRow::TRANSFER, Some(4), None).text().map(|t| t.as_str()), Some("Volunteer transferred"));
+    assert_eq!(event_status(DivisionEventRow::TRANSFER, Some(4), None).text().map(|t| t.as_str()), Some("Volunteer Transferred"), "a status is a Title Case label");
     assert!(matches!(event_status(DivisionEventRow::VANISHED, None, None), TextValue::NotRecorded(_)));
 }
 
@@ -233,7 +233,7 @@ fn land_division_log_records_events_with_names_places_killers_filtering_blind_an
     let third = &all.rows[1].occurrence;
     assert_eq!(third.born, 8);
     assert_eq!(third.cells[division_log::PLACE].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Zed Uplands"));
-    assert_eq!(third.cells[division_log::EVENT].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Volunteer transferred"));
+    assert_eq!(third.cells[division_log::EVENT].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Volunteer Transferred"), "a status is a Title Case label");
     assert!(matches!(&third.cells[division_log::KILLER], Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("More than one division's removal")));
 
     let second = &all.rows[2].occurrence;

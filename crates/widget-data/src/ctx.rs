@@ -108,21 +108,18 @@ impl<'a> Ctx<'a> {
         fits.checked_sub(1).and_then(|n| cut(ends[n])).or_else(|| first_end(text).filter(|&end| ends.first().is_none_or(|&e| end < e)).and_then(cut))
     }
 
-    pub fn flag_set<'t>(&self, flagged: impl IntoIterator<Item = (&'t str, f32)>, role: TypeRole) -> FlagSet {
-        let style = self.ty(role);
-        FlagSet::all(flagged.into_iter().all(|(name, room)| name.is_empty() || self.text.width(name, &style) <= room))
+    pub fn shows_a_word(&self, name: &str, role: TypeRole, room: f32) -> bool {
+        name.is_empty() || self.fit_words(name, role, room).is_some()
     }
 
-    pub fn flag_set_wrapped<'t>(&self, flagged: impl IntoIterator<Item = (&'t str, f32)>, role: TypeRole, most: usize) -> FlagSet {
-        let style = self.ty(role);
-        FlagSet::all(flagged.into_iter().all(|(name, room)| name.is_empty() || self.text.width(name, &style) <= room || !self.wrap_beside(name, role, room, most, true, FlagSet::Named).is_empty()))
+    pub fn flag_set<'t>(&self, flagged: impl IntoIterator<Item = (&'t str, f32)>, role: TypeRole) -> FlagSet {
+        FlagSet::all(flagged.into_iter().all(|(name, room)| self.shows_a_word(name, role, room)))
     }
 
     pub fn fit_beside(&self, text: &str, role: TypeRole, max_width: f32, flag: bool, set: FlagSet) -> Option<ShapedText> {
         match (flag, set) {
-            (false, _) => self.fit_words(text, role, max_width),
-            (true, FlagSet::Named) => self.fit_entire(text, role, max_width),
             (true, FlagSet::Bare) => None,
+            _ => self.fit_words(text, role, max_width),
         }
     }
 
@@ -246,15 +243,10 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn wrap_beside(&self, text: &str, role: TypeRole, width: f32, most: usize, flag: bool, set: FlagSet) -> Vec<ShapedText> {
-        if !flag {
-            return self.wrap_within(text, role, width, most);
-        }
-        if set == FlagSet::Bare {
+        if flag && set == FlagSet::Bare {
             return Vec::new();
         }
-        let lines = self.wrap_lines(text, role, width, most);
-        let out: Option<Vec<ShapedText>> = lines.iter().map(|l| self.fit_entire(l, role, width)).collect();
-        out.filter(|o| o.len() > 1).unwrap_or_default()
+        self.wrap_within(text, role, width, most)
     }
 
     pub fn wrap(&self, text: &str, role: TypeRole, max_width: f32) -> Vec<ShapedText> {

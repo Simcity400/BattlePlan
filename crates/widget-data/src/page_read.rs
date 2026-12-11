@@ -1,4 +1,3 @@
-use crate::body::Body;
 use crate::date::{Chip, format_chip};
 use crate::frame::TimeChip;
 
@@ -15,9 +14,9 @@ pub struct Waiting {
     pub long: bool,
 }
 
-pub fn awaits(body: &Body, chip: Option<TimeChip>) -> Option<i32> {
-    match (body, chip.map(TimeChip::unwrapped)) {
-        (Body::Loading { .. }, Some(TimeChip::Reading { hour, spinner: true })) => Some(hour),
+pub fn awaits(loading: bool, chip: Option<TimeChip>) -> Option<i32> {
+    match chip.map(TimeChip::unwrapped) {
+        Some(TimeChip::Reading { hour, spinner: true }) if loading => Some(hour),
         _ => None,
     }
 }
@@ -90,6 +89,12 @@ impl PageRead {
         let read = self.asked.iter().filter(|dataset| left.binary_search(dataset).is_err()).count();
         Some(PageNote { title: format_chip(Chip::Reading, self.read.hour), progress: Some((read, self.asked.len())) })
     }
+}
+
+pub fn settle(held: Option<PageRead>, waiting: &[Waiting], bar_taken: bool) -> (Option<PageRead>, Option<PageNote>) {
+    let read = PageRead::step(held, waiting);
+    let note = read.as_ref().filter(|_| !bar_taken).and_then(|read| read.note(waiting));
+    (read, note)
 }
 
 #[cfg(test)]

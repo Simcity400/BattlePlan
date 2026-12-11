@@ -36,7 +36,7 @@ pub const fn country_kind(slot: u64, kind: u64) -> u64 {
 
 pub static DIVISION_LOG: Descriptor = Descriptor {
     name: "land.division-log",
-    version: 3,
+    version: 4,
     title: "Division log",
     shape: Shape::Log,
     key: "One occurrence for every recorded division creation, loss, transfer or disappearance in DivisionEvents, ordered by hour and event key",
@@ -102,7 +102,7 @@ fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
     Box::new(DivisionLog::new(facts))
 }
 
-pub const CREATED_LABEL: &str = "First seen";
+pub const CREATED_LABEL: &str = "First Seen";
 const NO_OWNER: &str = "Division owner was not recorded for this event";
 const NO_PLACE: &str = "Location not recorded";
 const NO_CAUSE: &str = "Removal cause not recorded";
@@ -119,10 +119,10 @@ pub fn event_status(kind: u8, disposition: Option<i64>, cause: Option<i64>) -> T
             Cause::DivisionOverrun => "Overrun",
             Cause::DivisionDeleted => "Removed",
             Cause::DivisionDisbanded => "Disbanded",
-            Cause::DivisionCapitulation => "Removed at capitulation",
-            Cause::DivisionScripted => "Removed by script",
-            Cause::DivisionTemplateRemoved => "Template removed",
-            _ => code.as_str(),
+            Cause::DivisionCapitulation => "Removed At Capitulation",
+            Cause::DivisionScripted => "Removed By Script",
+            Cause::DivisionTemplateRemoved => "Template Removed",
+            _ => "Removed",
         };
         return template::known(label);
     }
@@ -130,9 +130,9 @@ pub fn event_status(kind: u8, disposition: Option<i64>, cause: Option<i64>) -> T
         Some(0) => Some("Lost"),
         Some(1) => Some("Returned"),
         Some(2) => Some("Merged"),
-        Some(3) => Some("HQ transferred"),
-        Some(4) => Some("Volunteer transferred"),
-        Some(5) => Some("Exile transferred"),
+        Some(3) => Some("HQ Transferred"),
+        Some(4) => Some("Volunteer Transferred"),
+        Some(5) => Some("Exile Transferred"),
         _ => None,
     };
     let _ = Disposition::Loss;
