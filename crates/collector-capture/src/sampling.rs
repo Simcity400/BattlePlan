@@ -25,8 +25,6 @@ use collector_primitives::table_capture::grow_capacity;
 use collector_states::{acquisition_states, acquisition_wars};
 #[cfg(test)]
 use engine_native::cunit;
-#[cfg(any(test, feature = "test-support"))]
-use engine_native_memory::memory::CountedMemory;
 #[cfg(test)]
 use engine_native_memory::memory::ReadCounts;
 use engine_native_memory::{
@@ -1791,47 +1789,76 @@ impl Shared {
         if self.acquisition_failed() {
             return None;
         }
-        if self.frames.limit_recovery_blocks() {
-            self.frames.drop_limit();
-            return None;
-        }
         use crate::frame_pool::HourFrame;
+        let finish_free = |index: usize| -> Option<usize> {
+            self.frames.taken(index);
+            self.frame_priority.claim();
+            // SAFETY: This stage owns the installed frame slot.
+            unsafe { self.frame_stage(index, FrameStage::Callback) };
+            if self.frames.len() < crate::frame_pool::AHEAD && !self.at_frame_limit() {
+                self.wake_builder();
+            }
+            if !self.hold_clock(index) {
+                self.return_frame(index, Return::Idle);
+                return None;
+            }
+            if !self.ensure_parked_packs(index) {
+                self.return_frame(index, Return::Idle);
+                return None;
+            }
+            Some(index)
+        };
+        let wait_for_pipeline = || -> Option<usize> {
+            if !self.frames.has_pipeline_work() {
+                return None;
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2_000);
+            while !self.acquisition_failed() && !self.frames.spool_stalled() {
+                // SAFETY: This consumer owns the queue removal for the named pool.
+                if let Some(index) = unsafe { self.frames.pop() } {
+                    return Some(index);
+                }
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() || !self.frames.has_pipeline_work() {
+                    break;
+                }
+                self.frames.wait_for_free(remaining.min(std::time::Duration::from_millis(50)));
+            }
+            None
+        };
         match crate::frame_pool::hour_frame(
             // SAFETY: This consumer owns the queue removal for the named pool.
             unsafe { self.frames.pop() },
             self.frames.spool_stalled(),
             self.at_frame_limit(),
         ) {
-            HourFrame::Free(index) => {
-                self.frames.taken(index);
-                self.frame_priority.claim();
-                // SAFETY: This stage owns the installed frame slot.
-                unsafe { self.frame_stage(index, FrameStage::Callback) };
-                if self.frames.len() < crate::frame_pool::AHEAD && !self.at_frame_limit() {
-                    self.wake_builder();
-                }
-                if !self.hold_clock(index) {
-                    self.return_frame(index, Return::Idle);
-                    return None;
-                }
-                if !self.ensure_parked_packs(index) {
-                    self.return_frame(index, Return::Idle);
-                    return None;
-                }
-                return Some(index);
-            }
+            HourFrame::Free(index) => return finish_free(index),
             HourFrame::DropStalled => {
                 self.frames.drop_stalled();
                 return None;
             }
             HourFrame::DropLimit => {
-                self.frames.drop_limit();
+                if let Some(index) = wait_for_pipeline() {
+                    return finish_free(index);
+                }
+                if self.frames.spool_stalled() {
+                    self.frames.drop_stalled();
+                } else {
+                    self.frames.drop_limit();
+                }
                 return None;
             }
             HourFrame::Grow => {}
         }
         let Some(claim) = self.try_claim_frame_growth() else {
-            self.frames.drop_limit();
+            if let Some(index) = wait_for_pipeline() {
+                return finish_free(index);
+            }
+            if self.frames.spool_stalled() {
+                self.frames.drop_stalled();
+            } else {
+                self.frames.drop_limit();
+            }
             return None;
         };
         self.wake_builder();
@@ -3040,9 +3067,14 @@ pub unsafe extern "system" fn tick(state: usize, commands: usize) {
         collector_timing::hook_timing::enter(collector_timing::hook_timing::Family::Hourly);
     ACTIVE.fetch_add(1, Ordering::SeqCst);
     let shared = unsafe { &*SHARED.load(Ordering::Acquire) };
+    let opened = crate::hourly_admission::HOURLY_ADMISSION.has_opened();
     let recording =
-        shared.recording.load(Ordering::Acquire) && !collector_memory::terminal::failed();
-    let update = crate::capture_point::update_entered();
+        opened && shared.recording.load(Ordering::Acquire) && !collector_memory::terminal::failed();
+    let update = if opened {
+        crate::capture_point::update_entered()
+    } else {
+        crate::capture_point::Update::AfterAccount
+    };
     #[cfg(feature = "worker_sampler")]
     drop(sampler_callback);
     let original_begin = qpc();

@@ -433,6 +433,8 @@ struct Campaign {
     pace: Option<Arc<dyn live::Pace>>,
     cycle_hours: Option<u64>,
     cadence: Option<(Hour, u64)>,
+    defer_compactions: bool,
+    parallel_compression: bool,
     game_saved: Option<Hour>,
 }
 
@@ -484,8 +486,8 @@ impl Campaign {
             let admissions = session_admissions(session_dir)?;
             let (capture, writer, journal) = self.writer.as_mut().expect("opened");
             let capture = *capture;
-            writer.defer_compactions(ended);
-            writer.set_parallel_compression(ended);
+            writer.defer_compactions(ended || self.defer_compactions);
+            writer.set_parallel_compression(ended || self.parallel_compression || self.defer_compactions);
             self.capture_mode = writer.capture_mode().or(self.capture_mode);
             let mut host = SessionHost {
                 session_dir,
@@ -671,6 +673,8 @@ pub struct Live {
     pace: Option<Arc<dyn live::Pace>>,
     cycle_hours: Option<u64>,
     cadence: Option<(Hour, u64)>,
+    defer_compactions: bool,
+    parallel_compression: bool,
 }
 
 impl Live {
@@ -688,6 +692,14 @@ impl Live {
 
     pub fn cadence(&mut self, hours: Hour, bytes: u64) {
         self.cadence = Some((hours, bytes));
+    }
+
+    pub fn defer_compactions(&mut self, defer: bool) {
+        self.defer_compactions = defer;
+    }
+
+    pub fn parallel_compression(&mut self, enabled: bool) {
+        self.parallel_compression = enabled;
     }
 
     pub fn advance(
@@ -713,6 +725,8 @@ impl Live {
             campaign.pace.clone_from(&self.pace);
             campaign.cycle_hours = self.cycle_hours;
             campaign.cadence = self.cadence;
+            campaign.defer_compactions = self.defer_compactions;
+            campaign.parallel_compression = self.parallel_compression;
             if campaign
                 .error
                 .as_ref()

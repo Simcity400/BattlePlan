@@ -1814,6 +1814,14 @@ impl Captured {
         self.intel.country_intel_sample()
     }
 
+    pub fn intel_retry_blocked(&self, table: TableId) -> bool {
+        match table {
+            TableId::OperativeMemberships => !self.intel.operative_storage_truncated(),
+            TableId::AgencyUpgradeLevels => !self.intel.agency_upgrade_storage_truncated(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn take_combat_progress(&mut self) -> combat_progress::Captured {
         std::mem::replace(
             &mut self.combat_progress,

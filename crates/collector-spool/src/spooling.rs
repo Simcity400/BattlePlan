@@ -664,6 +664,7 @@ struct Campaign<B: SegmentBackend = FileBackend, S: Schedule = Unrestricted> {
     intel_shadow: IntelShadow,
     projection_scratch: ProjectionScratch,
     lexical_conversion: LexicalConversionStats,
+    last_daily_retry: Option<(BranchId, TableId, usize)>,
     history_lease: Option<File>,
     columnar: crate::columnar::Columnar,
 }
@@ -734,6 +735,7 @@ impl<S: Schedule> Campaign<FileBackend, S> {
             intel_shadow: IntelShadow::default(),
             projection_scratch: ProjectionScratch::default(),
             lexical_conversion: LexicalConversionStats::default(),
+            last_daily_retry: None,
             history_lease: history_file,
             columnar,
         })
@@ -753,6 +755,7 @@ impl<B: SegmentBackend, S: Schedule> Campaign<B, S> {
         self.sliced_cache.clear();
         self.sliced_owners.fill(None);
         self.sliced_reads.clear();
+        self.last_daily_retry = None;
         self.sliced_branch = None;
         self.country_intel_sample = None;
         self.country_intel_hour = None;
@@ -1939,6 +1942,19 @@ impl<B: SegmentBackend, S: Schedule> Campaign<B, S> {
         }
         Ok(())
     }
+
+    fn daily_retry_stalled(&self, branch: BranchId, table: TableId, input: &TableInput) -> bool {
+        let Some((prev_branch, prev_table, prev_len)) = self.last_daily_retry else {
+            return false;
+        };
+        if prev_branch != branch || prev_table != table {
+            return false;
+        }
+        matches!(
+            input,
+            TableInput::Sampled(TableView::Truncated { rows, .. }) if rows.len() <= prev_len
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1949,9 +1965,20 @@ fn needs_retry(tables: &[TableInput; TABLE_COUNT]) -> bool {
 pub(crate) const RETRY_SLICED: u16 = u16::MAX;
 pub(crate) const RETRY_VALIDATION: u16 = u16::MAX - 1;
 
+#[cfg(test)]
 fn retry_table(tables: &[TableInput; TABLE_COUNT]) -> Option<TableId> {
+    retry_table_with(tables, |_, _| false)
+}
+
+fn retry_table_with(
+    tables: &[TableInput; TABLE_COUNT],
+    suppress: impl Fn(TableId, &TableInput) -> bool,
+) -> Option<TableId> {
     TableId::ALL.into_iter().find(|&table| {
         let input = &tables[table.index()];
+        if suppress(table, input) {
+            return false;
+        }
         match replay_data::cadence::cadence(table) {
             replay_data::cadence::Cadence::Static => !matches!(
                 input,
@@ -3069,7 +3096,23 @@ impl<S: Schedule> Processor<S> {
             captured.extended.fuel_awards(),
             &mut source.tables,
         )?;
-        let retry = retry_table(&source.tables);
+        let retry = retry_table_with(&source.tables, |table, input| {
+            captured.extended.intel_retry_blocked(table)
+                || campaign.daily_retry_stalled(branch, table, input)
+        });
+        campaign.last_daily_retry = retry.and_then(|table| {
+            matches!(
+                replay_data::cadence::cadence(table),
+                replay_data::cadence::Cadence::Daily(_)
+            )
+            .then(|| match &source.tables[table.index()] {
+                TableInput::Sampled(TableView::Truncated { rows, .. }) => {
+                    Some((branch, table, rows.len()))
+                }
+                _ => None,
+            })
+            .flatten()
+        });
         if let Some(table) = retry {
             // SAFETY: The sole spool publishes the retry cause for its own frame.
             unsafe { retry_cause() }.store(
@@ -6922,6 +6965,37 @@ mod tests {
         assert!(!
             // SAFETY: This is the isolated fixture's recovery flag.
             unsafe { shared.force_next() }.load(std::sync::atomic::Ordering::Acquire));
+        let mut tables = TableId::ALL
+            .map(|table| TableInput::Sampled(TableView::Complete(TableRows::empty(table))));
+        tables[TableId::OperativeMemberships.index()] = TableInput::Sampled(TableView::Truncated {
+            rows: TableRows::empty(TableId::OperativeMemberships),
+            missing: 1,
+        });
+        assert_eq!(
+            retry_table_with(&tables, |table, _| table == TableId::OperativeMemberships),
+            None
+        );
+        let (mut campaign, _) = campaign();
+        let branch: BranchId = 1;
+        campaign.last_daily_retry = Some((branch, TableId::OperativeMemberships, 0));
+        assert_eq!(
+            retry_table_with(&tables, |table, input| {
+                campaign.daily_retry_stalled(branch, table, input)
+            }),
+            None
+        );
+        tables[TableId::OperativeMemberships.index()] = TableInput::Sampled(TableView::Truncated {
+            rows: TableRows::OperativeMemberships(vec![
+                replay_data::rows::OperativeMembershipRow::default(),
+            ]),
+            missing: 1,
+        });
+        assert_eq!(
+            retry_table_with(&tables, |table, input| {
+                campaign.daily_retry_stalled(branch, table, input)
+            }),
+            Some(TableId::OperativeMemberships)
+        );
     }
 
     #[test]
@@ -7543,6 +7617,7 @@ mod tests {
                 intel_shadow: IntelShadow::default(),
                 projection_scratch: ProjectionScratch::default(),
                 lexical_conversion: LexicalConversionStats::default(),
+                last_daily_retry: None,
                 history_lease: None,
                 columnar: crate::columnar::Columnar::off(),
             },

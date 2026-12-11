@@ -619,26 +619,53 @@ impl Laying<'_, '_> {
                     }
                     let at = table.key_blocks.iter().position(|block| block.extent.offset >= from).unwrap_or(table.key_blocks.len());
                     let tail = table.key_blocks.split_off(at);
-                    if tail.len() == 1 {
-                        let first = tail[0];
+                    let chunk_len = super::KEY_CHUNK_LEN as u32;
+                    let mut rest_tail = tail.as_slice();
+                    while let Some((first, after)) = rest_tail.split_first() {
+                        if first.count == chunk_len && first.first % chunk_len == 0 {
+                            let extent = self.work(Role::Final, Work::Copy(first.extent));
+                            table.key_blocks.push(KeyBlockEntry { first: first.first, count: first.count, extent });
+                            rest_tail = after;
+                        } else {
+                            break;
+                        }
+                    }
+                    if rest_tail.len() == 1 && rest_tail[0].count <= chunk_len {
+                        let first = rest_tail[0];
                         let role = if usize::try_from(first.extent.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) { Role::Final } else { rest };
                         let extent = self.work(role, Work::Copy(first.extent));
                         table.key_blocks.push(KeyBlockEntry { first: first.first, count: first.count, extent });
-                    } else if let Some(first) = tail.first() {
+                    } else if let Some(first) = rest_tail.first() {
+                        let mut base = first.first;
                         let mut keys = Vec::new();
-                        for block in &tail {
+                        for block in rest_tail {
                             let raw = self.input.section(&block.extent)?;
                             self.decoded(raw.len() as u64);
                             let (start, held) = decode_keys(&raw)?;
-                            if start as usize != first.first as usize + keys.len() {
+                            if start as usize != base as usize + keys.len() {
                                 return Err(Refused::damaged("a key block", format!("starts at ordinal {start}, not where the one before it ends")));
                             }
                             keys.extend(held);
+                            while keys.len() >= super::KEY_CHUNK_LEN {
+                                let take = if base % chunk_len == 0 {
+                                    super::KEY_CHUNK_LEN
+                                } else {
+                                    (chunk_len - (base % chunk_len)) as usize
+                                };
+                                let raw = encode_keys(base, &keys[..take]);
+                                let role = if take == super::KEY_CHUNK_LEN && base % chunk_len == 0 { Role::Final } else { rest };
+                                let extent = self.block(role, raw)?;
+                                table.key_blocks.push(KeyBlockEntry { first: base, count: take as u32, extent });
+                                keys.drain(..take);
+                                base = base.saturating_add(take as u32);
+                            }
                         }
-                        let count = keys.len() as u32;
-                        let raw = encode_keys(first.first, &keys);
-                        let extent = self.block(rest, raw)?;
-                        table.key_blocks.push(KeyBlockEntry { first: first.first, count, extent });
+                        if !keys.is_empty() {
+                            let count = keys.len() as u32;
+                            let raw = encode_keys(base, &keys);
+                            let extent = self.block(rest, raw)?;
+                            table.key_blocks.push(KeyBlockEntry { first: base, count, extent });
+                        }
                     }
                 }
                 Shape::Log => {
@@ -1010,6 +1037,7 @@ impl<S: Sink> FileWriter<S> {
     }
 
     pub fn install(&mut self, mut image: Image) -> io::Result<Option<Revision>> {
+        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("compaction"), engine_allocation::labels::Kind::Seal);
         let (from, dead) = (image.from, image.snapshot.length);
         if !self.at_rest() || self.sink.len() < dead || self.revision < image.snapshot.number {
             return Ok(None);
@@ -1223,6 +1251,7 @@ impl<S: Sink> FileWriter<S> {
     }
 
     pub fn settle(&mut self, chains: &[&str]) -> io::Result<Option<Revision>> {
+        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("compaction"), engine_allocation::labels::Kind::Seal);
         let settled = self.settled()?;
         let Some(moving) = settled.moving else { return Ok(None) };
         if !self.at_rest() || self.named_extent(PENDING).is_some() {

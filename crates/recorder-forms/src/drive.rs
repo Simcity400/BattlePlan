@@ -1,5 +1,8 @@
+use std::fs::{File, OpenOptions};
 use std::io;
-use std::sync::{Arc, OnceLock};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rayon::prelude::*;
 
@@ -13,10 +16,157 @@ use replay_data::rows::TableId;
 
 pub(crate) const GAP: &str = "No session of this branch was recorded at this hour";
 
+const SPILL_MIN_BYTES: usize = 16 * 1024;
+static SPILL_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) struct SpillStore {
+    file: File,
+    next: Mutex<u64>,
+    #[cfg(not(windows))]
+    path: PathBuf,
+}
+
+impl SpillStore {
+    pub(crate) fn new() -> io::Result<Self> {
+        let dir = engine_allocation::spill::room()
+            .map(|room| room.folder().to_path_buf())
+            .unwrap_or_else(std::env::temp_dir);
+        let pid = std::process::id();
+        for _ in 0..16 {
+            let seq = SPILL_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path: PathBuf = dir.join(format!("bp-fold-{pid}-{seq}.tmp"));
+            let mut opts = OpenOptions::new();
+            opts.read(true).write(true).create_new(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+                const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x0000_0100;
+                opts.custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_ATTRIBUTE_TEMPORARY);
+            }
+            match opts.open(&path) {
+                Ok(file) => {
+                    #[cfg(not(windows))]
+                    let _ = std::fs::remove_file(&path);
+                    return Ok(Self {
+                        file,
+                        next: Mutex::new(0),
+                        #[cfg(not(windows))]
+                        path,
+                    });
+                }
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(io::Error::new(io::ErrorKind::AlreadyExists, "could not allocate fold spill file"))
+    }
+
+    pub(crate) fn append(&self, bytes: &[u8]) -> io::Result<(u64, u32)> {
+        let len = u32::try_from(bytes.len()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "spill blob exceeds 4 GiB"))?;
+        let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
+        let offset = *next;
+        write_all_at(&self.file, bytes, offset)?;
+        *next = offset.checked_add(u64::from(len)).ok_or_else(|| io::Error::other("spill file offset overflow"))?;
+        Ok((offset, len))
+    }
+
+    pub(crate) fn read(&self, offset: u64, len: u32) -> io::Result<Vec<u8>> {
+        let mut buf = vec![0u8; len as usize];
+        read_exact_at(&self.file, &mut buf, offset)?;
+        Ok(buf)
+    }
+}
+
+#[cfg(not(windows))]
+impl Drop for SpillStore {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(windows)]
+fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        let written = file.seek_write(buf, offset)?;
+        if written == 0 {
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "short write to fold spill file"));
+        }
+        buf = &buf[written..];
+        offset += written as u64;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        let read = file.seek_read(buf, offset)?;
+        if read == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short read from fold spill file"));
+        }
+        buf = &mut buf[read..];
+        offset += read as u64;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn write_all_at(file: &File, buf: &[u8], offset: u64) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.write_all_at(buf, offset)
+}
+
+#[cfg(not(windows))]
+fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.read_exact_at(buf, offset)
+}
+
+pub(crate) enum FrozenBlob {
+    Memory(Box<[u8]>),
+    Spilled { store: Arc<SpillStore>, offset: u64, len: u32 },
+}
+
+impl FrozenBlob {
+    fn store(compressed: Vec<u8>, spill: Option<&Arc<SpillStore>>) -> Self {
+        if compressed.len() >= SPILL_MIN_BYTES
+            && let Some(store) = spill
+            && let Ok((offset, len)) = store.append(&compressed)
+        {
+            return FrozenBlob::Spilled { store: Arc::clone(store), offset, len };
+        }
+        FrozenBlob::Memory(compressed.into_boxed_slice())
+    }
+
+    pub(crate) fn decompress(&self, raw_len: u32) -> Result<Vec<u8>, String> {
+        match self {
+            FrozenBlob::Memory(compressed) => recording_format::codec::zstd_decompress_exact(compressed, raw_len as usize)
+                .map_err(|why| format!("frozen fold state does not decompress: {why}")),
+            FrozenBlob::Spilled { store, offset, len } => {
+                let compressed = store.read(*offset, *len).map_err(|why| format!("spilled fold state does not read: {why}"))?;
+                recording_format::codec::zstd_decompress_exact(&compressed, raw_len as usize)
+                    .map_err(|why| format!("frozen fold state does not decompress: {why}"))
+            }
+        }
+    }
+
+    pub(crate) fn spill_if_memory(&mut self, spill: &Arc<SpillStore>) {
+        if let FrozenBlob::Memory(compressed) = self
+            && compressed.len() >= SPILL_MIN_BYTES
+            && let Ok((offset, len)) = spill.append(compressed)
+        {
+            *self = FrozenBlob::Spilled { store: Arc::clone(spill), offset, len };
+        }
+    }
+}
+
 pub(crate) enum Folding {
     Chain(Box<dyn Fold>),
     Stream(Box<dyn Stream>),
-    Frozen { raw_len: u32, compressed: Box<[u8]>, next_wake: Option<i32> },
+    Frozen { raw_len: u32, blob: FrozenBlob, next_wake: Option<i32> },
     Off,
 }
 
@@ -49,18 +199,24 @@ impl Folding {
         if next_wake == Some(i32::MIN) {
             return false;
         }
-        self.freeze_with_wake(next_wake, 1024)
+        self.freeze_with_wake(next_wake, 1024, None)
     }
 
-    pub(crate) fn force_freeze(&mut self) -> bool {
-        if matches!(self, Folding::Frozen { .. } | Folding::Off) {
+    pub(crate) fn force_freeze_into(&mut self, spill: Option<&Arc<SpillStore>>) -> bool {
+        if let Folding::Frozen { blob, .. } = self {
+            if let Some(store) = spill {
+                blob.spill_if_memory(store);
+            }
+            return false;
+        }
+        if matches!(self, Folding::Off) {
             return false;
         }
         let next_wake = self.next_wake();
-        self.freeze_with_wake(next_wake, 128)
+        self.freeze_with_wake(next_wake, 128, spill)
     }
 
-    fn freeze_with_wake(&mut self, next_wake: Option<i32>, min_bytes: usize) -> bool {
+    fn freeze_with_wake(&mut self, next_wake: Option<i32>, min_bytes: usize, spill: Option<&Arc<SpillStore>>) -> bool {
         let Some(records) = self.records() else {
             return false;
         };
@@ -76,16 +232,17 @@ impl Folding {
         let Some(compressed) = recording_format::codec::zstd_compress_fast(&w.bytes) else {
             return false;
         };
-        *self = Folding::Frozen { raw_len, compressed: compressed.into_boxed_slice(), next_wake };
+        drop(w);
+        let blob = FrozenBlob::store(compressed, spill);
+        *self = Folding::Frozen { raw_len, blob, next_wake };
         true
     }
 
     pub(crate) fn thaw(&mut self, registration: Registration, instance: &dataset::Instance, facts: &Facts, carry_kept: Option<bool>) -> Result<(), String> {
-        let Folding::Frozen { raw_len, compressed, .. } = self else {
+        let Folding::Frozen { raw_len, blob, .. } = self else {
             return Ok(());
         };
-        let raw = recording_format::codec::zstd_decompress_exact(compressed, *raw_len as usize)
-            .map_err(|why| format!("frozen fold state does not decompress: {why}"))?;
+        let raw = blob.decompress(*raw_len)?;
         let mut r = Reader::new(&raw);
         let records = crate::save::records_of(&mut r).map_err(|why| format!("frozen fold state does not read: {why:?}"))?;
         drop(raw);
@@ -108,8 +265,8 @@ impl Folding {
     }
 
     pub(crate) fn records(&self) -> Option<Vec<(u128, Vec<u8>)>> {
-        if let Folding::Frozen { raw_len, compressed, .. } = self {
-            let raw = recording_format::codec::zstd_decompress_exact(compressed, *raw_len as usize).ok()?;
+        if let Folding::Frozen { raw_len, blob, .. } = self {
+            let raw = blob.decompress(*raw_len).ok()?;
             let mut r = Reader::new(&raw);
             return crate::save::records_of(&mut r).ok();
         }

@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use crate::bits::{Bytes, Out, packed, packed_bytes, plane_bytes, unpack_range};
 use crate::cell::{Cell, ColumnKind, State, Value, reason_of, reason_slot};
-use crate::envelope::{SectionKind, open_section, section};
+use crate::envelope::{SectionKind, open_section};
 use crate::ids::{HOURS_A_DAY, Hour, Ordinal};
 use crate::refused::Refused;
 
@@ -1451,19 +1451,28 @@ impl SnapshotBuilder {
     }
 
     pub fn finish(self) -> Vec<u8> {
-        let mut out = Out::new();
-        out.bytes.reserve(self.lengths.len() * 3 + self.body.len() + 16);
-        out.varint(self.lengths.len() as u64);
+        let mut header = Out::new();
+        header.varint(self.lengths.len() as u64);
         for len in self.lengths {
-            out.varint(len as u64);
+            header.varint(len as u64);
         }
-        out.raw(&self.body.bytes);
-        out.bytes
+        let mut bytes = self.body.bytes;
+        let hdr_len = header.bytes.len();
+        let body_len = bytes.len();
+        bytes.reserve_exact(hdr_len);
+        bytes.resize(body_len + hdr_len, 0);
+        bytes.copy_within(..body_len, hdr_len);
+        bytes[..hdr_len].copy_from_slice(&header.bytes);
+        bytes
     }
 }
 
 pub fn encode_epoch(kind: ColumnKind, first: Hour, last: Hour, keys: usize, snapshot: &[u8], run: &ChangeRun) -> Vec<u8> {
+    let mut run_out = Out::new();
+    run.encode(last, &mut run_out);
     let mut out = Out::new();
+    out.bytes.reserve_exact(1 + 48 + snapshot.len() + run_out.bytes.len());
+    out.u8(SectionKind::Epoch.tag());
     out.u8(kind.tag());
     out.zigzag(i64::from(first));
     out.varint((last - first) as u64);
@@ -1471,8 +1480,29 @@ pub fn encode_epoch(kind: ColumnKind, first: Hour, last: Hour, keys: usize, snap
     out.varint(run.len() as u64);
     out.varint(snapshot.len() as u64);
     out.raw(snapshot);
-    run.encode(last, &mut out);
-    section(SectionKind::Epoch, &out.bytes)
+    out.raw(&run_out.bytes);
+    out.bytes
+}
+
+pub fn encode_epoch_owned(kind: ColumnKind, first: Hour, last: Hour, keys: usize, mut snapshot: Vec<u8>, run: &ChangeRun) -> Vec<u8> {
+    let mut run_out = Out::new();
+    run.encode(last, &mut run_out);
+    let mut header = Out::new();
+    header.u8(SectionKind::Epoch.tag());
+    header.u8(kind.tag());
+    header.zigzag(i64::from(first));
+    header.varint((last - first) as u64);
+    header.varint(keys as u64);
+    header.varint(run.len() as u64);
+    header.varint(snapshot.len() as u64);
+    let hdr_len = header.bytes.len();
+    let snap_len = snapshot.len();
+    snapshot.reserve_exact(hdr_len + run_out.bytes.len());
+    snapshot.resize(snap_len + hdr_len, 0);
+    snapshot.copy_within(..snap_len, hdr_len);
+    snapshot[..hdr_len].copy_from_slice(&header.bytes);
+    snapshot.extend_from_slice(&run_out.bytes);
+    snapshot
 }
 
 pub(crate) fn head_snapshot(raw: &[u8]) -> Result<&[u8], Refused> {
@@ -1489,12 +1519,13 @@ pub(crate) fn head_snapshot(raw: &[u8]) -> Result<&[u8], Refused> {
 pub fn encode_part(kind: ColumnKind, after: Hour, through: Hour, run: &ChangeRun) -> Vec<u8> {
     debug_assert!(run.first() == after, "a part's change run starts after the part before it");
     let mut out = Out::new();
+    out.u8(SectionKind::EpochPart.tag());
     out.u8(kind.tag());
     out.zigzag(i64::from(after));
     out.varint((through - after) as u64);
     out.varint(run.len() as u64);
     run.encode(through, &mut out);
-    section(SectionKind::EpochPart, &out.bytes)
+    out.bytes
 }
 
 pub(crate) struct StoredRun {

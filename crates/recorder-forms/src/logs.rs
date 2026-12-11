@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::Arc;
 
 use dataset::Descriptor;
 use dataset::log::{self, Birth, Child, Entry};
 use dataset::stream::Dark;
 use dataset::stream_out::Light;
 use recording::{AMENDED_CELLS, At, Choices, Generation, Line, Reader as LineReader, Refusal};
-use recording_format::{Cell as FileCell, ColumnKind, FormId, Hour, Key, RecordingFile, RunId, TableId};
+use recording_format::{Cell as FileCell, ColumnKind, FormId, Hour, Key, ReadAt, RecordingFile, RunId, TableId};
 use recording_writer::FormTables;
 use dataset::keyed::{Keyed, NameKey};
 use widget_data::model::{Cell, CodecError, Reader, RowKey, Writer};
@@ -189,16 +190,12 @@ pub(crate) struct Inherited {
 
 struct Inherit {
     given: Inherited,
-    line: Option<(LineReader, Line)>,
+    read_at: Option<Arc<dyn ReadAt + Send + Sync>>,
     amended: BTreeMap<(i32, u64), (Origin, Held)>,
 }
 
 fn refused(refusal: Refusal) -> String {
     format!("{refusal:?}")
-}
-
-pub(crate) fn opened(file: &RecordingFile, parent: RunId) -> Result<(LineReader, Line), String> {
-    opened_cached(None, file, parent)
 }
 
 pub(crate) fn opened_cached(cached: Option<&LineReader>, file: &RecordingFile, parent: RunId) -> Result<(LineReader, Line), String> {
@@ -220,11 +217,13 @@ fn number(cell: Option<&recording::Cell<'static>>) -> Option<i64> {
 
 impl Inherit {
     fn find(&self, born: i32, id: u64) -> Result<Option<(Origin, Vec<(u8, u64)>)>, String> {
-        let Some((reader, line)) = &self.line else { return Err("the earlier session's recording is not open".to_owned()) };
+        let Some(read_at) = &self.read_at else { return Err("the earlier session's recording is not open".to_owned()) };
+        let reader = LineReader::open_with(Arc::clone(read_at), recording::Limits::ASSIGNED, recording::Threads::Inline).map_err(|why| why.to_string())?;
+        let line = reader.line(u64::from(self.given.parent.0), &Choices::default()).map_err(|why| why.to_string())?;
         let at = At { revision: reader.revision(), line: line.id, hour: self.given.read };
         let generation = Generation::new(0);
         let mut batch = reader.batch(&generation);
-        let births = batch.born(line, TableId::Form(self.given.form), born..=born);
+        let births = batch.born(&line, TableId::Form(self.given.form), born..=born);
         let mut answers = batch.run(None);
         let births = answers.take(births).map_err(refused)?;
         drop(answers);
@@ -290,13 +289,13 @@ impl LogWriter {
         }
     }
 
-    pub(crate) fn inherit(&mut self, line: (LineReader, Line), given: Inherited) {
-        self.inherit = Some(Inherit { given, line: Some(line), amended: BTreeMap::new() });
+    pub(crate) fn inherit(&mut self, read_at: Arc<dyn ReadAt + Send + Sync>, given: Inherited) {
+        self.inherit = Some(Inherit { given, read_at: Some(read_at), amended: BTreeMap::new() });
     }
 
     pub(crate) fn reopen(&mut self, file: &RecordingFile) -> Result<(), String> {
         if let Some(inherit) = &mut self.inherit {
-            inherit.line = Some(opened(file, inherit.given.parent)?);
+            inherit.read_at = Some(file.read_at());
         }
         Ok(())
     }
@@ -640,7 +639,7 @@ impl LogWriter {
                 let (occurrence, held) = take_held(r)?;
                 amended.insert(occurrence, (origin, held));
             }
-            Ok(Inherit { given: Inherited { parent, read, form, table }, line: None, amended })
+            Ok(Inherit { given: Inherited { parent, read, form, table }, read_at: None, amended })
         })?;
         self.counts = r.opt(Counts::load)?;
         Ok(())

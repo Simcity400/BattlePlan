@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 #[global_allocator]
-static ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
+static ALLOCATOR: engine_heap::SegmentHeap = engine_heap::SegmentHeap;
 
 fn cli_mode() -> bool {
     if std::env::var_os("BATTLEPLAN_CLI_SHIM").is_some() {
@@ -18,6 +18,7 @@ fn cli_mode() -> bool {
 }
 
 fn main() -> ExitCode {
+    engine_heap::return_freed_memory_promptly();
     if cli_mode() {
         app_shell::console::attach();
         let mut args = std::env::args_os().skip(1).peekable();

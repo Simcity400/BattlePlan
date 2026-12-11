@@ -138,13 +138,13 @@ impl HeldFrame {
 pub(crate) struct Scripted<'a> {
     reader: &'a Reader,
     line: &'a Line,
-    scripting: Result<Scripting<'a>, String>,
+    scripting: Result<Scripting, String>,
     content: OnceLock<Result<ScriptedContent, String>>,
     frame: Option<(u32, HeldFrame)>,
 }
 
 impl<'a> Scripted<'a> {
-    pub(crate) fn new(reader: &'a Reader, line: &'a Line, scripting: Result<Scripting<'a>, String>) -> Self {
+    pub(crate) fn new(reader: &'a Reader, line: &'a Line, scripting: Result<Scripting, String>) -> Self {
         Self { reader, line, scripting, content: OnceLock::new(), frame: None }
     }
 
@@ -166,11 +166,11 @@ impl<'a> Scripted<'a> {
     }
 }
 
-fn content_of<'c>(content: &'c OnceLock<Result<ScriptedContent, String>>, scripting: &Scripting<'_>) -> Result<&'c ScriptedContent, &'c String> {
-    content.get_or_init(|| ScriptedContent::read(Arc::clone(&scripting.content), scripting.language.to_owned())).as_ref()
+fn content_of<'c>(content: &'c OnceLock<Result<ScriptedContent, String>>, scripting: &Scripting) -> Result<&'c ScriptedContent, &'c String> {
+    content.get_or_init(|| ScriptedContent::read(Arc::clone(&scripting.content), scripting.language.clone())).as_ref()
 }
 
-fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting<'_>, content: &ScriptedContent, held: &mut HeldFrame, scope: Scope<'_>, key: &str, text: &str) -> Result<String, String> {
+fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &ScriptedContent, held: &mut HeldFrame, scope: Scope<'_>, key: &str, text: &str) -> Result<String, String> {
     let cache_key: CacheKey = (OwnedScope::from(scope), key.to_owned(), text.to_owned());
     if let Some(cached) = held.cache.get(&cache_key) {
         return cached.result.clone();
@@ -186,7 +186,7 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting<'_>, content: &
         scoped::merge(frame, needed, rows.frame());
         Ok(())
     };
-    let evaluation = Evaluation { localisation: scripting.localisation, content, scope, key, text };
+    let evaluation = Evaluation { localisation: &scripting.localisation, content, scope, key, text };
     let expanded = executable_tables::scope(scripting.tables, || scoped::expand_captured(&mut held.frame, evaluation, &mut read));
     match expanded {
         Ok((result, Some(inputs))) => {

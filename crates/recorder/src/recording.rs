@@ -460,7 +460,6 @@ impl FinalizingAhead {
             stop.clone(),
         );
         let (layers, language) = (content.layers.clone(), content.language.clone());
-        let loc_identity = (content.vanilla_hash, content.dlc.clone(), content.mods.clone());
         let names = Arc::<Mutex<BTreeMap<String, String>>>::default();
         let (published, asked) = (Arc::clone(&names), Arc::new(AtomicBool::new(false)));
         let asking = Arc::clone(&asked);
@@ -520,10 +519,11 @@ impl FinalizingAhead {
                 let facts_ready_flag = Arc::clone(&facts_packing);
                 live.wait_for_facts(facts_packing);
                 live.paced(pace);
-                live.cycle_hours(24 * 60);
-                live.cadence(240, 96 << 20);
+                live.cycle_hours(24 * 90);
+                live.cadence(240, 64 << 20);
                 let mut writing = Duration::ZERO;
                 let mut catch_up = false;
+                let mut defer_compactions = false;
                 let mut last_backlog_check = Instant::now();
                 let mut failed = false;
                 let mut fail = |error: String| {
@@ -544,10 +544,16 @@ impl FinalizingAhead {
                     } else if last_backlog_check.elapsed() >= Duration::from_secs(2) {
                         last_backlog_check = Instant::now();
                         let backlog = spool_backlog_segments(&session);
-                        let next = if catch_up { backlog > 0 } else { backlog >= 2 };
-                        if next != catch_up {
-                            catch_up = next;
+                        let next_catch_up = if catch_up { backlog > 1 } else { backlog >= 2 };
+                        let next_defer = if defer_compactions { backlog > 2 } else { backlog >= 4 };
+                        if next_catch_up != catch_up {
+                            catch_up = next_catch_up;
                             packing.catch_up(catch_up);
+                            live.parallel_compression(catch_up);
+                        }
+                        if next_defer != defer_compactions {
+                            defer_compactions = next_defer;
+                            live.defer_compactions(defer_compactions);
                         }
                     }
                     if !loc_ready {
@@ -577,9 +583,11 @@ impl FinalizingAhead {
                         settings: &settings,
                         report: None,
                     };
+                    let yield_at = last_backlog_check + Duration::from_secs(2);
+                    let yield_check = || stopped() || (!promoted_loop.load(Ordering::Acquire) && Instant::now() >= yield_at);
                     let grew = {
                         let _phase = replay_settings::packing::Packing::phase(replay_settings::packing::Phase::Drain);
-                        match live.advance(&session, &target, &saves, naming, &stopped) {
+                        match live.advance(&session, &target, &saves, naming, &yield_check) {
                             Ok(grew) => grew,
                             Err(error) => {
                                 fail(error);
@@ -587,7 +595,7 @@ impl FinalizingAhead {
                             }
                         }
                     };
-                    let _ = grew;
+                    let yielded_for_check = !promoted_loop.load(Ordering::Acquire) && Instant::now() >= yield_at;
                     let files = live.recordings();
                     if !files.is_empty() {
                         placed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(files);
@@ -605,7 +613,7 @@ impl FinalizingAhead {
                     {
                         eprintln!("Set-aside campaigns could not be looked at: {error}");
                     }
-                    if !grew && !stopped() {
+                    if !grew && !yielded_for_check && !stopped() {
                         std::thread::sleep(Duration::from_millis(25));
                     }
                 }

@@ -65,14 +65,14 @@ pub fn facts_from_slice(pack: Option<(u32, FactSlice)>, identity: Option<&Identi
 pub struct Localised(Result<Arc<Content>, Arc<str>>);
 
 impl Localised {
-    pub fn get(&self) -> Result<&Localisation, String> {
+    pub fn get(&self) -> Result<Arc<Localisation>, String> {
         match &self.0 {
             Ok(content) => content.localisation(),
             Err(why) => Err(why.to_string()),
         }
     }
 
-    pub fn scripting(&self) -> Result<Scripting<'_>, String> {
+    pub fn scripting(&self) -> Result<Scripting, String> {
         match &self.0 {
             Ok(content) => content.scripting(),
             Err(why) => Err(why.to_string()),

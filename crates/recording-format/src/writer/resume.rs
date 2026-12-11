@@ -94,6 +94,7 @@ fn log_table(index: usize, held: &TableDir, ended: Option<Hour>) -> LogTable {
 
 impl RunWriter {
     fn resume(file: &RecordingFile, held: &RunRef, rules: CloseRules, disk: Option<DiskReader>) -> Result<RunWriter, Refused> {
+        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("resume_writer"), engine_allocation::labels::Kind::Seal);
         let dir = file.run_dir(held.run)?;
         let through = held.through;
         if dir.through != through {

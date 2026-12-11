@@ -167,6 +167,7 @@ pub struct FramePool {
     recovering_limit: AtomicBool,
     dropped_stalled: AtomicU64,
     dropped_limit: AtomicU64,
+    returned_wait: AtomicU32,
     decode: Fifo,
     ready: Fifo,
 }
@@ -227,6 +228,7 @@ impl FramePool {
             recovering_limit: AtomicBool::new(false),
             dropped_stalled: AtomicU64::new(0),
             dropped_limit: AtomicU64::new(0),
+            returned_wait: AtomicU32::new(0),
             decode: Fifo::new(DECODE),
             ready: Fifo::new(READY),
         }
@@ -432,6 +434,72 @@ impl FramePool {
         self.take(oldest, keep).then_some(oldest)
     }
 
+    fn notify_waiters(&self) {
+        self.returned_wait.fetch_add(1, Ordering::Release);
+        #[cfg(windows)]
+        // SAFETY: `returned_wait` is a live `AtomicU32` owned by `self`.
+        unsafe {
+            windows_sys::Win32::System::Threading::WakeByAddressAll(
+                std::ptr::from_ref(&self.returned_wait).cast(),
+            );
+        }
+    }
+
+    pub(crate) fn has_pipeline_work(&self) -> bool {
+        if self.decode.len.load(Ordering::Acquire) > 0 || self.ready.len.load(Ordering::Acquire) > 0 {
+            return true;
+        }
+        for slot in self.slots() {
+            if slot.frame.load(Ordering::Acquire).is_null() {
+                continue;
+            }
+            let word = slot.stage.load(Ordering::Relaxed);
+            let stage = STAGES[(word >> STAGE_SHIFT) as usize % STAGES.len()];
+            if matches!(
+                stage,
+                FrameStage::Queued
+                    | FrameStage::Decoding
+                    | FrameStage::Ready
+                    | FrameStage::Spool
+                    | FrameStage::Recycle
+            ) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn wait_for_free(&self, max_wait: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + max_wait;
+        loop {
+            let observed = self.returned_wait.load(Ordering::Acquire);
+            if self.len() > 0 {
+                return true;
+            }
+            if self.spool_stalled() {
+                return false;
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return self.len() > 0;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let slice_ms = remaining.as_millis().clamp(1, 10) as u32;
+            #[cfg(windows)]
+            // SAFETY: `returned_wait` and `observed` are valid 4-byte aligned locations for the call.
+            unsafe {
+                windows_sys::Win32::System::Threading::WaitOnAddress(
+                    std::ptr::from_ref(&self.returned_wait).cast(),
+                    std::ptr::from_ref(&observed).cast(),
+                    size_of::<u32>(),
+                    slice_ms,
+                );
+            }
+            #[cfg(not(windows))]
+            std::thread::sleep(std::time::Duration::from_millis(u64::from(slice_ms.min(2))));
+        }
+    }
+
     pub(crate) fn restore(&self, index: usize) -> Result<(), usize> {
         if index >= self.made()
             || self.slot(index).frame.load(Ordering::Acquire).is_null()
@@ -444,6 +512,7 @@ impl FramePool {
             return Err(index);
         }
         self.free.fetch_add(1, Ordering::AcqRel);
+        self.notify_waiters();
         Ok(())
     }
 
@@ -532,6 +601,9 @@ impl FramePool {
 
     pub(crate) fn set_spool_stalled(&self, stalled: bool) {
         self.spool_stalled.store(stalled, Ordering::Release);
+        if stalled {
+            self.notify_waiters();
+        }
     }
 
     pub fn spool_stalled(&self) -> bool {
@@ -551,6 +623,7 @@ impl FramePool {
         self.dropped_limit.fetch_add(1, Ordering::Relaxed);
     }
 
+    #[cfg(test)]
     pub(crate) fn limit_recovery_blocks(&self) -> bool {
         if !self.recovering_limit.load(Ordering::Acquire) {
             return false;
@@ -641,6 +714,7 @@ impl FramePool {
         self.claims.fetch_sub(1, Ordering::AcqRel);
         self.freed.fetch_add(1, Ordering::Relaxed);
         slot.state.store(VACANT, Ordering::Release);
+        self.notify_waiters();
         // SAFETY: the frame was installed from a Box and its holder gives it up here.
         unsafe { Box::from_raw(frame) }
     }

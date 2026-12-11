@@ -74,7 +74,7 @@ impl Renderer<'_, '_, '_> {
             .localisation
             .get(key)
             .ok_or_else(|| format!("localisation key {key} is not defined"))?;
-        let format = argument_format(&template, name)
+        let format = argument_format(template, name)
             .ok_or_else(|| format!("localisation {key} shows no {name}"))?;
         let format = if signed && !format.contains('=') {
             format!("={format}")

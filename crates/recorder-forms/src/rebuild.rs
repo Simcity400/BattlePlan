@@ -655,9 +655,94 @@ impl LogStream {
     }
 }
 
+#[derive(Clone)]
+enum KeyLookup {
+    Dense(Arc<Vec<u128>>),
+    Sparse {
+        total_len: usize,
+        blocks: Arc<Vec<(u32, Arc<Vec<u128>>)>>,
+    },
+}
+
+impl KeyLookup {
+    fn len(&self) -> usize {
+        match self {
+            KeyLookup::Dense(keys) => keys.len(),
+            KeyLookup::Sparse { total_len, .. } => *total_len,
+        }
+    }
+
+    #[inline]
+    fn get(&self, ord: u32) -> u128 {
+        match self {
+            KeyLookup::Dense(keys) => keys[ord as usize],
+            KeyLookup::Sparse { blocks, .. } => {
+                let idx = blocks.partition_point(|(first, _)| *first <= ord) - 1;
+                let (first, slice) = &blocks[idx];
+                slice[(ord - *first) as usize]
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SparseKeyCache {
+    blocks: HashMap<(RecordedTable, u32), Arc<Vec<u128>>>,
+}
+
+impl SparseKeyCache {
+    pub(crate) fn retain_tables(&mut self, keep: impl Fn(RecordedTable) -> bool) {
+        self.blocks.retain(|&(table, _), _| keep(table));
+    }
+
+    fn resolve(
+        &mut self,
+        src: &RecordingFile,
+        tdir: &TableDir,
+        table: RecordedTable,
+        ords: &[u32],
+    ) -> io::Result<KeyLookup> {
+        let total_len = tdir.keys as usize;
+        if ords.is_empty() || tdir.key_blocks.is_empty() {
+            return Ok(KeyLookup::Sparse { total_len, blocks: Arc::new(Vec::new()) });
+        }
+        let mut needed: Vec<usize> = Vec::new();
+        for &ord in ords {
+            let idx = tdir.key_blocks.partition_point(|b| b.first <= ord).saturating_sub(1);
+            if needed.last() != Some(&idx) {
+                needed.push(idx);
+            }
+        }
+        needed.sort_unstable();
+        needed.dedup();
+        let mut resolved = Vec::with_capacity(needed.len());
+        for idx in needed {
+            let block = &tdir.key_blocks[idx];
+            let entry = match self.blocks.get(&(table, block.first)) {
+                Some(cached) => Arc::clone(cached),
+                None => {
+                    let raw = src.section(&block.extent).map_err(io::Error::from)?;
+                    let (first, keys) = recording_format::keys::decode_keys(&raw).map_err(io::Error::from)?;
+                    if first != block.first {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("key block starts at ordinal {first}, expected {}", block.first),
+                        ));
+                    }
+                    let arc = Arc::new(keys);
+                    self.blocks.insert((table, block.first), Arc::clone(&arc));
+                    arc
+                }
+            };
+            resolved.push((block.first, entry));
+        }
+        Ok(KeyLookup::Sparse { total_len, blocks: Arc::new(resolved) })
+    }
+}
+
 struct StateStream {
     tdir_idx: usize,
-    keys: Arc<Vec<u128>>,
+    keys: Option<Arc<Vec<u128>>>,
     alive: ColStream,
     slot_col: Option<ColStream>,
     read_col: Option<ColStream>,
@@ -682,7 +767,8 @@ struct ValColChunk {
 }
 
 pub(crate) struct StateChunk {
-    keys: Arc<Vec<u128>>,
+    keys: KeyLookup,
+    ord_range: Option<(u32, u32)>,
     standings: Vec<(u16, Standing)>,
     alive_events: Vec<(u16, u32, bool)>,
     slot_events: Vec<(u16, u32, u32)>,
@@ -815,8 +901,8 @@ impl TableStream {
             Ok(TableStream::Log { tdir_idx, cols: cols.to_vec(), kinds, log: Box::new(log), last_standing: None })
         } else {
             let keys = match keys {
-                Some(cached) => cached,
-                None => Arc::new(src.keys(tdir).map_err(io::Error::from)?.keys().to_vec()),
+                Some(cached) => Some(cached),
+                None => Some(Arc::new(src.keys(tdir).map_err(io::Error::from)?.keys().to_vec())),
             };
             let open_col = |ci: usize| match min_hour {
                 Some(mh) => ColStream::open_from(src, dir, tdir, ci, mh),
@@ -841,6 +927,295 @@ impl TableStream {
                 val_cols,
                 last_standing: None,
             })))
+        }
+    }
+
+    fn open_one_sparse(
+        src: &RecordingFile,
+        dir: &RunDir,
+        table: RecordedTable,
+        cols: &[usize],
+        min_hour: Hour,
+    ) -> io::Result<TableStream> {
+        let tid = TableId::from(table);
+        let Some(tdir_idx) = dir.tables.iter().position(|t| t.spec.table == tid) else {
+            return Ok(TableStream::Missing);
+        };
+        let tdir = &dir.tables[tdir_idx];
+        if LOGS.contains(&table) {
+            return Self::open_one(src, dir, table, cols, Some(min_hour), None);
+        }
+        let open_col = |ci: usize| ColStream::open_from(src, dir, tdir, ci, min_hour);
+        let alive_idx = tdir.spec.column(Field::Alive).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{table:?} has no alive column")))?;
+        let alive = open_col(alive_idx)?;
+        let slot_col = tdir.spec.column(Field::Slot).map(open_col).transpose()?;
+        let read_col = tdir.spec.column(Field::Read).map(open_col).transpose()?;
+        let mut val_cols = Vec::with_capacity(cols.len());
+        for &c in cols {
+            if let Some(ci) = tdir.spec.column(Field::Value(c as u16)) {
+                val_cols.push((c, open_col(ci)?));
+            }
+        }
+        Ok(TableStream::State(Box::new(StateStream {
+            tdir_idx,
+            keys: None,
+            alive,
+            slot_col,
+            read_col,
+            val_cols,
+            last_standing: None,
+        })))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn extract_prev_and_chunk_sparse(
+        &mut self,
+        file: &RecordingFile,
+        dir: &RunDir,
+        table: RecordedTable,
+        run_first: Hour,
+        from: Hour,
+        through: Hour,
+        need_prev: bool,
+        keys_cache: &mut SparseKeyCache,
+    ) -> io::Result<(Option<TableChunk>, TableChunk)> {
+        match self {
+            TableStream::Missing => Ok((need_prev.then_some(TableChunk::Missing), TableChunk::Missing)),
+            TableStream::Log { .. } => {
+                let prev = if need_prev {
+                    Some(self.extract_prev_state(file, dir, from - 1)?)
+                } else {
+                    None
+                };
+                let chunk = self.extract_chunk(file, dir, run_first, from, through)?;
+                Ok((prev, chunk))
+            }
+            TableStream::State(st) => {
+                let tdir = &dir.tables[st.tdir_idx];
+                let prev = from - 1;
+                let mut scratch_col = recording_format::Column::default();
+
+                let prev_standing = if need_prev {
+                    let s = tdir.standings.at(prev).unwrap_or(Standing::NotRecorded(recording_format::StringId(0)));
+                    st.last_standing = Some(s);
+                    Some(s)
+                } else {
+                    None
+                };
+                let chunk_standings = extract_standings(tdir, &mut st.last_standing, run_first, from, through);
+
+                let mut prev_alive = Vec::new();
+                let mut chunk_alive = Vec::new();
+                let mut born_ords: Vec<u32> = Vec::new();
+                let range_first = if !need_prev && from == run_first { from + 1 } else { from };
+
+                if need_prev {
+                    let (has_alive, _) = st.alive.ensure_epoch(file, prev)?;
+                    if has_alive {
+                        let ep = st.alive.epoch.as_ref().expect("alive epoch");
+                        ep.reset(&mut scratch_col, prev);
+                        st.alive.pos = ep.through(prev);
+                        for ord in 0..scratch_col.len() as u32 {
+                            if matches!(scratch_col.get(ord, ep), FCell::Value(FValue::Number(_))) {
+                                prev_alive.push((0, ord, true));
+                                born_ords.push(ord);
+                            }
+                        }
+                    } else {
+                        st.alive.prev_last = Some(prev);
+                    }
+                } else if from == run_first {
+                    let (has_alive, _) = st.alive.ensure_epoch(file, run_first)?;
+                    if has_alive {
+                        let ep = st.alive.epoch.as_ref().expect("alive epoch");
+                        for ord in 0..ep.keys() as u32 {
+                            if matches!(ep.snapshot_cell(ord), FCell::Value(FValue::Number(_))) {
+                                chunk_alive.push((0, ord, true));
+                                born_ords.push(ord);
+                            }
+                        }
+                    }
+                }
+                if range_first <= through {
+                    st.alive.drain_range(file, from, range_first, through, |off, ord, cell| {
+                        chunk_alive.push((off, ord, matches!(cell, FCell::Value(FValue::Number(_)))));
+                    })?;
+                }
+                st.alive.epoch = None;
+
+                let mut prev_slot = Vec::new();
+                let mut chunk_slot = Vec::new();
+                if let Some(sc) = st.slot_col.as_mut() {
+                    if need_prev {
+                        let ok = sc.ensure_epoch(file, prev)?.0;
+                        if ok {
+                            let ep = sc.epoch.as_ref().expect("slot epoch");
+                            ep.reset(&mut scratch_col, prev);
+                            sc.pos = ep.through(prev);
+                            for &ord in &born_ords {
+                                if let FCell::Value(FValue::Number(v)) = scratch_col.get(ord, ep)
+                                    && let Ok(slot) = u32::try_from(v)
+                                {
+                                    prev_slot.push((0, ord, slot));
+                                }
+                            }
+                        } else {
+                            sc.prev_last = Some(prev);
+                        }
+                    } else if from == run_first {
+                        let ok = sc.ensure_epoch(file, run_first)?.0;
+                        if ok {
+                            let ep = sc.epoch.as_ref().expect("slot epoch");
+                            for &ord in &born_ords {
+                                if let FCell::Value(FValue::Number(v)) = ep.snapshot_cell(ord)
+                                    && let Ok(slot) = u32::try_from(v)
+                                {
+                                    chunk_slot.push((0, ord, slot));
+                                }
+                            }
+                        }
+                    }
+                    if range_first <= through {
+                        sc.drain_range(file, from, range_first, through, |off, ord, cell| {
+                            if let FCell::Value(FValue::Number(v)) = cell
+                                && let Ok(slot) = u32::try_from(v)
+                            {
+                                chunk_slot.push((off, ord, slot));
+                            }
+                        })?;
+                    }
+                    sc.epoch = None;
+                }
+
+                let mut needed_ords: Vec<u32> = Vec::with_capacity(born_ords.len() + chunk_alive.len() + chunk_slot.len());
+                let mut min_ord = u32::MAX;
+                let mut max_ord = 0u32;
+                let mut track = |ord: u32| {
+                    needed_ords.push(ord);
+                    if ord < min_ord {
+                        min_ord = ord;
+                    }
+                    if ord > max_ord {
+                        max_ord = ord;
+                    }
+                };
+                for &(_, ord, alive) in &prev_alive {
+                    if alive {
+                        track(ord);
+                    }
+                }
+                for &(_, ord, alive) in &chunk_alive {
+                    if alive {
+                        track(ord);
+                    }
+                }
+                for &(_, ord, _) in &chunk_slot {
+                    track(ord);
+                }
+                let ord_range = (min_ord <= max_ord).then_some((min_ord, max_ord));
+                let keys = keys_cache.resolve(file, tdir, table, &needed_ords)?;
+                drop(needed_ords);
+
+                let mut prev_read = Vec::new();
+                let mut chunk_read = Vec::new();
+                if let Some(rc) = st.read_col.as_mut() {
+                    if need_prev {
+                        let ok = rc.ensure_epoch(file, prev)?.0;
+                        if ok {
+                            let ep = rc.epoch.as_ref().expect("read epoch");
+                            ep.reset(&mut scratch_col, prev);
+                            rc.pos = ep.through(prev);
+                            for &ord in &born_ords {
+                                if matches!(scratch_col.get(ord, ep), FCell::Value(FValue::Number(1))) {
+                                    prev_read.push((0, ord, true));
+                                }
+                            }
+                        } else {
+                            rc.prev_last = Some(prev);
+                        }
+                    } else if from == run_first {
+                        let ok = rc.ensure_epoch(file, run_first)?.0;
+                        if ok {
+                            let ep = rc.epoch.as_ref().expect("read epoch");
+                            for &ord in &born_ords {
+                                if matches!(ep.snapshot_cell(ord), FCell::Value(FValue::Number(1))) {
+                                    chunk_read.push((0, ord, true));
+                                }
+                            }
+                        }
+                    }
+                    if range_first <= through {
+                        rc.drain_range(file, from, range_first, through, |off, ord, cell| {
+                            chunk_read.push((off, ord, matches!(cell, FCell::Value(FValue::Number(1)))));
+                        })?;
+                    }
+                    rc.epoch = None;
+                }
+
+                let mut prev_val_cols = Vec::with_capacity(if need_prev { st.val_cols.len() } else { 0 });
+                let mut chunk_val_cols = Vec::with_capacity(st.val_cols.len());
+                for (col, cs) in &mut st.val_cols {
+                    let mut chunk_data = match cs.kind {
+                        ColumnKind::Number => ValChunkData::Numbers(Vec::new()),
+                        ColumnKind::Bytes => ValChunkData::Bytes { entries: Vec::new(), arena: Vec::new() },
+                    };
+                    if need_prev {
+                        let mut prev_data = match cs.kind {
+                            ColumnKind::Number => ValChunkData::Numbers(Vec::new()),
+                            ColumnKind::Bytes => ValChunkData::Bytes { entries: Vec::new(), arena: Vec::new() },
+                        };
+                        if cs.ensure_epoch(file, prev)?.0 {
+                            let ep = cs.epoch.as_ref().expect("val epoch");
+                            ep.reset(&mut scratch_col, prev);
+                            cs.pos = ep.through(prev);
+                            for &ord in &born_ords {
+                                push_val_cell(&mut prev_data, 0, ord, scratch_col.get(ord, ep));
+                            }
+                        } else {
+                            cs.prev_last = Some(prev);
+                        }
+                        prev_val_cols.push(ValColChunk { col: *col, data: prev_data });
+                    } else if from == run_first && cs.ensure_epoch(file, run_first)?.0 {
+                        let ep = cs.epoch.as_ref().expect("val epoch");
+                        for &ord in &born_ords {
+                            push_val_cell(&mut chunk_data, 0, ord, ep.snapshot_cell(ord));
+                        }
+                    }
+                    if range_first <= through {
+                        cs.drain_range(file, from, range_first, through, |off, ord, cell| {
+                            push_val_cell(&mut chunk_data, off, ord, cell);
+                        })?;
+                    }
+                    cs.epoch = None;
+                    chunk_val_cols.push(ValColChunk { col: *col, data: chunk_data });
+                }
+
+                let prev_chunk = need_prev.then(|| {
+                    TableChunk::State(StateChunk {
+                        keys: keys.clone(),
+                        ord_range,
+                        standings: vec![(0, prev_standing.expect("prev standing"))],
+                        alive_events: prev_alive,
+                        slot_events: prev_slot,
+                        read_events: prev_read,
+                        has_slot: st.slot_col.is_some(),
+                        has_read: st.read_col.is_some(),
+                        val_cols: prev_val_cols,
+                    })
+                });
+                let chunk = TableChunk::State(StateChunk {
+                    keys,
+                    ord_range,
+                    standings: chunk_standings,
+                    alive_events: chunk_alive,
+                    slot_events: chunk_slot,
+                    read_events: chunk_read,
+                    has_slot: st.slot_col.is_some(),
+                    has_read: st.read_col.is_some(),
+                    val_cols: chunk_val_cols,
+                });
+                Ok((prev_chunk, chunk))
+            }
         }
     }
 
@@ -940,7 +1315,8 @@ impl TableStream {
                     }
                 }
                 Ok(TableChunk::State(StateChunk {
-                    keys: Arc::clone(&st.keys),
+                    keys: KeyLookup::Dense(Arc::clone(st.keys.as_ref().expect("dense keys"))),
+                    ord_range: None,
                     standings: vec![(0, prev_standing)],
                     alive_events,
                     slot_events,
@@ -1094,7 +1470,8 @@ impl TableStream {
                     }
                 }
                 Ok(TableChunk::State(StateChunk {
-                    keys: Arc::clone(&st.keys),
+                    keys: KeyLookup::Dense(Arc::clone(st.keys.as_ref().expect("dense keys"))),
+                    ord_range: None,
                     standings,
                     alive_events,
                     slot_events,
@@ -1241,11 +1618,71 @@ pub(crate) struct WorkerTable {
     stream_idx: usize,
     table: RecordedTable,
     needed_cols: Vec<usize>,
+    ord_base: u32,
     ord_to_slot: Vec<u32>,
     read_flags: Vec<bool>,
     current_status: Status,
     log_forgotten: u64,
     log_appended: u64,
+}
+
+impl WorkerTable {
+    fn ensure_range(&mut self, min_ord: u32, max_ord: u32, has_read: bool) {
+        if min_ord > max_ord {
+            return;
+        }
+        if self.ord_base == u32::MAX {
+            self.ord_base = min_ord;
+            let len = (max_ord - min_ord) as usize + 1;
+            self.ord_to_slot.resize(len, UNPLACED);
+            if has_read {
+                self.read_flags.resize(len, false);
+            }
+            return;
+        }
+        if min_ord < self.ord_base {
+            let shift = (self.ord_base - min_ord) as usize;
+            let mut grown = vec![UNPLACED; shift + self.ord_to_slot.len()];
+            grown[shift..].copy_from_slice(&self.ord_to_slot);
+            self.ord_to_slot = grown;
+            if has_read || !self.read_flags.is_empty() {
+                let mut grown_r = vec![false; shift + self.read_flags.len()];
+                grown_r[shift..].copy_from_slice(&self.read_flags);
+                self.read_flags = grown_r;
+            }
+            self.ord_base = min_ord;
+        }
+        let needed = (max_ord - self.ord_base) as usize + 1;
+        if self.ord_to_slot.len() < needed {
+            self.ord_to_slot.resize(needed, UNPLACED);
+        }
+        if has_read && self.read_flags.len() < needed {
+            self.read_flags.resize(needed, false);
+        }
+    }
+
+    #[inline]
+    fn slot_of(&self, ord: u32) -> u32 {
+        if self.ord_base == u32::MAX || ord < self.ord_base {
+            return UNPLACED;
+        }
+        self.ord_to_slot.get((ord - self.ord_base) as usize).copied().unwrap_or(UNPLACED)
+    }
+
+    #[inline]
+    fn set_slot(&mut self, ord: u32, slot: u32) {
+        self.ord_to_slot[(ord - self.ord_base) as usize] = slot;
+    }
+
+    #[inline]
+    fn set_read_flag(&mut self, ord: u32, flag: bool) {
+        if self.ord_base != u32::MAX && ord >= self.ord_base {
+            let idx = (ord - self.ord_base) as usize;
+            if idx < self.read_flags.len() {
+                self.read_flags[idx] = flag;
+            }
+        }
+    }
 }
 
 pub(crate) struct ChunkCursors {
@@ -1302,11 +1739,10 @@ fn apply_table_hour(
                 }
             }
             TableChunk::State(sc) => {
-                if wt.ord_to_slot.len() < sc.keys.len() {
-                    wt.ord_to_slot.resize(sc.keys.len(), UNPLACED);
-                }
-                if sc.has_read && wt.read_flags.len() < sc.keys.len() {
-                    wt.read_flags.resize(sc.keys.len(), false);
+                if let Some((min_ord, max_ord)) = sc.ord_range {
+                    wt.ensure_range(min_ord, max_ord, sc.has_read);
+                } else if matches!(sc.keys, KeyLookup::Dense(_)) && sc.keys.len() > 0 {
+                    wt.ensure_range(0, (sc.keys.len() - 1) as u32, sc.has_read);
                 }
                 while cur.standing_pos < sc.standings.len() && sc.standings[cur.standing_pos].0 == off_u16 {
                     let st = sc.standings[cur.standing_pos].1;
@@ -1319,12 +1755,12 @@ fn apply_table_hour(
                 while cur.alive_pos < sc.alive_events.len() && sc.alive_events[cur.alive_pos].0 == off_u16 {
                     let (_, ord, is_alive) = sc.alive_events[cur.alive_pos];
                     cur.alive_pos += 1;
-                    let prev = wt.ord_to_slot[ord as usize];
+                    let prev = wt.slot_of(ord);
                     if prev != UNPLACED && !is_alive {
                         store.table(tidx)?.delete(prev)?;
-                        wt.ord_to_slot[ord as usize] = UNPLACED;
+                        wt.set_slot(ord, UNPLACED);
                         if sc.has_read {
-                            wt.read_flags[ord as usize] = false;
+                            wt.set_read_flag(ord, false);
                         }
                     } else if prev == UNPLACED && is_alive {
                         born.push(ord);
@@ -1345,7 +1781,7 @@ fn apply_table_hour(
                         map
                     });
                     for ord in born {
-                        let key = sc.keys[ord as usize];
+                        let key = sc.keys.get(ord);
                         let target = match &slot_map {
                             Some(map) => map.get(&ord).copied(),
                             None => slot_updates.iter().rev().find(|&&(o, _)| o == ord).map(|&(_, s)| s),
@@ -1357,7 +1793,8 @@ fn apply_table_hour(
                             }
                             None => store.table(tidx)?.insert(key)?,
                         };
-                        wt.ord_to_slot[ord as usize] = placed;
+                        wt.ensure_range(ord, ord, sc.has_read);
+                        wt.set_slot(ord, placed);
                         for &c in &wt.needed_cols {
                             if !sc.val_cols.iter().any(|vc| vc.col == c) {
                                 store.table(tidx)?.put_value(placed, c, SValue::Unrecorded)?;
@@ -1367,20 +1804,20 @@ fn apply_table_hour(
                 }
                 if sc.has_slot && !slot_updates.is_empty() {
                     for &(ord, new_slot) in &slot_updates {
-                        let cur_slot = wt.ord_to_slot[ord as usize];
+                        let cur_slot = wt.slot_of(ord);
                         if cur_slot != UNPLACED && cur_slot != new_slot {
                             let saved: Vec<(usize, SavedVal)> = {
                                 let view = store.view(tidx);
                                 wt.needed_cols.iter().map(|&c| (c, SavedVal::from_store(view.value(c, cur_slot)))).collect()
                             };
-                            let key = sc.keys[ord as usize];
+                            let key = sc.keys.get(ord);
                             let mut table = store.table(tidx)?;
                             table.delete(cur_slot)?;
                             table.insert_given_at(new_slot, key)?;
                             for (c, val) in &saved {
                                 table.put_value(new_slot, *c, val.as_store())?;
                             }
-                            wt.ord_to_slot[ord as usize] = new_slot;
+                            wt.set_slot(ord, new_slot);
                         }
                     }
                 }
@@ -1389,7 +1826,7 @@ fn apply_table_hour(
                     let (_, ord, flag) = sc.read_events[cur.read_pos];
                     cur.read_pos += 1;
                     if sc.has_read {
-                        wt.read_flags[ord as usize] = flag;
+                        wt.set_read_flag(ord, flag);
                         read_dirty = true;
                     }
                 }
@@ -1402,7 +1839,7 @@ fn apply_table_hour(
                             while *pos < entries.len() && entries[*pos].0 == off_u16 {
                                 let (_, ord, state, num) = entries[*pos];
                                 *pos += 1;
-                                let slot = wt.ord_to_slot[ord as usize];
+                                let slot = wt.slot_of(ord);
                                 if slot != UNPLACED
                                     && let Some(val) = num_to_store(kind, state, num)
                                 {
@@ -1414,7 +1851,7 @@ fn apply_table_hour(
                             while *pos < entries.len() && entries[*pos].0 == off_u16 {
                                 let (_, ord, state, start, len) = entries[*pos];
                                 *pos += 1;
-                                let slot = wt.ord_to_slot[ord as usize];
+                                let slot = wt.slot_of(ord);
                                 if slot != UNPLACED {
                                     let slice = if state == CELL_VALUE {
                                         &arena[start as usize..(start + len) as usize]
@@ -1599,6 +2036,7 @@ impl BatchStore {
                 stream_idx: i,
                 table: *t,
                 needed_cols: cols.clone(),
+                ord_base: u32::MAX,
                 ord_to_slot: Vec::new(),
                 read_flags: Vec::new(),
                 current_status: Status::NotRecorded,
@@ -1661,7 +2099,7 @@ pub(crate) fn extract_batch_with_prev(
     run_first: Hour,
     from: Hour,
     through: Hour,
-    keys_cache: &HashMap<RecordedTable, Arc<Vec<u128>>>,
+    keys_cache: &mut SparseKeyCache,
     lex: &Lexicon,
     bs: &mut BatchStore,
 ) -> io::Result<Vec<TableChunk>> {
@@ -1672,37 +2110,26 @@ pub(crate) fn extract_batch_with_prev(
     }
     let mut chunks = Vec::with_capacity(tables.len());
     for (i, (table, cols, _)) in tables.iter().enumerate() {
-        let mut stream = TableStream::open_one(src, dir, *table, cols, Some(min_hour), keys_cache.get(table).cloned())?;
-        if need_prev {
-            let prev_chunk = stream.extract_prev_state(src, dir, from - 1)?;
+        let mut stream = TableStream::open_one_sparse(src, dir, *table, cols, min_hour)?;
+        let (prev_chunk, chunk) = stream.extract_prev_and_chunk_sparse(
+            src,
+            dir,
+            *table,
+            run_first,
+            from,
+            through,
+            need_prev,
+            keys_cache,
+        )?;
+        if let Some(prev_chunk) = prev_chunk {
             bs.apply_prev_one(i, &prev_chunk, lex)?;
-            drop(prev_chunk);
         }
-        chunks.push(stream.extract_chunk(src, dir, run_first, from, through)?);
+        chunks.push(chunk);
     }
     if need_prev {
         bs.store.settle();
     }
     Ok(chunks)
-}
-
-pub(crate) fn load_keys_cache(
-    src: &RecordingFile,
-    dir: &RunDir,
-    tables: &[RecordedTable],
-) -> io::Result<HashMap<RecordedTable, Arc<Vec<u128>>>> {
-    let mut map = HashMap::with_capacity(tables.len());
-    for &table in tables {
-        if LOGS.contains(&table) || map.contains_key(&table) {
-            continue;
-        }
-        let tid = TableId::from(table);
-        if let Some(tdir) = dir.tables.iter().find(|t| t.spec.table == tid) {
-            let keys = Arc::new(src.keys(tdir).map_err(io::Error::from)?.keys().to_vec());
-            map.insert(table, keys);
-        }
-    }
-    Ok(map)
 }
 
 pub(crate) fn build_driver_held(
@@ -2124,6 +2551,7 @@ fn rebuild_run(
                 stream_idx: table_to_stream[t],
                 table: *t,
                 needed_cols: cols.clone(),
+                ord_base: u32::MAX,
                 ord_to_slot: Vec::new(),
                 read_flags: Vec::new(),
                 current_status: Status::NotRecorded,
@@ -2153,6 +2581,7 @@ fn rebuild_run(
                 stream_idx: table_to_stream[t],
                 table: *t,
                 needed_cols: cols.clone(),
+                ord_base: u32::MAX,
                 ord_to_slot: Vec::new(),
                 read_flags: Vec::new(),
                 current_status: Status::NotRecorded,
@@ -2217,11 +2646,12 @@ mod tests {
             run_id: RunId(1),
             branch: 1,
             store: make_store(&[(table, columns.clone(), false)], 0),
-            tables: vec![WorkerTable { stream_idx: 0, table, needed_cols: columns.clone(), ord_to_slot: Vec::new(), read_flags: Vec::new(), current_status: Status::NotRecorded, log_forgotten: 0, log_appended: 0 }],
+            tables: vec![WorkerTable { stream_idx: 0, table, needed_cols: columns.clone(), ord_base: u32::MAX, ord_to_slot: Vec::new(), read_flags: Vec::new(), current_status: Status::NotRecorded, log_forgotten: 0, log_appended: 0 }],
             writer: ShardWriter::new(RunId(1), start, Arc::new(Mutex::new(LexiconWriter::new()))),
         };
         let chunk = TableChunk::State(StateChunk {
-            keys: Arc::new(vec![7]),
+            keys: KeyLookup::Dense(Arc::new(vec![7])),
+            ord_range: None,
             standings: Vec::new(),
             alive_events: vec![(0, 0, true)],
             slot_events: vec![(0, 0, 3)],

@@ -56,7 +56,13 @@ pub fn open_encoded(out: &Path, capture: u32, source: &str, writers: Writers) ->
             other.source
         )));
     }
-    LiveWriter::open_with(out, source, capture, writers)
+    let effective_source = cursors
+        .iter()
+        .rev()
+        .find(|cursor| cursor.capture == capture && !encoder(&cursor.source))
+        .map(|cursor| cursor.source.as_str())
+        .unwrap_or(source);
+    LiveWriter::open_with(out, effective_source, capture, writers)
 }
 
 pub fn session_facts_file(directory: &Path, campaign: &[u8]) -> Option<PathBuf> {
@@ -196,7 +202,17 @@ pub fn revision_line(writer: &LiveWriter, revision: u64, hours: u64, started: In
         .collect();
     let blobs: Map<String, Value> = writer.writer_blobs().unwrap_or_default().into_iter().map(|(writer, bytes)| (writer.to_owned(), json!(bytes))).collect();
     let resume = writer.resume_bytes().map(|bytes| json!({ "recorder_tables": bytes.tables, "recorder_live_writer": bytes.caller, "forms": bytes.forms }));
-    let Value::Object(line) = json!({ "resume_entry_bytes": resume, "writer_blobs": blobs, "revision": revision, "hours": hours, "seconds": started.elapsed().as_secs_f64(), "held": parts,
+    let writer_memory = writer.writer_memory_bytes().map(|wm| json!({
+        "total": wm.total(),
+        "keys_ordinals": wm.keys_ordinals,
+        "states_numbers": wm.states_numbers,
+        "bytes_arena": wm.bytes_arena,
+        "open_epochs": wm.open_epochs,
+        "pending": wm.pending,
+        "log_tables": wm.log_tables,
+        "top_tables": wm.top_tables,
+    }));
+    let Value::Object(line) = json!({ "resume_entry_bytes": resume, "writer_memory": writer_memory, "writer_blobs": blobs, "revision": revision, "hours": hours, "seconds": started.elapsed().as_secs_f64(), "held": parts,
         "key_index": key_index, "tables": tables
     }) else {
         unreachable!("an object")

@@ -2227,6 +2227,19 @@ impl Captured {
         grow_vec(&mut self.flag_scratch, capacity.rows[7]);
     }
 
+    pub fn operative_storage_truncated(&self) -> bool {
+        matches!(
+            operative_storage_outcome(self.operatives.outcome, self.operative_refused_rows),
+            Outcome::Truncated { .. }
+        ) || self.operative_names.required > self.operative_names.first.len()
+    }
+
+    pub fn agency_upgrade_storage_truncated(&self) -> bool {
+        self.agency_upgrade_required > self.agency_upgrades.rows.len()
+            || self.agency_upgrade_catalog.required_capacity()
+                > self.agency_upgrade_catalog.capacity()
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn capture(
         &mut self,
@@ -9613,6 +9626,10 @@ mod tests {
             operative_storage_outcome(capture.operatives.outcome, 2),
             Outcome::Rows { len: 1 }
         );
+        assert!(!capture.operative_storage_truncated());
+        capture.operative_refused_rows = 1;
+        assert!(capture.operative_storage_truncated());
+        capture.operative_refused_rows = 2;
         let mut capacity = Capacities {
             rows: [8; N],
             ..Capacities::default()

@@ -752,7 +752,7 @@ impl<'a> Loc<'a> {
             .localisation
             .get(key)
             .ok_or_else(|| "the recorded mod stack has no localisation for it".to_owned())?;
-        self.expand(&raw)
+        self.expand(raw)
     }
 
     pub fn has(&self, key: &str) -> bool {
@@ -780,7 +780,7 @@ impl<'a> Loc<'a> {
             return format!("{key} {}", shown.join(" "));
         };
         let mut filled = String::with_capacity(raw.len());
-        let mut rest: &str = &raw;
+        let mut rest = raw;
         while let Some(start) = rest.find('$') {
             let after = &rest[start + 1..];
             let Some(end) = after.find('$') else { break };

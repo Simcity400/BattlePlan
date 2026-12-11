@@ -108,12 +108,9 @@ struct Kept {
 }
 
 const CLASSES: usize = 32;
-const MAX_KEPT_BYTES: usize = 10 << 20;
 
 static KEPT: [Mutex<Kept>; CLASSES] =
     [const { Mutex::new(Kept { head: 0, tail: 0 }) }; CLASSES];
-
-static KEPT_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 static FILLED: AtomicU32 = AtomicU32::new(0);
 

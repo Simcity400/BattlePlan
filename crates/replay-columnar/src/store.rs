@@ -3747,7 +3747,10 @@ impl Store {
             table.narrow();
             table.trim();
             table.drop_unused_index();
-            if self.freezeable.get(i).copied().unwrap_or(false) && table.touched_since_trim.count <= 6 {
+            if self.freezeable.get(i).copied().unwrap_or(false)
+                && (table.touched_since_trim.count <= 6
+                    || (table.touched_since_trim.count <= 24 && table.bytes().total() >= 4 << 20))
+            {
                 table.freeze();
             }
             table.touched_since_trim.count = 0;

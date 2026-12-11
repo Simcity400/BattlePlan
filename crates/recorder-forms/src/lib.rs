@@ -29,7 +29,7 @@ use crate::back::{ReplayJob, Replayer};
 use crate::carry::CarryWriter;
 use crate::chain::ChainWriter;
 use crate::decl::{Decl, Shape};
-use crate::drive::{Driver, Folding};
+use crate::drive::{Driver, Folding, SpillStore};
 use crate::logs::{CountsWriter, LogWriter};
 use crate::streams::{HistoryWriter, SeriesWriter};
 
@@ -172,7 +172,7 @@ pub struct RecordedForms {
     current_run: Option<RunId>,
     last_ended: Option<(RunId, Hour)>,
     cached_reader: Option<recording::Reader>,
-    batch_pool: Option<rayon::ThreadPool>,
+    spill: Option<Arc<SpillStore>>,
 }
 
 fn decl_form(tables: &mut FormTables<'_>, name: String, kind: FormKind, carry: Carry, seed: Seed, version: u32) -> recording_format::FormId {
@@ -241,7 +241,7 @@ impl RecordedForms {
             current_run: None,
             last_ended: None,
             cached_reader: None,
-            batch_pool: None,
+            spill: None,
         }
     }
 
@@ -372,14 +372,14 @@ impl RecordedForms {
                 }
             }
             Writer::Log(_) => {
-                let (reader, line) = parent.opened();
+                let (reader, _) = parent.opened();
                 let form = reader.form(&dataset.name).ok_or_else(|| format!("the earlier session wrote no {}", dataset.name))?;
                 let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed, dataset.registration.descriptor().version);
                 let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
                 let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields, logs::keyed(dataset.decl))));
                 dataset.tables.push((table, true));
                 if let Writer::Log(log) = &mut dataset.writer {
-                    log.inherit((reader, line), logs::Inherited { parent: join.parent, read, form, table });
+                    log.inherit(file.read_at(), logs::Inherited { parent: join.parent, read, form, table });
                 }
             }
             Writer::Series(_) | Writer::Chain { .. } | Writer::Charted(_) | Writer::Counts(_) | Writer::Withheld => {}
@@ -667,6 +667,10 @@ impl Forms for RecordedForms {
         if let Some((join, file, read)) = direct_parent {
             let gaps = carry::gaps(read, begin.start.first);
             let mut log_opened: Option<Result<(recording::Reader, recording::Line), String>> = None;
+            if self.spill.is_none() {
+                self.spill = SpillStore::new().ok().map(Arc::new);
+            }
+            let spill = self.spill.clone();
             for dataset in &mut self.datasets {
                 if let Some(why) = dataset.decl.not_live {
                     Self::declare(dataset, tables);
@@ -734,7 +738,7 @@ impl Forms for RecordedForms {
                                     res
                                 });
                                 match opened {
-                                    Ok((reader, line)) => {
+                                    Ok((reader, _)) => {
                                         if let Some(form) = reader.form(&dataset.name) {
                                             let (carry_kind, seed) = (dataset.decl.carry, seed_of(dataset.registration));
                                             let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry_kind, seed, dataset.registration.descriptor().version);
@@ -742,7 +746,7 @@ impl Forms for RecordedForms {
                                             let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields, logs::keyed(dataset.decl))));
                                             dataset.tables.push((table, true));
                                             if let Writer::Log(log) = &mut dataset.writer {
-                                                log.inherit((reader.clone(), line.clone()), logs::Inherited { parent: join.parent, read, form, table });
+                                                log.inherit(file.read_at(), logs::Inherited { parent: join.parent, read, form, table });
                                             }
                                         } else {
                                             outcome = Err(format!("the earlier session wrote no {}", dataset.name));
@@ -761,6 +765,7 @@ impl Forms for RecordedForms {
                     if let Some(carry) = &dataset.carry {
                         carry.seeded(tables, outcome);
                     }
+                    dataset.fold.force_freeze_into(spill.as_ref());
                 } else {
                     dataset.reseed = false;
                     dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
@@ -771,6 +776,11 @@ impl Forms for RecordedForms {
                     }
                 }
             }
+            if let Some(Ok((reader, _))) = log_opened.take() {
+                reader.release_inactive_caches();
+            }
+            self.cached_reader = None;
+            self.facts.definitions.shed_caches(true);
             self.engaged.begin_run(begin, tables);
             return Ok(());
         }
@@ -806,56 +816,83 @@ impl Forms for RecordedForms {
                     }
                 }
                 Ok(parent) => {
-                    self.cached_reader = Some(parent.reader().clone());
-                    let asks: Vec<(usize, String, Option<u32>)> = carried_indices
+                    let spill = SpillStore::new().ok().map(Arc::new);
+                    let mut asks: Vec<(usize, String, Option<u32>)> = carried_indices
                         .iter()
                         .map(|&idx| (idx, self.datasets[idx].name.clone(), self.datasets[idx].fold.reach()))
                         .collect();
-                    let read_results: Vec<(usize, Result<(carry::Handed, Hour), String>)> = parent
-                        .reader()
-                        .spread(asks, |(idx, name, reach)| (idx, carry::parent_records(file, parent.dir(), join, &name, reach)));
                     let mut outcomes: Vec<Option<Result<Hour, String>>> = vec![None; self.datasets.len()];
                     let mut kept_spans: Vec<(usize, Hour, Hour)> = Vec::new();
-                    for (idx, result) in read_results {
-                        match result {
-                            Err(why) => outcomes[idx] = Some(Err(why)),
-                            Ok((carry::Handed::Whole(records), read)) => {
-                                outcomes[idx] = Some(self.datasets[idx].fold.import(&records).map(|()| read));
-                            }
-                            Ok((carry::Handed::Kept(kept), read)) => match self.datasets[idx].fold.import_kept(&kept.records) {
-                                Ok(()) => {
-                                    outcomes[idx] = Some(Ok(read));
-                                    kept_spans.push((idx, kept.from, read));
-                                }
+                    while !asks.is_empty() {
+                        let take = asks.len().min(2);
+                        let batch: Vec<_> = asks.drain(..take).collect();
+                        let read_results: Vec<(usize, Result<(carry::Handed, Hour), String>)> = parent
+                            .reader()
+                            .spread(batch, |(idx, name, reach)| (idx, carry::parent_records(file, parent.dir(), join, &name, reach)));
+                        for (idx, result) in read_results {
+                            match result {
                                 Err(why) => outcomes[idx] = Some(Err(why)),
-                            },
+                                Ok((carry::Handed::Whole(records), read)) => {
+                                    let res = self.datasets[idx].fold.import(&records).map(|()| read);
+                                    drop(records);
+                                    if let Ok(read) = res {
+                                        let dataset = &mut self.datasets[idx];
+                                        dataset.fold.joined(!carry::gaps(read, begin.start.first).is_empty());
+                                        for hour in carry::gaps(read, begin.start.first) {
+                                            dataset.fold.gap(hour);
+                                        }
+                                        dataset.fold.force_freeze_into(spill.as_ref());
+                                    }
+                                    outcomes[idx] = Some(res);
+                                }
+                                Ok((carry::Handed::Kept(kept), read)) => match self.datasets[idx].fold.import_kept(&kept.records) {
+                                    Ok(()) => {
+                                        outcomes[idx] = Some(Ok(read));
+                                        kept_spans.push((idx, kept.from, read));
+                                    }
+                                    Err(why) => outcomes[idx] = Some(Err(why)),
+                                },
+                            }
                         }
+                        engine_allocation::collect_now();
                     }
                     if !kept_spans.is_empty() {
-                        let span_map: std::collections::HashMap<usize, (Hour, Hour)> = kept_spans.iter().map(|&(idx, from, through)| (idx, (from, through))).collect();
-                        let replay_jobs: Vec<ReplayJob<'_>> = self
-                            .datasets
-                            .iter_mut()
-                            .enumerate()
-                            .filter_map(|(idx, dataset)| {
-                                let &(from, through) = span_map.get(&idx)?;
-                                Some(ReplayJob { registration: dataset.registration, fold: &mut dataset.fold, from, through })
-                            })
-                            .collect();
-                        if let Err(why) = parent.replay_batch(facts, replay_jobs) {
-                            for (idx, _, _) in kept_spans {
-                                outcomes[idx] = Some(Err(why.clone()));
+                        kept_spans.sort_unstable_by_key(|&(idx, _, _)| idx);
+                        for chunk in kept_spans.chunks(2) {
+                            let span_map: std::collections::HashMap<usize, (Hour, Hour)> =
+                                chunk.iter().map(|&(idx, from, through)| (idx, (from, through))).collect();
+                            let replay_jobs: Vec<ReplayJob<'_>> = self
+                                .datasets
+                                .iter_mut()
+                                .enumerate()
+                                .filter_map(|(idx, dataset)| {
+                                    let &(from, through) = span_map.get(&idx)?;
+                                    Some(ReplayJob { registration: dataset.registration, fold: &mut dataset.fold, from, through })
+                                })
+                                .collect();
+                            if let Err(why) = parent.replay_batch(facts, replay_jobs) {
+                                for &(idx, _, _) in chunk {
+                                    outcomes[idx] = Some(Err(why.clone()));
+                                }
+                            } else {
+                                for &(idx, _, _) in chunk {
+                                    if let Some(Ok(read)) = outcomes[idx] {
+                                        let dataset = &mut self.datasets[idx];
+                                        dataset.fold.joined(!carry::gaps(read, begin.start.first).is_empty());
+                                        for hour in carry::gaps(read, begin.start.first) {
+                                            dataset.fold.gap(hour);
+                                        }
+                                        dataset.fold.force_freeze_into(spill.as_ref());
+                                    }
+                                }
                             }
+                            engine_allocation::collect_now();
                         }
                     }
                     let mut series_asks: Vec<(usize, String, Hour)> = Vec::new();
                     for &idx in &carried_indices {
                         if let Some(Ok(read)) = outcomes[idx] {
                             let dataset = &mut self.datasets[idx];
-                            dataset.fold.joined(!carry::gaps(read, begin.start.first).is_empty());
-                            for hour in carry::gaps(read, begin.start.first) {
-                                dataset.fold.gap(hour);
-                            }
                             if let Some(series_name) = Self::series_name(dataset) {
                                 series_asks.push((idx, series_name, read));
                             } else if let Err(why) = Self::inherit_non_series(dataset, tables, (file, &parent), join, read, begin.start.first) {
@@ -888,6 +925,12 @@ impl Forms for RecordedForms {
                             carry.seeded(tables, outcome);
                         }
                     }
+                    self.spill = spill;
+                    parent.opened().0.release_inactive_caches();
+                    drop(parent);
+                    self.cached_reader = None;
+                    self.facts.definitions.shed_caches(true);
+                    engine_allocation::collect_now();
                 }
             },
             (Some(_), _) => {
@@ -1116,8 +1159,9 @@ impl Forms for RecordedForms {
             }
             if dataset.carry.as_ref().is_some_and(|carry| !carry.is_blind()) && !matches!(dataset.fold, Folding::Off) {
                 w.u8(2);
-            } else if let Folding::Frozen { raw_len, compressed, .. } = &dataset.fold {
-                let raw = recording_format::codec::zstd_decompress_exact(compressed, *raw_len as usize)
+            } else if let Folding::Frozen { raw_len, blob, .. } = &dataset.fold {
+                let raw = blob
+                    .decompress(*raw_len)
                     .map_err(|why| save::invalid(format!("{} frozen state does not decompress: {why}", dataset.name)))?;
                 w.u8(1);
                 w.bytes.extend_from_slice(&raw);
@@ -1135,6 +1179,7 @@ impl Forms for RecordedForms {
     }
 
     fn load(&mut self, saved: &[u8], committed: &RecordingFile) -> io::Result<()> {
+        let _lr = engine_allocation::labels::enter(engine_allocation::labels::owner("resume_forms"), engine_allocation::labels::Kind::Operator);
         self.current_run = None;
         self.last_ended = None;
         self.cached_reader = None;
@@ -1149,6 +1194,7 @@ impl Forms for RecordedForms {
         let last = r.opt(save::hour_of).map_err(save::codec)?;
         self.driver.resume(&mut r).map_err(save::codec)?;
         let facts = &self.facts;
+        let spill = SpillStore::new().ok().map(Arc::new);
         let mut open_asks: Vec<(usize, u32, String, Option<u32>)> = Vec::new();
         for _ in 0..r.usize().map_err(save::codec)? {
             let name = r.str().map_err(save::codec)?;
@@ -1210,9 +1256,7 @@ impl Forms for RecordedForms {
                         carry.resume(Some(&records));
                         dataset.reseed = reach.is_some();
                     }
-                    if !dataset.reseed {
-                        fold.force_freeze();
-                    }
+                    fold.force_freeze_into(spill.as_ref());
                     dataset.fold = fold;
                 }
                 2 => {
@@ -1259,9 +1303,9 @@ impl Forms for RecordedForms {
                         dataset.reseed = reach.is_some();
                     }
                     drop(open.written);
-                    if whole_imported && !dataset.reseed {
+                    if whole_imported {
                         let _lo = engine_allocation::labels::enter(ds_owner, engine_allocation::labels::Kind::Operator);
-                        dataset.fold.force_freeze();
+                        dataset.fold.force_freeze_into(spill.as_ref());
                     }
                 }
             }
@@ -1281,7 +1325,7 @@ impl Forms for RecordedForms {
                         .collect();
                     replayer.replay_batch(facts, replay_jobs).map_err(save::invalid)?;
                     for &(idx, _, _) in chunk {
-                        self.datasets[idx].fold.force_freeze();
+                        self.datasets[idx].fold.force_freeze_into(spill.as_ref());
                     }
                     engine_allocation::collect_now();
                 }
@@ -1290,6 +1334,8 @@ impl Forms for RecordedForms {
             engine_allocation::collect_now();
         }
         self.engaged.load(&mut r)?;
+        self.spill = spill;
+        self.facts.definitions.shed_caches(true);
         self.last = last;
         self.resumed = true;
         Ok(())
@@ -1317,6 +1363,7 @@ impl Forms for RecordedForms {
             collect,
         );
         self.facts.definitions.shed_caches(evict_idle);
+        self.cached_reader = None;
         collect();
     }
 
@@ -1346,53 +1393,45 @@ impl Forms for RecordedForms {
         target: &mut dyn BatchTarget,
     ) -> io::Result<()> {
         let lexicon = recorded_file.lexicon(recorded_dir).map_err(io::Error::from)?;
-        let max_workers = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 2);
-        let max_weight: u8 = if max_workers >= 2 { 4 } else { 3 };
-        if max_workers >= 2 && self.batch_pool.is_none() {
-            self.batch_pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(max_workers)
-                .exit_handler(|_| engine_allocation::collect_now())
-                .build()
-                .ok();
-        }
-        let pool = self.batch_pool.as_ref();
         let facts = &self.facts;
-        let mut jobs = batch_jobs(&self.datasets);
+        let jobs = batch_jobs(&self.datasets);
         let len = (through - from + 1).max(0) as usize;
         let was_resumed = self.resumed;
 
-        let mut keys_cache: std::collections::HashMap<RecordedTable, std::sync::Weak<Vec<u128>>> = std::collections::HashMap::new();
         let mut slots: Vec<Option<Recorded>> = self.datasets.drain(..).map(Some).collect();
         let shared_lex = target.begin_lanes(run)?;
 
         struct JobDone {
-            job_idx: usize,
             active: Vec<Recorded>,
             lane: recording_format::TableLane,
             result: io::Result<()>,
         }
 
-        let run_job = |job_idx: usize,
-                       mut active: Vec<Recorded>,
+        let run_job = |mut active: Vec<Recorded>,
                        mut lane: recording_format::TableLane,
-                       job_keys: std::collections::HashMap<RecordedTable, Arc<Vec<u128>>>|
+                       job_keys: &mut rebuild::SparseKeyCache|
          -> JobDone {
             let result = (|| -> io::Result<()> {
                 let regs: Vec<Registration> = active.iter().map(|ds| ds.registration).collect();
                 let mut batch_driver = Driver::new_serial(&regs, facts);
-                let mut bs = rebuild::BatchStore::new(batch_driver.tables(), if from > run_first { from - 1 } else { from });
-                let batch_chunks = rebuild::extract_batch_with_prev(
-                    recorded_file,
-                    recorded_dir,
-                    batch_driver.tables(),
-                    run_first,
-                    from,
-                    through,
-                    &job_keys,
-                    &lexicon,
-                    &mut bs,
-                )?;
-                drop(job_keys);
+                let mut bs = {
+                    let _ls = engine_allocation::labels::enter(engine_allocation::labels::owner("fold_store"), engine_allocation::labels::Kind::Operator);
+                    rebuild::BatchStore::new(batch_driver.tables(), if from > run_first { from - 1 } else { from })
+                };
+                let batch_chunks = {
+                    let _le = engine_allocation::labels::enter(engine_allocation::labels::owner("fold_extract"), engine_allocation::labels::Kind::Operator);
+                    rebuild::extract_batch_with_prev(
+                        recorded_file,
+                        recorded_dir,
+                        batch_driver.tables(),
+                        run_first,
+                        from,
+                        through,
+                        job_keys,
+                        &lexicon,
+                        &mut bs,
+                    )?
+                };
                 let mut thawed_mask = vec![false; active.len()];
                 for (local_idx, ds) in active.iter_mut().enumerate() {
                     if ds.withheld.is_some() {
@@ -1443,7 +1482,10 @@ impl Forms for RecordedForms {
                     let hour = from + offset as i32;
                     let first = hour == run_first;
                     let resumed_hour = offset == 0 && was_resumed;
-                    bs.apply_hour(&batch_chunks, &mut cursors, &needed_vc, &lexicon, run_first, from, offset)?;
+                    {
+                        let _ls = engine_allocation::labels::enter(engine_allocation::labels::owner("fold_store"), engine_allocation::labels::Kind::Operator);
+                        bs.apply_hour(&batch_chunks, &mut cursors, &needed_vc, &lexicon, run_first, from, offset)?;
+                    }
                     batch_driver.drive_batch_hour(
                         hour,
                         first,
@@ -1509,131 +1551,49 @@ impl Forms for RecordedForms {
                 drop(batch_driver);
                 Ok(())
             })();
-            JobDone { job_idx, active, lane, result }
+            JobDone { active, lane, result }
         };
 
         let mut first_err: Option<io::Error> = None;
-        let total_jobs = jobs.len();
-        let mut completed = 0usize;
-
-        if let Some(pool) = pool.filter(|_| total_jobs >= 2) {
-            pool.in_place_scope(|s| {
-                let (tx, rx) = std::sync::mpsc::channel::<JobDone>();
-                let mut in_flight = 0usize;
-                let mut in_flight_weight = 0u8;
-                while completed < total_jobs {
-                    while first_err.is_none() && in_flight < max_workers {
-                        let room = max_weight.saturating_sub(in_flight_weight);
-                        let next_idx = jobs.iter().position(|j| !j.started && j.weight <= room);
-                        let Some(job_idx) = next_idx else { break };
-                        let mut job_keys = std::collections::HashMap::with_capacity(jobs[job_idx].raw_tables.len());
-                        let mut missing: Vec<RecordedTable> = Vec::new();
-                        for &t in &jobs[job_idx].raw_tables {
-                            if let Some(arc) = keys_cache.get(&t).and_then(std::sync::Weak::upgrade) {
-                                job_keys.insert(t, arc);
-                            } else {
-                                missing.push(t);
-                            }
-                        }
-                        if !missing.is_empty() {
-                            match rebuild::load_keys_cache(recorded_file, recorded_dir, &missing) {
-                                Ok(loaded) => {
-                                    for (t, arc) in loaded {
-                                        keys_cache.insert(t, Arc::downgrade(&arc));
-                                        job_keys.insert(t, arc);
-                                    }
-                                }
-                                Err(err) => {
-                                    first_err = Some(err);
-                                    break;
-                                }
-                            }
-                        }
-                        let lane = match target.checkout_lane(run, &jobs[job_idx].tables, Arc::clone(&shared_lex)) {
-                            Ok(lane) => lane,
-                            Err(err) => {
-                                first_err = Some(err);
-                                break;
-                            }
-                        };
-                        let active: Vec<Recorded> = jobs[job_idx]
-                            .indices
-                            .iter()
-                            .map(|&idx| slots[idx].take().expect("dataset slot"))
-                            .collect();
-                        jobs[job_idx].started = true;
-                        in_flight += 1;
-                        in_flight_weight += jobs[job_idx].weight;
-                        let tx_clone = tx.clone();
-                        let run_ref = &run_job;
-                        s.spawn(move |_| {
-                            let done = run_ref(job_idx, active, lane, job_keys);
-                            let _ = tx_clone.send(done);
-                        });
-                    }
-                    if in_flight == 0 {
-                        break;
-                    }
-                    let mut done = rx.recv().expect("worker result");
-                    in_flight -= 1;
-                    in_flight_weight = in_flight_weight.saturating_sub(jobs[done.job_idx].weight);
-                    completed += 1;
-                    freeze_active(&mut done.active);
-                    for (&idx, ds) in jobs[done.job_idx].indices.iter().zip(done.active) {
-                        slots[idx] = Some(ds);
-                    }
-                    let chk_res = target.checkin_lane(run, through, done.lane);
-                    if completed % 2 == 0 || jobs[done.job_idx].weight >= 3 {
-                        engine_allocation::collect_now();
-                    }
-                    if first_err.is_none() {
-                        if let Err(err) = done.result {
-                            first_err = Some(err);
-                        } else if let Err(err) = chk_res {
-                            first_err = Some(err);
-                        }
-                    }
-                }
-            });
-        } else {
-            for job_idx in 0..total_jobs {
-                let job_keys = match rebuild::load_keys_cache(recorded_file, recorded_dir, &jobs[job_idx].raw_tables) {
-                    Ok(loaded) => loaded,
-                    Err(err) => {
-                        first_err = Some(err);
-                        break;
-                    }
-                };
-                let lane = match target.checkout_lane(run, &jobs[job_idx].tables, Arc::clone(&shared_lex)) {
-                    Ok(lane) => lane,
-                    Err(err) => {
-                        first_err = Some(err);
-                        break;
-                    }
-                };
-                let active: Vec<Recorded> = jobs[job_idx]
-                    .indices
-                    .iter()
-                    .map(|&idx| slots[idx].take().expect("dataset slot"))
-                    .collect();
-                let mut done = run_job(job_idx, active, lane, job_keys);
-                freeze_active(&mut done.active);
-                for (&idx, ds) in jobs[job_idx].indices.iter().zip(done.active) {
-                    slots[idx] = Some(ds);
-                }
-                let chk_res = target.checkin_lane(run, through, done.lane);
-                engine_allocation::collect_now();
-                if let Err(err) = done.result.and(chk_res) {
+        let next_spill = SpillStore::new().ok().map(Arc::new);
+        let mut held_keys = rebuild::SparseKeyCache::default();
+        for (job_pos, job) in jobs.iter().enumerate() {
+            let lane = match target.checkout_lane(run, &job.tables, Arc::clone(&shared_lex)) {
+                Ok(lane) => lane,
+                Err(err) => {
                     first_err = Some(err);
                     break;
                 }
+            };
+            let active: Vec<Recorded> = job
+                .indices
+                .iter()
+                .map(|&idx| slots[idx].take().expect("dataset slot"))
+                .collect();
+            let mut done = run_job(active, lane, &mut held_keys);
+            freeze_active(&mut done.active, next_spill.as_ref());
+            for (&idx, ds) in job.indices.iter().zip(done.active) {
+                slots[idx] = Some(ds);
+            }
+            let remaining = &jobs[job_pos + 1..];
+            held_keys.retain_tables(|t| remaining.iter().any(|later| later.raw_tables.contains(&t)));
+            let chk_res = target.checkin_lane(run, through, done.lane);
+            self.facts.definitions.shed_caches(false);
+            if job.weight >= 3 {
+                engine_allocation::collect_now();
+            }
+            if let Err(err) = done.result.and(chk_res) {
+                first_err = Some(err);
+                break;
             }
         }
 
-        drop(keys_cache);
+        drop(held_keys);
         let end_res = target.end_lanes(run, shared_lex);
         self.datasets = slots.into_iter().map(|s| s.expect("restored dataset")).collect();
-        self.batch_pool = None;
+        if first_err.is_none() {
+            self.spill = next_spill;
+        }
         engine_allocation::collect_now();
         if let Some(err) = first_err {
             return Err(err);
@@ -1650,13 +1610,13 @@ impl Forms for RecordedForms {
     }
 }
 
-fn freeze_active(active: &mut [Recorded]) {
+fn freeze_active(active: &mut [Recorded], spill: Option<&Arc<SpillStore>>) {
     for ds in active.iter_mut() {
         if matches!(ds.writer, Writer::Charted(_)) {
             ds.fold = Folding::Off;
             ds.reseed = true;
         } else if ds.withheld.is_none() {
-            ds.fold.force_freeze();
+            ds.fold.force_freeze_into(spill);
         }
         if ds.bytes.capacity() > 4096 {
             ds.bytes = Vec::new();
@@ -1709,7 +1669,6 @@ struct BatchJob {
     tables: Vec<u32>,
     raw_tables: Vec<RecordedTable>,
     weight: u8,
-    started: bool,
 }
 
 fn make_batch_job(datasets: &[Recorded], indices: Vec<usize>, weight: u8) -> BatchJob {
@@ -1731,12 +1690,11 @@ fn make_batch_job(datasets: &[Recorded], indices: Vec<usize>, weight: u8) -> Bat
     tables.dedup();
     raw_tables.sort_unstable();
     raw_tables.dedup();
-    BatchJob { indices, tables, raw_tables, weight, started: false }
+    BatchJob { indices, tables, raw_tables, weight }
 }
 
 fn batch_jobs(datasets: &[Recorded]) -> Vec<BatchJob> {
     const RAM_HEAVY_SINGLETON: &[&str] = &[
-        "land.equipment-losses-months",
         "land.losses-month-totals",
         "land.leader-career",
         "land.service-record",
@@ -1758,6 +1716,7 @@ fn batch_jobs(datasets: &[Recorded]) -> Vec<BatchJob> {
         "wars.territory-transfers",
     ];
     const MODERATE_PAIRED: &[&str] = &[
+        "land.equipment-losses-months",
         "politics.idea-names",
         "production.spending",
         "production.spending-month-totals",
@@ -1815,7 +1774,10 @@ fn batch_jobs(datasets: &[Recorded]) -> Vec<BatchJob> {
         let name = datasets[mod_paired[i]].decl.name;
         let mut group = vec![mod_paired[i]];
         i += 1;
-        let max_group = 2;
+        let max_group = match name {
+            "land.equipment-losses-months" | "production.spending" => 4,
+            _ => 2,
+        };
         while i < mod_paired.len() && group.len() < max_group && datasets[mod_paired[i]].decl.name == name {
             group.push(mod_paired[i]);
             i += 1;

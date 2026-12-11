@@ -156,31 +156,31 @@ fn a_part_the_pack_does_not_hold_is_unavailable_with_its_reason_never_empty() {
 }
 
 struct Held {
-    layers: content_reader_layers::ResolvedLayers,
+    layers: std::sync::Arc<content_reader_layers::ResolvedLayers>,
     tables: Option<engine_executable::executable_tables::Tables>,
-    localisation: Option<content_reader_localisation::localisation::Localisation>,
+    localisation: Option<std::sync::Arc<content_reader_localisation::localisation::Localisation>>,
 }
 
 impl crate::definitions::Holder for Held {
-    fn layers(&self) -> Result<&content_reader_layers::ResolvedLayers, String> {
-        Ok(&self.layers)
+    fn layers(&self) -> Result<crate::definitions::HeldLayers, String> {
+        Ok(crate::definitions::HeldLayers::Direct(std::sync::Arc::clone(&self.layers)))
     }
     fn tables(&self) -> Option<engine_executable::executable_tables::Tables> {
         self.tables
     }
-    fn localisation(&self) -> Result<&content_reader_localisation::localisation::Localisation, String> {
-        self.localisation.as_ref().ok_or_else(|| "no localisation in this test".to_owned())
+    fn localisation(&self) -> Result<std::sync::Arc<content_reader_localisation::localisation::Localisation>, String> {
+        self.localisation.clone().ok_or_else(|| "no localisation in this test".to_owned())
     }
-    fn ideas(&self) -> Result<&content_reader_politics::ideas::IdeaContent, String> {
+    fn ideas(&self) -> Result<std::sync::Arc<content_reader_politics::ideas::IdeaContent>, String> {
         Err("no politics in this test".to_owned())
     }
-    fn characters(&self) -> Result<&content_reader_key_names::characters::Characters, String> {
+    fn characters(&self) -> Result<std::sync::Arc<content_reader_key_names::characters::Characters>, String> {
         Err("no politics in this test".to_owned())
     }
-    fn names(&self) -> Result<&content_reader_politics::names::NameLists, String> {
+    fn names(&self) -> Result<std::sync::Arc<content_reader_politics::names::NameLists>, String> {
         Err("no politics in this test".to_owned())
     }
-    fn events(&self) -> Result<&content_reader_events::events::LazyEvents, String> {
+    fn events(&self) -> Result<std::sync::Arc<content_reader_events::events::LazyEvents>, String> {
         Err("no events in this test".to_owned())
     }
 }
@@ -191,7 +191,7 @@ fn definitions_are_read_in_the_recording_s_own_tables_on_a_worker_and_refused_by
     let path = root.join("common/factions/templates/a.txt");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "zz_pact = { name = ZZ_PACT visible = { always = yes } }").unwrap();
-    let held = |tables| Held { layers: content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap(), tables, localisation: None };
+    let held = |tables| Held { layers: std::sync::Arc::new(content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap()), tables, localisation: None };
     let on_worker = |held: Held| std::thread::spawn(move || crate::definitions::Decoded::default().faction_template(&held, "zz_pact", &mut |_| Ok(None))).join();
     let read = on_worker(held(Some(content_reader_script::test_game::tables())));
     let without = on_worker(held(None));
@@ -236,8 +236,8 @@ fn a_faction_goal_s_name_description_and_term_are_read_from_the_recording_s_own_
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let layers = content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap();
-    let localisation = content_reader_localisation::localisation::read(&layers, "english").unwrap();
+    let layers = std::sync::Arc::new(content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap());
+    let localisation = std::sync::Arc::new(content_reader_localisation::localisation::read(&layers, "english").unwrap());
     let held = Held { layers, tables: Some(content_reader_script::test_game::tables()), localisation: Some(localisation) };
     let decoded = crate::definitions::Decoded::default();
     let unity = decoded.faction_goal_details(&held, "zz_goal_unity", &mut |_| Ok(None));
@@ -267,7 +267,7 @@ fn a_focus_with_an_alternate_icon_is_drawn_with_the_icon_the_focus_window_shows_
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let layers = content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap();
+    let layers = std::sync::Arc::new(content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap());
     let held = Held { layers, tables: Some(content_reader_script::test_game::tables()), localisation: None };
     let details = crate::definitions::Decoded::default().focus_details(&held, "ZZ_plan", false, Some("ZZA"));
     std::fs::remove_dir_all(&root).unwrap();
@@ -286,7 +286,7 @@ fn an_equipment_type_s_production_category_falls_back_to_its_archetype_as_the_ga
         "equipments = { zz_chassis = { is_archetype = yes interface_category = interface_category_armor } zz_chassis_1 = { archetype = zz_chassis } zz_chassis_own = { archetype = zz_chassis interface_category = interface_category_land } zz_bare = { is_archetype = yes } }",
     )
     .unwrap();
-    let held = Held { layers: content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap(), tables: Some(content_reader_script::test_game::tables()), localisation: None };
+    let held = Held { layers: std::sync::Arc::new(content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap()), tables: Some(content_reader_script::test_game::tables()), localisation: None };
     let decoded = crate::definitions::Decoded::default();
     let category = |token: &str| decoded.equipment_category(&held, token);
     let read = [category("zz_chassis"), category("zz_chassis_1"), category("zz_chassis_own"), category("zz_bare")];
@@ -308,7 +308,7 @@ fn the_game_speed_levels_are_read_from_the_recording_s_own_defines_and_refused_b
         std::fs::write(&path, define).unwrap();
     }
     let read = |root: &std::path::Path| {
-        let held = Held { layers: content_reader_layers::ResolvedLayers::from_folders(&[(root, &[][..])]).unwrap(), tables: Some(content_reader_script::test_game::tables()), localisation: None };
+        let held = Held { layers: std::sync::Arc::new(content_reader_layers::ResolvedLayers::from_folders(&[(root, &[][..])]).unwrap()), tables: Some(content_reader_script::test_game::tables()), localisation: None };
         crate::definitions::Decoded::default().define_numbers(&held, "NGame", "GAME_SPEED_SECONDS")
     };
     let (speeds, missing) = (read(&carried), read(&bare));

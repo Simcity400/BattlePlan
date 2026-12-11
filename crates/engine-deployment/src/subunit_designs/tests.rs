@@ -153,3 +153,53 @@ fn a_definition_that_is_not_real_refuses_the_walk() {
     memory.0[CLONE + definition::IS_REAL] = 0;
     assert_eq!(capture(&memory).0.outcome, Outcome::Unavailable { reason: "sub-unit definition identity mismatch" });
 }
+
+#[test]
+fn walk_selected_carry_and_confirm_match_full_walk_bit_for_bit() {
+    let memory = fixture();
+    let (full_walk, full) = capture(&memory);
+    assert_eq!(full_walk.outcome, Outcome::Rows { len: 2 });
+    let held_globals = HeldDesigns {
+        rows: &full.rows[0..1],
+        values: &full.values,
+        requirements: &full.requirements,
+        tokens: &full.tokens,
+        grants: &full.grants,
+        grant_stats: &full.grant_stats,
+    };
+    let held_country = HeldDesigns {
+        rows: &full.rows[1..2],
+        values: &full.values,
+        requirements: &full.requirements,
+        tokens: &full.tokens,
+        grants: &full.grants,
+        grant_stats: &full.grant_stats,
+    };
+    let mut carried = Captured::default();
+    let mut visited_read = None;
+    let carried_walk = walk_selected(
+        &memory,
+        0,
+        0x1000,
+        Buffers::growing(
+            &mut carried.rows,
+            &mut carried.values,
+            &mut carried.requirements,
+            &mut carried.tokens,
+            &mut carried.grants,
+            &mut carried.grant_stats,
+        ),
+        Some(held_globals),
+        |range| assert_eq!(range, 0..1),
+        |_| DesignSelection::Carry(held_country),
+        |visit| visited_read = Some(visit.read),
+    );
+    assert_eq!(carried_walk, full_walk);
+    assert_eq!(visited_read, Some(false));
+    assert_eq!(&carried.rows[..carried_walk.written.rows], &full.rows[..full_walk.written.rows]);
+    assert_eq!(&carried.values[..carried_walk.written.values], &full.values[..full_walk.written.values]);
+    assert_eq!(&carried.requirements[..carried_walk.written.requirements], &full.requirements[..full_walk.written.requirements]);
+    assert_eq!(&carried.tokens[..carried_walk.written.tokens], &full.tokens[..full_walk.written.tokens]);
+    assert_eq!(&carried.grants[..carried_walk.written.grants], &full.grants[..full_walk.written.grants]);
+    assert_eq!(&carried.grant_stats[..carried_walk.written.grant_stats], &full.grant_stats[..full_walk.written.grant_stats]);
+}

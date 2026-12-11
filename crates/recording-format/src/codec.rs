@@ -21,6 +21,11 @@ fn new_compressor(holder: &'static Holder, level: i32, window_log: u32) -> Optio
 }
 
 fn compress_with(c: &mut Compressor, raw: &[u8]) -> Option<Vec<u8>> {
+    if raw.len() > (256 << 10) {
+        let mut out = Vec::with_capacity((raw.len() / 8).clamp(64 << 10, 512 << 10));
+        c.compress_stream(raw, &mut out).ok()?;
+        return Some(out);
+    }
     let mut out = Vec::with_capacity(engine_allocation::zstd::bound(raw.len()));
     c.compress_append(raw, &mut out).ok()?;
     Some(out)

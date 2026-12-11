@@ -12,7 +12,7 @@ use crate::directory::{
     TableDelta, TableDir, TableSpec, YearPage, encode_run_list,
 };
 use crate::envelope::{Extent, SectionKind, footer, root_digest, section};
-use crate::epoch::{CHUNK as SNAPSHOT_CHUNK, ChangeRun, EpochSink, SnapshotBuilder, decode_parts_into, encode_epoch, encode_part};
+use crate::epoch::{CHUNK as SNAPSHOT_CHUNK, ChangeRun, EpochSink, SnapshotBuilder, decode_parts_into, encode_epoch_owned, encode_part};
 use crate::forms::{FormDecl, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES};
 use crate::header::header;
 use crate::ids::{Field, FormId, Hour, Key, Ordinal, RunId, StringId, TableId, year_of};
@@ -153,11 +153,7 @@ impl EpochSink for MultiChunkSink<'_> {
     }
 }
 
-fn decode_disk_chunks(disk: &dyn ReadAt, kind: ColumnKind, de: &DiskEpoch, wanted: &[usize]) -> Vec<DenseChunk> {
-    let mut raws = Vec::with_capacity(de.parts.len());
-    for extent in &de.parts {
-        raws.push(extent.read_from(disk, u64::MAX).expect("epoch part reads from disk"));
-    }
+fn decode_disk_chunks_from_raws(raws: &[Vec<u8>], kind: ColumnKind, de: &DiskEpoch, wanted: &[usize]) -> Vec<DenseChunk> {
     let parts: Vec<&[u8]> = raws.iter().map(Vec::as_slice).collect();
     let mut sink = MultiChunkSink::new(kind, de.through, wanted);
     let total_subs = de.keys.div_ceil(SNAPSHOT_CHUNK as u32);
@@ -171,6 +167,19 @@ fn decode_disk_chunks(disk: &dyn ReadAt, kind: ColumnKind, de: &DiskEpoch, wante
     };
     decode_parts_into(&parts, chunks, &mut sink).expect("disk epoch decodes");
     sink.chunks
+}
+
+fn read_disk_raws(disk: &dyn ReadAt, de: &DiskEpoch) -> Vec<Vec<u8>> {
+    let mut raws = Vec::with_capacity(de.parts.len());
+    for extent in &de.parts {
+        raws.push(extent.read_from(disk, u64::MAX).expect("epoch part reads from disk"));
+    }
+    raws
+}
+
+fn decode_disk_chunks(disk: &dyn ReadAt, kind: ColumnKind, de: &DiskEpoch, wanted: &[usize]) -> Vec<DenseChunk> {
+    let raws = read_disk_raws(disk, de);
+    decode_disk_chunks_from_raws(&raws, kind, de, wanted)
 }
 
 pub mod cycle;
@@ -264,6 +273,90 @@ fn bloom_probe(key: Key, blocks_mask: usize) -> (usize, [u64; 8]) {
         i += 1;
     }
     (block, m)
+}
+
+#[inline]
+fn bloom_probe_16(key: Key, blocks_mask: usize) -> (usize, [u64; 8]) {
+    let h1 = hash_key_u64(key);
+    let block = (h1 as usize) & blocks_mask;
+    let mut h2 = h1.wrapping_mul(0x517c_c1b7_2722_0a95).rotate_left(17);
+    let mut h3 = h1.wrapping_mul(0x94d0_49bb_1331_11eb).rotate_right(23);
+    let mut m = [0u64; 8];
+    let mut i = 0;
+    while i < 8 {
+        m[i] = (1u64 << ((h2 as usize) & 63)) | (1u64 << ((h3 as usize) & 63));
+        h2 = h2.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(13) ^ (h1 >> (i * 7));
+        h3 = h3.wrapping_mul(0xbf58_476d_1ce4_e5b9).rotate_right(11) ^ (h1 >> (i * 5));
+        i += 1;
+    }
+    (block, m)
+}
+
+#[derive(Debug, Default)]
+struct ColdBloom {
+    words: Box<[u64]>,
+    blocks_mask: usize,
+    inserted: usize,
+}
+
+impl ColdBloom {
+    fn with_capacity(keys: usize) -> Self {
+        if keys == 0 {
+            return Self::default();
+        }
+        let blocks = keys.div_ceil(21).next_power_of_two().max(1);
+        Self {
+            words: vec![0u64; blocks << 3].into_boxed_slice(),
+            blocks_mask: blocks - 1,
+            inserted: 0,
+        }
+    }
+
+    #[inline]
+    fn needs_grow(&self, extra: usize) -> bool {
+        if extra == 0 {
+            return false;
+        }
+        self.words.is_empty() || self.inserted.saturating_add(extra) > (self.blocks_mask + 1).saturating_mul(28)
+    }
+
+    #[inline]
+    fn insert(&mut self, key: Key) {
+        let (block, m) = bloom_probe_16(key, self.blocks_mask);
+        let b = block << 3;
+        let words = &mut self.words;
+        words[b] |= m[0];
+        words[b + 1] |= m[1];
+        words[b + 2] |= m[2];
+        words[b + 3] |= m[3];
+        words[b + 4] |= m[4];
+        words[b + 5] |= m[5];
+        words[b + 6] |= m[6];
+        words[b + 7] |= m[7];
+        self.inserted += 1;
+    }
+
+    #[inline]
+    fn might_contain(&self, key: Key) -> bool {
+        if self.words.is_empty() {
+            return false;
+        }
+        let (block, m) = bloom_probe_16(key, self.blocks_mask);
+        let b = block << 3;
+        let words = &self.words;
+        (words[b] & m[0]) == m[0]
+            && (words[b + 1] & m[1]) == m[1]
+            && (words[b + 2] & m[2]) == m[2]
+            && (words[b + 3] & m[3]) == m[3]
+            && (words[b + 4] & m[4]) == m[4]
+            && (words[b + 5] & m[5]) == m[5]
+            && (words[b + 6] & m[6]) == m[6]
+            && (words[b + 7] & m[7]) == m[7]
+    }
+
+    fn memory_bytes(&self) -> usize {
+        self.words.len() * size_of::<u64>()
+    }
 }
 
 const HOT_TOUCHED: Ordinal = 1u32 << 31;
@@ -814,6 +907,7 @@ struct KeyStore {
     hot: HotKeys,
     cold_max_key: Key,
     has_cold: bool,
+    cold_bloom: ColdBloom,
     disk: Option<DiskReader>,
     disk_blocks: Vec<KeyBlockEntry>,
 }
@@ -826,6 +920,7 @@ impl Default for KeyStore {
             hot: HotKeys::default(),
             cold_max_key: 0,
             has_cold: false,
+            cold_bloom: ColdBloom::default(),
             disk: None,
             disk_blocks: Vec::new(),
         }
@@ -838,11 +933,44 @@ impl KeyStore {
         self.len
     }
 
+    fn rebuild_cold_bloom(&mut self, extra: usize) {
+        let mut total = extra;
+        for chunk in &self.chunks {
+            if let KeyChunk::Cold { count, .. } = chunk {
+                total = total.saturating_add(*count as usize);
+            }
+        }
+        let mut bloom = ColdBloom::with_capacity(total);
+        let disk = self.disk.as_ref();
+        let blocks = &self.disk_blocks;
+        for (cidx, chunk) in self.chunks.iter().enumerate() {
+            let KeyChunk::Cold { count, wide, raw_len, compressed, .. } = chunk else {
+                continue;
+            };
+            let base = (cidx << KEY_CHUNK_SHIFT) as Ordinal;
+            let raw = if compressed.is_empty() {
+                read_key_chunk_from_disk(&*disk.expect("disk reader for spilled key chunk").0, blocks, base, *count, *wide)
+            } else {
+                crate::codec::zstd_decompress_exact(compressed, *raw_len as usize).expect("valid cold key chunk")
+            };
+            if *wide {
+                for bytes in raw.chunks_exact(16) {
+                    bloom.insert(u128::from_le_bytes(bytes.try_into().expect("u128")));
+                }
+            } else {
+                for bytes in raw.chunks_exact(8) {
+                    bloom.insert(u128::from(u64::from_le_bytes(bytes.try_into().expect("u64"))));
+                }
+            }
+        }
+        self.cold_bloom = bloom;
+    }
+
     fn get(&mut self, key: Key) -> Option<Ordinal> {
         if let Some(ord) = self.hot.get_touch(key) {
             return Some(ord);
         }
-        if !self.has_cold || key > self.cold_max_key {
+        if !self.has_cold || key > self.cold_max_key || !self.cold_bloom.might_contain(key) {
             return None;
         }
         let disk = self.disk.as_ref();
@@ -851,7 +979,7 @@ impl KeyStore {
             let base = (cidx << KEY_CHUNK_SHIFT) as Ordinal;
             if let Some(local) = chunk.find_in_cold(key, disk, blocks, base) {
                 let ord = base + local as Ordinal;
-                if self.hot.len() >= 256 {
+                if self.hot.len() >= 4_096 {
                     self.hot.sweep_touched(&self.chunks, true);
                 }
                 self.hot.insert(key, ord | HOT_TOUCHED);
@@ -955,16 +1083,18 @@ impl KeyStore {
                 let end = base.saturating_add(*count);
                 let start_idx = self.disk_blocks.partition_point(|b| b.first.saturating_add(b.count) <= base);
                 let mut span_blocks = 0usize;
+                let mut max_block_keys = 0u32;
                 for block in &self.disk_blocks[start_idx..] {
                     if block.first >= end {
                         break;
                     }
                     span_blocks += 1;
-                    if span_blocks > 8 {
+                    max_block_keys = max_block_keys.max(block.count);
+                    if span_blocks > 8 || max_block_keys > (KEY_CHUNK_LEN as u32) * 2 {
                         break;
                     }
                 }
-                if span_blocks <= 8 {
+                if span_blocks <= 8 && max_block_keys <= (KEY_CHUNK_LEN as u32) * 2 {
                     *compressed = Vec::new();
                 }
             }
@@ -973,6 +1103,22 @@ impl KeyStore {
 
     fn freeze_flushed(&mut self, flushed: u32, allow_partial: bool, drop_warm: bool) {
         let flushed = flushed as usize;
+        let mut to_freeze = 0usize;
+        let mut scan = 0usize;
+        for chunk in &self.chunks {
+            let clen = chunk.len();
+            let end = scan + clen;
+            if end > flushed {
+                break;
+            }
+            if !matches!(chunk, KeyChunk::Cold { .. }) && (clen == KEY_CHUNK_LEN || (allow_partial && clen >= 64)) {
+                to_freeze = to_freeze.saturating_add(clen);
+            }
+            scan = end;
+        }
+        if to_freeze > 0 && self.cold_bloom.needs_grow(to_freeze) {
+            self.rebuild_cold_bloom(to_freeze);
+        }
         let mut start = 0usize;
         for chunk in &mut self.chunks {
             let clen = chunk.len();
@@ -981,7 +1127,7 @@ impl KeyStore {
                 break;
             }
             match chunk {
-                KeyChunk::Cold { filter, filter_touched, warm, warm_touched, hits, .. } => {
+                KeyChunk::Cold { compressed, filter, filter_touched, warm, warm_touched, hits, .. } => {
                     if warm.is_some() {
                         if !drop_warm && *warm_touched && *hits >= 256 {
                             *warm_touched = false;
@@ -995,12 +1141,25 @@ impl KeyStore {
                     if filter.is_some() {
                         if *filter_touched {
                             *filter_touched = false;
-                        } else if drop_warm {
+                        } else if drop_warm && !compressed.is_empty() {
                             *filter = None;
                         }
                     }
                 }
                 _ if clen == KEY_CHUNK_LEN || (allow_partial && clen >= 64) => {
+                    match chunk {
+                        KeyChunk::U64(v) => {
+                            for &k in v.iter() {
+                                self.cold_bloom.insert(u128::from(k));
+                            }
+                        }
+                        KeyChunk::U128(v) => {
+                            for &k in v.iter() {
+                                self.cold_bloom.insert(k);
+                            }
+                        }
+                        KeyChunk::Cold { .. } => {}
+                    }
                     if let Some(max_k) = chunk.try_freeze(&mut self.hot) {
                         if !self.has_cold || max_k > self.cold_max_key {
                             self.cold_max_key = max_k;
@@ -1021,6 +1180,8 @@ impl KeyStore {
         self.hot = HotKeys::default();
         self.cold_max_key = 0;
         self.has_cold = false;
+        let cold_estimate = if keys.len() >= 64 { keys.len() } else { 0 };
+        self.cold_bloom = ColdBloom::with_capacity(cold_estimate);
         let mut offset = 0usize;
         for slice in keys.chunks(KEY_CHUNK_LEN) {
             if slice.len() == KEY_CHUNK_LEN || slice.len() >= 64 {
@@ -1030,6 +1191,9 @@ impl KeyStore {
                         self.cold_max_key = *max_key;
                     }
                     self.has_cold = true;
+                    for &k in slice {
+                        self.cold_bloom.insert(k);
+                    }
                 } else {
                     for (i, &k) in slice.iter().enumerate() {
                         self.hot.insert(k, (offset + i) as Ordinal);
@@ -1049,6 +1213,9 @@ impl KeyStore {
             }
             offset += slice.len();
         }
+        if !self.has_cold {
+            self.cold_bloom = ColdBloom::default();
+        }
     }
 
     fn shrink_if_excess(&mut self) {
@@ -1064,7 +1231,7 @@ impl KeyStore {
         let chunks: usize = self.chunks.iter().map(KeyChunk::memory_bytes).sum();
         let vec_meta = self.chunks.capacity() * size_of::<KeyChunk>();
         let hot = self.hot.memory_bytes();
-        chunks + vec_meta + hot
+        chunks + vec_meta + hot + self.cold_bloom.memory_bytes()
     }
 }
 
@@ -2362,32 +2529,58 @@ impl ColumnWriter {
         }
     }
 
-    fn encode_current_snapshot(&self, keys: usize) -> Vec<u8> {
+    fn encode_current_snapshot(&self, keys: usize, predecoded: Option<&HashMap<usize, DenseChunk>>) -> Vec<u8> {
+        const DECODE_BATCH: usize = 16;
         let mut builder = SnapshotBuilder::new(keys);
         let total_chunks = keys.div_ceil(COL_CHUNK_LEN);
-        let wanted: Vec<usize> = (0..total_chunks)
-            .filter(|&cidx| matches!(self.chunks.get(cidx), Some(ColumnChunk::OnDisk)))
-            .collect();
-        let disk_chunks: Vec<DenseChunk> = if wanted.is_empty() {
-            Vec::new()
-        } else {
+        let needs_disk = (0..total_chunks).any(|cidx| {
+            matches!(self.chunks.get(cidx), Some(ColumnChunk::OnDisk))
+                && !predecoded.is_some_and(|m| m.contains_key(&cidx))
+        });
+        let raws = if needs_disk {
             let disk = self.disk.as_ref().expect("disk reader for OnDisk snapshot");
             let de = self.disk_epoch.as_ref().expect("disk epoch for OnDisk snapshot");
-            decode_disk_chunks(&*disk.0, self.kind, de, &wanted)
+            Some(read_disk_raws(&*disk.0, de))
+        } else {
+            None
         };
-        let mut disk_pos = 0usize;
-        for cidx in 0..total_chunks {
-            let base = cidx * COL_CHUNK_LEN;
-            let chunk_len = (keys - base).min(COL_CHUNK_LEN);
-            match self.chunks.get(cidx) {
-                Some(ColumnChunk::OnDisk) => {
-                    disk_chunks[disk_pos].emit_snapshot(chunk_len, &mut builder);
-                    disk_pos += 1;
+        let mut cidx = 0usize;
+        while cidx < total_chunks {
+            let batch_end = (cidx + DECODE_BATCH).min(total_chunks);
+            let mut batch_wanted: Vec<usize> = Vec::new();
+            for idx in cidx..batch_end {
+                if matches!(self.chunks.get(idx), Some(ColumnChunk::OnDisk))
+                    && !predecoded.is_some_and(|m| m.contains_key(&idx))
+                {
+                    batch_wanted.push(idx);
                 }
-                Some(chunk) => chunk.emit_snapshot(self.kind, chunk_len, &mut builder),
-                None => builder.push_absent_many(chunk_len.div_ceil(SNAPSHOT_CHUNK)),
             }
+            let disk_chunks: Vec<DenseChunk> = if batch_wanted.is_empty() {
+                Vec::new()
+            } else {
+                let de = self.disk_epoch.as_ref().expect("disk epoch for OnDisk snapshot");
+                decode_disk_chunks_from_raws(raws.as_ref().expect("disk raws"), self.kind, de, &batch_wanted)
+            };
+            let mut disk_pos = 0usize;
+            for idx in cidx..batch_end {
+                let base = idx * COL_CHUNK_LEN;
+                let chunk_len = (keys - base).min(COL_CHUNK_LEN);
+                match self.chunks.get(idx) {
+                    Some(ColumnChunk::OnDisk) => {
+                        if let Some(dense) = predecoded.and_then(|m| m.get(&idx)) {
+                            dense.emit_snapshot(chunk_len, &mut builder);
+                        } else {
+                            disk_chunks[disk_pos].emit_snapshot(chunk_len, &mut builder);
+                            disk_pos += 1;
+                        }
+                    }
+                    Some(chunk) => chunk.emit_snapshot(self.kind, chunk_len, &mut builder),
+                    None => builder.push_absent_many(chunk_len.div_ceil(SNAPSHOT_CHUNK)),
+                }
+            }
+            cidx = batch_end;
         }
+        drop(raws);
         builder.finish()
     }
 
@@ -2486,7 +2679,7 @@ impl ColumnWriter {
                     if let Some(open) = &self.open
                         && matches!(open.snapshot, EpochSnapshot::Deferred)
                     {
-                        let encoded = self.encode_current_snapshot(open.keys);
+                        let encoded = self.encode_current_snapshot(open.keys, Some(&disk_decoded));
                         let snapshot = if encoded.len() >= 4_096
                             && let Some(mut compressed) = crate::codec::zstd_compress_fast(&encoded)
                             && compressed.len().saturating_mul(2) < encoded.len()
@@ -2619,10 +2812,12 @@ impl ColumnWriter {
 
     fn flush_run_only(&mut self, through: Hour, min_run_bytes: usize) -> Option<Piece> {
         let should_flush = self.open.as_ref().is_some_and(|open| {
-            open.snapshot.is_held()
-                || (!open.run.is_empty()
-                    && (open.run.memory_bytes() >= min_run_bytes
-                        || (self.last_touched != Hour::MIN && through.saturating_sub(self.last_touched) >= 24)))
+            if min_run_bytes == 0 {
+                open.snapshot.is_held() || !open.run.is_empty()
+            } else {
+                open.snapshot.capacity() >= min_run_bytes.max(1 << 20)
+                    || (!open.run.is_empty() && open.run.memory_bytes() >= min_run_bytes)
+            }
         });
         if should_flush {
             self.commit(through)
@@ -2656,7 +2851,7 @@ impl ColumnWriter {
             .as_ref()
             .is_none_or(|o| o.run.is_empty() && matches!(o.snapshot, EpochSnapshot::Committed | EpochSnapshot::Deferred));
         let has_on_disk = self.chunks.iter().any(|c| matches!(c, ColumnChunk::OnDisk));
-        let idle_hours = if tight { 12 } else { 24 };
+        let idle_hours = 48;
         let old_enough = |last_hour: Hour| -> bool {
             last_hour == Hour::MIN || current_hour.is_none_or(|now| now.saturating_sub(last_hour) >= idle_hours)
         };
@@ -2726,7 +2921,7 @@ impl ColumnWriter {
     }
 
     pub(super) fn spill_all_on_resume(&mut self, entry: &EpochEntry, through: Hour) {
-        if self.disk.is_none() || entry.parts.len() > 8 {
+        if self.disk.is_none() || entry.parts.len() > 24 {
             self.trim_chunks(true, true, Some(through));
             return;
         }
@@ -2741,7 +2936,7 @@ impl ColumnWriter {
         self.disk_epoch = any.then(|| DiskEpoch::from_entry(entry, through));
     }
 
-    pub(super) fn spill_for_batch(&mut self, col_dir: &ColumnDir, through: Hour) {
+    pub(super) fn spill_for_batch(&mut self, col_dir: &ColumnDir, through: Hour, keep_hot: bool) {
         if self.pending.is_empty() && self.pending.capacity() > 0 {
             self.pending = Vec::new();
         }
@@ -2758,7 +2953,7 @@ impl ColumnWriter {
         if clean_on_disk
             && let Some(disk) = self.disk.as_ref()
             && let Some(entry) = latest_epoch_entry(col_dir, &*disk.0)
-            && entry.parts.len() <= 16
+            && entry.parts.len() <= 24
         {
             let dir_sig = if let Some(e) = col_dir.recent.last() {
                 let head_off = e.parts.first().map_or(0, |p| p.extent.offset);
@@ -2772,6 +2967,22 @@ impl ColumnWriter {
             self.disk_dirty = Vec::new();
             let mut any = false;
             for chunk in &mut self.chunks {
+                if keep_hot {
+                    let is_hot = match chunk {
+                        ColumnChunk::Dense(d) => d.last_hour != Hour::MIN && through.saturating_sub(d.last_hour) <= 48,
+                        ColumnChunk::Frozen(f) => f.last_hour != Hour::MIN && through.saturating_sub(f.last_hour) <= 48,
+                        _ => false,
+                    };
+                    if is_hot {
+                        if let ColumnChunk::Dense(d) = chunk
+                            && d.raw_memory_bytes() >= 4_096
+                            && let Some(frozen) = d.freeze(1_024, true)
+                        {
+                            *chunk = ColumnChunk::Frozen(frozen);
+                        }
+                        continue;
+                    }
+                }
                 if !matches!(chunk, ColumnChunk::Empty) {
                     *chunk = ColumnChunk::OnDisk;
                     any = true;
@@ -2809,7 +3020,6 @@ impl ColumnWriter {
         if self.pending_bytes.is_empty() && self.pending_bytes.capacity() > 0 {
             self.pending_bytes = Vec::new();
         }
-        self.trim_chunks(false, false, None);
         piece
     }
 
@@ -2851,14 +3061,14 @@ impl ColumnWriter {
         let piece = match std::mem::replace(&mut open.snapshot, EpochSnapshot::Committed) {
             EpochSnapshot::Deferred => {
                 self.grow(open.keys);
-                let snapshot = self.encode_current_snapshot(open.keys);
+                let snapshot = self.encode_current_snapshot(open.keys, None);
                 Piece::Head {
                     first: open.first,
                     through,
                     keys: open.keys as u32,
                     changes,
                     closed,
-                    raw: encode_epoch(self.kind, open.first, through, open.keys, &snapshot, &open.run),
+                    raw: encode_epoch_owned(self.kind, open.first, through, open.keys, snapshot, &open.run),
                 }
             }
             EpochSnapshot::Held(snapshot) => Piece::Head {
@@ -2867,17 +3077,18 @@ impl ColumnWriter {
                 keys: open.keys as u32,
                 changes,
                 closed,
-                raw: encode_epoch(self.kind, open.first, through, open.keys, &snapshot, &open.run),
+                raw: encode_epoch_owned(self.kind, open.first, through, open.keys, snapshot, &open.run),
             },
             EpochSnapshot::HeldCompressed { raw_len, compressed } => {
                 let snapshot = crate::codec::zstd_decompress_exact(&compressed, raw_len).expect("valid held epoch snapshot");
+                drop(compressed);
                 Piece::Head {
                     first: open.first,
                     through,
                     keys: open.keys as u32,
                     changes,
                     closed,
-                    raw: encode_epoch(self.kind, open.first, through, open.keys, &snapshot, &open.run),
+                    raw: encode_epoch_owned(self.kind, open.first, through, open.keys, snapshot, &open.run),
                 }
             }
             EpochSnapshot::Committed => Piece::Part {
@@ -2973,6 +3184,7 @@ pub struct StateTable {
     last_touched: Hour,
     consecutive_hours: u16,
     ended_hour: Option<Hour>,
+    trimmed_at: Option<Hour>,
 }
 
 impl StateTable {
@@ -3020,6 +3232,7 @@ impl StateTable {
             last_touched: Hour::MIN,
             consecutive_hours: 0,
             ended_hour: None,
+            trimmed_at: None,
         }
     }
 
@@ -3359,9 +3572,9 @@ impl StateTable {
         }
     }
 
-    fn end_hour(&mut self, hour: Hour, run_first: Hour, tight: bool, out: &mut Vec<Pending>) {
+    fn prepare_end_hour(&mut self, hour: Hour, run_first: Hour) -> Option<(usize, bool, bool)> {
         if !self.dirty && hour < self.next_settle {
-            return;
+            return None;
         }
         if self.dirty {
             self.hours_dirty_since_commit = self.hours_dirty_since_commit.saturating_add(1);
@@ -3432,6 +3645,13 @@ impl StateTable {
         self.keys_grown = false;
         let live_shrank = std::mem::take(&mut self.live_shrank);
         let sweep_all = live_shrank || hour >= self.next_settle;
+        Some((keys, live_shrank, sweep_all))
+    }
+
+    fn end_hour(&mut self, hour: Hour, run_first: Hour, tight: bool, out: &mut Vec<Pending>) {
+        let Some((keys, live_shrank, sweep_all)) = self.prepare_end_hour(hour, run_first) else {
+            return;
+        };
         if !sweep_all {
             if self.dirty_cols.is_empty() {
                 return;
@@ -3471,6 +3691,16 @@ impl StateTable {
         }
         self.dirty_cols.clear();
         self.next_settle = next_settle;
+    }
+
+    fn clear_scratch_after_flush(&mut self) {
+        if !self.seen.is_empty() {
+            self.seen = Vec::new();
+            self.stamp = 0;
+        }
+        if !self.fate.is_empty() && self.fated.is_empty() {
+            self.fate = Vec::new();
+        }
     }
 
     fn close_all(&mut self, last: Hour, out: &mut Vec<Pending>) {
@@ -3581,6 +3811,10 @@ impl StateTable {
     }
 
     fn trim_after_commit(&mut self, tight: bool, current_hour: Option<Hour>) {
+        if current_hour.is_some() && self.trimmed_at == current_hour {
+            return;
+        }
+        self.trimmed_at = current_hour;
         self.keys.shrink_if_excess();
         let lookups = self.lookups_since_commit;
         let hours_dirty = self.hours_dirty_since_commit;
@@ -3605,12 +3839,12 @@ impl StateTable {
         }
     }
 
-    fn spill_for_batch(&mut self, dir: &TableDir, through: Hour) {
+    fn spill_for_batch(&mut self, dir: &TableDir, through: Hour, keep_hot: bool) {
+        self.trimmed_at = Some(through);
         self.keys.shrink_if_excess();
         self.lookups_since_commit = 0;
         self.hours_dirty_since_commit = 0;
-        self.keys.freeze_flushed(self.flushed, true, true);
-        self.keys.freeze_flushed(self.flushed, true, true);
+        self.keys.freeze_flushed(self.flushed, true, !keep_hot);
         if self.keys.disk.is_some() && !dir.key_blocks.is_empty() {
             let same = self.keys.disk_blocks.len() == dir.key_blocks.len()
                 && self.keys.disk_blocks.last().map(|b| (b.first, b.count, b.extent.offset))
@@ -3637,7 +3871,7 @@ impl StateTable {
             self.fate_sparse = HashMap::new();
         }
         for (col, col_dir) in self.columns.iter_mut().zip(&dir.columns) {
-            col.spill_for_batch(col_dir, through);
+            col.spill_for_batch(col_dir, through, keep_hot);
         }
     }
 
@@ -4412,6 +4646,303 @@ impl<S: Sink> FileWriter<S> {
         self.runs.iter().position(|held| held.run() == run).ok_or_else(|| io::Error::other(format!("run {} is not open", run.0)))
     }
 
+    pub fn settle_whole_table(&mut self, run: RunId, table_index: u32, hour: Hour) -> io::Result<()> {
+        let at = self.at(run)?;
+        let first = self.runs[at].dir.start.first;
+        let tidx = table_index as usize;
+        if tidx >= self.runs[at].tables.len() {
+            return Ok(());
+        }
+        let mut pending = Vec::new();
+        match &mut self.runs[at].tables[tidx] {
+            TableWriter::State(table) => {
+                table.end_hour(hour, first, true, &mut pending);
+                table.ended_hour = Some(hour);
+                table.trim_after_first_hour(&mut pending);
+            }
+            TableWriter::Log(table) => {
+                table.end_hour(hour, &mut pending);
+                table.ended_hour = Some(hour);
+                table.flush(&mut pending);
+            }
+        }
+        if !pending.is_empty() {
+            self.place(at, pending)?;
+        }
+        Ok(())
+    }
+
+    fn enforce_memory_budget(&mut self, at: usize, hour: Hour, inline_tables: Option<&[u32]>, open_budget: usize, open_target: usize, dense_budget: usize, dense_target: usize) -> io::Result<()> {
+        const FLUSH_BATCH_RAW: usize = 2 << 20;
+        let mut open_total = 0usize;
+        let mut dense_total = 0usize;
+        let mut open_candidates: Vec<(usize, usize, usize)> = Vec::new();
+        let mut dense_candidates: Vec<(usize, usize, usize, bool, usize)> = Vec::new();
+        for (tidx, table) in self.runs[at].tables.iter().enumerate() {
+            let TableWriter::State(st) = table else {
+                continue;
+            };
+            if let Some(inline) = inline_tables
+                && !(matches!(st.spec.table, TableId::Recorded(_)) || inline.contains(&(tidx as u32)))
+            {
+                continue;
+            }
+            for (cidx, col) in st.columns.iter().enumerate() {
+                if let Some(open) = &col.open {
+                    let bytes = open.snapshot.capacity() + open.run.memory_bytes();
+                    open_total = open_total.saturating_add(bytes);
+                    if bytes >= 4_096 && (!open.run.is_empty() || open.snapshot.is_held()) {
+                        open_candidates.push((tidx, cidx, bytes));
+                    }
+                }
+                for (chidx, chunk) in col.chunks.iter().enumerate() {
+                    if let ColumnChunk::Dense(dense) = chunk {
+                        let bytes = dense.raw_memory_bytes();
+                        dense_total = dense_total.saturating_add(bytes);
+                        if bytes >= 4_096 {
+                            dense_candidates.push((tidx, cidx, chidx, dense.last_hour.saturating_add(8) >= hour, bytes));
+                        }
+                    }
+                }
+            }
+        }
+        if open_total > open_budget && !open_candidates.is_empty() {
+            open_candidates.sort_unstable_by_key(|&(_, _, bytes)| std::cmp::Reverse(bytes));
+            let mut pending = Vec::new();
+            let mut pending_raw = 0usize;
+            for (tidx, cidx, bytes) in open_candidates {
+                if open_total <= open_target {
+                    break;
+                }
+                if let TableWriter::State(st) = &mut self.runs[at].tables[tidx]
+                    && let Some(piece) = st.columns[cidx].commit(hour)
+                {
+                    let item = Pending::Epoch { table: st.index, column: cidx as u32, piece };
+                    pending_raw += pending_raw_len(&item);
+                    pending.push(item);
+                    open_total = open_total.saturating_sub(bytes);
+                    if pending_raw >= FLUSH_BATCH_RAW {
+                        let batch = std::mem::take(&mut pending);
+                        pending_raw = 0;
+                        self.place(at, batch)?;
+                    }
+                }
+            }
+            if !pending.is_empty() {
+                self.place(at, pending)?;
+            }
+        }
+        if dense_total > dense_budget && !dense_candidates.is_empty() {
+            let hard_cap = dense_budget.saturating_mul(2);
+            dense_candidates.sort_unstable_by_key(|&(_, _, _, hot_now, bytes)| (hot_now, std::cmp::Reverse(bytes)));
+            for (tidx, cidx, chidx, hot_now, bytes) in dense_candidates {
+                if dense_total <= dense_target {
+                    break;
+                }
+                if hot_now && dense_total <= hard_cap {
+                    continue;
+                }
+                if let TableWriter::State(st) = &mut self.runs[at].tables[tidx]
+                    && let Some(chunk) = st.columns[cidx].chunks.get_mut(chidx)
+                    && let ColumnChunk::Dense(dense) = chunk
+                {
+                    if let Some(frozen) = dense.freeze(1_024, true) {
+                        let saved = bytes.saturating_sub(frozen.compressed.len());
+                        *chunk = ColumnChunk::Frozen(frozen);
+                        dense_total = dense_total.saturating_sub(saved);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn push_pending_batched(&mut self, at: usize, pending: &mut Vec<Pending>, pending_raw: &mut usize, placed_any: &mut bool, item: Pending) -> io::Result<()> {
+        const FLUSH_BATCH_RAW: usize = 2 << 20;
+        *pending_raw += pending_raw_len(&item);
+        pending.push(item);
+        if *pending_raw >= FLUSH_BATCH_RAW {
+            let batch = std::mem::take(pending);
+            *pending_raw = 0;
+            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_place"), engine_allocation::labels::Kind::Seal);
+            self.place(at, batch)?;
+            *placed_any = true;
+        }
+        Ok(())
+    }
+
+    fn end_state_table_streaming(
+        &mut self,
+        at: usize,
+        tidx: usize,
+        hour: Hour,
+        first: Hour,
+        pending: &mut Vec<Pending>,
+        pending_raw: &mut usize,
+        placed_any: &mut bool,
+    ) -> io::Result<()> {
+        let tight = self.tight_memory;
+        let (was_dirty, table_index, prep) = {
+            let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else {
+                return Ok(());
+            };
+            if table.ended_hour == Some(hour) && !table.dirty {
+                return Ok(());
+            }
+            let was_dirty = table.dirty;
+            let table_index = table.index;
+            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_end_hour"), engine_allocation::labels::Kind::Seal);
+            let prep = table.prepare_end_hour(hour, first);
+            (was_dirty, table_index, prep)
+        };
+        if let Some((keys, live_shrank, sweep_all)) = prep {
+            if !sweep_all {
+                let dirty_cols = {
+                    let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
+                    std::mem::take(&mut table.dirty_cols)
+                };
+                if !dirty_cols.is_empty() {
+                    let live = {
+                        let TableWriter::State(table) = &self.runs[at].tables[tidx] else { unreachable!() };
+                        table.live()
+                    };
+                    for col in dirty_cols {
+                        let piece = {
+                            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_end_hour"), engine_allocation::labels::Kind::Seal);
+                            let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
+                            table.col_dirty[col] = false;
+                            table.columns[col].apply(hour, keys, tight);
+                            let piece = table.columns[col].settle(hour, live, keys);
+                            let col_next = table.columns[col].next_settle_hour(live);
+                            table.col_next_settle[col] = col_next;
+                            table.next_settle = table.next_settle.min(col_next);
+                            piece
+                        };
+                        if let Some(piece) = piece {
+                            self.push_pending_batched(at, pending, pending_raw, placed_any, Pending::Epoch { table: table_index, column: col as u32, piece })?;
+                        }
+                    }
+                }
+            } else {
+                let (col_count, live) = {
+                    let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_end_hour"), engine_allocation::labels::Kind::Seal);
+                    let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
+                    for col in table.dirty_cols.drain(..) {
+                        table.col_dirty[col] = false;
+                        table.columns[col].apply(hour, keys, tight);
+                    }
+                    (table.columns.len(), table.live())
+                };
+                let mut next_settle = Hour::MAX;
+                for col in 0..col_count {
+                    let piece = {
+                        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_end_hour"), engine_allocation::labels::Kind::Seal);
+                        let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
+                        let column = &mut table.columns[col];
+                        let should = hour >= table.col_next_settle[col]
+                            || (live_shrank && column.kind == ColumnKind::Number && column.open.as_ref().is_none_or(|o| o.applied != 0));
+                        let piece = if should {
+                            let p = column.settle(hour, live, keys);
+                            let col_next = column.next_settle_hour(live);
+                            table.col_next_settle[col] = col_next;
+                            p
+                        } else {
+                            None
+                        };
+                        next_settle = next_settle.min(table.col_next_settle[col]);
+                        piece
+                    };
+                    if let Some(piece) = piece {
+                        self.push_pending_batched(at, pending, pending_raw, placed_any, Pending::Epoch { table: table_index, column: col as u32, piece })?;
+                    }
+                }
+                if let TableWriter::State(table) = &mut self.runs[at].tables[tidx] {
+                    table.next_settle = next_settle;
+                }
+            }
+        }
+        let col_count = {
+            let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
+            table.ended_hour = Some(hour);
+            table.columns.len()
+        };
+        if hour == first {
+            let before = pending.len();
+            {
+                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_first_trim"), engine_allocation::labels::Kind::Seal);
+                let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
+                table.trim_after_first_hour(pending);
+            }
+            for item in &pending[before..] {
+                *pending_raw += pending_raw_len(item);
+            }
+        } else if was_dirty {
+            let min_run_bytes = if tight { 512 << 10 } else { 1 << 20 };
+            for col in 0..col_count {
+                let piece = {
+                    let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_flush"), engine_allocation::labels::Kind::Seal);
+                    let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
+                    if tight {
+                        table.columns[col].flush_run_and_scratch(hour, min_run_bytes)
+                    } else {
+                        table.columns[col].flush_run_only(hour, min_run_bytes)
+                    }
+                };
+                if let Some(piece) = piece {
+                    self.push_pending_batched(at, pending, pending_raw, placed_any, Pending::Epoch { table: table_index, column: col as u32, piece })?;
+                }
+            }
+            let before = pending.len();
+            {
+                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_flush"), engine_allocation::labels::Kind::Seal);
+                let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
+                table.flush_full_key_chunks(pending);
+                if tight {
+                    table.clear_scratch_after_flush();
+                }
+            }
+            for item in &pending[before..] {
+                *pending_raw += pending_raw_len(item);
+            }
+            if tight {
+                let mut open_total = 0usize;
+                let mut open_cands: Vec<(usize, usize)> = Vec::new();
+                if let TableWriter::State(table) = &self.runs[at].tables[tidx] {
+                    for (cidx, col) in table.columns.iter().enumerate() {
+                        if let Some(open) = &col.open {
+                            let bytes = open.snapshot.capacity() + open.run.memory_bytes();
+                            open_total = open_total.saturating_add(bytes);
+                            if bytes >= 4_096 && (!open.run.is_empty() || open.snapshot.is_held()) {
+                                open_cands.push((cidx, bytes));
+                            }
+                        }
+                    }
+                }
+                if open_total > (8 << 20) && !open_cands.is_empty() {
+                    open_cands.sort_unstable_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
+                    for (cidx, bytes) in open_cands {
+                        if open_total <= (4 << 20) {
+                            break;
+                        }
+                        let piece = {
+                            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_budget"), engine_allocation::labels::Kind::Seal);
+                            if let TableWriter::State(table) = &mut self.runs[at].tables[tidx] {
+                                table.columns[cidx].commit(hour)
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(piece) = piece {
+                            open_total = open_total.saturating_sub(bytes);
+                            self.push_pending_batched(at, pending, pending_raw, placed_any, Pending::Epoch { table: table_index, column: cidx as u32, piece })?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn end_recorded_and_inline_hour(&mut self, run: RunId, hour: Hour, inline_tables: &[u32]) -> io::Result<()> {
         const FLUSH_BATCH_RAW: usize = 2 << 20;
         let at = self.at(run)?;
@@ -4421,59 +4952,57 @@ impl<S: Sink> FileWriter<S> {
         let mut pending_raw = 0usize;
         let mut placed_any = false;
         for tidx in 0..table_count {
-            let is_target = match &self.runs[at].tables[tidx] {
-                TableWriter::State(t) => matches!(t.spec.table, TableId::Recorded(_)) || inline_tables.contains(&(tidx as u32)),
-                TableWriter::Log(t) => matches!(t.spec.table, TableId::Recorded(_)) || inline_tables.contains(&(tidx as u32)),
+            let (is_target, is_state) = match &self.runs[at].tables[tidx] {
+                TableWriter::State(t) => (matches!(t.spec.table, TableId::Recorded(_)) || inline_tables.contains(&(tidx as u32)), true),
+                TableWriter::Log(t) => (matches!(t.spec.table, TableId::Recorded(_)) || inline_tables.contains(&(tidx as u32)), false),
             };
             if !is_target {
                 continue;
             }
-            let before = pending.len();
-            match &mut self.runs[at].tables[tidx] {
-                TableWriter::State(table) => {
+            if is_state {
+                self.end_state_table_streaming(at, tidx, hour, first, &mut pending, &mut pending_raw, &mut placed_any)?;
+            } else {
+                let before = pending.len();
+                if let TableWriter::Log(table) = &mut self.runs[at].tables[tidx] {
                     if table.ended_hour == Some(hour) && !table.dirty {
                         continue;
                     }
                     let was_dirty = table.dirty;
-                    table.end_hour(hour, first, self.tight_memory, &mut pending);
-                    table.ended_hour = Some(hour);
-                    if hour == first {
-                        table.trim_after_first_hour(&mut pending);
-                    } else if was_dirty {
-                        if self.tight_memory {
-                            table.flush_runs_and_scratch(hour, 32 << 10, &mut pending);
-                        } else {
-                            table.flush_large_runs_only(hour, 128 << 10, &mut pending);
-                        }
-                    }
-                }
-                TableWriter::Log(table) => {
-                    if table.ended_hour == Some(hour) && !table.dirty {
-                        continue;
-                    }
-                    let was_dirty = table.dirty;
+                    let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_log"), engine_allocation::labels::Kind::Seal);
                     table.end_hour(hour, &mut pending);
                     table.ended_hour = Some(hour);
                     if was_dirty && (table.block.rows() >= 256 || table.amend.len() >= 256) {
                         table.flush(&mut pending);
                     }
                 }
-            }
-            for item in &pending[before..] {
-                pending_raw += pending_raw_len(item);
+                for item in &pending[before..] {
+                    pending_raw += pending_raw_len(item);
+                }
             }
             if pending_raw >= FLUSH_BATCH_RAW {
                 let batch = std::mem::take(&mut pending);
                 pending_raw = 0;
+                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_place"), engine_allocation::labels::Kind::Seal);
                 self.place(at, batch)?;
                 placed_any = true;
             }
         }
         if !pending.is_empty() {
+            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_place"), engine_allocation::labels::Kind::Seal);
             self.place(at, pending)?;
             placed_any = true;
         }
-        if placed_any {
+        let check_step = if self.tight_memory { 8 } else { 16 };
+        if hour > first && (hour == first + 1 || (hour - first) % check_step == 0) {
+            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_budget"), engine_allocation::labels::Kind::Seal);
+            let (open_b, open_t, dense_b, dense_t) = if self.tight_memory {
+                (24 << 20, 12 << 20, 48 << 20, 32 << 20)
+            } else {
+                (48 << 20, 24 << 20, 80 << 20, 48 << 20)
+            };
+            self.enforce_memory_budget(at, hour, Some(inline_tables), open_b, open_t, dense_b, dense_t)?;
+        }
+        if placed_any && hour == first {
             self.sink.flush_sink()?;
         }
         if hour == first && self.runs[at].disk.is_some() {
@@ -4490,6 +5019,7 @@ impl<S: Sink> FileWriter<S> {
     }
 
     pub fn flush_recorded_for_read(&mut self, run: RunId, from: Hour, through: Hour) -> io::Result<Option<(RunDir, crate::file::RecordingFile)>> {
+        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("flush_rec"), engine_allocation::labels::Kind::Seal);
         const FLUSH_BATCH_RAW: usize = 2 << 20;
         let Some(disk) = self.reader.as_ref().map(|d| Arc::clone(&d.0)) else {
             return Ok(None);
@@ -4537,7 +5067,7 @@ impl<S: Sink> FileWriter<S> {
                     }
                     if let TableWriter::State(st) = &mut run_w.tables[ftidx] {
                         if tight {
-                            st.spill_for_batch(&run_w.dir.tables[ftidx], through);
+                            st.spill_for_batch(&run_w.dir.tables[ftidx], through, true);
                         } else {
                             st.sync_disk(&run_w.dir.tables[ftidx], Some(through), true, tight);
                         }
@@ -4561,7 +5091,7 @@ impl<S: Sink> FileWriter<S> {
             }
             if let TableWriter::State(st) = &mut run_w.tables[ftidx] {
                 if tight {
-                    st.spill_for_batch(&run_w.dir.tables[ftidx], through);
+                    st.spill_for_batch(&run_w.dir.tables[ftidx], through, true);
                 } else {
                     st.sync_disk(&run_w.dir.tables[ftidx], Some(through), true, tight);
                 }
@@ -4709,7 +5239,7 @@ impl<S: Sink> FileWriter<S> {
         for idx in returned_indices {
             let tidx = idx as usize;
             if let Some(TableWriter::State(st)) = run_w.tables.get_mut(tidx) {
-                st.spill_for_batch(&run_w.dir.tables[tidx], through);
+                st.spill_for_batch(&run_w.dir.tables[tidx], through, false);
             }
         }
         Ok(())
@@ -4769,7 +5299,7 @@ impl<S: Sink> FileWriter<S> {
         for &idx in indices {
             let tidx = idx as usize;
             if let Some(TableWriter::State(st)) = run_w.tables.get_mut(tidx) {
-                st.spill_for_batch(&run_w.dir.tables[tidx], through);
+                st.spill_for_batch(&run_w.dir.tables[tidx], through, false);
             }
         }
         Ok(())
@@ -4839,7 +5369,7 @@ impl<S: Sink> FileWriter<S> {
             let before = pending.len();
             match &mut self.runs[at].tables[tidx] {
                 TableWriter::State(table) => {
-                    table.flush_runs_and_scratch(through, 128, &mut pending);
+                    table.flush_runs_and_scratch(through, 256 << 10, &mut pending);
                     if table.keys.len() as u32 - table.flushed >= 64 {
                         table.flush(&mut pending);
                     }
@@ -4900,9 +5430,9 @@ impl<S: Sink> FileWriter<S> {
                     if hour == first {
                         table.trim_after_first_hour(&mut pending);
                     } else if self.tight_memory {
-                        table.flush_runs_and_scratch(hour, 32 << 10, &mut pending);
+                        table.flush_runs_and_scratch(hour, 512 << 10, &mut pending);
                     } else {
-                        table.flush_large_runs_only(hour, 128 << 10, &mut pending);
+                        table.flush_large_runs_only(hour, 1 << 20, &mut pending);
                     }
                 }
                 TableWriter::Log(table) => {
@@ -4933,7 +5463,7 @@ impl<S: Sink> FileWriter<S> {
             self.place(at, pending)?;
             placed_any = true;
         }
-        if placed_any {
+        if placed_any && hour == first {
             self.sink.flush_sink()?;
         }
         Ok(())
@@ -4970,9 +5500,9 @@ impl<S: Sink> FileWriter<S> {
                         table.trim_after_first_hour(&mut pending);
                     } else if was_dirty {
                         if self.tight_memory {
-                            table.flush_runs_and_scratch(hour, 32 << 10, &mut pending);
+                            table.flush_runs_and_scratch(hour, 512 << 10, &mut pending);
                         } else {
-                            table.flush_large_runs_only(hour, 128 << 10, &mut pending);
+                            table.flush_large_runs_only(hour, 1 << 20, &mut pending);
                         }
                     }
                 }
@@ -5003,7 +5533,16 @@ impl<S: Sink> FileWriter<S> {
             self.place(at, pending)?;
             placed_any = true;
         }
-        if placed_any {
+        let check_step = if self.tight_memory { 8 } else { 16 };
+        if hour > first && (hour == first + 1 || (hour - first) % check_step == 0) {
+            let (open_b, open_t, dense_b, dense_t) = if self.tight_memory {
+                (24 << 20, 12 << 20, 48 << 20, 32 << 20)
+            } else {
+                (48 << 20, 24 << 20, 80 << 20, 48 << 20)
+            };
+            self.enforce_memory_budget(at, hour, None, open_b, open_t, dense_b, dense_t)?;
+        }
+        if placed_any && hour == first {
             self.sink.flush_sink()?;
         }
         if hour == first {
@@ -5016,7 +5555,6 @@ impl<S: Sink> FileWriter<S> {
         let at = self.at(run)?;
         for table in &mut self.runs[at].tables {
             if let TableWriter::State(st) = table {
-                st.keys.freeze_flushed(st.flushed, true, true);
                 st.keys.freeze_flushed(st.flushed, true, true);
                 st.keys.spill_cold_to_disk();
             }
@@ -5090,7 +5628,7 @@ impl<S: Sink> FileWriter<S> {
             let before = pending.len();
             match &mut self.runs[at].tables[tidx] {
                 TableWriter::State(table) => {
-                    table.flush_runs_and_scratch(last, 128, &mut pending);
+                    table.flush_runs_and_scratch(last, 256 << 10, &mut pending);
                     if table.keys.len() as u32 - table.flushed >= 64 {
                         table.flush(&mut pending);
                     }
@@ -5297,6 +5835,7 @@ impl<S: Sink> FileWriter<S> {
     }
 
     pub fn commit(&mut self) -> io::Result<Revision> {
+        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("commit_writer"), engine_allocation::labels::Kind::Seal);
         let mut open = Vec::with_capacity(self.runs.len());
         for at in 0..self.runs.len() {
             open.push(self.settle_run(at, false)?);

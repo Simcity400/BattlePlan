@@ -419,3 +419,40 @@ fn drop_limit_hysteresis_blocks_until_pipeline_drains_then_resumes() {
         unsafe { shared.recycle_frame_prepared(slot) };
     }
 }
+
+#[test]
+fn take_frame_waits_for_returned_pipeline_frame_instead_of_dropping() {
+    // SAFETY: Isolated unit test owns this `Shared` fixture and its frame slots exclusively.
+    let shared = unsafe { Shared::new(0, 0, 1) };
+    let pool = &shared.frames;
+    let mut held: Vec<_> = (0..STEADY)
+        .map(|_| unsafe { shared.take_frame(&mut 0) }.unwrap())
+        .collect();
+    pool.set_slot_bytes(0, MAX_LIVE_BYTES);
+    assert!(pool.at_limit());
+    let returning = held.pop().unwrap();
+    pool.stage(returning, FrameStage::Spool, 1);
+    assert!(pool.has_pipeline_work());
+
+    let taken = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            // SAFETY: Isolated unit test owns this slot.
+            unsafe { shared.recycle_frame_prepared(returning) };
+        });
+        // SAFETY: Isolated unit test owns this fixture.
+        unsafe { shared.take_frame(&mut 0) }
+    });
+    assert_eq!(taken, Some(returning));
+    assert_eq!(pool.limit_drops(), 0);
+    assert_eq!(pool.stalled_drops(), 0);
+
+    pool.set_slot_bytes(0, 1);
+    if let Some(slot) = taken {
+        held.push(slot);
+    }
+    for slot in held {
+        // SAFETY: Isolated unit test owns this slot.
+        unsafe { shared.recycle_frame_prepared(slot) };
+    }
+}
