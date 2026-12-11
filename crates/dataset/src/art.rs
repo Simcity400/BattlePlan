@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use widget_data::Art;
 
-pub const FLAG_PREFIX: &str = "flag-chain/1/";
+pub use widget_data::art::FLAG_PREFIX;
 pub const EQUIPMENT_SPRITE_PREFIX: &str = "equipment/1/sprite/";
 pub const EQUIPMENT_PATH_PREFIX: &str = "equipment/1/path/";
 pub const EQUIPMENT_UNRESOLVED_PREFIX: &str = "equipment/1/unresolved/";

@@ -49,3 +49,7 @@ The shield draws the flag with the shield's mask, then any declared loadable ove
 A focus with an `alternate_icon` shows it only while the viewer turns on the focus window's alternate-icon toggle (the focus's icon lookup gates it on that window), which is the player's interface state, not the campaign's. The dashboard draws the icon the window shows with the toggle off.
 
 [Focus icons](../../crates/recording-facts/src/definitions.rs)
+
+## Keep a country's flag, and show it alone before a cut name
+
+A country's flag is the one picture a row always keeps. Where a country's name does not fit whole beside what its row must show, the row shows the flag alone, with the name on hover and in speech, never a name cut with an ellipsis or the country's tag in its place. This holds in every family through one rule (`Ctx::fit_beside` and `fit_name`, with `Art::is_flag` telling a country's flag from other art, a flag whose picture was not recorded included): table cells and pane titles, bar and paired rows, two-sided rows, heat lanes, matrix row heads, breakdown parts, flow labels, timeline lanes, time-chart end labels, meter rows, card rows and legend entries. A row with no flag, or with other art (equipment, a national spirit, a portrait), shortens its name after a whole word as before.

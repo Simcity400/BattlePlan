@@ -1776,4 +1776,22 @@ fn flow_expands_label_columns_and_keeps_every_country_name_when_one_overflows_wi
     assert_eq!(placed(l2, &node("l:long")).sem.name, long, "accessible name carries the full country name");
     let tip = crate::tooltip(&m2, l2, &node("l:long")).unwrap();
     assert_eq!(tip.title, long, "tooltip carries the full country name");
+
+    let flag = widget_core::Art::new(format!("{}DRC", widget_core::art::FLAG_PREFIX), "DRC");
+    let mut b3 = FlowBuilder::bipartite(1, "Trade", Format::Integer);
+    b3.node("l:ru", Side::Left, Who::named("Russia")).country(text("RUS"));
+    b3.node("l:long", Side::Left, Who::named(long).art(flag)).country(text("DRC"));
+    b3.node("r:sa", Side::Right, Who::named("Saudi Arabia")).country(text("SAU"));
+    b3.edge("l:ru", "r:sa", known(248048));
+    b3.edge("l:long", "r:sa", known(50));
+    let mut p3 = panel((390.0, 220.0));
+    p3.set_model(b3.build().unwrap(), None);
+    p3.rebuild(&cx, Fades::NONE);
+    let l3 = p3.layout().unwrap();
+    let named: Vec<String> = placed(l3, &node("l:long")).marks.iter().filter_map(|mk| match mk {
+        Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+        _ => None,
+    }).filter(|s| s.chars().any(char::is_alphabetic)).collect();
+    assert!(named.is_empty(), "a country whose name does not fit whole beside its flag shows the flag alone: {named:?}");
+    assert_eq!(placed(l3, &node("l:long")).sem.name, long, "and still names itself");
 }

@@ -385,7 +385,7 @@ pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entrie
                 crate::art::art(out, k.child("art"), place, art, 0.0, cx);
                 tx = place.x1 + l.swatch_gap;
             }
-            x = match cx.fit_words(&e.label, l.font, (rect.x1 - tx).max(0.0)) {
+            x = match cx.fit_beside(&e.label, l.font, (rect.x1 - tx).max(0.0), e.art.as_ref().is_some_and(crate::Art::is_flag)) {
                 Some(t) => {
                     out.b.text(k.child("label"), Point::new(tx.round(), baseline(top, row_h, &t)), &t, if e.hidden { hidden_ink } else { ink });
                     if e.hidden {

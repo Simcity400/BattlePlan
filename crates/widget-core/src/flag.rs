@@ -4,7 +4,7 @@ use scene_marks::{ArtSize, Color, Hatch, Key, Rect, RectStyle, SceneBuilder};
 use scene_style::{ChromeStyle, ColourRole, FamilyStyles, FrameStyle, MissingStyle, RadiusRole, StrokeRole, Tokens};
 use widget_data::art::{Art, ArtAtlas, contained, lift, pixels, snapped};
 
-pub const NOT_RECORDED: &str = "Flag Not Recorded";
+pub const NOT_RECORDED: &str = widget_data::art::FLAG_NOT_RECORDED;
 
 pub type Wanted = Option<(Arc<str>, ArtSize)>;
 

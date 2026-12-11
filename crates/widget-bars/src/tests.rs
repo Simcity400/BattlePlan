@@ -3333,3 +3333,27 @@ fn a_narrow_butterfly_keeps_its_side_headings_before_their_swatches() {
         }
     }
 }
+
+fn flag_of(tag: &str) -> Art {
+    Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag)
+}
+
+#[test]
+fn a_bar_row_shows_a_countrys_name_whole_or_its_flag_alone() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Factories", Format::Integer);
+    b.row("SPA", Who::named("Nationalist Spain", Paint::Series(1)).art(flag_of("SPA")), known(94));
+    b.row("ITA", Who::named("Italy", Paint::Series(2)).art(flag_of("ITA")), known(257));
+    b.row("INF", Who::named("Infantry Equipment", Paint::Series(3)).art(Art::new("equipment/1/sprite/x", "INF")), known(40));
+    let m = b.build().unwrap();
+    for w in [420.0, 300.0, 240.0, 200.0] {
+        let l = layout_of(&kit, &m, None, w, 200.0);
+        for key in ["SPA", "ITA"] {
+            for t in texts(&l, key).into_iter().filter(|t| t.chars().any(char::is_alphabetic)) {
+                assert!(["Nationalist Spain", "Italy"].contains(&t.as_str()), "at {w} px a country's name {t:?} is cut where its flag could stand alone");
+            }
+        }
+    }
+    let narrow = layout_of(&kit, &m, None, 200.0, 200.0);
+    assert!(texts(&narrow, "INF").iter().any(|t| t.starts_with("Inf")), "a row with no flag keeps a shortened name: {:?}", texts(&narrow, "INF"));
+}

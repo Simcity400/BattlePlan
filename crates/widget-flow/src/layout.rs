@@ -399,7 +399,7 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
     };
     let name_room = if l.named { room_beside(&figure) } else { 0.0 };
     let name_ink = if l.muted { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
-    let name = cx.fit_whole(&l.name.drawn, if l.strong { st.name_strong_font } else { st.name_font }, name_room);
+    let name = cx.fit_name(&l.name.drawn, if l.strong { st.name_strong_font } else { st.name_font }, name_room, l.art.is_some_and(widget_core::Art::is_flag));
     let fig_ink = ink_of(&l.figure, cx.ink(st.figure_ink), cx);
     let name_ink = ink_of(&l.name, name_ink, cx);
     let flag_y = (f32::midpoint(row.0, row.0 + row.1) - f32::midpoint(st.flag_h, 0.0)).round();

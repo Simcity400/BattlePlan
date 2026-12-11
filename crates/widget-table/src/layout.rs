@@ -129,7 +129,7 @@ fn pane_title(model: &TableModel, index: usize, room: f32, cx: &Ctx<'_>) -> Opti
     model.spec().panes.get(index).map(|pane| {
         let f = cells::name_of(&pane.title);
         let ink = if f.look.is_missing() { cx.ink(st.secondary_ink) } else { cx.ink(st.primary_ink) };
-        (cx.fit_whole(&f.drawn, TypeRole::BodyStrong, room - st.flag_w - st.flag_gap), pane.art.clone(), ink)
+        (cx.fit_name(&f.drawn, TypeRole::BodyStrong, room - st.flag_w - st.flag_gap, pane.art.as_ref().is_some_and(Art::is_flag)), pane.art.clone(), ink)
     })
 }
 

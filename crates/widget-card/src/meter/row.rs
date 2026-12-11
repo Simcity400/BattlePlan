@@ -184,13 +184,13 @@ impl Pen<'_, '_> {
         self.marks.push(Mark::Line { ends: Tween::new(at(x.from), at(x.to)), width, ink });
     }
 
-    fn words(&mut self, (x, width, dy): (f32, f32, f32), t: &TextValue, label: &str, (font, ink): (TypeRole, Color), field: Field) -> f32 {
+    fn words(&mut self, (x, width, dy): (f32, f32, f32), t: &TextValue, label: &str, (font, ink): (TypeRole, Color), (field, flag): (Field, bool)) -> f32 {
         let st = &self.cx.styles.meter;
         let f = text_of(t, label);
         let ink = if f.look.is_missing() { self.cx.ink(st.missing_ink) } else { ink };
         let partial = f.reason.is_some() && !f.look.is_missing();
         let dot = if partial { st.partial_dot + st.partial_dot_gap } else { 0.0 };
-        let shaped = self.cx.fit_whole(&f.drawn, font, (width - dot).max(0.0));
+        let shaped = self.cx.fit_name(&f.drawn, font, (width - dot).max(0.0), flag);
         let end = x + shaped.width;
         self.text(x, dy, shaped, ink);
         if partial {
@@ -233,10 +233,11 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     let named = facts.pair.or(facts.name);
     if let Some(n) = named {
         let field = if facts.pair.is_some() { Field::Pair } else { Field::Name };
-        let _ = pen.words((x, columns.name, name_dy), n, "Name", (st.name_font, cx.ink(st.name_ink)), field);
+        let flag = if facts.pair.is_some() { facts.pair_picture } else { facts.picture }.is_some_and(widget_core::Art::is_flag);
+        let _ = pen.words((x, columns.name, name_dy), n, "Name", (st.name_font, cx.ink(st.name_ink)), (field, flag));
     }
     if lines && let Some(s) = facts.sub {
-        let _ = pen.words((x, columns.name, sub_dy), s, "Detail", (st.sub_font, cx.ink(st.sub_ink)), Field::Sub);
+        let _ = pen.words((x, columns.name, sub_dy), s, "Detail", (st.sub_font, cx.ink(st.sub_ink)), (Field::Sub, false));
     }
     let note_x0 = x1 - columns.note;
     let figure_x1 = if columns.note > 0.0 { note_x0 - st.note_gap } else { x1 };
@@ -371,7 +372,7 @@ pub fn place_chip(facts: &mut Facts<'_>, spot: ChipSpot, owner: (f32, f32), colu
             && let Some(n) = facts.name
         {
             let at = x0 + media_room;
-            let _ = pen.words((at, x1 - at, 0.0), n, "Name", (st.name_font, cx.ink(st.name_ink)), Field::Name);
+            let _ = pen.words((at, x1 - at, 0.0), n, "Name", (st.name_font, cx.ink(st.name_ink)), (Field::Name, facts.picture.is_some_and(widget_core::Art::is_flag)));
         }
     }
     let mut x = spot.x0;
@@ -385,13 +386,13 @@ pub fn place_chip(facts: &mut Facts<'_>, spot: ChipSpot, owner: (f32, f32), colu
         && let Some(p) = facts.pair
     {
         let at = x + st.media_gap;
-        x = pen.words((at, spot.x1 - at, 0.0), p, "Name", (st.name_font, cx.ink(st.name_ink)), Field::Pair);
+        x = pen.words((at, spot.x1 - at, 0.0), p, "Name", (st.name_font, cx.ink(st.name_ink)), (Field::Pair, facts.pair_picture.is_some_and(widget_core::Art::is_flag)));
     }
     if spot.look.said
         && let Some((label, said)) = facts.chip
     {
         let at = x + st.name_gap;
-        let _ = pen.words((at, spot.x1 - at, 0.0), said, label, (st.sub_font, cx.ink(st.sub_ink)), Field::Chip);
+        let _ = pen.words((at, spot.x1 - at, 0.0), said, label, (st.sub_font, cx.ink(st.sub_ink)), (Field::Chip, false));
     }
     facts.unshown = unshown_names.clone();
     let printed = facts.printed();
@@ -419,10 +420,10 @@ pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, folded: boo
     }
     let mut x = x0;
     if let Some(title) = h.title {
-        x = pen.words((x, right - x, dy), title, "Title", (st.section_font, cx.ink(st.section_ink)), Field::Title) + st.name_gap;
+        x = pen.words((x, right - x, dy), title, "Title", (st.section_font, cx.ink(st.section_ink)), (Field::Title, false)) + st.name_gap;
     }
     if let Some(c) = h.count {
-        let _ = pen.words((x, right - x, dy), c, "Count", (st.caption_font, cx.ink(st.caption_ink)), Field::Count);
+        let _ = pen.words((x, right - x, dy), c, "Count", (st.caption_font, cx.ink(st.caption_ink)), (Field::Count, false));
     }
     let name = h.title.map(|t| name_of(t).spoken).unwrap_or_default();
     Row { marks: pen.marks, spoken: Spoken { name, printed: String::new(), spoken: h.speech() }, unshown: Vec::new() }

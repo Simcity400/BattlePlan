@@ -838,7 +838,7 @@ fn the_tooltip_and_the_mirror_share_one_date_presenter() {
 }
 
 #[test]
-fn a_narrow_table_cuts_names_after_a_whole_word_then_shows_flags_alone_and_keeps_its_figures_in_view() {
+fn a_narrow_table_shows_a_countrys_name_whole_or_its_flag_alone_and_keeps_its_figures_in_view() {
     let kit = Kit::new();
     let names = ["Federation of Northern Coastal Provinces", "Grand Duchy of the Western Marches", "Kingdom of the Upper Valleys"];
     let rows = [("SOV", names[0], known(30_000_000), known(1)), ("GER", names[1], known(20_000_000), known(2)), ("YUG", names[2], known(10_000_000), known(3))];
@@ -848,7 +848,7 @@ fn a_narrow_table_cuts_names_after_a_whole_word_then_shows_flags_alone_and_keeps
     every.extend(unplaced.iter().map(|tag| (tag.as_str(), "Reichskommissariatsverwaltungsgebiet Ost", known(1), known(1))));
     let topped = scoreboard(1, &every);
     let top = TableState { top: Some(3), ..TableState::default() };
-    let (mut cut, mut flags) = (0, 0);
+    let (mut alone, mut flags) = (0, 0);
     for w in [420.0, 300.0, 240.0, 200.0] {
         let d = draw(&kit, &m, None, &TableState::default(), body(w, 220.0));
         let country = d.layout.fit.cols.iter().find(|c| c.column == 1).unwrap();
@@ -861,15 +861,9 @@ fn a_narrow_table_cuts_names_after_a_whole_word_then_shows_flags_alone_and_keeps
                 assert!(named.is_empty(), "at {w} px a flag-only row still draws a name: {named:?}");
                 continue;
             }
-            assert!(!named.is_empty(), "at {w} px a row draws its flag without its name: {:?}", texts(p));
+            alone += usize::from(named.is_empty());
             for t in named {
-                match t.strip_suffix('\u{2026}') {
-                    Some(kept) => {
-                        cut += 1;
-                        assert!(names.iter().any(|n| n.starts_with(&format!("{kept} "))), "at {w} px {t:?} is cut inside a word");
-                    }
-                    None => assert!(names.contains(&t.as_str()) || !names.iter().any(|n| n.starts_with(&t) && n.len() > t.len()), "at {w} px {t:?} is a name cut without saying so"),
-                }
+                assert!(names.contains(&t.as_str()), "at {w} px a country's name {t:?} is cut where its flag could stand alone");
             }
         }
         let t = draw(&kit, &topped, None, &top, body(w, 220.0));
@@ -915,7 +909,7 @@ fn a_narrow_table_cuts_names_after_a_whole_word_then_shows_flags_alone_and_keeps
         let head = l.heads.iter().find(|h| h.column == amount.index()).unwrap();
         assert_eq!(glyphs(&head.text), "On Market", "at {w} px the sorted heading is cut while the names beside it can still fold to a whole word");
     }
-    assert!(cut > 0, "some width is narrow enough to shorten a name");
+    assert!(alone > 0, "some width is too narrow for a whole name, so that row shows its flag alone");
     assert!(flags > 0, "some width is too narrow for any whole word, so the names give way to the figures");
 }
 
@@ -3919,7 +3913,7 @@ fn name_column_reclaims_slack_from_short_text_and_date_columns_and_ellipsizes_ov
 }
 
 #[test]
-fn country_who_column_keeps_every_country_name_when_one_overflows_and_keeps_full_accessible_name() {
+fn a_country_too_long_for_its_cell_shows_its_flag_alone_and_keeps_its_full_accessible_name() {
     let kit = Kit::new();
     let long = "Democratic Republic of the Very Long Federation Name";
     let mut t = TableBuilder::new(1);
@@ -3932,21 +3926,17 @@ fn country_who_column_keeps_every_country_name_when_one_overflows_and_keeps_full
     let m = t.build().unwrap().into_model();
 
     let d = draw(&kit, &m, None, &TableState::default(), body(240.0, 200.0));
-    let drawn_of = |key: &str| -> String {
+    let drawn_of = |key: &str| -> Option<String> {
         let row = d.layout.placed(&RowKey::from(key)).unwrap();
         let out = row.outs.iter().find(|o| o.column == who.index()).unwrap();
-        out.marks
-            .iter()
-            .find_map(|mk| match mk {
-                crate::layout::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
-                _ => None,
-            })
-            .expect("country cell drawn")
+        out.marks.iter().find_map(|mk| match mk {
+            crate::layout::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+            _ => None,
+        })
     };
-    assert_eq!(drawn_of("ITA"), "Italy", "a country that fits keeps its name beside one that overflows");
-    let shortened = drawn_of("DRC");
-    assert!(shortened.ends_with('\u{2026}') && long.starts_with(shortened.trim_end_matches('\u{2026}')), "an overflowing country keeps the start of its name, never its tag: {shortened}");
-    assert!(drawn_of("gun").starts_with("Infan") && drawn_of("gun") != "ITA", "a row that belongs to a country but names something else keeps its own label: {}", drawn_of("gun"));
+    assert_eq!(drawn_of("ITA").as_deref(), Some("Italy"), "a country that fits keeps its name beside one that overflows");
+    assert_eq!(drawn_of("DRC"), None, "a country whose name does not fit whole shows its flag alone, never a cut name or its tag");
+    assert!(drawn_of("gun").is_some_and(|g| g.starts_with("Infan") && g != "ITA"), "a row that belongs to a country but names something else keeps its own label, shortened: {:?}", drawn_of("gun"));
     let row_node = d.scene.semantics().into_iter().find(|n| n.role == Role::Row && n.name == long).expect("full country name is accessible row name");
     assert_eq!(row_node.name, long);
     let tip = crate::family::tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("DRC"))).unwrap();

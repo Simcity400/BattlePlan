@@ -927,6 +927,16 @@ fn matrix_row_headers_expand_gutter_first_and_keep_country_names_on_overflow() {
     assert_eq!(glyphs(&over_d.layout.placed(&RowKey::from("PER")).unwrap().name.as_ref().unwrap().1), "Iran", "a name that fits is drawn whole");
     let nodes = over_d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == Role::Row && n.name == long_country));
+
+    let flag = widget_core::Art::new(format!("{}COG", widget_core::art::FLAG_PREFIX), "COG");
+    let mut flagged_b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+    flagged_b.column("A", Head::named("Alpha").short("ALP"));
+    flagged_b.row("COG", Head::named(long_country).short("COG").art(flag)).cell("A", Entry::value(known(10)));
+    let flagged_m = flagged_b.build().unwrap();
+    let flagged_d = draw::<HeatMatrix>(&kit, &flagged_m, None, &MatrixState::default(), body(640.0, 260.0));
+    let drawn = flagged_d.layout.placed(&RowKey::from("COG")).unwrap().name.as_ref().map(|n| glyphs(&n.1)).unwrap_or_default();
+    assert!(drawn.is_empty(), "a country whose name does not fit whole beside its flag shows the flag alone: {drawn:?}");
+    assert!(flagged_d.scene.semantics().iter().any(|n| n.role == Role::Row && n.name == long_country), "and still names itself");
 }
 
 #[test]

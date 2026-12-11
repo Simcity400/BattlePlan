@@ -92,6 +92,14 @@ impl<'a> Ctx<'a> {
         fits.checked_sub(1).and_then(|n| whole(&format!("{}\u{2026}", words(ends[n]))))
     }
 
+    pub fn fit_beside(&self, text: &str, role: TypeRole, max_width: f32, flag: bool) -> Option<ShapedText> {
+        if flag { self.fit_entire(text, role, max_width) } else { self.fit_words(text, role, max_width) }
+    }
+
+    pub fn fit_name(&self, text: &str, role: TypeRole, max_width: f32, flag: bool) -> ShapedText {
+        self.fit_beside(text, role, max_width, flag).unwrap_or_else(|| self.text.shape("", &self.ty(role), Some(0.0)))
+    }
+
     pub fn fit_whole(&self, text: &str, role: TypeRole, max_width: f32) -> ShapedText {
         self.fit_words(text, role, max_width).unwrap_or_else(|| self.text.shape("", &self.ty(role), Some(0.0)))
     }

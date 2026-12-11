@@ -1933,6 +1933,18 @@ fn group_header_spans_plot_and_long_lane_labels_expand_or_ellipsize_with_full_ac
     assert_eq!(node.name, very_long);
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("long"))).unwrap();
     assert_eq!(tip.title, very_long);
+
+    let mut b = TimelineBuilder::new(FIRST + 400, FIRST);
+    b.lane("long", text(very_long)).flag(widget_core::Art::new(format!("{}LNG", widget_core::art::FLAG_PREFIX), "LNG"));
+    b.run("long", "r2", FIRST, Some(FIRST + 200)).label(text(very_long));
+    let flagged = b.build().unwrap().into_model();
+    let d = draw(&kit, &flagged, 420.0, 260.0);
+    let row = d.layout.placed.iter().find(|p| p.key == RowKey::from("long")).unwrap();
+    let drawn: Vec<String> = row.head.iter().filter_map(|mk| match mk {
+        crate::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+        _ => None,
+    }).collect();
+    assert!(drawn.is_empty(), "a country lane whose name does not fit whole beside its flag shows the flag alone: {drawn:?}");
 }
 
 #[test]

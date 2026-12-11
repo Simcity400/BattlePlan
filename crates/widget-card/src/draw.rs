@@ -609,8 +609,11 @@ fn tile(i: &mut ItemFacts<'_>, geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow 
         pen.art(Rect::from_size(x, (mid - f32::midpoint(st.tile_art_h, 0.0)).round(), st.tile_art_w, st.tile_art_h), a, 0.0, "Picture", Field::Art, &mut names);
         x += st.tile_art_w + st.tile_gap;
     }
-    if !marked {
-        let _ = pen.words((x, slot.x1 - x - st.tile_gap, mid), &text_of(i.title, "Name"), (st.list_font, cx.ink(st.sub_ink)), Field::Title, false);
+    let title = text_of(i.title, "Name");
+    let room = slot.x1 - x - st.tile_gap;
+    let whole = !i.flag.is_some_and(Art::is_flag) || cx.fit_entire(&title.drawn, st.list_font, room).is_some();
+    if !marked && whole {
+        let _ = pen.words((x, room, mid), &title, (st.list_font, cx.ink(st.sub_ink)), Field::Title, false);
     }
     i.unshown.clone_from(&names);
     DrawnRow { marks: pen.marks, spoken: Spoken { name: i.name(), printed: String::new(), spoken: i.speech() }, unshown: names }

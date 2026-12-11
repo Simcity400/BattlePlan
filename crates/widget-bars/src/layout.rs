@@ -1999,8 +1999,9 @@ fn place(
             }
             let spoken_name = match who_name {
                 Some(f) => {
-                    if g.name_w > 0.0 {
-                        let shaped = cx.fit_words(&f.drawn, st.name_font, g.name_w).unwrap_or_else(|| cx.fit_label(&f.drawn, st.name_font, g.name_w));
+                    let flag = cell(t, i, cols.art).art().is_some_and(Art::is_flag);
+                    let shaped = if flag { cx.fit_entire(&f.drawn, st.name_font, g.name_w) } else { Some(cx.fit_words(&f.drawn, st.name_font, g.name_w).unwrap_or_else(|| cx.fit_label(&f.drawn, st.name_font, g.name_w))) };
+                    if let Some(shaped) = shaped.filter(|_| g.name_w > 0.0) {
                         r.plain(g.name_x, shaped, if name_missing { muted } else { ink });
                         r.shows(Field::Name, f.look);
                     }
@@ -2395,7 +2396,8 @@ fn place(
                     r.shows(Field::Theirs, of.look);
                 }
                 if let Some(n) = &oname {
-                    if let Some(shaped) = cx.fit_words(&n.drawn, st.name_font, g.right_name_w) {
+                    let flag = cell(t, i, cols.opp_art).art().is_some_and(Art::is_flag);
+                    if let Some(shaped) = cx.fit_beside(&n.drawn, st.name_font, g.right_name_w, flag) {
                         r.plain(g.right_name_x + g.right_name_w - shaped.width, shaped, if n.look.is_missing() { muted } else { ink });
                     }
                 }

@@ -160,6 +160,18 @@ mod tests {
     }
 
     #[test]
+    fn a_name_beside_a_flag_is_whole_or_not_drawn_and_any_other_name_shortens_by_words() {
+        let (tokens, styles, text) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE), MonoMeasure { em: 0.55 });
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let name = "Nationalist Spain";
+        let whole = cx.text.width(name, &cx.ty(TypeRole::Body));
+        assert_eq!(cx.fit_beside(name, TypeRole::Body, whole, true).map(|t| glyph_text(&t)).as_deref(), Some(name), "a name that fits is drawn whole beside its flag");
+        assert!(cx.fit_beside(name, TypeRole::Body, whole - 1.0, true).is_none(), "a name a point too long leaves its flag alone");
+        assert!(cx.fit_name(name, TypeRole::Body, whole - 1.0, true).glyphs.is_empty());
+        assert_eq!(cx.fit_beside(name, TypeRole::Body, whole - 1.0, false).map(|t| glyph_text(&t)).as_deref(), Some("Nationalist\u{2026}"), "a name with no flag beside it shortens after a whole word");
+    }
+
+    #[test]
     fn name_slot_takes_spare_width_before_other_slots() {
         let slots = [
             Slot { min: 100.0, desired: 210.0, max: 260.0, priority: Priority::Primary, grow: false },
