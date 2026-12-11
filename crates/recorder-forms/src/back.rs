@@ -26,6 +26,9 @@ use crate::{TABLE, cells, form_name, kind_of};
 pub const NOT_IN_FORMAT: &str = "not in this recording format";
 pub const NOT_ASSEMBLED: &str = "not assembled at an hour";
 pub const NAMES_UNRESOLVED: &str = "names not resolved";
+pub const NOT_CURRENT: &str = "analytics not up to date";
+pub const UPDATES_WHEN_FINISHED: &str = "This recording's analytics update once the recorder has finished it";
+pub const NOT_UPDATED: &str = "This recording's analytics could not be updated, and opening it again tries once more";
 
 #[derive(Clone, Copy, Debug)]
 pub enum Route {
@@ -53,6 +56,27 @@ pub fn refused(name: &'static str, detail: String) -> Refusal {
 
 pub fn unwritten(registration: Registration, why: &str) -> Refusal {
     refused(NOT_IN_FORMAT, format!("{} is {NOT_IN_FORMAT}: {why}", registration.name()))
+}
+
+pub fn not_current(reader: &Reader) -> Refusal {
+    let recording = reader.file().is_some_and(|file| !file.root().open.is_empty());
+    refused(NOT_CURRENT, (if recording { UPDATES_WHEN_FINISHED } else { NOT_UPDATED }).to_owned())
+}
+
+pub fn form_of(reader: &Reader, registration: Registration, name: &str) -> Result<recording::FormId, Refusal> {
+    match crate::cache::stored(reader, name) {
+        recording::Stored::Current(form) => Ok(form),
+        recording::Stored::Stale | recording::Stored::Undeclared => Err(not_current(reader)),
+        recording::Stored::Absent => Err(unwritten(registration, &format!("the recording holds no form named {name}"))),
+    }
+}
+
+pub fn companion_of(reader: &Reader, name: &str) -> Result<Option<recording::FormId>, Refusal> {
+    match crate::cache::stored(reader, name) {
+        recording::Stored::Current(form) => Ok(Some(form)),
+        recording::Stored::Stale => Err(not_current(reader)),
+        recording::Stored::Undeclared | recording::Stored::Absent => Ok(None),
+    }
 }
 
 pub fn assembles(registration: Registration) -> Result<(), Refusal> {
@@ -1104,8 +1128,8 @@ pub fn plan_form<'r>(batch: &mut Batch<'r>, reader: &Reader, line: &recording::L
     }
     names_resolve(decl, registration)?;
     let name = form_name(instance);
-    let form = reader.form(&name).ok_or_else(|| unwritten(registration, &format!("the recording holds no form named {name}")))?;
-    let attrs = reader.form(&format!("{name}{TABLE}")).ok_or_else(|| unwritten(registration, &format!("the recording holds no form named {name}{TABLE}")))?;
+    let form = form_of(reader, registration, &name)?;
+    let attrs = form_of(reader, registration, &format!("{name}{TABLE}"))?;
     Ok(Formed {
         registration,
         decl,

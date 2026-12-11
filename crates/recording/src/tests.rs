@@ -1919,7 +1919,7 @@ fn the_recorder_s_sections_the_census_and_the_spool_branch_come_through_one_open
     assert_eq!(census.total(), bytes.len() as u64, "every byte of the file is counted once");
     assert_eq!(Some(census), RecordingFile::open(Arc::new(bytes)).ok().and_then(|file| file.census().ok()), "the census is the file crate's own");
     assert_eq!(reader.branches().runs[0].spool_branch, Some(77));
-    let form = reader.form(TIMINGS).expect("the recorder's timings");
+    let form = reader.form(TIMINGS, 0).current().expect("the recorder's timings");
     let line = reader.line(0, &Choices::default()).expect("the session's line");
     let generation = Generation::new(0);
     for hour in 0..=40 {

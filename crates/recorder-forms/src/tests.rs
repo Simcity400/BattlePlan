@@ -501,7 +501,7 @@ fn counted(occurrences: &[Occurrence]) -> Counted {
 }
 
 fn counts_on_line(file: &RecordingFile, reader: &recording::Reader, at: &recording::At, name: &str) -> Counted {
-    let held = carried(reader, at, reader.form(name).expect("the log is declared"));
+    let held = carried(reader, at, crate::cache::stored(reader, name).current().expect("the log is declared"));
     let recording::Carried::Log { rows } = &held.body else { panic!("{name} is a log") };
     let mut counted = Counted::new();
     for (stretch, _) in rows {
@@ -1557,7 +1557,7 @@ fn read_number(cell: &recording::Cell<'static>) -> Option<i64> {
 }
 
 fn series_on_line(reader: &recording::Reader, at: &recording::At, run: RunId, name: &str) -> (Light, BTreeMap<u64, Reading>) {
-    let form = reader.form(name).expect("the series is declared");
+    let form = crate::cache::stored(reader, name).current().expect("the series is declared");
     let got = carried(reader, at, form);
     let recording::Carried::Table { columns, keys, cells } = &got.body else { panic!("{name} is a table of lines") };
     let mut lines = BTreeMap::new();
@@ -1612,8 +1612,8 @@ fn log_on_line(reader: &recording::Reader, at: &recording::At, line: &recording:
     let descriptor = registration(name).expect("a registered dataset").descriptor();
     let fields = logs::fields(descriptor, decl);
     let child_fields = logs::child_fields(descriptor, decl);
-    let form = reader.form(name).expect("the log is declared");
-    let children = reader.form(&format!("{name}{CHILDREN}")).expect("the log's children are declared");
+    let form = crate::cache::stored(reader, name).current().expect("the log is declared");
+    let children = crate::cache::stored(reader, &format!("{name}{CHILDREN}")).current().expect("the log's children are declared");
     let mut grown: BTreeMap<(u32, u64), Vec<Child>> = BTreeMap::new();
     for (run, page) in line_pages(reader, at, line, children).1 {
         for (index, row) in page.rows.iter().enumerate() {
@@ -1744,6 +1744,62 @@ fn a_seeded_log_amends_an_occurrence_born_before_the_load_on_its_own_line_only_a
     assert_eq!(uncarried.iter().map(|occurrence| occurrence.id).collect::<Vec<_>>(), vec![8], "an uncarried join reads nothing of the parent's log");
 }
 
+fn declared_again(bytes: &[u8], open: bool, change: impl Fn(&mut recording_format::FormDecl)) -> Vec<u8> {
+    let file = RecordingFile::open(Arc::new(bytes.to_vec())).expect("the recording opens");
+    let mut root = file.root().clone();
+    root.forms.iter_mut().for_each(change);
+    if open {
+        root.open = file.runs().to_vec();
+        root.finished = None;
+    }
+    root.revision += 1;
+    let encoded = root.encode();
+    let mut out = bytes.to_vec();
+    let footer = recording_format::envelope::footer(out.len() as u64, encoded.len() as u64, &recording_format::envelope::root_digest(&encoded));
+    out.extend_from_slice(&encoded);
+    out.extend_from_slice(&footer);
+    out
+}
+
+#[test]
+fn a_stored_form_another_version_wrote_is_refused_as_not_up_to_date_and_never_read_as_this_versions_layout() {
+    use dataset::log::{Birth, Entry};
+    let mut lab = Lab::new();
+    let born = Birth { id: 7, index: Vec::new(), cells: lab.cells(1), children: Vec::new() };
+    lab.run(0, 100, None, &[vec![Entry::Seed, Entry::Sight, Entry::Born(born)]]).expect("the run records its occurrence");
+    let bytes = lab.writer.into_sink();
+    let registration = registration(SERVICE_RECORD).expect("a registered dataset");
+    let decl = crate::decl::decl_of(SERVICE_RECORD).expect("a declared dataset");
+    let instance = crate::instances(registration.descriptor()).remove(0);
+    let version = registration.descriptor().version;
+    let read = |bytes: Vec<u8>| {
+        let reader = recording::Reader::open_with(Arc::new(bytes), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("the reader opens the recording");
+        match crate::windows::log_form(&reader, decl, registration, &instance, &Facts::default()) {
+            Ok(_) => Ok(()),
+            Err(recording::Refusal::Refused { name, detail }) => Err((name, detail.to_string())),
+            Err(other) => panic!("a stored form is refused by name, not {other:?}"),
+        }
+    };
+    assert_eq!(read(bytes.clone()), Ok(()), "a form this version stored reads");
+    let not_current = |reason: &str| Err((crate::back::NOT_CURRENT, reason.to_owned()));
+    let stamped = |held: u32, form: String| move |decl: &mut recording_format::FormDecl| {
+        if decl.name == form {
+            decl.version = held;
+        }
+    };
+    for held in [version + 1, version - 1] {
+        assert_eq!(read(declared_again(&bytes, false, stamped(held, SERVICE_RECORD.to_owned()))), not_current(crate::back::NOT_UPDATED), "a log stored by version {held} is not read as version {version}'s layout");
+        assert_eq!(read(declared_again(&bytes, false, stamped(held, format!("{SERVICE_RECORD}{CHILDREN}")))), not_current(crate::back::NOT_UPDATED), "nor are its occurrences' children");
+    }
+    assert_eq!(read(declared_again(&bytes, true, stamped(version + 1, SERVICE_RECORD.to_owned()))), not_current(crate::back::UPDATES_WHEN_FINISHED), "a recording still open for recording says its analytics update once the recorder has finished it");
+    let undeclared = declared_again(&bytes, false, |decl| {
+        if decl.name.starts_with(SERVICE_RECORD) {
+            decl.name = format!("retired.{}", decl.name);
+        }
+    });
+    assert_eq!(read(undeclared), not_current(crate::back::NOT_UPDATED), "a form a recording does not declare is not up to date, not missing from the recording");
+}
+
 fn blank_cells(value: i64) -> Vec<Cell> {
     let descriptor = registration(SERVICE_RECORD).expect("a registered dataset").descriptor();
     let decl = crate::decl::written_of(SERVICE_RECORD).expect("a declared dataset");
@@ -1774,8 +1830,8 @@ fn a_union_form_read_across_a_load_equals_todays_fold_of_the_whole_line_at_every
             let line = reader.line(u64::from(tip.run.0), &recording::Choices::default()).expect("the tip's line");
             for dataset in &union {
                 assert_eq!(crate::kind_of(dataset.decl, dataset.registration), recording_format::FormKind::Points, "{} is written as cell change points", dataset.name);
-                let form = reader.form(&dataset.name).expect("the form is declared");
-                let attrs = reader.form(&format!("{}{TABLE}", dataset.name)).expect("the form's attributes are declared");
+                let form = crate::cache::stored(&reader, &dataset.name).current().expect("the form is declared");
+                let attrs = crate::cache::stored(&reader, &format!("{}{TABLE}", dataset.name)).current().expect("the form's attributes are declared");
                 let mut prior: Option<dataset_fixtures::shapes::Rows> = None;
                 for stretch in &recorded.stretches {
                     let Hours::Chain(states) = dataset_fixtures::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &[(stretch.campaign, stretch.first, stretch.last)], stretch.first..=stretch.last) else {
@@ -1817,7 +1873,7 @@ fn a_chain_form_whose_fold_refused_an_hour_reads_not_recorded_there_with_its_rea
         }
         let reader = opened(&recorded);
         for dataset in forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none() && dataset.decl.shape != crate::decl::Shape::Series && dataset.registration.chain()) {
-            let form = reader.form(&dataset.name).expect("the form is declared");
+            let form = crate::cache::stored(&reader, &dataset.name).current().expect("the form is declared");
             for stretch in &recorded.stretches {
                 let line = reader.line(u64::from(stretch.run.0), &recording::Choices::default()).expect("the session's line");
                 let Hours::Chain(states) = dataset_fixtures::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &[(stretch.campaign, stretch.first, stretch.last)], stretch.first..=stretch.last) else {

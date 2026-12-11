@@ -167,13 +167,22 @@ pub enum Handed {
     Kept(Kept),
 }
 
+fn declared(file: &RecordingFile, name: &str) -> Result<FormId, String> {
+    let at = file.root().forms.iter().position(|decl| decl.name == name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
+    let decl = &file.root().forms[at];
+    if decl.derived && crate::cache::version_of(name).is_some_and(|version| version != decl.version) {
+        return Err(format!("the earlier session stored {name} for another version"));
+    }
+    Ok(FormId(at as u16))
+}
+
 pub fn parent_records(file: &RecordingFile, dir: &RunDir, join: &Join, name: &str, reach: Option<u32>) -> Result<(Handed, Hour), String> {
     parent_records_at(file, dir, name, reach, (join.hour - 1).min(dir.through))
 }
 
 pub fn parent_records_at(file: &RecordingFile, dir: &RunDir, name: &str, reach: Option<u32>, hour: Hour) -> Result<(Handed, Hour), String> {
-    let form = file.root().forms.iter().position(|decl| decl.name == name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
-    let table = dir.tables.iter().position(|held| held.spec.table == TableId::Carry(FormId(form as u16))).ok_or_else(|| format!("the earlier session holds no carried state of {name}"))?;
+    let form = declared(file, name)?;
+    let table = dir.tables.iter().position(|held| held.spec.table == TableId::Carry(form)).ok_or_else(|| format!("the earlier session holds no carried state of {name}"))?;
     if dir.tables[table].standings.at(hour) != Some(Standing::Complete) {
         return Err(format!("the earlier session's {name} was not the branch's own at the join, so it cannot be carried on"));
     }
@@ -218,8 +227,8 @@ pub fn gaps(read: Hour, first: Hour) -> std::ops::Range<Hour> {
 
 pub fn parent_spans(file: &RecordingFile, dir: &RunDir, name: &str, hour: Hour) -> Result<HashMap<u64, (Hour, u64, i64, bool)>, String> {
     let refused = |why: Refused| format!("the earlier session's {name} does not read: {why}");
-    let form = file.root().forms.iter().position(|decl| decl.name == name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
-    let table = dir.tables.iter().position(|held| held.spec.table == TableId::Form(FormId(form as u16))).ok_or_else(|| format!("the earlier session holds no {name}"))?;
+    let form = declared(file, name)?;
+    let table = dir.tables.iter().position(|held| held.spec.table == TableId::Form(form)).ok_or_else(|| format!("the earlier session holds no {name}"))?;
     let number = |cell: Option<&OwnedCell>| match cell {
         Some(OwnedCell::Number(number)) => Some(*number),
         _ => None,
@@ -257,8 +266,16 @@ fn lines_from(
     Ok((lines, dark))
 }
 
+pub fn parent_form(reader: &recording::Reader, name: &str) -> Result<recording::FormId, String> {
+    match crate::cache::stored(reader, name) {
+        recording::Stored::Current(form) => Ok(form),
+        recording::Stored::Stale => Err(format!("the earlier session stored {name} for another version")),
+        recording::Stored::Undeclared | recording::Stored::Absent => Err(format!("the earlier session wrote no {name}")),
+    }
+}
+
 pub fn parent_lines((reader, line): (recording::Reader, recording::Line), parent: recording_format::RunId, name: &str, hour: Hour) -> Result<(BTreeMap<u64, dataset::stream::Reading>, Option<dataset::stream::Dark>), String> {
-    let form = reader.form(name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
+    let form = parent_form(&reader, name)?;
     let generation = recording::Generation::new(0);
     let mut batch = reader.batch(&generation);
     let slot = batch.carried(&recording::At { revision: reader.revision(), line: line.id, hour }, form);
@@ -279,7 +296,7 @@ pub fn parent_lines_batch(
     let slots: Vec<Result<recording::Slot<recording::CarriedAt>, String>> = asks
         .iter()
         .map(|&(name, hour)| {
-            let form = reader.form(name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
+            let form = parent_form(reader, name)?;
             Ok(batch.carried(&recording::At { revision: reader.revision(), line: line.id, hour }, form))
         })
         .collect();

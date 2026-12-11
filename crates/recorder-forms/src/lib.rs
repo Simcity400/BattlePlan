@@ -333,7 +333,7 @@ impl RecordedForms {
             }
             Writer::Log(_) => {
                 let (reader, line) = parent.opened();
-                let form = reader.form(&dataset.name).ok_or_else(|| format!("the earlier session wrote no {}", dataset.name))?;
+                let form = carry::parent_form(&reader, &dataset.name)?;
                 let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed, dataset.registration.descriptor().version);
                 let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
                 let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields, logs::keyed(dataset.decl))));

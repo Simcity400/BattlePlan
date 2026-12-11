@@ -46,7 +46,7 @@ pub use interest::Asker;
 pub use ids::{Carry, ColumnId, Field, FormId, ReasonId, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, StringId, TableId};
 pub use line::{Branch, Branches, Candidate, Choices, Evidence, Run};
 pub use lanes::{Follow, LaneWork};
-pub use reader::{Limits, Reader, ReaderMemory};
+pub use reader::{Limits, Reader, ReaderMemory, Stored};
 pub use reads::SampledAt;
 pub use rows::HourRows;
 pub use scan::TableMaskChanges;
