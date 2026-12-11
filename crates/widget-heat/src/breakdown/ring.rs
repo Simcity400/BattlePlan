@@ -98,7 +98,7 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
                 [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].iter().all(|(sx, sy): &(f32, f32)| (x + sx * half_w).hypot(y + sy * half_h) <= r1) && (x.abs() - half_w).max(0.0).hypot((y.abs() - half_h).max(0.0)) >= r0
             };
             let room = (r1 - r0).max(0.0) as u32;
-            let placed = (0..=room).map(|k| rr + if k % 2 == 0 { (k / 2) as f32 } else { -(k.div_ceil(2) as f32) }).find(|&rho| in_band(rho));
+            let placed = (0..=room).flat_map(|k| [rr - k as f32, rr + k as f32]).find(|&rho| in_band(rho));
             if let Some(rho) = placed.filter(|_| arc_len >= t.width + st.segment_label_pad + st.segment_label_pad) {
                 let at = Point::new(centre.x + rho * mid.cos(), centre.y + rho * mid.sin());
                 labels.push(Mark::Text { key: key("arc label", p), origin: Point::new((at.x - half_w).round(), (at.y + f32::midpoint(t.ascent - t.descent, 0.0)).round()), ink: dimmed(on_fill(fill, cx), c.dim(p) && !lifted, cx), text: t });
