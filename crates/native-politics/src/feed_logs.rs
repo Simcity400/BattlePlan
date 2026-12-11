@@ -1836,7 +1836,7 @@ impl FeedLog {
         let Some(shown) = &edge.presentation else { return };
         let Recorded::Value(bytes) = &shown.description else { return };
         let Some(text) = std::str::from_utf8(bytes).ok().map(str::trim).filter(|text| !text.is_empty()) else { return };
-        let found = self.open.iter().filter(|(&(_, instance), _)| instance == u64::from(shown.instance)).map(|(_, &id)| id).max();
+        let found = self.open.iter().filter(|(key, _)| key.1 == u64::from(shown.instance)).map(|(_, id)| *id).max();
         let Some(occurrence) = found.and_then(|id| self.occurrences.get_mut(&id)) else { return };
         let NameKey::List(parts) = &occurrence.named else { return };
         if parts.len() != 4 || occurrence.token.as_deref().is_some_and(|token| shown.token != Recorded::Value(token.as_bytes().to_vec())) {
