@@ -217,6 +217,7 @@ const OPENING_CLASSES: u8 = handover::OWN + 9;
 const INCOMPLETE: u8 = handover::OWN + 10;
 const PARTS: u8 = handover::OWN + 11;
 const CLASS_BANK: u8 = handover::OWN + 12;
+const UNCOUNTED: u8 = CLASS_BANK + 3;
 
 fn put_i32(w: &mut Writer, value: &i32) {
     w.i64(i64::from(*value));
@@ -911,8 +912,8 @@ impl Fold for SunkClasses {
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {
-        self.class_bank.joined(seam.missed());
-        self.tracker.joined(seam.missed());
+        let lost = self.tracker.joined(seam);
+        self.class_bank.joined(lost);
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -949,11 +950,12 @@ impl Fold for SunkClasses {
             && self.incomplete.export(INCOMPLETE, out, put_why)
             && self.kept_parts.export(PARTS, out, put_part)
             && self.class_bank.export(CLASS_BANK, out)
+            && self.tracker.uncounted.export(UNCOUNTED, out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         let tracker = LossTracker::parts(TRACKER);
-        let own = [SCALARS, handover::SHOWN, SEEN_SHIPS, CLASS_COUNTS, OPENING_CLASSES, INCOMPLETE, PARTS, CLASS_BANK, CLASS_BANK + 1, CLASS_BANK + 2];
+        let own = [SCALARS, handover::SHOWN, SEEN_SHIPS, CLASS_COUNTS, OPENING_CLASSES, INCOMPLETE, PARTS, CLASS_BANK, CLASS_BANK + 1, CLASS_BANK + 2, UNCOUNTED, UNCOUNTED + 1];
         handover::claimed(records, &[&own[..], &tracker[..]].concat())?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
@@ -969,6 +971,7 @@ impl Fold for SunkClasses {
         self.incomplete.import(INCOMPLETE, records, why_of)?;
         self.kept_parts.import(PARTS, records, part_of)?;
         self.class_bank.import(CLASS_BANK, records)?;
+        self.tracker.uncounted.import(UNCOUNTED, records)?;
         if self.kept_parts.keys().enumerate().any(|(at, &held)| usize::try_from(held).ok() != Some(at)) {
             return Err("the handed-over ship class columns are not numbered from 0 without a gap".to_owned());
         }
@@ -987,6 +990,7 @@ impl Fold for SunkClasses {
         let incomplete = self.incomplete.changed(INCOMPLETE, out, put_why);
         let parts = self.kept_parts.changed(PARTS, out, put_part);
         let class_bank = self.class_bank.changed(CLASS_BANK, out);
-        scalars && shown && tracker && seen_ships && class_counts && opening_classes && incomplete && parts && class_bank
+        let uncounted = self.tracker.uncounted.changed(UNCOUNTED, out);
+        scalars && shown && tracker && seen_ships && class_counts && opening_classes && incomplete && parts && class_bank && uncounted
     }
 }

@@ -70,7 +70,7 @@ pub struct Country {
     pub slot: u64,
     pub name: TextValue,
     unrecorded: Option<&'static str>,
-    missed: bool,
+    missed: Option<widget_data::Reason>,
     coverage: Option<ProductionCoverage>,
 }
 
@@ -165,7 +165,7 @@ impl Produced {
                 slot,
                 name: text_value(t.cell(row, name), NO_NAME),
                 unrecorded,
-                missed: bits & i128::from(MISSED_AT_LOAD) != 0,
+                missed: (bits & i128::from(MISSED_AT_LOAD) != 0).then(|| t.cell(row, flags).value().and_then(Value::reason).cloned().unwrap_or_else(|| reason(MISSED))),
                 coverage: text(t.cell(row, payload)).and_then(coverage),
             });
         }
@@ -215,8 +215,8 @@ impl Produced {
         self.category_names.get(&category).and_then(|(_, art)| art.clone())
     }
 
-    pub fn country_note(&self, country: usize) -> Option<&'static str> {
-        self.countries[country].missed.then_some(MISSED)
+    pub fn country_note(&self, country: usize) -> Option<&str> {
+        self.countries[country].missed.as_ref().map(|why| why.as_str())
     }
 }
 
@@ -304,10 +304,10 @@ pub struct Level {
     pub opened_id: Option<Arc<str>>,
 }
 
-fn qualified(v: Value, missed: bool) -> Value {
+fn qualified(v: Value, missed: Option<&widget_data::Reason>) -> Value {
     match (v, missed) {
-        (Value::Known(x), true) => Value::partial(x.get(), reason(MISSED), widget_data::Bound::AtLeast),
-        (Value::Zero, true) => Value::partial(Fixed::ZERO, reason(MISSED), widget_data::Bound::AtLeast),
+        (Value::Known(x), Some(why)) => Value::partial(x.get(), why.clone(), widget_data::Bound::AtLeast),
+        (Value::Zero, Some(why)) => Value::partial(Fixed::ZERO, why.clone(), widget_data::Bound::AtLeast),
         (v, _) => v,
     }
 }
@@ -481,7 +481,7 @@ impl Scope<'_> {
     pub fn whole(&self, node: &Node) -> Value {
         let p = self.produced;
         let leaves = p.leaves.iter().filter(|l| self.counted(l) && p.holds(node, self.counting.factory, l) && self.in_scope(p.designs[l.design].country));
-        let missed = p.leaves.iter().any(|l| p.holds(node, self.counting.factory, l) && p.countries[p.designs[l.design].country].missed);
+        let missed = p.leaves.iter().filter(|l| p.holds(node, self.counting.factory, l)).find_map(|l| p.countries[p.designs[l.design].country].missed.as_ref());
         qualified(sum_of(leaves.filter(|l| !self.counting.units || l.purpose == Purpose::New).map(|l| if self.counting.units { l.units.clone() } else { l.ic.clone() })), missed)
     }
 
@@ -652,7 +652,7 @@ impl Scope<'_> {
         rows.iter()
             .zip(acc)
             .map(|(&country, a)| {
-                let missed = p.countries[country].missed;
+                let missed = p.countries[country].missed.as_ref();
                 let qualify = |v: Value| qualified(v, missed);
                 let main_design = a.designs.into_iter().max_by(|x, y| x.1.cmp(&y.1).then(y.0.cmp(&x.0))).map(|(d, _)| d);
                 let figures = Figures {
