@@ -517,7 +517,10 @@ proptest! {
             prop_assert!(!drew || decorative || !entries.is_empty(), "column {} draws but reports nothing it drew", key);
             let Some(cell) = p.cells().find(|x| x.column == c) else {
                 prop_assert!(m.idle(c) || m.unheld(c).is_some(), "column {} is left out though it holds a reading that applies", key);
-                prop_assert!(tip.rows.iter().all(|r| *r.label != *m.columns()[c].label), "and no row's hover repeats it: {}", rows_said(&tip));
+                let f = compose(&m, 0, c, None);
+                for item in f.items() {
+                    prop_assert!(read.iter().any(|x| &*x.subject == "r" && x.fact == item.field.name(&key) && x.shown == item.shown()), "{} is left out of the row but must still be read in its state", item.field.name(&key));
+                }
                 continue;
             };
             let f = compose(&m, 0, c, None);

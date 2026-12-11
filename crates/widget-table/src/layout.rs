@@ -468,10 +468,9 @@ pub fn foot_in_view(model: &TableModel, state: &TableState, view: Option<(usize,
 
 /// The chosen columns that hold no recorded reading for any row, said once in the foot with their reasons instead of drawn as columns of dashes (ADR 1397).
 pub fn folded(model: &TableModel, choices: &Choices) -> Option<(String, Vec<String>)> {
-    let chosen = choices.visible(model);
     let mut named = Vec::new();
     let mut reasons: Vec<String> = Vec::new();
-    for &column in chosen.iter().skip(1) {
+    for column in fit::kept(model, choices).2 {
         let Some(why) = model.unheld(column) else { continue };
         named.push(&*model.columns()[column].label);
         for reason in why {

@@ -111,7 +111,11 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     let columns = u32::try_from(l.fit.cols.len()).unwrap_or(u32::MAX);
     out.node(Node::new(table_key(), Role::Table, table_rect).name(title).grid(Grid::Table { rows, columns, tree }).clocked());
     let head_clips: Vec<(Rect, Rect)> = match l.head {
-        Some(h) => l.panes.iter().map(|p| (Rect::new(p.x, h.y0, p.x + l.fit.room, h.y1), Rect::new(p.x + l.fit.pinned_w, h.y0, p.x + l.fit.room, h.y1))).collect(),
+        Some(h) => l.panes.iter().map(|p| {
+            let end = p.x + l.fit.room;
+            let moving = p.x + l.fit.pinned_w;
+            (Rect::new(p.x, h.y0, end.max(p.x), h.y1), Rect::new(moving, h.y0, end.max(moving), h.y1))
+        }).collect(),
         None => Vec::new(),
     };
     for &(fixed, moving) in &head_clips {
