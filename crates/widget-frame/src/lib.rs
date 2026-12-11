@@ -26,10 +26,8 @@ fn scroll_rail(key: Key, (track, thumb): (Rect, Rect), cx: &Ctx<'_>, out: &mut O
     let f = &cx.styles.frame;
     let radius = f32::midpoint(f.rail_width, 0.0);
     let (rail, mark) = (cx.ink(f.rail_track), cx.ink(f.rail_mark));
-    out.group(key, widget_core::paint::drawn_stamp((widget_core::paint::rect_bits(track), widget_core::paint::rect_bits(thumb), rail, mark)), |out| {
-        out.b.rect(key.child("track"), track, &RectStyle::fill(rail).radius(radius));
-        out.b.rect(key.child("thumb"), thumb, &RectStyle::fill(mark).radius(radius));
-    });
+    out.b.rect(key.child("track"), track, &RectStyle::fill(rail).radius(radius));
+    out.b.rect(key.child("thumb"), thumb, &RectStyle::fill(mark).radius(radius));
 }
 
 fn art_tag(key: Key, rect: Rect, tag: &str, cx: &Ctx<'_>, out: &mut Out<()>) {

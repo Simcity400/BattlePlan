@@ -198,7 +198,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     out.b.set_clip(ClipId::WIDGET);
     out.still();
     if let Some(rail) = widget_core::list::rail(Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_top + l.viewport), (l.scroll, l.whole, l.extent), &cx.styles.frame) {
-        widget_core::frame::rail(Key::of(("table", "rail")), rail, cx, out);
+        widget_core::frame::rail(Key::of(("table", "rail")), (rail, l.chrome), cx, out);
     }
     if let Some((rect, text, stamp)) = &l.fresh {
         let key = Key::of(("table", "fresh"));

@@ -188,10 +188,10 @@ fn rails(l: &MatrixLayout, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>)
     let (g, f) = (&l.geo, &cx.styles.frame);
     leave(out);
     if let Some(rail) = widget_core::list::rail(c.rows, (l.scroll_y, l.whole, g.extent_y), f) {
-        widget_core::frame::rail(Key::of(("heat-matrix", "rail", "down")), rail, cx, out);
+        widget_core::frame::rail(Key::of(("heat-matrix", "rail", "down")), (rail, l.chrome), cx, out);
     }
     if let Some(rail) = widget_core::list::rail_across(c.cells, (l.scroll_x, g.grid.width(), g.extent_x), f) {
-        widget_core::frame::rail(Key::of(("heat-matrix", "rail", "across")), rail, cx, out);
+        widget_core::frame::rail(Key::of(("heat-matrix", "rail", "across")), (rail, l.chrome), cx, out);
     }
 }
 

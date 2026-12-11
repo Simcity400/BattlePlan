@@ -134,7 +134,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     out.still();
     out.b.set_clip(ClipId::WIDGET);
     if let Some(rail) = widget_core::list::rail(Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_top + l.viewport), (l.scroll, l.window, l.extent), &cx.styles.frame) {
-        widget_core::frame::rail(Key::of(("bars", "rail")), rail, cx, out);
+        widget_core::frame::rail(Key::of(("bars", "rail")), (rail, l.chrome), cx, out);
     }
 
     let note = spec.readout_header.as_deref().filter(|_| spec.form == Form::Race && l.geo.show_readout);
