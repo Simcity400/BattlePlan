@@ -21,6 +21,14 @@ pub fn collected_key(into: &str, option: &str, key: &str) -> String {
     format!("{into}{COLLECTED}{option}{COLLECTED}{key}")
 }
 
+pub fn word_ends(text: &str) -> Vec<usize> {
+    let kept = |end: usize| text[..end].trim_end_matches(|c: char| !c.is_alphanumeric()).len();
+    let lettered = |end: usize| text[..end].split(|c: char| c.is_whitespace() || c == '-').any(|w| w.chars().next().is_some_and(char::is_alphabetic));
+    let mut ends: Vec<usize> = text.char_indices().filter(|&(_, c)| c.is_whitespace() || c == '-').map(|(i, _)| kept(i)).filter(|&end| end > 0 && lettered(end)).collect();
+    ends.dedup();
+    ends
+}
+
 impl<'a> Ctx<'a> {
     pub fn new(tokens: &'a Tokens, styles: &'a FamilyStyles, text: &'a dyn TextMeasure, revision: u64) -> Self {
         Self { tokens, styles, text, art: &NoArt, revision, withheld: &[], collected: &[], family: None }
@@ -86,10 +94,9 @@ impl<'a> Ctx<'a> {
         if let Some(t) = whole(text) {
             return Some(t);
         }
-        let words = |end: usize| text[..end].trim_end_matches(|c: char| !c.is_alphanumeric());
-        let ends: Vec<usize> = text.char_indices().filter(|(_, c)| c.is_whitespace()).map(|(i, _)| i).filter(|&i| !words(i).is_empty()).collect();
-        let fits = ends.partition_point(|&end| self.text.width(&format!("{}\u{2026}", words(end)), &style) <= max_width);
-        fits.checked_sub(1).and_then(|n| whole(&format!("{}\u{2026}", words(ends[n]))))
+        let ends = word_ends(text);
+        let fits = ends.partition_point(|&end| self.text.width(&format!("{}\u{2026}", &text[..end]), &style) <= max_width);
+        fits.checked_sub(1).and_then(|n| whole(&format!("{}\u{2026}", &text[..ends[n]])))
     }
 
     pub fn fit_beside(&self, text: &str, role: TypeRole, max_width: f32, flag: bool) -> Option<ShapedText> {

@@ -188,6 +188,11 @@ mod tests {
         assert!(cx.fit_beside(name, TypeRole::Body, whole - 1.0, true).is_none(), "a name a point too long leaves its flag alone");
         assert!(cx.fit_name(name, TypeRole::Body, whole - 1.0, true).glyphs.is_empty());
         assert_eq!(cx.fit_beside(name, TypeRole::Body, whole - 1.0, false).map(|t| glyph_text(&t)).as_deref(), Some("Nationalist\u{2026}"), "a name with no flag beside it shortens after a whole word");
+        let short = |name: &str, room: &str| cx.fit_words(name, TypeRole::Body, cx.text.width(room, &cx.ty(TypeRole::Body))).map(|t| glyph_text(&t));
+        assert_eq!(short("Vessin-Marrowfen Harbour", "Vessin-Marrow"), Some("Vessin\u{2026}".to_owned()), "a hyphen ends a word, so a joined name shortens after its first part");
+        assert_eq!(short("6 Brigada de Vessin", "6 Brigada de"), Some("6 Brigada\u{2026}".to_owned()), "a name keeps a word that begins with a letter, never its number alone");
+        assert_eq!(short("6 Brigada de Vessin", "6 Briga"), None, "a name too narrow for its first lettered word is not drawn");
+        assert_eq!(short("1st Vessin Lancers", "1st Vessin La"), Some("1st Vessin\u{2026}".to_owned()));
     }
 
     #[test]
