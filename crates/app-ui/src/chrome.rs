@@ -2421,7 +2421,7 @@ fn detail_modal(ctx: &egui::Context, kit: &Kit, (detail, wrap): (&FailureDetail,
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use app_state::library::LibraryEvent;
     use app_state::playback::PlaybackEvent;
@@ -2502,7 +2502,7 @@ mod tests {
         }
     }
 
-    fn listed_app(open: &[&str], library: &[&str]) -> App {
+    pub(crate) fn listed_app(open: &[&str], library: &[&str]) -> App {
         use app_state::library::{Entry, LibraryEffect};
         use app_state::session::{CampaignEffect, Recording, RecordingId};
         let mut settings = app_state::settings::Settings::default();

@@ -2086,6 +2086,7 @@
   "exportHeadHeight": 50,
   "exportFootHeight": 60,
   "exportFormWidth": 440,
+  "exportPreviewMinWidth": 360,
   "exportPreviewPad": 22,
   "exportGroupGap": 16,
   "exportRowMinHeight": 44,

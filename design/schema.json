@@ -1559,6 +1559,7 @@
    "exportHeadHeight",
    "exportFootHeight",
    "exportFormWidth",
+   "exportPreviewMinWidth",
    "exportPreviewPad",
    "exportGroupGap",
    "exportRowMinHeight",
