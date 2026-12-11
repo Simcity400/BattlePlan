@@ -81,6 +81,7 @@ A fold takes up the hour only when every total it sums starts empty at a load. A
 | `production.spending`, `production.construction`, `production.spending-months`, `production.spending-month-totals`, `production.produced`, `production.produced-types`, `production.produced-models`, `production.lines` | Line and construction output restarts from the run's first read (`output_continuity`, `Progress::Restart`) | Yes. Dockyard repairs in the month folds are summed from a rate the run reads again, so a month that takes up the hour skips that hour's repairs |
 | `wars.scoreboard` | Equipment produced restarts as above; its other measures are read again whole | Yes |
 | `naval.losses`, `naval.sunk-classes` | Sinkings count from the run's first list, which is the baseline | Yes |
+| `naval.refit-history`, `production.conversions` | Refit and conversion line output restarts from the run's first read, as `production.lines` | Yes |
 | `land.leader-career`, `land.leader-choices` | Battle totals skip the run's first hour | Yes |
 | `land.losses-months` | The combat log is read again whole, so nothing is summed twice; what it carries is the month's memory of hours no player played a country and of the hour it began reading the month | Yes |
 | `land.division-choices` | Kills count again from the damage rows the run reads at its first hour | No |
