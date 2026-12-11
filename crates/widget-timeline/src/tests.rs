@@ -105,9 +105,35 @@ fn a_wide_frame_gives_long_lane_labels_and_outcomes_the_room_they_need_while_a_t
     let outcome_w = cx.text.width(outcome, &cx.ty(st.outcome_font));
     assert!(wide.label.1 - wide.label.0 >= sub_w, "a wide frame shows the lane's whole line: {:?} for {sub_w}", wide.label);
     assert!(wide.outcome.is_some_and(|o| o.1 - o.0 >= outcome_w), "and its whole outcome: {:?} for {outcome_w}", wide.outcome);
-    assert!(wide.plot.1 - wide.plot.0 >= st.plot_keep_width, "while the plot keeps its reading width: {:?}", wide.plot);
+    assert!(wide.plot.1 - wide.plot.0 >= kit.styles.frame.plot_keep_width, "while the plot keeps its reading width: {:?}", wide.plot);
     let tile = draw(&kit, &m, 540.0, 300.0).layout.geo;
     assert!(tile.label.1 - tile.label.0 <= st.label_width, "a tile keeps its label column: {:?}", tile.label);
+}
+
+#[test]
+fn a_lane_line_too_long_for_its_column_wraps_into_the_height_a_fitted_body_gives_it() {
+    let kit = Kit::new();
+    let scale = Scale::new(2.4).unwrap();
+    let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale).type_capped(Scale::ONE, kit.styles.frame.title_font, kit.styles.frame.fit_type_title_ratio);
+    let styles = FamilyStyles::at(scale);
+    let fitted = Ctx::new(&tokens, &styles, &kit.text, 0);
+    let sub = "Invader 0% · Cavalry Leader 0% · Urban Assault Specialist 19% · Skilled Staffer 53% · Ranger 47%";
+    let outcome = "241 fought · 99 won · 142 lost";
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.lane("career", text("Training")).sub(text(sub)).outcome(text(outcome));
+    b.run("career", "c", FIRST + 100 * DAY, None).label(text("Army 1")).paint(Paint::Series(0));
+    let m = b.build().unwrap().into_model();
+    let said = |cx: &Ctx<'_>, w: f32, h: f32| {
+        let d = draw_with(&kit, cx, &m, None, &TimelineState::default(), Rect::new(0.0, 0.0, w, h));
+        let p = d.layout.placed(&RowKey::from("career")).unwrap();
+        p.head.iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()) } else { None }).collect::<Vec<_>>()
+    };
+    let lines = said(&fitted, 1500.0, 700.0);
+    assert!(lines.iter().filter(|l| sub.contains(l.as_str())).count() >= 2, "the line wraps instead of being cut: {lines:?}");
+    assert_eq!(lines.iter().filter(|l| sub.contains(l.as_str())).cloned().collect::<Vec<_>>().join(" "), sub, "and reads whole: {lines:?}");
+    assert!(lines.iter().filter(|l| outcome.contains(l.as_str())).cloned().collect::<Vec<_>>().join(" ") == outcome, "the outcome reads whole too: {lines:?}");
+    let tile = said(&kit.cx(), 540.0, 300.0);
+    assert!(tile.iter().any(|l| l.ends_with('\u{2026}')), "a tile lane at one keeps one line, cut after a word: {tile:?}");
 }
 
 #[test]
@@ -257,7 +283,7 @@ fn hours_read_in_part_are_no_gap_and_say_so_with_their_reason() {
     assert!(p.cache[0].speech.contains(widget_core::missing::READ_IN_PART) && p.cache[0].speech.contains(why) && !p.cache[0].speech.contains(widget_core::missing::RECORDING_GAP), "{}", p.cache[0].speech);
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::READ_IN_PART && matches!(&r.value, TipValue::Text(said) if said.ends_with(why))), "{:?}", tip.rows);
-    let keys: Vec<String> = crate::layout::legend_entries(&m, &kit.cx()).into_iter().filter(|e| e.hatched).map(|e| e.label).collect();
+    let keys: Vec<String> = crate::layout::legend_entries(&m, &crate::layout::series_of(&m, &kit.tokens), &kit.cx()).into_iter().filter(|e| e.hatched).map(|e| e.label).collect();
     assert_eq!(keys, [widget_core::missing::READ_IN_PART], "the key names what the hatching is");
 }
 
@@ -1064,8 +1090,9 @@ fn clicking_a_timeline_run_label_seeks_to_that_run() {
     texts.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
     let bar = |run: &str| placed.runs.iter().zip(placed.runs.iter().skip(1)).find_map(|(own, mk)| match (own, mk) {
         (Mark::Own(Some(TimelineTarget::Run(_, k))), Mark::Rect { rect, .. }) if k == &run_key("l", run) => Some(l.to_panel(placed, rect.from, true)),
+        (Mark::Own(Some(TimelineTarget::Run(_, k))), Mark::Line { ends, .. }) if k == &run_key("l", run) => Some(l.to_panel(placed, Rect::new(ends.from.0.x, ends.from.0.y, ends.from.1.x, ends.from.1.y), true)),
         _ => None,
-    }).unwrap();
+    }).unwrap_or_else(|| panic!("run {run} draws a bar or, shorter than a tick, a line"));
     let point_on = |(origin, text): &(Point, scene_marks::ShapedText)| {
         let at = l.to_panel(placed, Rect::new(origin.x, origin.y, origin.x, origin.y), true);
         Point::new(at.x0 + text.glyphs[0].x as f32 + 2.0, at.y0 - f32::midpoint(0.0, text.ascent))
@@ -1979,4 +2006,24 @@ fn a_compact_five_year_timeline_keeps_a_year_label_for_each_year_it_has_room_for
     let step = d.layout.axis_step.map(|(_, s)| s).unwrap();
     let labelled: Vec<String> = crate::axis::ticks(d.layout.window, step, d.layout.geo.plot, true, &kit.cx()).into_iter().filter(|t| t.labelled).map(|t| t.text).collect();
     assert!(labelled.len() >= 3, "a five-year span keeps enough short year labels to read the span at 340 px, not one: step {step:?}, {labelled:?}");
+}
+
+#[test]
+fn no_two_keyed_colours_one_timeline_draws_look_alike_and_each_run_is_drawn_in_its_key() {
+    let kit = Kit::new();
+    let apart = |a: Color, b: Color| scene_style::series_apart(scene_style::Srgb8::new(a.r(), a.g(), a.b()), scene_style::Srgb8::new(b.r(), b.g(), b.b()));
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    for (k, name, slot) in [("a", "Puppet", 0u8), ("b", "Dominion", 2), ("c", "Colony", 8)] {
+        b.lane(k, text(name));
+        b.run(k, "r", FIRST + 10 * DAY, None).label(text(name)).paint(Paint::Series(slot));
+        b.legend(text(name), Some(Paint::Series(slot)));
+    }
+    let d = draw(&kit, &b.build().unwrap().into_model(), 640.0, 240.0);
+    let keyed: Vec<(String, Color)> = d.layout.legend.as_ref().expect("a key").1.iter().map(|e| (e.label.clone(), e.colour)).collect();
+    assert_eq!(keyed.len(), 3, "{keyed:?}");
+    for (n, (a, ca)) in keyed.iter().enumerate() {
+        assert!(keyed[n + 1..].iter().all(|(_, cb)| apart(*ca, *cb)), "{a} looks like another key: {keyed:?}");
+    }
+    let inks: Vec<Color> = d.layout.placed.iter().flat_map(|p| p.runs.iter().chain(&p.live)).filter_map(|m| if let Mark::Rect { ink, .. } = m { Some(ink.with_alpha(1.0)) } else { None }).collect();
+    assert!(keyed.iter().all(|(_, c)| inks.contains(&c.with_alpha(1.0))), "each run is drawn in its key's colour: {keyed:?} {inks:?}");
 }

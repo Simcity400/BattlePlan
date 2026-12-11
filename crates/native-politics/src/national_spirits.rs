@@ -56,16 +56,16 @@ fn description(row: &[Cell]) -> Option<TextValue> {
     }
 }
 
-fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     if let Some(Side::Read(labels)) = beside.of(LABELS.dataset)
         && labels.missing.is_none()
         && holders(&labels.table, tag).next().is_none()
     {
-        return Err(format!("No country holds {tag} at this hour."));
+        return Err(views::common::country_absent());
     }
     let table = &state.table;
     let mut spirits: Vec<(i64, String, &str, &[Cell])> = holders(table, tag)
@@ -96,7 +96,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     if spirits.is_empty() {
         builder.list("none", None, Vec::new(), widget_models::card::named(NONE));
     }
-    builder.build().map_err(|refusal| refusal.to_string())
+    builder.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

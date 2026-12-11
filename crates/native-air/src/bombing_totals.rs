@@ -33,7 +33,7 @@ pub const DEALT_COL: ColumnSpec = ColumnSpec::new(
 
 pub static BOMBING_TOTALS: Descriptor = Descriptor {
     name: "air.bombing-totals",
-    version: 4,
+    version: 5,
     title: "Bombing damage totals by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded aircraft bombing totals",
@@ -41,7 +41,7 @@ pub static BOMBING_TOTALS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "The hour is refused while TagHolders or BombingTotals is not complete; unattributed bombing totals (slot = u32::MAX) mark every country's affected totals as at-least lower bounds (with Population.refused); an unsupported bombing cause marks affected totals as at-least lower bounds with its named reason; an overflowed or unrecorded total cell is not recorded; a held country with no aircraft bombing totals bombed and was bombed by nothing the recorder counted, so its totals are zero. The recorder counts BombingTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once BuildingBombingDamage has been complete in the branch, a gap, the hours a load missed, or an hour BuildingBombingDamage is not complete (as the partial interval after a load) leaves its events uncounted, so every total from then on is an at-least lower bound whose reason names what it may miss and when: what was done while the game sat paused at a load whose run starts at its parent's last hour, hours not recorded, or hours read only in part",
+    missing: "The hour is refused while TagHolders or BombingTotals is not complete; unattributed bombing totals (slot = u32::MAX) mark every country's affected totals as at-least lower bounds (with Population.refused); an unsupported bombing cause marks affected totals as at-least lower bounds with its named reason; an overflowed or unrecorded total cell is not recorded; a held country with no aircraft bombing totals bombed and was bombed by nothing the recorder counted, so its totals are zero. The recorder counts BombingTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once BuildingBombingDamage has been complete in the branch, a gap, the hours a load missed, or an hour BuildingBombingDamage is not complete (as the partial interval after a load) leaves its events uncounted, so every total from then on is an at-least lower bound whose reason names what it may miss and when: a load whose run starts at its parent's last hour (only what was done while the game sat paused there when the run is handed the parent's reading of that hour, ADR 0904), hours not recorded, or hours read only in part",
 };
 
 const FIELDS: [&str; 2] = ["dealt", "taken"];
@@ -538,6 +538,10 @@ impl Fold for BombingTotals {
         self.bank.settle();
         self.uncounted.settle();
         self.shown.settle()
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        true
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {

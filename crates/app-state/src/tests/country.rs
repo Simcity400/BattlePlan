@@ -113,6 +113,15 @@ fn a_single_country_view_and_a_top_list_follow_the_header_when_unset_keep_a_fixe
         Some(&OptionValue::Country(Some("BRV".into()))),
     );
 
+    let mut every = pinned.clone();
+    every.options.insert(COUNTRY_OPTION.into(), OptionValue::NoCountry);
+    assert_eq!(
+        catalogue.resolve_country(&every, Followed::Country { tag: "ALP", slot: 2 }, Some("ZED")),
+        Some(ResolvedCountry { option: COUNTRY_OPTION.into(), bound: BoundCountry::Every }),
+        "a cleared filter shows every country and stops following the header",
+    );
+    assert_eq!(catalogue.effective_options(&every, Followed::Country { tag: "ALP", slot: 2 }, Some("ZED")).get(COUNTRY_OPTION), Some(&OptionValue::Country(None)));
+
     let table = catalogue.placement(&table_view, PlacementId(2), None).expect("table placement");
     assert_eq!(catalogue.resolve_country(&table, Followed::Country { tag: "ALP", slot: 2 }, Some("ZED")), None);
     let effective = catalogue.effective_options(&table, Followed::Country { tag: "ALP", slot: 2 }, Some("ZED"));

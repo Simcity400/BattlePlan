@@ -7,11 +7,12 @@ const ACROSS: u32 = 3;
 const ROWS: u16 = 10;
 const MATRIX_ROWS: u16 = 13;
 const LEAST_ROWS: u16 = 5;
-const CHART_LEAST_ROWS: u16 = 6;
+const TALL_LEAST_ROWS: u16 = 6;
 const MAP_LEAST_ROWS: u16 = 8;
 
 fn least_rows(view: &views::View) -> u16 {
-    if view.family == views::Family::TimeChart { CHART_LEAST_ROWS } else { LEAST_ROWS }
+    let tall = view.family == views::Family::TimeChart || matches!(view.program, views::Program::Log(_) | views::Program::Stamped(views::Stamped::Log(_)));
+    if tall { TALL_LEAST_ROWS } else { LEAST_ROWS }
 }
 
 fn option(spec: &views::OptionSpec) -> OptionEntry {
@@ -743,6 +744,8 @@ mod tests {
         for entry in &built.views {
             assert!(entry.least_rows <= if entry.map { 8 } else { 6 }, "{:?} is no taller at least than before", entry.view);
         }
+        let least = |kind: &str| built.views.iter().find(|e| &*e.view.kind == kind).map(|e| e.least_rows);
+        assert_eq!((least("division-log"), least("market-ledger"), least("division-template")), (Some(6), Some(6), Some(5)), "a log holds a read-in-part marker and one whole entry at its least height, as a time chart holds its legend and two labels; a table needs no more than the rest");
         for page in &built.pages {
             for (view, cell) in &page.views {
                 assert!(cell.w == Share::new(1, 3) && [0, 1, 2].map(|k| Share::new(k, 3)).contains(&cell.x), "{view:?} on {:?} sits a third wide: {cell:?}", page.id);

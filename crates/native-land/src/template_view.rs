@@ -169,8 +169,8 @@ impl TemplateShown {
     }
 }
 
-pub fn templates(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    let tag = chosen::tag(options, CHOOSE)?;
+pub fn templates(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = chosen::tag(options)?;
     let t = &state.table;
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let (country, name, counter, fielded, width, priority, ordinal, obsolete, manpower) = (at("country")?, at("name")?, at("counter")?, at("fielded")?, at("width")?, at("priority")?, at("ordinal")?, at("obsolete")?, at("manpower")?);
@@ -280,10 +280,10 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
     };
     summary(&mut b, "status-unknown", "Status Not Recorded", unknown_why.as_deref().unwrap_or(UNKNOWN), &unknown);
     summary(&mut b, "obsolete", "Obsolete", OBSOLETE, &old);
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn program(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn program(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     templates(options, state, population, hour)
 }
 

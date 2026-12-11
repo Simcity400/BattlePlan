@@ -23,7 +23,7 @@ const COLUMNS: [ColumnSpec; 5] = [DESIGN, EQUIPMENT, STAT, KEYWORD, VALUE];
 
 pub static DESIGN_STATS: Descriptor = Descriptor {
     name: "production.design-stats",
-    version: 1,
+    version: 2,
     title: "Equipment design stats",
     shape: Shape::Table,
     key: "Creator country tag, holder slot, variant id and stat keyword (TAG#slot/variant/keyword); one row for every stat of every country-created equipment design at the hour",
@@ -31,7 +31,7 @@ pub static DESIGN_STATS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag, VariantDefinitions or CountryLinks is not complete. A design whose creator has no recorded link or held tag is left out and counted in the population refusal. A value is not recorded, with its reason, when the capture withheld its VariantStats lane, VariantStats is not complete at the hour, or the recording holds no stat cache for the design; stat names come from the recording's executable stat table, and every stat is refused by name while that table is withheld",
+    missing: "The hour is refused, naming the table, while who holds each tag, VariantDefinitions or CountryLinks is not complete. A design whose creator has no recorded link or held tag is left out and counted in the population refusal. A value is not recorded, with its reason, when the capture withheld its VariantStats lane, VariantStats is not complete at the hour, or the recording was made before every design's stat cache was recorded, which it says; stat names come from the recording's executable stat table, and every stat is refused by name while that table is withheld",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -75,6 +75,7 @@ pub static DATASET: Dataset = Dataset {
 
 const UNPLACED: &str = "Some equipment designs' stats could not be placed on a country at this hour";
 const NO_CACHE: &str = "This design's stats were not recorded";
+const EVERY_STAT: &str = "every stat of every design";
 const WITHHELD: &str = "This stat was not recorded because it could not be checked against the game's own figure";
 const NO_STATS_ROW: &str = "This design's stats were not recorded at this hour";
 
@@ -178,7 +179,7 @@ impl DesignStats {
         let design = extra.find(key).and_then(|slot| extra.opaque::<Recorded<VariantDesignState>>(self.design_col, slot));
         let cache: Result<HashMap<u32, i64>, String> = match design {
             Some(Ok(Recorded::Value(state))) if !state.stat_cache.is_empty() => Ok(state.stat_cache.iter().map(|entry| (entry.index, entry.value)).collect()),
-            Some(Ok(Recorded::Value(_))) => Err(NO_CACHE.to_owned()),
+            Some(Ok(Recorded::Value(_))) => Err(widget_data::missing::made_before(EVERY_STAT)),
             Some(Err(_)) => Err("This design could not be read from the recording".to_owned()),
             Some(Ok(Recorded::NotRecorded)) | None => Err(format!("{NO_CACHE}: its design state was not recorded at this hour")),
         };

@@ -61,9 +61,9 @@ fn measured_int(t: &Table, row: usize, column: usize) -> Option<i128> {
     t.cell(row, column).value().and_then(Value::measured).map(|f| f.trunc())
 }
 
-pub fn transfers_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn transfers_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
@@ -169,7 +169,7 @@ pub fn transfers_table(options: &Options, state: &State, population: &Population
         }
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static TABLE: View = View {

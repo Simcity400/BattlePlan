@@ -7,6 +7,7 @@ use widget_core::art::unshown;
 use widget_core::ctx::baseline;
 use widget_core::fit::{Priority, Slot, allocate};
 use widget_core::model::RowKey;
+use widget_core::series::{Dealt, SeriesColours};
 use widget_core::legend_at::{self, LegendAt};
 use widget_core::paint::{LegendEntry, legend_fit, legend_height};
 use widget_core::stamp::row_stamp;
@@ -131,6 +132,7 @@ pub struct Stop {
 pub struct Fixed {
     pub legend: Option<(Rect, Vec<LegendEntry>, Option<String>, Stamp)>,
     pub legend_at: LegendAt,
+    pub legend_stops: Vec<(FlowTarget, Rect)>,
     pub headers: Option<(Vec<Mark>, Stamp)>,
     pub none: Option<(Vec<Mark>, Stamp)>,
 }
@@ -221,26 +223,27 @@ impl Columns {
     fn of_plan(body: Rect, centred: bool, named: bool, model: &FlowModel, cols: &Cols, plan: &Plan, now: &Reading, sparse: f32, cx: &Ctx<'_>) -> Self {
         let st = &cx.styles.flow;
         let name_style = cx.ty(st.name_font);
+        let strong_style = cx.ty(st.name_strong_font);
         let fig_style = cx.ty(st.figure_font);
         let fmt = crate::facts::format_of(model, cols);
 
-        let entry_info = |i: usize| -> (f32, f32, String) {
+        let entry_info = |i: usize| -> (f32, f32, String, bool) {
             let e = &plan.entries[i];
             let printed = widget_core::fact::printed_to_magnitude(&now.entries[i].figure, &fmt);
             let fig_w = cx.text.width(&figure_text(&printed), &fig_style);
             match &e.end {
                 End::Others(_) => {
                     let drawn = others_label(model, e.members.len());
-                    (0.0, fig_w, drawn)
+                    (0.0, fig_w, drawn, false)
                 }
                 End::Node(k) => {
                     let Some(j) = model.nodes.position(k) else {
-                        return (0.0, fig_w, k.as_str().to_owned());
+                        return (0.0, fig_w, k.as_str().to_owned(), false);
                     };
                     let art = model.nodes.cell(j, cols.art).art();
                     let flag_w = if art.is_some() { st.flag_w + st.flag_gap } else { 0.0 };
                     let drawn = model.nodes.cell(j, cols.name).text().map_or_else(|| k.as_str().to_owned(), |name| name_of(name).drawn);
-                    (flag_w, fig_w, drawn)
+                    (flag_w, fig_w, drawn, model.nodes.cell(j, cols.held).int().is_some_and(|h| h != 0))
                 }
             }
         };
@@ -254,17 +257,20 @@ impl Columns {
                 Side::Right => (&mut want_right, &mut right_indices),
                 Side::Centre => continue,
             };
-            let (flag_w, fig_w, drawn) = entry_info(i);
-            let name_w = if named || matches!(plan.entries[i].end, End::Others(_)) { cx.text.width(&drawn, &name_style) } else { 0.0 };
+            let (flag_w, fig_w, drawn, held) = entry_info(i);
+            let name_w = if named || matches!(plan.entries[i].end, End::Others(_)) { cx.text.width(&drawn, if held { &strong_style } else { &name_style }) } else { 0.0 };
             *want = want.max(flag_w + fig_w + st.label_gap + st.label_gap + name_w);
             indices.push(i);
         }
 
         let total = (body.width() - st.node_bar_width - st.node_bar_width).max(0.0);
         let ribbon_min = if centred { st.ribbon_centred_min_span } else { st.ribbon_min_span }.max((body.width() * st.ribbon_min_ratio).round());
+        let sides = usize::from(!left_indices.is_empty()) + usize::from(!right_indices.is_empty());
+        let spare = widget_core::fit::Spare::beside(total, st.label_width_max * sides as f32, cx.styles.frame.plot_keep_width).shared(sides);
         let side_slot = |has: bool, want: f32| {
             if has {
-                Slot { min: st.label_width_min, desired: want.ceil().max(st.label_width_min), max: st.label_width_max, priority: Priority::Primary, grow: false }
+                let max = { let mut spare = spare; spare.grow(st.label_width_max, Some(want), total) };
+                Slot { min: st.label_width_min, desired: want.ceil().max(st.label_width_min), max, priority: Priority::Primary, grow: false }
             } else {
                 Slot { min: 0.0, desired: 0.0, max: 0.0, priority: Priority::Primary, grow: false }
             }
@@ -453,6 +459,7 @@ struct Ctxs<'a, 'b> {
     columns: &'a Columns,
     cx: &'a Ctx<'b>,
     state: &'a FlowState,
+    senders: &'a Dealt<RowKey>,
 }
 
 fn bar_rect(x: f32, w: f32, g: &NodeGeo, h: f32) -> Rect {
@@ -611,11 +618,22 @@ fn curve(c: &Ctxs<'_, '_>, from: Side, to: Side) -> Curve {
     }
 }
 
+fn senders(model: &FlowModel, cols: &Cols, plan: &Plan, cx: &Ctx<'_>) -> Dealt<RowKey> {
+    if model.spec.0.tint != Tint::Sender {
+        return Dealt::default();
+    }
+    let shown = plan.entries.iter().filter_map(|e| match &e.end {
+        End::Node(k) => model.nodes.position(k).and_then(|i| model.nodes.cell(i, cols.paint).paint()).map(|p| (k.clone(), p)),
+        End::Others(_) => None,
+    });
+    SeriesColours::new(cx.tokens).deal(shown.collect::<Vec<_>>())
+}
+
 fn band_ink(c: &Ctxs<'_, '_>, from: &End) -> Color {
     let cx = c.cx;
     let soft = c.model.spec.0.tint == Tint::Sender;
     match from {
-        End::Node(k) => c.model.nodes.position(k).and_then(|i| c.model.nodes.cell(i, c.cols.paint).paint()).map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| widget_core::paint::softened(p, soft, cx)),
+        End::Node(k) => c.model.nodes.position(k).and_then(|i| c.model.nodes.cell(i, c.cols.paint).paint()).and_then(|p| c.senders.paint(k, p)).map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| widget_core::paint::softened(p, soft, cx)),
         End::Others(_) => cx.ink(cx.styles.flow.ribbon_mark),
     }
 }
@@ -754,7 +772,7 @@ fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], cx
         for &(c, p) in &cols.parts {
             let r = &model.parts.rows()[p];
             let label = r.cells[cols.part_name].text().map_or_else(|| r.key.as_str().to_owned(), |t| crate::facts::text_of(t, "Part").drawn);
-            let colour = r.cells[cols.part_paint].paint().map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| p.resolve(cx.tokens));
+            let colour = cols.part_paint(r).map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| p.resolve(cx.tokens));
             entries.push(LegendEntry::new(label, colour).toggles(Arc::from(r.key.as_str()), &spec.hidden).sized(Some(size(c))));
         }
     }
@@ -945,7 +963,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
     };
     let st = &cx.styles.flow;
     let size = Size::of(body, cx);
-    let cols = Cols::of(model);
+    let cols = Cols::of(model).dealt(model, cx.tokens);
     let ix = Index::of(model, &cols);
     let reads = node_reads(model, &cols, &ix);
     let centred = model.spec.0.form == Form::Centred;
@@ -973,7 +991,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         let sparse = if geo.extent + 1.0 < viewport { geo.extent } else { f32::INFINITY };
         let columns = Columns::of_plan(plot, centred, size.named(), model, &cols, &plan, &now, sparse, cx);
         let next_geo = next.filter(|n| compatible(model, n)).map(|n| {
-            let nc = Cols::of(n);
+            let nc = Cols::of(n).dealt(n, cx.tokens);
             let nix = Index::of(n, &nc);
             let nreads = node_reads(n, &nc, &nix);
             let nplan = fold(n, &nc, &nix, &nreads, slots(viewport, cx), top);
@@ -982,7 +1000,8 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
             let (g, r) = aligned(&plan, &geo, &nplan, &ngeo, &nread);
             (g, nc, r)
         });
-        let c = Ctxs { model, cols: &cols, ix: &ix, plan: &plan, now: &now, geo: &geo, then: next_geo.as_ref().map(|g| (&g.0, &g.2)), columns: &columns, cx, state };
+        let senders = senders(model, &cols, &plan, cx);
+        let c = Ctxs { model, cols: &cols, ix: &ix, plan: &plan, now: &now, geo: &geo, then: next_geo.as_ref().map(|g| (&g.0, &g.2)), columns: &columns, cx, state, senders: &senders };
         let next_pair = next.zip(next_geo.as_ref().map(|g| &g.1));
         let links: Vec<Placed> = (0..plan.links.len()).filter_map(|l| place_link(&c, l, next_pair)).collect();
         let nodes: Vec<Placed> = (0..plan.entries.len()).map(|i| place_node(&c, i)).collect();
@@ -1053,7 +1072,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         };
         (pen.marks, stamp)
     });
-    FlowLayout { body: plot, cols, plan, stops, content_top, viewport, extent, fixed: Fixed { legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size }
+    FlowLayout { body: plot, cols, plan, stops, content_top, viewport, extent, fixed: Fixed { legend_stops: legend.as_ref().map(|(r, e, n, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, n.as_deref(), at, cx), FlowTarget::Legend)).unwrap_or_default(), legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size }
 }
 
 pub fn drawn(layout: &FlowLayout) -> Vec<Drawn> {

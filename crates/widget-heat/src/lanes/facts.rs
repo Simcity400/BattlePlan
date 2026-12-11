@@ -1,8 +1,10 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use widget_core::date::format_hour_span;
 use widget_core::model::{Cell, RowKey};
+use widget_core::series::Dealt;
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::Reason;
 use widget_core::{Fact, Formatted, Look, Shown, TextValue, Value};
@@ -106,12 +108,12 @@ impl TileFacts<'_> {
         }
     }
 
-    pub fn tips(&self, label: &str) -> Vec<TipRow> {
+    pub fn tips(&self, label: &str, series: &Dealt<Arc<str>>) -> Vec<TipRow> {
         match &self.said {
             Said::Figure(f) => vec![TipRow::of(label, f.text())],
             Said::Category(c, l) => {
                 let row = TipRow::new(label, TipValue::Text(c.map_or((*l).to_owned(), |c| c.label.to_string())));
-                vec![match c.and_then(|c| c.paint) {
+                vec![match c.and_then(|c| crate::legend::category_paint(c, series)) {
                     Some(p) => row.swatch(p),
                     None => row,
                 }]
@@ -120,7 +122,7 @@ impl TileFacts<'_> {
                 .iter()
                 .map(|p| {
                     let row = TipRow::of(p.label, p.share.text());
-                    match p.category.and_then(|c| c.paint) {
+                    match p.category.and_then(|c| crate::legend::category_paint(c, series)) {
                         Some(paint) => row.swatch(paint),
                         None => row,
                     }

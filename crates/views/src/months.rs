@@ -27,7 +27,7 @@ pub struct MonthTable<'a> {
     pub table: &'a Descriptor,
     pub prompt: &'a str,
     pub measure: &'a str,
-    pub unit: Option<&'a str>,
+    pub unit: &'a str,
     pub nothing: &'a str,
     /// What the recording establishes when every month shown was read and the chosen country has nothing in them, said under `nothing`; `{country}` is its recorded name.
     pub none: &'a str,
@@ -46,14 +46,14 @@ fn read_of(slice: &Slice) -> Result<&ChartRead, String> {
     }
 }
 
-fn slot_at(spec: &MonthTable<'_>, options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Option<u64>, String> {
-    let Some(tag) = options.country(COUNTRY.name) else { return Err(spec.prompt.to_owned()) };
+fn slot_at(options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Option<u64>, crate::Blocked> {
+    let Some(tag) = options.country(COUNTRY.name) else { return Err(crate::common::choose_country()) };
     match beside.of(&dataset::holders::HOLDERS) {
-        None => return Err(NO_HOLDERS.to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
+        None => return Err(NO_HOLDERS.to_owned().into()),
+        Some(Side::Without(why)) => return Err(why.to_string().into()),
         Some(Side::Read(state)) => {
             if let Some(why) = &state.missing {
-                return Err(why.to_string());
+                return Err(why.to_string().into());
             }
         }
     }
@@ -150,25 +150,23 @@ fn parts_of(spec: &MonthTable<'_>, state: &State, slot: u64, first: i32, last: i
     (ordered, months, why)
 }
 
-pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     let read = read_of(slice)?;
     let origin = series::origin(read);
     let hour = hour.min(slice.through).max(origin);
     let first = slice.window.first.max(origin);
-    let slot = slot_at(spec, options, beside, hour)?;
+    let slot = slot_at(options, beside, hour)?;
     let state = match beside.of(spec.table) {
         Some(Side::Read(state)) => state,
-        Some(Side::Without(why)) => return Err(why.to_string()),
-        None => return Err(format!("{} is not read beside this chart.", spec.table.name)),
+        Some(Side::Without(why)) => return Err(why.to_string().into()),
+        None => return Err(format!("{} is not read beside this chart.", spec.table.name).into()),
     };
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let bands = slice.window.gains(None, hour, |g| series::gaps(read, first, g));
     let mut b = TimeChartBuilder::stacked(origin, hour, spec.measure, spec.format.clone());
-    if let Some(unit) = spec.unit {
-        b.unit(unit);
-    }
+    b.unit(spec.unit);
     crate::chart::Asked::of(options).apply(&mut b);
     if first > origin {
         b.first(first);
@@ -178,7 +176,7 @@ pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, besid
     }
     let Some(slot) = slot else {
         b.empty(spec.absent);
-        return b.build().map_err(|e| e.to_string());
+        return b.build().map_err(crate::not_built);
     };
     let (parts, months, unread) = parts_of(spec, state, slot, first, month_index(hour));
     let mut read_whole = false;
@@ -196,12 +194,12 @@ pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, besid
         },
     };
     if months.is_empty() {
-        return b.build().map_err(|e| e.to_string());
+        return b.build().map_err(crate::not_built);
     }
     let keys: Vec<u64> = (0..parts.len() as u64).collect();
     for (part, (paint, stroke)) in parts.iter().zip(series::strokes(&keys)) {
         let readings: Vec<(i32, Value)> = months.iter().filter_map(|m| Some((month_last_hour(*m).min(hour), part.months.get(m)?.clone()))).collect();
         b.line(&part.key, Who::new(part.name.clone(), paint).stroke(stroke)).readings(readings);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }

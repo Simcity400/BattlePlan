@@ -194,7 +194,7 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     let loading = matches!(body, Body::Loading { .. });
     let failed = matches!(body, Body::Failed { .. });
     let gap = matches!(body, Body::NotRecorded { span: Some(_), .. });
-    let strong = failed || matches!(body, Body::Choose { .. });
+    let strong = failed || matches!(body, Body::Choose { .. } | Body::Blocked { block: crate::body::Block::Choose | crate::body::Block::Gone, .. });
 
     let kit = &cx.styles.chrome;
     let pad = cx.space(SpaceRole::Lg);
@@ -267,7 +267,9 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     }
     if let Some(why) = text.why.as_deref() {
         spoken.push(why.to_owned());
-        let widest = titles.iter().chain(&details).chain(&whys).map(|t| t.width).fold(0.0, f32::max);
+    }
+    if let Some(why) = text.why.as_deref().filter(|why| whys.is_empty() && text.detail.as_deref() != Some(*why)) {
+        let widest = titles.iter().chain(&details).map(|t| t.width).fold(0.0, f32::max);
         let said = Rect::new(cxm - f32::midpoint(widest, 0.0), block_top, cxm + f32::midpoint(widest, 0.0), y.max(block_top + line));
         out.hit_note(Arc::from(why), said.centred(said.width().max(f.hit_target), said.height().max(f.hit_target)));
     }

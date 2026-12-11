@@ -29,7 +29,7 @@ const INFLICTED: Look = Look::country(TITLE, "Inflicted", CHOOSE, NONE).unit("Bu
 
 pub const BOMBING_DAMAGE: &str = "Bombing Damage";
 
-pub fn bombing(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+pub fn bombing(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     let dealt = options.choice(DIRECTION.name) == "dealt";
     let look = if dealt { &INFLICTED } else { &SUFFERED };
     let mut parts = breakdown::read(look, options, state)?;
@@ -46,15 +46,15 @@ pub fn bombing(form: Form, options: &Options, state: &State, beside: &Beside<'_>
     breakdown::build(look, &Setup { form, basis: &basis, hierarchy: "building" }, options, parts, hour)
 }
 
-fn parts(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn parts(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     bombing(Form::Parts, options, state, beside, hour)
 }
 
-fn ring(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn ring(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     bombing(Form::Ring, options, state, beside, hour)
 }
 
-fn mosaic(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn mosaic(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     bombing(Form::Mosaic, options, state, beside, hour)
 }
 

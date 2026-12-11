@@ -477,15 +477,17 @@ fn pointed_tooltip(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], ch
         }
         if let Some(rect) = spot.controls.country.filter(|rect| rect.contains(pointer)) {
             let label = country_tooltip_text(kit, app, spot, chooser);
-            if let Some(label) = label {
-                kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "country")), &label, rect, false);
+            if let Some(label) = label.as_deref().and_then(|label| chrome_controls::tip::adds(spot.controls.country_shown.as_deref(), label)) {
+                kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "country")), label, rect, false);
                 return true;
             }
         }
         if let Some(rect) = spot.controls.view_menu.filter(|rect| rect.contains(pointer)) {
             let label = spot.controls.view_label.as_deref().unwrap_or("Switch View");
-            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "view")), label, rect, false);
-            return true;
+            if let Some(label) = chrome_controls::tip::adds(spot.controls.view_shown.as_deref(), label) {
+                kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "view")), label, rect, false);
+                return true;
+            }
         }
     }
     false
@@ -2230,6 +2232,8 @@ pub(crate) mod tests {
                 expand: Some(egui::Rect::from_min_size(egui::pos2(426.0, 105.0), Vec2::splat(28.0))),
                 icon: None,
                 country_label: None,
+                country_shown: None,
+                view_shown: None,
                 time_label: None,
                 view_label: None,
                 measure_label: None,

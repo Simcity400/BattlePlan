@@ -78,20 +78,20 @@ fn army_measure(options: &Options, beside: &Beside<'_>) -> (Look, Lines) {
     (Look { measure: measured.label, format: measured.format, decimals: measured.decimals, step: true, absent: dataset::army::ABSENT }, lines.unit(measured.unit))
 }
 
-fn factories(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn factories(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     series::chart(&factory_look(options), &factory_lines(options, beside), slice, hour)
 }
 
-fn factories_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn factories_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), crate::Blocked> {
     series::step(&factory_look(options), &factory_lines(options, beside), slice, model, gains, hour)
 }
 
-fn army(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn army(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     let (look, lines) = army_measure(options, beside);
     series::chart(&look, &lines, slice, hour)
 }
 
-fn army_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn army_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), crate::Blocked> {
     let (look, lines) = army_measure(options, beside);
     series::step(&look, &lines, slice, model, gains, hour)
 }

@@ -4,6 +4,7 @@ mod family;
 mod layout;
 mod marks;
 mod months;
+mod paints;
 mod panels;
 
 pub(crate) use widget_models::time_chart::model;

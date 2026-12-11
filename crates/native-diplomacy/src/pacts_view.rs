@@ -114,21 +114,21 @@ fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option
     }
 }
 
-fn resolve_chosen(options: &Options, beside: &Beside<'_>, countries: &Labels) -> Result<u32, String> {
+fn resolve_chosen(options: &Options, beside: &Beside<'_>, countries: &Labels) -> Result<u32, views::Blocked> {
     let Some(tag) = options.country(COUNTRY.name) else {
-        return Err(CHOOSE.to_owned());
+        return Err(views::common::choose_country());
     };
     match beside.of(LABELS.dataset) {
-        None => return Err("This timeline reads no country names (world.countries), so it cannot resolve the chosen country.".to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
-        Some(Side::Read(state)) if state.missing.is_some() => return Err(state.missing.as_deref().unwrap_or(UNREASONED).to_owned()),
+        None => return Err("This timeline reads no country names (world.countries), so it cannot resolve the chosen country.".to_owned().into()),
+        Some(Side::Without(why)) => return Err(why.to_string().into()),
+        Some(Side::Read(state)) if state.missing.is_some() => return Err(state.missing.as_deref().unwrap_or(UNREASONED).to_owned().into()),
         Some(Side::Read(_)) => {}
     }
     let slots = countries.slots(tag);
     match slots.as_slice() {
-        [] => Err(format!("No country holds {tag} at this hour.")),
-        [slot] => u32::try_from(*slot).map_err(|_| format!("Holder slot for {tag} is out of range.")),
-        _ => Err(format!("More than one country holds {tag} at this hour.")),
+        [] => Err(views::common::country_absent()),
+        [slot] => u32::try_from(*slot).map_err(|_| format!("Holder slot for {tag} is out of range.")).map_err(Into::into),
+        _ => Err(views::common::shared_tag()),
     }
 }
 
@@ -139,9 +139,9 @@ fn sort_text(value: &TextValue) -> &str {
     }
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
     if !matches!(slice.window.base, Base::History { .. }) {
-        return Err(NOT_HISTORY.to_owned());
+        return Err(NOT_HISTORY.to_owned().into());
     }
     let countries = Labels::of(beside);
     let chosen = resolve_chosen(options, beside, &countries)?;
@@ -286,10 +286,10 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         }
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let first = slice.window.first;
     let target = hour.min(slice.through).max(first);
     let base = model.hour;
@@ -308,7 +308,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
         });
     if quiet {
         let delta = TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() };
-        return model.apply(&delta).map_err(|e| e.to_string());
+        return model.apply(&delta).map_err(views::not_built);
     }
     *model = project(options, slice, beside, target)?;
     Ok(())
@@ -400,10 +400,10 @@ mod tests {
         let beside = Beside::new(DEFAULT.beside(), &sides);
 
         let none = DEFAULT.options(Vec::new()).unwrap();
-        assert_eq!(project(&none, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap_err(), CHOOSE);
+        assert_eq!(project(&none, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap_err(), views::common::choose_country());
 
         let missing_tag = DEFAULT.options(vec![("country".into(), OptionValue::Country(Some(Arc::from("KZZ"))))]).unwrap();
-        assert!(project(&missing_tag, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap_err().contains("No country holds KZZ"));
+        assert!(project(&missing_tag, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap_err() == views::common::country_absent());
 
         let opts = DEFAULT.options(vec![("country".into(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
         let model = project(&opts, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap();

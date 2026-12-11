@@ -301,6 +301,8 @@
    "fitKeptCount",
    "fitSpreadRatio",
    "fitTypeTitleRatio",
+   "plotKeepWidth",
+   "columnMaxWidth",
    "iconGlyphSize",
    "iconOpacity",
    "iconMark",
@@ -393,9 +395,7 @@
    "hiddenInk",
    "sideWidth",
    "wideMin",
-   "missingSwatchMark",
-   "artWidth",
-   "artHeight"
+   "missingSwatchMark"
   ],
   "missing": [
    "stubWidth",
@@ -879,8 +879,6 @@
    "swatchGap",
    "flagW",
    "flagH",
-   "artW",
-   "artH",
    "artGap",
    "valueGap",
    "shareWidth",
@@ -1024,7 +1022,6 @@
   "heatLanes": [
    "nameWidth",
    "nameWidthCompact",
-   "plotKeepWidth",
    "wideMin",
    "mediumMin",
    "compressedMin",
@@ -1165,7 +1162,6 @@
    "outcomeMaxRatio",
    "outcomeMinWidth",
    "outcomeGap",
-   "plotKeepWidth",
    "indent",
    "chevronWidth",
    "chevronGap",

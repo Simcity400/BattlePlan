@@ -79,16 +79,16 @@ fn scientist_text(cell: &Cell) -> TextValue {
     }
 }
 
-pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     if let Some(Side::Read(labels)) = beside.of(LABELS.dataset)
         && labels.missing.is_none()
         && holders(&labels.table, tag).next().is_none()
     {
-        return Err(format!("No country holds {tag} at this hour."));
+        return Err(views::common::country_absent());
     }
     let c = Columns::of(state)?;
     let table = &state.table;
@@ -103,7 +103,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
         let cells = table.rows()[at].cells.as_slice();
         if whole(&cells[c.owner]).is_none() || whole(&cells[c.local]).is_none() {
             if let Some(TextValue::NotRecorded(why)) = cells[c.state].text() {
-                return Err(why.as_str().to_owned());
+                return Err(why.as_str().to_owned().into());
             }
             continue;
         }
@@ -215,7 +215,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
         b.list("none", None, Vec::new(), known(NONE));
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static LIVE: View = View {
@@ -261,9 +261,9 @@ mod tests {
             project(&options, &states[&hour], &Population::default(), &beside, hour)
         };
 
-        assert_eq!(project_at(None, 10).unwrap_err(), CHOOSE);
-        assert!(project_at(Some("KZZ"), 10).unwrap_err().contains("No country holds KZZ"));
-        assert_eq!(project_at(Some("KQB"), 10).unwrap_err(), NOT_RECORDED_AT_DATE);
+        assert_eq!(project_at(None, 10).unwrap_err(), views::common::choose_country());
+        assert!(project_at(Some("KZZ"), 10).unwrap_err() == views::common::country_absent());
+        assert_eq!(project_at(Some("KQB"), 10).unwrap_err(), views::Blocked::from(NOT_RECORDED_AT_DATE));
 
         let m10 = project_at(Some("KQA"), 10).unwrap();
         let keys10: Vec<&str> = m10.rows.rows().iter().map(|r| r.key.as_str()).collect();

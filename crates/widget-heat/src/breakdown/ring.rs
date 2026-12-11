@@ -75,6 +75,7 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
     let parts: Vec<&Shown> = c.level.parts.iter().collect();
     let inner = spans(&parts, c.level.base, START, START + TAU);
     let hover = c.hover().cloned();
+    let mut labels = Vec::new();
     for (s, a0, a1) in &inner {
         let p = &s.piece;
         let lifted = hover.as_ref() == Some(p);
@@ -91,9 +92,16 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
             let mid = f32::midpoint(*a0, *a1);
             let rr = f32::midpoint(r0, r1);
             let arc_len = (a1 - a0) * rr;
-            if arc_len >= t.width + st.segment_label_pad + st.segment_label_pad && r1 - r0 >= t.ascent + t.descent {
-                let at = Point::new(centre.x + rr * mid.cos(), centre.y + rr * mid.sin());
-                marks.push(Mark::Text { key: key("arc label", p), origin: Point::new((at.x - f32::midpoint(t.width, 0.0)).round(), (at.y + f32::midpoint(t.ascent - t.descent, 0.0)).round()), ink: dimmed(on_fill(fill, cx), c.dim(p) && !lifted, cx), text: t });
+            let (half_w, half_h) = (f32::midpoint(t.width, 0.0), f32::midpoint(t.ascent + t.descent, 0.0));
+            let in_band = |rho: f32| {
+                let (x, y) = (rho * mid.cos(), rho * mid.sin());
+                [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].iter().all(|(sx, sy): &(f32, f32)| (x + sx * half_w).hypot(y + sy * half_h) <= r_outer_ring) && (x.abs() - half_w).max(0.0).hypot((y.abs() - half_h).max(0.0)) >= r0
+            };
+            let room = (r1 - r0).max(0.0) as u32;
+            let placed = (0..=room).flat_map(|k| [rr - k as f32, rr + k as f32]).find(|&rho| in_band(rho));
+            if let Some(rho) = placed.filter(|_| arc_len >= t.width + st.segment_label_pad + st.segment_label_pad) {
+                let at = Point::new(centre.x + rho * mid.cos(), centre.y + rho * mid.sin());
+                labels.push(Mark::Text { key: key("arc label", p), origin: Point::new((at.x - half_w).round(), (at.y + f32::midpoint(t.ascent - t.descent, 0.0)).round()), ink: dimmed(on_fill(fill, cx), c.dim(p) && !lifted, cx), text: t });
             }
         }
         if s.own.is_empty() {
@@ -110,6 +118,7 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
             anchors.insert(o.piece.clone(), arc_bounds(centre, ro + st.outer_width, b0, b1));
         }
     }
+    marks.extend(labels);
     let hole = (r0 + r0) * st.hole_fill_ratio;
     let mut centred = |figure: String, name: &str| {
         let t = cx.shape(&figure, st.hole_figure_font, Some(hole));

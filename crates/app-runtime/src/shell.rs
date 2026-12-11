@@ -2334,11 +2334,7 @@ impl Shell {
             },
             pointer: self.routing.pointer,
             announcement: self.announcement.as_deref(),
-            map_access: self.map.access().filter(|_| match self.app.map_place() {
-                Some(MapSurface::Page) => true,
-                Some(MapSurface::Widget(tile)) => matches!(self.app.input().focus(), Surface::Map(2)) || self.app.input().focus() == Surface::Widget(tile),
-                _ => false,
-            }).map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
+            map_access: self.map.access().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))).map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
             map_ring: self.map_ring(self.pixels_per_point),
             details: &windows,
             recording: self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| app_base::chrome_host::RecordingMeta {
@@ -6150,9 +6146,12 @@ impl Shell {
                         self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::Option(option.to_string(), value))));
                     }
                 }
-                IntentAction::Pick { option, choice } => {
-                    if let Some(placement) = placement {
-                        self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::Option(option.to_string(), app_state::layout::OptionValue::Choice(choice.to_string())))));
+                IntentAction::Pick { option, set } => {
+                    if let Some((placement, entry)) = placement.and_then(|placement| Some((placement, self.app.pages().placement(placement)?))) {
+                        let kind = crate::catalogue::find(&entry.view).and_then(|view| view.options.iter().find(|spec| *spec.name == *option)).map(|spec| spec.kind.plain());
+                        if let Some(value) = picked(&set, kind) {
+                            self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::Option(option.to_string(), value))));
+                        }
                     }
                 }
                 IntentAction::Expand => {
@@ -7541,6 +7540,8 @@ impl crate::headless::draw::PreparedPass for Lent<'_> {
     }
 }
 
+pub(crate) const EVERY_COUNTRY: &str = "Every Country";
+
 pub(crate) fn multi_country_chip(
     catalogue: &app_state::layout::Catalogue,
     placement: &app_state::layout::Placement,
@@ -7573,7 +7574,7 @@ pub(crate) fn multi_country_chip(
         });
     let label = match top_limit {
         Some(n) => format!("Top {n}"),
-        None => "Every Country".to_owned(),
+        None => EVERY_COUNTRY.to_owned(),
     };
     Some(widget_core::CountryChip { label, art: Some(widget_core::Icon::Globe.art()), count: top_limit })
 }
@@ -7608,10 +7609,24 @@ enum IntentAction {
     Retry,
     ShowDetails(String),
     Rows(Arc<str>, Vec<Arc<str>>),
-    Pick { option: Arc<str>, choice: Arc<str> },
+    Pick { option: Arc<str>, set: widget_core::body::Set },
     Collect { into: Arc<str>, option: Arc<str>, key: Arc<str> },
     Expand,
     ChromeOnly,
+}
+
+fn picked(set: &widget_core::body::Set, kind: Option<views::OptionKind>) -> Option<app_state::layout::OptionValue> {
+    use app_state::layout::OptionValue;
+    use widget_core::body::Set;
+    Some(match (set, kind?) {
+        (Set::Choice(choice), views::OptionKind::Choice { .. }) => OptionValue::Choice(choice.to_string()),
+        (Set::Toggle(on), views::OptionKind::Toggle { .. }) => OptionValue::Toggle(*on),
+        (Set::Every, views::OptionKind::Country) => OptionValue::NoCountry,
+        (Set::Every, views::OptionKind::Countries) => OptionValue::Countries(Vec::new()),
+        (Set::Every, views::OptionKind::Row(_)) => OptionValue::Row(None),
+        (Set::Every, views::OptionKind::Rows(_)) => OptionValue::Rows(Vec::new()),
+        _ => return None,
+    })
 }
 
 fn choose_popover(view: &app_state::layout::ViewRef) -> app_state::frame::Popover {
@@ -7646,7 +7661,8 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
         Intent::State(action) => match action {
             Action::ChooseCountry | Action::ChooseCountries => IntentAction::OpenPopover(Popover::Countries),
             Action::Choose(_) => IntentAction::Choose,
-            Action::Pick(pick) => IntentAction::Pick { option: pick.option, choice: pick.choice },
+            Action::Pick(pick) => IntentAction::Pick { option: pick.option, set: pick.set },
+            Action::Back(_) => IntentAction::ChromeOnly,
             Action::ChangeTime => IntentAction::OpenPopover(Popover::Time),
             Action::Retry(_) => IntentAction::Retry,
             Action::Details { technical } => IntentAction::ShowDetails(technical),
@@ -8038,7 +8054,7 @@ mod tests {
             (Intent::State(Action::ChooseCountry), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::State(Action::ChooseCountries), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::State(Action::Choose("Choose A Faction")), IntentAction::Choose),
-            (Intent::State(Action::Pick(widget_core::body::Pick::new("rankBy", "land", "Rank By Land"))), IntentAction::Pick { option: Arc::from("rankBy"), choice: Arc::from("land") }),
+            (Intent::State(Action::Pick(widget_core::body::Pick::new("rankBy", "land", "Rank By Land"))), IntentAction::Pick { option: Arc::from("rankBy"), set: widget_core::body::Set::Choice(Arc::from("land")) }),
             (Intent::State(Action::ChangeTime), IntentAction::OpenPopover(Popover::Time)),
             (Intent::State(Action::Retry(Retry::Stream)), IntentAction::Retry),
             (Intent::State(Action::Details { technical: "trace".into() }), IntentAction::ShowDetails("trace".into())),
@@ -8049,6 +8065,22 @@ mod tests {
         let view = |kind: &str| app_state::layout::ViewRef { kind: kind.into(), view: "default".into() };
         assert_eq!(super::choose_popover(&view("template-comparison")), Popover::Measure, "Choose Templates opens the templates picker its header chip opens");
         assert_eq!(super::choose_popover(&view("division-service-record")), Popover::Countries, "Choose A Division opens the picker that holds the division");
+        let lines = app_state::layout::ViewRef { kind: "equipment-produced".into(), view: "lines".into() };
+        assert_eq!(super::choose_popover(&lines), Popover::Countries, "Choose An Equipment Type opens the picker that holds the type");
+        for (kind, war) in [("war-contribution", "sides"), ("faction-goals", "default"), ("general-career", "dossier")] {
+            let found = crate::catalogue::find(&app_state::layout::ViewRef { kind: kind.into(), view: war.into() }).unwrap_or_else(|| panic!("{kind}/{war}"));
+            assert!(found.options.iter().any(|spec| spec.kind.choices().is_some()), "{kind} has the rows chooser its blocked state opens");
+        }
+        use views::OptionKind;
+        use widget_core::body::{Pick, Set};
+        assert_eq!(classify_intent(Intent::State(Action::Pick(Pick::toggle("conversions", true, "Count Conversions")))), IntentAction::Pick { option: Arc::from("conversions"), set: Set::Toggle(true) });
+        assert_eq!(classify_intent(Intent::State(Action::Back(Arc::from("Leave Land Equipment")))), IntentAction::ChromeOnly, "leaving a level is the panel's own step, like its breadcrumb");
+        let toggle = OptionKind::Toggle { default: true };
+        let picked = |set: Set, kind| super::picked(&set, Some(kind));
+        assert_eq!(picked(Set::Toggle(true), toggle), Some(app_state::layout::OptionValue::Toggle(true)), "a toggle control sets the toggle");
+        assert_eq!(picked(Set::Every, OptionKind::Country), Some(app_state::layout::OptionValue::NoCountry), "Clear Filter on a country shows every country");
+        assert_eq!(picked(Set::Every, OptionKind::Countries), Some(app_state::layout::OptionValue::Countries(Vec::new())));
+        assert_eq!(picked(Set::Choice(Arc::from("ic")), toggle), None, "a control never writes a value of the wrong kind");
     }
 
     #[test]

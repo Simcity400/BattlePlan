@@ -2047,8 +2047,11 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &Detai
         }
         let unheld = reader.map(|reader| reader.unheld.as_slice()).unwrap_or_default();
         if !unheld.is_empty() {
-            m.wrapped(&format!("{} · {}", crate::missing::NOT_RECORDED, unheld.len()), TypeRole::BodyStrong, c.row_ink);
-            for group in unheld {
+            m.wrapped(&format!("{} · {}", widget_core::body::STATE_NOT_RECORDED, unheld.len()), TypeRole::BodyStrong, c.row_ink);
+            let all_id = egui::Id::new(("recording details", "all"));
+            let all = m.ctx().data(|data| data.get_temp::<bool>(all_id)).unwrap_or(false);
+            let shown = if all { unheld.len() } else { unheld.len().min(limit) };
+            for group in &unheld[..shown] {
                 m.wrapped(&unheld_title(group), TypeRole::Body, c.quiet_ink);
                 let names: Vec<String> = group.data.iter().map(|(data, hour)| match hour {
                     Some(hour) => format!("{data} · {}", widget_core::date::format_date_time(*hour)),
@@ -2058,9 +2061,14 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &Detai
                     m.wrapped(&format!("  {name}"), TypeRole::Body, c.quiet_ink);
                 }
             }
+            if shown < unheld.len() && m.link(all_id, &format!("{SHOW_ALL} · {}", unheld.len())).clicked() {
+                m.ctx().data_mut(|data| data.insert_temp(all_id, true));
+            }
         }
     });
 }
+
+pub const SHOW_ALL: &str = "Show All";
 
 pub(crate) struct NoticeLine {
     pub title: String,
@@ -2664,6 +2672,32 @@ mod tests {
         assert_eq!(show(&first, None), 400.0, "the first page scrolled");
         assert_eq!(show(&second, None), 0.0, "a page never scrolled opens at the top, whatever the last page was scrolled to");
         assert_eq!(show(&first, None), 400.0, "the first page comes back where it was left");
+    }
+
+    #[test]
+    fn a_page_keeps_its_frame_while_an_unfocused_map_widget_shows_the_same_controls_and_redraws_when_they_change() {
+        use egui::accesskit::{Node, NodeId, Role, Tree, TreeId, TreeUpdate};
+        let mut app = test_app(320);
+        app.step(AppEvent::Go(Location::Analytics));
+        let (unavailable, refused) = (BTreeMap::new(), crate::settings_page::DraftRefused::default());
+        let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
+        let bare = || empty_shown(&app, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods });
+        assert!(crate::kept::Inputs::keepable(&bare()), "the page alone keeps its frame");
+        let tree = |name: &str| {
+            let mut root = Node::new(Role::Canvas);
+            root.set_children(vec![NodeId(2)]);
+            let mut slot = Node::new(Role::Button);
+            slot.set_label(name);
+            TreeUpdate { nodes: vec![(NodeId(1), root), (NodeId(2), slot)], tree: Some(Tree::new(NodeId(1))), tree_id: TreeId::ROOT, focus: NodeId(1) }
+        };
+        let (first, again, renamed) = (tree("Political"), tree("Political"), tree("Resistance"));
+        let with = |tree| Shown { map_access: Some(crate::access::MapTree { tree, scale: 1.0 }), ..bare() };
+        let frame = crate::kept::Frame { size: [1200, 700], pixels_per_point: 1.0, zoom: 1.0, focused: true };
+        assert!(crate::kept::Inputs::keepable(&with(&first)), "a map widget's controls in the tree do not stop the page keeping its frame");
+        let kept = crate::kept::Inputs::of(&with(&first), frame);
+        assert!(kept.same(&with(&again), frame, None), "the same controls keep the frame");
+        assert!(!kept.same(&with(&renamed), frame, None), "a control the map names differently redraws the frame");
+        assert!(!kept.same(&bare(), frame, None), "the map's controls leaving the tree redraws the frame");
     }
 
     #[test]

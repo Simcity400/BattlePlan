@@ -274,6 +274,17 @@ fn localised(document: &Document, key: &str) -> String {
 }
 
 pub const RESOURCES_HIDDEN: &str = "Zoom in to see resources";
+pub const OCCUPIES_NONE: &str = "This country occupies no states";
+pub const NO_NETWORKS: &str = "This country has no intelligence networks";
+pub const NO_RAIDS: &str = "No raids are under way";
+
+pub fn quiet_hint(mode: &MapMode, quiet: map_display_data::landscape::Quiet) -> (String, String) {
+    let words = match quiet {
+        map_display_data::landscape::Quiet::Occupies {} => OCCUPIES_NONE,
+        map_display_data::landscape::Quiet::Networks {} => NO_NETWORKS,
+    };
+    (mode.token(), words.to_owned())
+}
 
 pub fn zoom_hints(document: &Document, camera: Option<viewer_gpu::camera::Placement>) -> Vec<(String, String)> {
     let resources = MapMode::Stock(Stock::Resources);
@@ -710,6 +721,12 @@ impl Viewer {
         self.refresh_find_view(document);
         self.settle_stack();
         self.picker.hints = zoom_hints(document, self.camera);
+        let shown = self.hour_on_screen(document).1;
+        self.picker.hints.extend(self.live_map().and_then(|side| side.quiet_on_screen()).filter(|(mode, _, hour)| *mode == self.map_mode && *hour == shown).map(|(mode, quiet, _)| quiet_hint(mode, *quiet)));
+        let raids = MapMode::Stock(Stock::Raids);
+        if self.map_mode == raids && self.live_map().and_then(|side| side.raids_on_screen()).is_some_and(|(icons, hour)| hour == shown && icons.none_under_way()) {
+            self.picker.hints.push((raids.token(), NO_RAIDS.to_owned()));
+        }
         self.picker.shortcuts = (0..DEFAULT_SLOTS.len()).filter_map(|slot| self.keys.given(&crate::keys::slot_id(slot)).map(|chords| (slot, chords.first().map(|chord| chord.game.clone())))).collect();
         let idle_input = input.as_ref().is_none_or(|input| {
             input.place.is_none() && input.buttons.is_empty() && !input.held

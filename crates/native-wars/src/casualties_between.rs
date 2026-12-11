@@ -216,7 +216,7 @@ struct AxisEnd {
     dealt: Value,
 }
 
-fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
+fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, views::Blocked> {
     let read = read_pairs(state)?;
     let (dealt_totals, taken_totals) = totals_by_entity(&read.pairs);
     let everyone: BTreeSet<u64> = read.pairs.keys().flat_map(|&(a, b)| [a, b]).filter(|id| read.owners.contains_key(id)).collect();
@@ -238,7 +238,7 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
         if everyone.is_empty() {
             let mut b = MatrixBuilder::new(hour, scale());
             b.empty_because(NO_OPPONENT, NONE_YET);
-            return b.build().map_err(|e| e.to_string());
+            return b.build().map_err(views::not_built);
         }
         let (kept, empty) = topped(everyone.iter().copied().collect(), &read.owners, (&dealt_totals, &taken_totals), options.count(TOP.name));
         shown.extend(kept);
@@ -337,28 +337,28 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
             }
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-pub(crate) fn resolve_subject(owners: &BTreeMap<u64, Owner>, tag: &str) -> Result<u64, String> {
+pub(crate) fn resolve_subject(owners: &BTreeMap<u64, Owner>, tag: &str) -> Result<u64, views::Blocked> {
     if let Some(owner) = owners.values().find(|o| o.key.as_str() == tag) {
         return Ok(owner.entity);
     }
     let matched: Vec<&Owner> = owners.values().filter(|o| matches_owner(o, tag)).collect();
     if matched.is_empty() {
-        return Err("This country was not held at this hour".to_owned());
+        return Err(views::common::country_absent());
     }
     let live: Vec<&Owner> = matched.iter().copied().filter(|o| o.last_hour.is_none()).collect();
     match live.as_slice() {
         [one] => return Ok(one.entity),
-        many if many.len() > 1 => return Err(format!("{tag} names more than one country at this hour, so its opponents cannot be told apart")),
+        many if many.len() > 1 => return Err(views::common::shared_tag()),
         _ => {}
     }
     let latest_hour = matched.iter().filter_map(|o| o.last_hour).max();
     let latest: Vec<&Owner> = matched.into_iter().filter(|o| o.last_hour == latest_hour).collect();
     match latest.as_slice() {
         [one] => Ok(one.entity),
-        _ => Err(format!("{tag} names more than one departed country, so its opponents cannot be told apart")),
+        _ => Err(format!("{tag} names more than one departed country, so its opponents cannot be told apart").into()),
     }
 }
 
@@ -379,8 +379,8 @@ fn format_integer(value: i128) -> String {
     out
 }
 
-pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or(NO_COUNTRY)?;
+pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let read = read_pairs(state)?;
     let subject = resolve_subject(&read.owners, tag)?;
     let opponents: BTreeSet<u64> = read
@@ -395,7 +395,7 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
             Some(name) => b.empty_because(NO_OPPONENT, &format!("{} has taken and dealt no war casualties yet", name.as_str())),
             None => b.empty(NO_OPPONENT),
         };
-        return b.build().map_err(|e| e.to_string());
+        return b.build().map_err(views::not_built);
     }
     let side = |from: u64, to: u64| read.pairs.get(&(from, to)).cloned().unwrap_or_else(|| Value::NotApplicable(reason(NOT_AT_WAR)));
     let mut rows: Vec<(&Owner, Value, Value)> = opponents.into_iter().map(|id| (&read.owners[&id], side(id, subject), side(subject, id))).collect();
@@ -427,7 +427,7 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
         };
         b.sides_row(owner.key.as_str(), who, taken, dealt).country(owner.tag.split_once('#').map_or(owner.tag.as_str(), |(base, _)| base));
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static MATRIX: View = View {

@@ -71,14 +71,10 @@ fn title_of(war_label: Option<&TextValue>, as_of: Option<&str>) -> Option<String
     }
 }
 
-pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let war = match select_war(options, state, beside, hour)? {
         views::Followed::Row(war) => war,
-        views::Followed::Absent(why) => {
-            let mut b = TableBuilder::new(hour);
-            b.empty(crate::war_choice::NO_WAR, Some(why.as_str()).filter(|w| !w.is_empty()));
-            return b.build().map_err(|e| e.to_string());
-        }
+        views::Followed::Absent(why) => return Err(views::choices::not_here(&crate::war_choice::WAR_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
     };
     let specs = measure_specs();
     let mut computed: Vec<([MeasureSide<usize>; 2], Option<String>)> = Vec::with_capacity(specs.len());
@@ -204,7 +200,7 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
         }
     }
     b.empty("No War Contribution", None);
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static SIDES_VIEW: View = View {

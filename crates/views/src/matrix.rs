@@ -264,13 +264,13 @@ pub fn ties<T>(ends: &[T], score: impl Fn(&T) -> Option<f64>) -> Vec<Option<u32>
         .collect()
 }
 
-pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
+pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, crate::Blocked> {
     let fast_owners = if ranking == Ranking::Look && look.total.is_none() && look.drill.is_none() { pairs::indexed_owners(state, look.value, look.unread)? } else { None };
     let read = if fast_owners.is_none() { Some(pairs::read(state, look.value, look.unread)?) } else { None };
     let owners = match (&fast_owners, &read) {
         (Some(f), _) => &f.owners,
         (None, Some(r)) => &r.owners,
-        (None, None) => return Err(format!("The pairs table holds no column {}", look.value)),
+        (None, None) => return Err(format!("The pairs table holds no column {}", look.value).into()),
     };
     let at = pairs::column(state, look.value)?;
     let labels = Labels::from(beside, look.names);
@@ -410,7 +410,7 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
             }
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }
 
 #[cfg(test)]

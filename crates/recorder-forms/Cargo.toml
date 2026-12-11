@@ -11,6 +11,7 @@ doctest = false
 
 [dependencies]
 blake3.workspace = true
+branch-links.workspace = true
 dataset.workspace = true
 engagement-fold.workspace = true
 job-priority.workspace = true

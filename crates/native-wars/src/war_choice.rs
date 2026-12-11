@@ -26,6 +26,7 @@ pub static WAR_CHOICES: Choices = Choices {
 
 pub const WAR_OPTION: OptionSpec = OptionSpec { name: "war", label: "War", kind: OptionKind::Row(&WAR_CHOICES) };
 
+pub const NOT_IN_A_LISTED_WAR: &str = "This country has fought in no war the player's war overview lists through this hour.";
 pub const READS: &[Read] = &[Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, views::series::HOLDERS];
 
 #[inline(never)]
@@ -40,12 +41,7 @@ pub fn reads() -> &'static [Read] {
     &ALL
 }
 
-pub const NO_WAR: &str = "No War";
-pub const NO_WAR_LISTED: &str = "The player's war overview lists no war at this hour";
-
-fn no_war_of(name: &str) -> String {
-    format!("{name} is in no war the player's war overview lists, up to this hour")
-}
+pub const NO_WAR: &str = "The player's war overview lists no war at this hour.";
 pub const NO_SHARE: &str = "No part of this measure was recorded for either side";
 pub const UNATTRIBUTED: &str = "Part of these casualties the game attributes to no single enemy";
 pub const UNREAD: &str = "This war's contributions were not read at this hour";
@@ -183,9 +179,9 @@ fn read_meta(beside: &Beside<'_>) -> HashMap<String, WarMeta> {
     out
 }
 
-pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<views::Followed<SelectedWar>, String> {
+pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<views::Followed<SelectedWar>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let explicit = match options.row(WAR_OPTION.name) {
         Some(_) => Some(views::choices::one(options, beside, &WAR_OPTION)?),
@@ -197,7 +193,7 @@ pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i
         (column(WAR.key)?, column(SIDE.key)?, column(ATTACKS.key)?, column(PARTICIPANTS.key)?, column(ACTIVE.key)?, column(AS_OF.key)?, column(OUTSIDE.key)?, column(SLOT.key)?);
     let measure_cols: [usize; 12] = std::array::from_fn(|i| table.column(MEASURE_COLUMNS[i].key).unwrap_or(usize::MAX));
     if let Some((i, _)) = measure_cols.iter().enumerate().find(|&(_, &c)| c == usize::MAX) {
-        return Err(format!("wars.contributions holds no {} column", MEASURE_COLUMNS[i].key));
+        return Err(format!("wars.contributions holds no {} column", MEASURE_COLUMNS[i].key).into());
     }
     let name_at = table.column(dataset::NAME.key);
     let paint_at = table.column(dataset::PAINT.key);
@@ -234,10 +230,7 @@ pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i
                 None => wars.iter().collect(),
             };
             if candidates.is_empty() {
-                return Ok(views::Followed::Absent(match viewpoint_tag {
-                    Some(wanted) => views::series::Labels::of(beside).tag_name(wanted).map(|name| no_war_of(&name)).unwrap_or_default(),
-                    None => NO_WAR_LISTED.to_owned(),
-                }));
+                return Ok(views::Followed::Absent(if viewpoint_tag.is_some() { NOT_IN_A_LISTED_WAR } else { NO_WAR }.to_owned()));
             }
             let main = war_overview::main_war(candidates.iter().map(|(id, grouped)| Candidate {
                 active: grouped.active,
@@ -245,12 +238,12 @@ pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i
                 last: grouped.as_of,
                 id: rank(id),
             }))
-            .ok_or_else(|| NO_WAR_LISTED.to_owned())?;
-            let id = candidates.into_iter().find(|(id, _)| rank(id) == main.id).map(|(id, _)| id.clone()).ok_or_else(|| NO_WAR_LISTED.to_owned())?;
+            .ok_or_else(|| views::choices::not_here(&WAR_OPTION, NO_WAR))?;
+            let id = candidates.into_iter().find(|(id, _)| rank(id) == main.id).map(|(id, _)| id.clone()).ok_or_else(|| views::choices::not_here(&WAR_OPTION, NO_WAR))?;
             (id, None)
         }
     };
-    let grouped = wars.remove(&war_id).ok_or_else(|| views::choices::gone(&WAR_OPTION, &war_id))?;
+    let grouped = wars.remove(&war_id).ok_or_else(|| views::choices::chosen_gone(&WAR_OPTION, false))?;
     let meta = read_meta(beside);
     let war_meta = meta.get(&war_id);
     let label = picked_label.or_else(|| war_meta.map(|m| m.label.clone()));

@@ -99,17 +99,17 @@ fn factory_of(branch: &str) -> &'static str {
     }
 }
 
-pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
     let owners: Vec<&RowKey> = t.rows().iter().map(|r| &r.key).filter(|k| !k.as_str().contains('/') && k.as_str().split('#').next() == Some(tag)).collect();
     let owner = match owners.as_slice() {
-        [] => return Err(format!("{NONE} {tag} at this hour")),
+        [] => return Err(format!("{NONE} {tag} at this hour").into()),
         [one] => one.as_str().to_owned(),
-        many => return Err(format!("{tag} is held by {} at this hour; choose one of them", many.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(" and "))),
+        _ => return Err(views::common::shared_tag()),
     };
     let (name_col, value_col, art_col, ic_col) = (t.column(NAME.key), t.column(VALUE), t.column(ART.key), t.column(IC.key));
     let names: HashMap<&str, String> = t.rows().iter().enumerate().filter_map(|(i, r)| text(t, i, name_col).map(|n| (r.key.as_str(), n))).collect();
@@ -270,15 +270,15 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
     breakdown::build(&LOOK, &Setup { form, basis: &basis, hierarchy }, options, out, hour)
 }
 
-fn parts_form(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn parts_form(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     losses(Form::Parts, options, state, beside, hour)
 }
 
-fn ring_form(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn ring_form(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     losses(Form::Ring, options, state, beside, hour)
 }
 
-fn mosaic_form(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn mosaic_form(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     losses(Form::Mosaic, options, state, beside, hour)
 }
 

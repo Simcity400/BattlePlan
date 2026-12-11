@@ -52,7 +52,7 @@ fn withheld(population: &Population) -> Option<String> {
     }
 }
 
-pub fn decorated(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn decorated(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let t = &state.table;
     let kills = kills(beside);
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
@@ -164,10 +164,10 @@ pub fn decorated(options: &Options, state: &State, population: &Population, besi
     }
     .filter(|_| withheld(population).is_none());
     b.empty("No Decorated Divisions", why.as_deref());
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn program(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn program(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     decorated(options, state, population, beside, hour)
 }
 

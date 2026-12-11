@@ -83,7 +83,7 @@ pub(crate) fn plan(ctx: &Ctx<'_>, needs: &mut Needs, placed: &Placed, tables: &[
         let info = match ctx.table_if_held(run, table) {
             Ok(Some((_, info))) => info,
             Ok(None) => {
-                planned.push(unavailable(table, recorded, format!("{recorded:?} is not in this session of the recording")));
+                planned.push(unavailable(table, recorded, format!("{recorded:?} {}", replay_data::scope::NOT_IN_SESSION)));
                 continue;
             }
             Err(Refusal::Refused { name, detail }) => {

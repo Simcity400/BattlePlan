@@ -107,22 +107,22 @@ fn measure(options: &Options) -> &'static Measure {
 }
 
 
-pub(crate) fn chosen_slot(options: &Options, beside: &Beside<'_>, prompt: &str) -> Result<(u64, TextValue), String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| prompt.to_owned())?;
+pub(crate) fn chosen_slot(options: &Options, beside: &Beside<'_>) -> Result<(u64, TextValue), views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let countries = match beside.of(&dataset::countries::COUNTRIES) {
         Some(Side::Read(state)) => state,
-        Some(Side::Without(why)) => return Err(why.to_string()),
-        None => return Err("This view reads no country names (world.countries) at this hour".to_owned()),
+        Some(Side::Without(why)) => return Err(why.to_string().into()),
+        None => return Err("This view reads no country names (world.countries) at this hour".to_owned().into()),
     };
     if let Some(why) = &countries.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let labels = Labels::of(beside);
     let slots = labels.slots(tag);
     match slots.as_slice() {
         [slot] => Ok((*slot, labels.who(*slot).0)),
-        [] => Err("This country was not held at this hour".to_owned()),
-        many => Err(format!("{tag} is held by {} countries at this hour; choose one of them", many.len())),
+        [] => Err(views::common::country_absent()),
+        _ => Err(views::common::shared_tag()),
     }
 }
 
@@ -196,7 +196,7 @@ fn trade_totals(named: &State, beside: &Beside<'_>, since: Option<i32>, until: O
     Ok(Flows { format: Format::Number(NumberFormat::new(DECIMALS)), label: "Paid".to_owned(), parts, pairs, unlinked: std::collections::BTreeMap::new() })
 }
 
-fn trade_flow(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, String> {
+fn trade_flow(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, views::Blocked> {
     let chosen = Chosen::of(options);
     let ic = options.choice(MEASURE.name) == IC;
     let (flows, unit) = match Period::of(options) {
@@ -207,8 +207,8 @@ fn trade_flow(options: &Options, state: &State, _: &Population, beside: &Beside<
     views::flow::project(&FLOW_LOOK, &chosen, flows, beside, hour, unit)
 }
 
-fn trade_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    let (subject, subject_name) = chosen_slot(options, beside, NO_COUNTRY)?;
+fn trade_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let (subject, subject_name) = chosen_slot(options, beside)?;
     let chosen = measure(options);
     let read = pairs::read(state, chosen.value, TRADE_UNREAD)?;
     let total_col = pairs::column(state, chosen.value)?;
@@ -277,7 +277,7 @@ fn trade_table(options: &Options, state: &State, population: &Population, beside
     }
     let why = subject_name.text().map(|name| format!("{} trades no resources at this date", name.as_str()));
     b.empty("No Resource Trade", why.as_deref());
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static FLOW_VIEW: View = View {
@@ -293,7 +293,7 @@ pub static FLOW_VIEW: View = View {
     program: Program::Stamped(views::Stamped::Flow(trade_flow)),
 };
 
-fn trade_matrix(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
+fn trade_matrix(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, views::Blocked> {
     matrix::matrix(&measure(options).matrix, Ranking::Traffic, options, state, beside, hour)
 }
 

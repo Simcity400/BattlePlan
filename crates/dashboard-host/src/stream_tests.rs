@@ -80,11 +80,11 @@ impl Source for Memory {
 }
 
 pub(crate) const LOOK: views::series::Look = views::series::Look { measure: "Score", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
-pub(crate) fn chart(_: &Options, slice: &views::Slice, _: &views::Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+pub(crate) fn chart(_: &Options, slice: &views::Slice, _: &views::Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     views::series::chart(&LOOK, &views::series::Lines::default(), slice, hour)
 }
 
-pub(crate) fn chart_step(_: &Options, slice: &views::Slice, _: &views::Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, views::Gain)], hour: i32) -> Result<(), String> {
+pub(crate) fn chart_step(_: &Options, slice: &views::Slice, _: &views::Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, views::Gain)], hour: i32) -> Result<(), views::Blocked> {
     views::series::step(&LOOK, &views::series::Lines::default(), slice, model, gains, hour)
 }
 
@@ -140,12 +140,12 @@ fn battalions(state: &dataset::State) -> Vec<(String, widget_core::Value)> {
     (0..t.len()).map(|i| (t.rows()[i].key.as_str().to_owned(), t.cell(i, column).value().cloned().unwrap())).collect()
 }
 
-fn meter(_: &Options, state: &dataset::State, _: &dataset::rows::Population, _: &views::Beside<'_>, hour: i32) -> Result<Valid<widget_card::meter::MeterModel>, String> {
+fn meter(_: &Options, state: &dataset::State, _: &dataset::rows::Population, _: &views::Beside<'_>, hour: i32) -> Result<Valid<widget_card::meter::MeterModel>, views::Blocked> {
     let mut b = widget_card::meter::MeterBuilder::new(hour, "Battalions", Format::Integer);
     for (key, value) in battalions(state) {
         b.meter(&key, widget_card::meter::Who::named(&key), value, widget_core::Value::known(widget_core::Fixed::from(100)));
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(|e| e.to_string()).map_err(Into::into)
 }
 
 const ARMY_READS: &[Reads] = &[Reads { dataset: &dataset::catalogue::ARMY, params: &[] }];
@@ -154,9 +154,9 @@ fn per_hour(view: &'static str, family: Family, program: Program) -> View {
     View { kind: "test", view, title: "Synthetic army", group: "Test", label: view, family, reads: ARMY_READS, options: &[], program, choose: None }
 }
 
-fn needs_holders(options: &Options, state: &dataset::State, population: &dataset::rows::Population, beside: &views::Beside<'_>, hour: i32) -> Result<Valid<widget_card::meter::MeterModel>, String> {
+fn needs_holders(options: &Options, state: &dataset::State, population: &dataset::rows::Population, beside: &views::Beside<'_>, hour: i32) -> Result<Valid<widget_card::meter::MeterModel>, views::Blocked> {
     match beside.of(&dataset::holders::HOLDERS) {
-        Some(views::Side::Without(why)) => Err(why.to_string()),
+        Some(views::Side::Without(why)) => Err(why.to_string().into()),
         _ => meter(options, state, population, beside, hour),
     }
 }

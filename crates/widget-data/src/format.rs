@@ -797,6 +797,106 @@ pub fn shorter_forms(value: Fixed, format: &Format) -> Vec<String> {
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Shared {
+    decimals: Option<u8>,
+    compact: Option<u8>,
+}
+
+impl Shared {
+    pub fn compacted(&self) -> bool {
+        self.compact.is_some()
+    }
+
+    pub fn fewer(&self) -> Option<Shared> {
+        let decimals = self.decimals.filter(|d| *d > 0)?;
+        Some(Shared { decimals: Some(decimals - 1), ..*self })
+    }
+}
+
+struct Parts {
+    decimal: Decimal,
+    signed: bool,
+    percent: bool,
+    suffix: String,
+    trims: bool,
+    compacts: bool,
+}
+
+fn parts(value: Fixed, format: &Format) -> Option<Parts> {
+    let decimal = Decimal::of(value);
+    let plain = |trims: bool| Parts { decimal: decimal.clone(), signed: false, percent: false, suffix: String::new(), trims, compacts: true };
+    Some(match format {
+        Format::Integer => plain(false),
+        Format::Decimal1 | Format::Width | Format::Amount => plain(true),
+        Format::RecordedPercent(_) => Parts { percent: true, compacts: false, ..plain(true) },
+        Format::Number(number) => Parts {
+            decimal: if number.percent == Percent::Fraction { decimal.shifted(2) } else { decimal },
+            signed: number.signed,
+            percent: number.percent != Percent::No,
+            suffix: number.suffix(),
+            trims: !number.fixed,
+            compacts: number.percent == Percent::No,
+        },
+        _ => return None,
+    })
+}
+
+fn shown_decimals(value: Fixed, format: &Format) -> usize {
+    format_shown(value, format).ok().and_then(|shown| shown.split_once('.').map(|(_, fraction)| fraction.chars().take_while(char::is_ascii_digit).count())).unwrap_or(0)
+}
+
+fn compacted(parts: &Parts) -> Option<(i32, char, usize)> {
+    let digits = parts.decimal.whole_digits();
+    let (exp, _, letter) = COMPACT_TIERS.into_iter().find(|(_, least, _)| parts.compacts && digits >= *least)?;
+    let decimals = match digits - exp as usize {
+        3.. => 0,
+        2 => 1,
+        _ => 2,
+    };
+    Some((exp, letter, decimals))
+}
+
+fn needed(decimal: &Decimal, decimals: usize) -> usize {
+    decimal.cut(decimals).fraction.trim_end_matches('0').len()
+}
+
+pub fn shared_form(values: impl IntoIterator<Item = Fixed>, format: &Format, compact: bool) -> Shared {
+    let mut decimals = 0;
+    let mut compact_decimals: Option<usize> = None;
+    for value in values {
+        decimals = decimals.max(shown_decimals(value, format));
+        if let Some(parts) = parts(value, format)
+            && let Some((exp, _, most)) = compacted(&parts)
+        {
+            let need = needed(&parts.decimal.clone().shifted(-exp), most);
+            compact_decimals = Some(compact_decimals.map_or(need, |held| held.max(need)));
+        }
+    }
+    Shared { decimals: parts(Fixed::ZERO, format).filter(|p| p.trims).map(|_| decimals as u8), compact: compact_decimals.filter(|_| compact).map(|d| d as u8) }
+}
+
+pub fn format_shared(value: Fixed, format: &Format, shared: &Shared) -> Result<String, FormatError> {
+    let Some(parts) = parts(value, format).filter(|_| !value.is_zero()) else { return format_shown(value, format) };
+    let (decimal, decimals, suffix) = match shared.compact.zip(compacted(&parts)) {
+        Some((wanted, (exp, letter, most))) => (parts.decimal.clone().shifted(-exp), usize::from(wanted).min(most), format!("{letter}{}", parts.suffix)),
+        None => match shared.decimals.filter(|_| parts.trims) {
+            Some(decimals) => (parts.decimal, usize::from(decimals), parts.suffix),
+            None => return format_shown(value, format),
+        },
+    };
+    Ok(render(decimal.cut(decimals), Style { decimals, fixed: true, signed: parts.signed, percent: parts.percent, suffix: &suffix }))
+}
+
+pub fn unpadded(shown: &str) -> String {
+    let Some((whole, rest)) = shown.split_once('.') else { return shown.to_owned() };
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    let (fraction, tail) = rest.split_at(digits);
+    let fraction = fraction.trim_end_matches('0');
+    let point = if fraction.is_empty() { "" } else { "." };
+    format!("{whole}{point}{fraction}{tail}")
+}
+
 fn met(reason: &Reason, options: &FormatOptions<'_>) {
     crate::missing::met_reason(reason, None);
     if let Some(figure) = options.figure {

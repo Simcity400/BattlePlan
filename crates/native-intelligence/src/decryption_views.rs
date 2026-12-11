@@ -6,7 +6,7 @@ use views::common::{COUNTRIES, FOLLOW};
 use views::matrix::{MatrixLook, ORDER, Ranking, Status, matrix};
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_data::format::{FormatOptions, format_value};
+use widget_data::format::{Shared, format_shared, shared_form};
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 use widget_models::heat::{Category, MatrixModel, Ramp, Scale};
@@ -106,7 +106,7 @@ fn dated(state: &State) -> State {
     State { table, missing: state.missing.clone(), population: state.population.clone() }
 }
 
-pub fn project_matrix(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
+pub fn project_matrix(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, views::Blocked> {
     matrix(&MATRIX_LOOK, Ranking::Traffic, options, &dated(state), beside, hour)
 }
 
@@ -124,7 +124,7 @@ fn who_of(slot: u32, labels: &Labels) -> Who {
     who
 }
 
-fn note_of(status: &TextValue, amount: &Value, threshold: &Value, bonus_days: &Value) -> Option<TextValue> {
+fn note_of(status: &TextValue, amount: &Value, threshold: &Value, bonus_days: &Value, form: &Shared) -> Option<TextValue> {
     if status.text().map(|t| t.as_str()) == Some(STATUS_BROKEN)
         && let Some(days) = bonus_days.measured()
     {
@@ -134,16 +134,18 @@ fn note_of(status: &TextValue, amount: &Value, threshold: &Value, bonus_days: &V
             return Some(TextValue::Known(text));
         }
     }
-    amounts(amount, threshold, false).or_else(|| threshold.reason().cloned().map(TextValue::NotRecorded))
+    amounts(amount, threshold, form).or_else(|| threshold.reason().cloned().map(TextValue::NotRecorded))
 }
 
-fn amounts(amount: &Value, threshold: &Value, compact: bool) -> Option<TextValue> {
-    amount.measured()?;
-    threshold.measured()?;
-    let fmt = Format::Number(NumberFormat::new(2));
-    let opts = FormatOptions { compact, ..FormatOptions::default() };
-    let a = format_value(amount, &fmt, &opts).ok()?.drawn;
-    let t = format_value(threshold, &fmt, &opts).ok()?.drawn;
+fn amounts_format() -> Format {
+    Format::Number(NumberFormat::new(2))
+}
+
+fn amounts(amount: &Value, threshold: &Value, form: &Shared) -> Option<TextValue> {
+    let (a, t) = (amount.measured()?, threshold.measured()?);
+    let fmt = amounts_format();
+    let a = format_shared(a, &fmt, form).ok()?;
+    let t = format_shared(t, &fmt, form).ok()?;
     Text::new(format!("{a} / {t}")).ok().map(TextValue::Known)
 }
 
@@ -176,9 +178,9 @@ fn sort_key(who: &Who, fallback: &str) -> String {
     who.name.text().map(|t| t.as_str().to_owned()).unwrap_or_else(|| fallback.to_owned())
 }
 
-pub fn project_ciphers(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, String> {
+pub fn project_ciphers(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("intelligence.decryption is missing column {name}"));
     let from_col = col(COL_FROM)?;
@@ -195,6 +197,8 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
     let chosen = options.countries(COUNTRIES.name);
     let filter_slots: BTreeSet<u32> = chosen.iter().flat_map(|tag| labels.slots(tag)).filter_map(|slot| u32::try_from(slot).ok()).collect();
 
+    let figures: Vec<Fixed> = (0..state.table.rows().len()).flat_map(|at| [amount_col, threshold_col].map(|c| state.table.cell(at, c).value().and_then(Value::measured))).flatten().collect();
+    let (whole, compact) = (shared_form(figures.iter().copied(), &amounts_format(), false), shared_form(figures, &amounts_format(), true));
     let mut rows: Vec<Row> = Vec::new();
     for (at, row) in state.table.rows().iter().enumerate() {
         if matches!(state.table.cell(at, to_col), Cell::Empty) {
@@ -222,8 +226,8 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
             _ => Bucket::BreakUnknown,
         };
         let pct = progress.measured();
-        let note = note_of(&status, &amount, &threshold, &bonus_days);
-        let short = amounts(&amount, &threshold, true).filter(|short| Some(short) != note.as_ref());
+        let note = note_of(&status, &amount, &threshold, &bonus_days, &whole);
+        let short = amounts(&amount, &threshold, &compact).filter(|short| Some(short) != note.as_ref());
         let seen = |c: usize| state.table.cell(at, c).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NO_SLOT)));
         let started = day_of(&seen(started_col));
         let broke = (bucket == Bucket::Broken).then(|| {
@@ -298,7 +302,7 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
         }
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static CIPHERS: View = View {

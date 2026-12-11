@@ -124,7 +124,7 @@ fn the_one_country_view_transposes_the_chosen_row_and_names_what_is_missing() {
     let view = find("factories", "country").unwrap();
     let Program::Stamped(crate::Stamped::Bars(program)) = view.program else { panic!("the one-country view is per hour") };
     let none = view.options(Vec::new()).unwrap();
-    assert!(program(&none, &factories(), &crate::Population::default(), &crate::Beside::NONE, 0).unwrap_err().contains("Choose a country"));
+    assert!(program(&none, &factories(), &crate::Population::default(), &crate::Beside::NONE, 0).unwrap_err() == crate::common::choose_country());
     let ccc = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("CCC"))))]).unwrap();
     let model = program(&ccc, &factories(), &crate::Population::default(), &crate::Beside::NONE, 7).unwrap();
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
@@ -135,7 +135,7 @@ fn the_one_country_view_transposes_the_chosen_row_and_names_what_is_missing() {
     assert!(matches!(names[1], Cell::Text(TextValue::NotRecorded(_))), "a group label the recording does not hold is not recorded, never a word: {:?}", names[1]);
     assert!(matches!(names[2], Cell::Text(TextValue::Known(t)) if t.as_str() == "Foundry \u{b7} Works"), "{:?}", names[2]);
     let gone = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("ZZZ"))))]).unwrap();
-    assert!(program(&gone, &factories(), &crate::Population::default(), &crate::Beside::NONE, 0).unwrap_err().contains("ZZZ"));
+    assert!(program(&gone, &factories(), &crate::Population::default(), &crate::Beside::NONE, 0).unwrap_err().to_string().contains("ZZZ"));
 }
 
 fn bound(kind: &str, view: &str, options: Vec<(String, OptionValue)>, state: &State) -> widget_data::model::Valid<widget_models::bars::BarsModel> {
@@ -255,7 +255,7 @@ fn item_r3_13_the_one_country_view_refuses_a_tag_with_two_holders_by_name() {
     }
     let ddd = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("DDD"))))]).unwrap();
     let refused = program(&ddd, &state, &crate::Population::default(), &crate::Beside::NONE, 0).unwrap_err();
-    assert!(refused.contains("DDD#3") && refused.contains("DDD#7"), "{refused}");
+    assert_eq!(refused, crate::common::shared_tag(), "a tag two countries hold asks for one with the country chooser, which names each holder");
 }
 
 fn army() -> State {
@@ -310,8 +310,8 @@ fn the_army_table_is_one_row_per_country_with_its_total_and_parts_sorted_by_the_
     assert!(model.rows().cell(pinned, total).value().is_some_and(|v| matches!(v, Value::NotRecorded(_))), "and its figures are not recorded, never zero");
     let mut bare = army();
     bare.table = Table::new(vec![Column::new("name", "name")]);
-    assert!(program(&battalions, &bare, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err().contains("Line battalion counts were not recorded"));
-    assert!(program(&view.options(Vec::new()).unwrap(), &army(), &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err().contains("Fielded manpower was not recorded"), "the table shows the chosen measure, never battalions in its place");
+    assert!(program(&battalions, &bare, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err().to_string().contains("Line battalion counts were not recorded"));
+    assert!(program(&view.options(Vec::new()).unwrap(), &army(), &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err().to_string().contains("Fielded manpower was not recorded"), "the table shows the chosen measure, never battalions in its place");
 }
 
 struct Hours {
@@ -1422,7 +1422,7 @@ fn the_top_lines_follow_the_playhead_and_a_change_of_membership_projects_again()
     assert_eq!(*model, *crate::series::chart(&score_look(), &lines, &played.slice(15), 15).unwrap(), "a step that keeps the same lines equals a projection");
     let gains = played.extend(&mut source, 25);
     let refused = crate::series::step(&score_look(), &lines, &played.slice(25), &mut model, &gains, 25);
-    assert!(refused.is_err_and(|why| why.contains("projected again")), "a country entering the top lines cannot be stepped in without its history");
+    assert!(refused.is_err_and(|why| why.to_string().contains("projected again")), "a country entering the top lines cannot be stepped in without its history");
     assert_eq!(keys(&crate::series::chart(&score_look(), &lines, &played.slice(25), 25).unwrap()), ["BBB", "CCC"], "the two highest at hour 25");
     let followed = lines_with(side(), vec![("top".to_owned(), OptionValue::Count(Some(1))), ("follow".to_owned(), OptionValue::Country(Some(Arc::from("BBB"))))]);
     let model = crate::series::chart(&score_look(), &followed, &played.slice(10), 10).unwrap();
@@ -1433,7 +1433,7 @@ fn the_top_lines_follow_the_playhead_and_a_change_of_membership_projects_again()
 
 const SPENDING: crate::breakdown::Look = crate::breakdown::Look::country("Spending", "Used", "Choose a country to see its spending", "The recording holds no spending for").unit("IC");
 
-fn spending_ring(o: &crate::Options, s: &State, _: &crate::Population, _: &crate::Beside<'_>, h: i32) -> Result<widget_data::model::Valid<widget_models::breakdown::BreakdownModel>, String> {
+fn spending_ring(o: &crate::Options, s: &State, _: &crate::Population, _: &crate::Beside<'_>, h: i32) -> Result<widget_data::model::Valid<widget_models::breakdown::BreakdownModel>, crate::Blocked> {
     let parts = crate::breakdown::read(&SPENDING, o, s)?;
     crate::breakdown::build(&SPENDING, &crate::breakdown::Setup { form: widget_models::breakdown::Form::Ring, basis: "", hierarchy: "" }, o, parts, h)
 }
@@ -1480,8 +1480,8 @@ fn a_breakdown_shows_the_chosen_countrys_parts_and_children_and_names_a_split_no
     let Program::Breakdown(program) = RING_VIEW.program else { panic!("a ring is a breakdown") };
     let state = parts_state();
     let with = |tag: Option<&str>| RING_VIEW.options(tag.map(|t| ("country".to_owned(), OptionValue::Country(Some(Arc::from(t)))))).unwrap();
-    assert!(program(&with(None), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err().contains("Choose a country"));
-    assert!(program(&with(Some("ZZZ")), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err().contains("no spending for ZZZ"));
+    assert!(program(&with(None), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err() == crate::common::choose_country());
+    assert!(program(&with(Some("ZZZ")), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err().to_string().contains("no spending for ZZZ"));
     let model = program(&with(Some("AAA")), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     let t = &model.rows;
     let keys: Vec<&str> = t.rows().iter().map(|r| r.key.as_str()).collect();
@@ -1598,7 +1598,7 @@ fn a_countrys_parts_are_drawn_in_the_parts_form_named_by_a_labels_table_and_a_pa
     let mut played = Played::open(&mut source, 0, 10, 0);
     let mut model = chart(&score_look(), &share, &played.slice(10), 10).unwrap();
     let gains = played.extend(&mut source, 20);
-    assert!(step(&score_look(), &share, &played.slice(20), &mut model, &gains, 20).is_err_and(|why| why.contains("projected again")), "a part with its own role is never stepped in as a primary line");
+    assert!(step(&score_look(), &share, &played.slice(20), &mut model, &gains, 20).is_err_and(|why| why.to_string().contains("projected again")), "a part with its own role is never stepped in as a primary line");
 }
 
 static REGIONS: dataset::Descriptor = dataset::Descriptor {
@@ -1691,7 +1691,7 @@ fn heat_lanes_tile_each_key_from_its_buckets_show_a_gap_as_a_gap_and_step_as_the
     step(&SHARE_LANES, &dark.slice(60), &mut inside, &gains, 60, None).unwrap();
     assert_eq!(*inside, *lanes(&SHARE_LANES, &beside, &dark.slice(60), 60, None, widget_data::legend_at::LegendAt::Top, &[]).unwrap(), "inside a gap a step carries the gap forward, still unfilled");
     let gains = dark.extend(&mut source, 70);
-    assert!(step(&SHARE_LANES, &dark.slice(70), &mut inside, &gains, 70, None).is_err_and(|why| why.contains("projected again")), "the end of a gap is projected, not stepped");
+    assert!(step(&SHARE_LANES, &dark.slice(70), &mut inside, &gains, 70, None).is_err_and(|why| why.to_string().contains("projected again")), "the end of a gap is projected, not stepped");
     assert_eq!(lane(&runs_of(&projected), "11")[2..], [(64, Some(79), level(70)), (80, None, level(90))]);
     let weather = lanes(&WEATHER_LANES, &beside, &played.slice(90), 90, None, widget_data::legend_at::LegendAt::Top, &[]).unwrap();
     let weather = runs_of(&weather);
@@ -1800,7 +1800,7 @@ const ROUTES: crate::flow::FlowLook = crate::flow::FlowLook {
     legend: true,
 };
 
-fn routes(state: &State, beside: &crate::Beside<'_>) -> Result<widget_data::model::Valid<widget_models::flow::FlowModel>, String> {
+fn routes(state: &State, beside: &crate::Beside<'_>) -> Result<widget_data::model::Valid<widget_models::flow::FlowModel>, crate::Blocked> {
     let flows = crate::flow::rates(state, "shipped", Some("part:"), ROUTES.unread)?;
     crate::flow::project(&ROUTES, &crate::flow::Chosen::default(), flows, beside, 9, "Tonnes")
 }
@@ -1822,7 +1822,7 @@ fn a_pairs_table_flows_from_each_from_end_to_each_to_end_with_its_parts_and_neve
     assert!(matches!(edge("l:3", "r:9", col::AMOUNT), Value::NotRecorded(why) if why.as_str() == "This route was not read at this hour"), "a figure not recorded stays missing with its reason, never zero");
     assert!(matches!(edge("l:5", "r:9", col::AMOUNT), Value::NotApplicable(why) if why.as_str().contains("below zero")), "a negative figure is withheld by name, never drawn as a flow");
     let refused = State::with_missing(Table::default(), "Trade routes are not known at this hour");
-    assert!(routes(&refused, &crate::Beside::new(&reads, &sides)).is_err_and(|why| why.contains("Trade routes are")));
+    assert!(routes(&refused, &crate::Beside::new(&reads, &sides)).is_err_and(|why| why.to_string().contains("Trade routes are")));
 }
 
 static COMPOSITE_SERIES: dataset::Descriptor = dataset::Descriptor {
@@ -2199,7 +2199,7 @@ fn a_view_declares_its_axis_as_fixed_bounds_from_zero_or_fitted_and_a_step_keeps
     assert_eq!(bounds(Axis::FromZero, &played, 20), (Some(0.0), None, None), "from zero fixes only the bottom");
     assert_eq!(bounds(Axis::Fitted, &played, 20), (None, None, None), "fitted is today's rule");
     assert_eq!(crate::series::chart(&look, &lines, &played.slice(20), 20).unwrap().spec().axis, widget_models::time_chart::AxisRule::default(), "a view that declares nothing is fitted");
-    assert!(chart_with(&look, Axis::Fixed { min: 5, max: 5 }, &lines, &played.slice(20), 20).is_err_and(|why| why.contains("fixed axis")), "an empty fixed axis is refused by name");
+    assert!(chart_with(&look, Axis::Fixed { min: 5, max: 5 }, &lines, &played.slice(20), 20).is_err_and(|why| why.to_string().contains("fixed axis")), "an empty fixed axis is refused by name");
     let axis = Axis::Fixed { min: 0, max: 100_000 };
     let mut stepped = chart_with(&look, axis, &lines, &played.slice(20), 20).unwrap();
     let gains = played.extend(&mut source, 40);
@@ -2269,7 +2269,7 @@ fn several_countries_are_each_drawn_with_their_parts_in_one_colour_and_a_role_de
     let mut early = Played::open(&mut source, 0, 10, 0);
     let mut before = chart(&score_look(), &several, &early.slice(10), 10).unwrap();
     let gains = early.extend(&mut source, 20);
-    assert!(step(&score_look(), &several, &early.slice(20), &mut before, &gains, 20).is_err_and(|why| why.contains("projected again")), "a holder change inside the stepped hours projects again");
+    assert!(step(&score_look(), &several, &early.slice(20), &mut before, &gains, 20).is_err_and(|why| why.to_string().contains("projected again")), "a holder change inside the stepped hours projects again");
     let power = |m: &widget_models::time_chart::TimeChartModel, hour: i32| match m.answer(&RowKey::from("AAA~part0"), hour) {
         Some(widget_models::time_chart::Answer::At { value, .. }) => value.measured(),
         other => panic!("Alpha's power at {hour}: {other:?}"),
@@ -2289,7 +2289,7 @@ fn several_countries_are_each_drawn_with_their_parts_in_one_colour_and_a_role_de
     let pair = chart(&score_look(), &Lines::each(&options(&["AAA", "BBB"], None), &beside, &WITH_COMPARISON), &played.slice(30), 30).unwrap();
     assert_eq!(roles(&pair), [Role::Primary, Role::Comparison, Role::Primary, Role::Comparison], "beside other countries a part sharing its country's colour is drawn in its role");
     assert!(chart(&score_look(), &Lines::each(&options(&[], None), &beside, &WITH_CEILING), &played.slice(30), 30).is_err(), "nothing chosen and no header country is refused");
-    assert!(chart(&score_look(), &Lines::each(&options(&["ZZA", "ZZB"], None), &beside, &WITH_CEILING), &played.slice(30), 30).is_err_and(|why| why.contains("ZZA")), "chosen countries never held are refused by name");
+    assert!(chart(&score_look(), &Lines::each(&options(&["ZZA", "ZZB"], None), &beside, &WITH_CEILING), &played.slice(30), 30).is_err_and(|why| why.to_string().contains("ZZA")), "chosen countries never held are refused by name");
 }
 
 #[test]
@@ -2348,6 +2348,7 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     let manpower = widget_models::bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("manpower")))]).unwrap()), &army_state.table, 5).unwrap();
     let said = manpower.spec.0.empty.as_ref().map(|e| (e.label(), e.why()));
     assert_eq!((manpower.rows.len(), said), (0, Some((crate::army_size::NO_BREAKDOWN, Some(crate::army_size::no_breakdown("Fielded Manpower").as_str())))), "a measure without parts says so in a short label instead of drawing grey bars, and why beneath it");
+    assert_eq!(manpower.spec.0.empty.as_ref().and_then(|e| e.pick()), Some(&crate::army_size::broken_down()), "and offers the measure that has one as its one control");
     assert_eq!(crate::unoffered(mix_view, "manpower"), Some(crate::NO_PARTS));
     let support_mix = widget_models::bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("support")))]).unwrap()), &army_state.table, 5).unwrap();
     assert_eq!(cell_of(&support_mix, "KAA#3", widget_models::bars::col::WHOLE).measured(), Some(Fixed::integer(9)), "and counts support companies when they are chosen");
@@ -2409,7 +2410,7 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     let at_nine = (army_step.project)(&split_opts, &parted.slice(9), &army_beside, 9).unwrap();
     assert_eq!(*stepped, *at_nine, "a split steps as it projects");
     let gains = parted.extend(&mut parted_src, 12);
-    assert!((army_step.step)(&split_opts, &parted.slice(12), &army_beside, &mut stepped, &gains, 12).is_err_and(|why| why.contains("projected again")), "a part a drawn country takes up projects the chart again");
+    assert!((army_step.step)(&split_opts, &parted.slice(12), &army_beside, &mut stepped, &gains, 12).is_err_and(|why| why.to_string().contains("projected again")), "a part a drawn country takes up projects the chart again");
     let model = (army_step.project)(&split_opts, &parted.slice(12), &army_beside, 12).unwrap();
     assert!(model.spec().split && model.spec().measure.as_ref() == "Line Battalions" && !model.spec().end_labels, "{:?}", model.spec());
     let parts_of = |model: &widget_models::time_chart::TimeChartModel, tag: &str| {
@@ -2655,8 +2656,8 @@ fn time_chart_hosts_companion_log_and_steps_markers_and_overlay() {
         options: crate::series::OPTIONS,
         choose: None,
         program: crate::Program::TimeChart(crate::Stepping {
-            project: |_, _, _, _| Err("unused".to_owned()),
-            step: |_, _, _, _, _, _| Err("unused".to_owned()),
+            project: |_, _, _, _| Err("unused".to_owned().into()),
+            step: |_, _, _, _, _, _| Err("unused".to_owned().into()),
             trailing: |_| None,
         }),
     };
@@ -2830,7 +2831,7 @@ fn named_facts_give_each_line_one_fact_per_slot_its_parts_name_and_a_step_equals
     assert_eq!(*stepped, *crate::series::chart(&LOOK, &lines(), &played.slice(9), 9).unwrap(), "stepping a named fact equals projecting it");
     let gains = played.extend(&mut source, 12);
     let refused = crate::series::step(&LOOK, &lines(), &played.slice(12), &mut stepped, &gains, 12).unwrap_err();
-    assert!(refused.contains("named fact enters"), "a newly named slot projects the chart again, so its fact keeps the projection's order: {refused}");
+    assert!(refused.to_string().contains("named fact enters"), "a newly named slot projects the chart again, so its fact keeps the projection's order: {refused}");
     let again = crate::series::chart(&LOOK, &lines(), &played.slice(12), 12).unwrap();
     assert_eq!(facts(&again, "KAA", 12), [("Country collaboration: Brell".to_owned(), share(3_000_000)), ("Country collaboration: Covet".to_owned(), share(500_000))]);
 }

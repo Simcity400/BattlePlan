@@ -1251,7 +1251,7 @@ fn matches_owner_key(owner: &str, want: &str) -> bool {
     owner.split_once('#').is_some_and(|(tag, _)| tag == want)
 }
 
-fn resolve_owner(t: &Table, owner_col: usize, part_col: usize, last_col: Option<usize>, tag: &str) -> Result<Option<(String, usize)>, String> {
+fn resolve_owner(t: &Table, owner_col: usize, part_col: usize, last_col: Option<usize>, tag: &str) -> Result<Option<(String, usize)>, views::Blocked> {
     let mut matched: Vec<(String, usize, Option<i32>)> = Vec::new();
     for row in 0..t.len() {
         if cell_text(t, row, part_col).is_some() {
@@ -1275,20 +1275,14 @@ fn resolve_owner(t: &Table, owner_col: usize, part_col: usize, last_col: Option<
     let live: Vec<&(String, usize, Option<i32>)> = matched.iter().filter(|m| m.2.is_none()).collect();
     match live.as_slice() {
         [one] => return Ok(Some((one.0.clone(), one.1))),
-        many if many.len() > 1 => {
-            let names: Vec<&str> = many.iter().map(|m| m.0.as_str()).collect();
-            return Err(format!("{tag} is held by {} at this hour; choose one of them", names.join(" and ")));
-        }
+        many if many.len() > 1 => return Err(views::common::shared_tag()),
         _ => {}
     }
     let latest_hour = matched.iter().filter_map(|m| m.2).max();
     let latest: Vec<&(String, usize, Option<i32>)> = matched.iter().filter(|m| m.2 == latest_hour).collect();
     match latest.as_slice() {
         [one] => Ok(Some((one.0.clone(), one.1))),
-        many => {
-            let names: Vec<&str> = many.iter().map(|m| m.0.as_str()).collect();
-            Err(format!("{tag} names {} departed countries; choose one of them", names.join(" and ")))
-        }
+        _ => Err(views::common::shared_tag()),
     }
 }
 
@@ -1537,7 +1531,7 @@ impl Pairs {
     }
 }
 
-fn by_war(tag: &str, state: &State, pairs: &Pairs) -> Result<Parts, String> {
+fn by_war(tag: &str, state: &State, pairs: &Pairs) -> Result<Parts, views::Blocked> {
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| format!("wars.casualty-breakdown holds no {key} column"));
     let (owner_col, part_col, parent_col, name_col, value_col, comp_col) = (col(OWNER.key)?, col(PART.key)?, col(PARENT.key)?, col(NAME.key)?, col(VALUE)?, col(COMPOSITION.key)?);
@@ -1619,9 +1613,9 @@ fn by_war(tag: &str, state: &State, pairs: &Pairs) -> Result<Parts, String> {
     Ok(out)
 }
 
-fn by_enemy(dealt: bool, whole: Option<Value>, pairs: &Pairs) -> Result<Parts, String> {
+fn by_enemy(dealt: bool, whole: Option<Value>, pairs: &Pairs) -> Result<Parts, views::Blocked> {
     let read = pairs.read.as_ref().ok_or_else(|| "The recording holds no casualties between countries at this hour.".to_owned())?;
-    let me = pairs.me.ok_or_else(|| "This country was not held at this hour".to_owned())?;
+    let me = pairs.me.ok_or_else(views::common::country_absent)?;
     let mut parts = Vec::new();
     for (&(from, to), value) in &read.pairs {
         let enemy = match (dealt, from == me, to == me) {
@@ -1656,11 +1650,11 @@ fn by_enemy(dealt: bool, whole: Option<Value>, pairs: &Pairs) -> Result<Parts, S
     Ok(out)
 }
 
-pub fn casualties(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+pub fn casualties(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
-    let tag = options.country(COUNTRY.name).ok_or(CHOOSE)?;
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let dealt = options.choice(MEASURE.name) == "dealt";
     let by_enemy_split = dealt || options.choice(SPLIT_BY.name) == "enemy";
     let pairs = Pairs::of(beside, tag);
@@ -1680,15 +1674,15 @@ pub fn casualties(form: Form, options: &Options, state: &State, beside: &Beside<
     breakdown::build(&look, &Setup { form, basis: &basis, hierarchy }, options, parts, hour)
 }
 
-fn parts_form(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn parts_form(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     casualties(Form::Parts, options, state, beside, hour)
 }
 
-fn ring_form(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn ring_form(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     casualties(Form::Ring, options, state, beside, hour)
 }
 
-fn mosaic_form(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn mosaic_form(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     casualties(Form::Mosaic, options, state, beside, hour)
 }
 

@@ -33,7 +33,7 @@ const LOOK: TableLook = TableLook {
     why: Some("No country gives lend-lease to another at this date"),
 };
 
-fn lend_lease_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn lend_lease_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     table(&LOOK, options, state, population, beside, hour)
 }
 

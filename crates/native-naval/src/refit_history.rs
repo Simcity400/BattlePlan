@@ -1,13 +1,16 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::categories;
+use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
-use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
+use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seam, Seed, Stored};
+use dataset::handover::{self, Kept, Scalars};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{OutputPurpose, TableId};
-use widget_data::model::{Cell, Column, RowKey};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country refitting, as world.countries shows it").label("Country");
@@ -26,7 +29,7 @@ pub const COLUMNS: [ColumnSpec; 15] = [COUNTRY, PARENT, categories::FACTORY, cat
 
 pub static REFIT_HISTORY: Descriptor = Descriptor {
     name: "naval.refit-history",
-    version: 1,
+    version: 2,
     title: "Naval refit history",
     shape: Shape::Table,
     key: "TAG#slot/t<archetype token>/v<design refitted to>/r<line handle> for each refit line of the country since the branch began, and that key /v<design refitted from> for each design its ships had on it; the type and design parts match production.spending's keys",
@@ -34,7 +37,7 @@ pub static REFIT_HISTORY: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while who holds each tag or CountryLinks is not known. Lines are kept from the branch's start, after they end. While ProductionLineOutput, NavalRefitShips or ShipModels is not complete, what they give holds its last reading and the table says why. A line no ship of which was read has its source not recorded. IC the recording does not hold is not recorded; IC counted only since an observation began after the branch's start is at least its amount, with that date. Refitted ships with an inexact history are not recorded. A line whose country has no recorded link, or no slot holds it, is counted as not placed",
+    missing: "The hour is refused, naming why, while who holds each tag or CountryLinks is not known. Lines are kept from the branch's start, after they end. While ProductionLineOutput, NavalRefitShips or ShipModels is not complete, what they give holds its last reading and the table says why. A line no ship of which was read has its source not recorded. IC the recording does not hold is not recorded; IC counted only since an observation began after the branch's start is at least its amount, with that date. Refitted ships with an inexact history are not recorded. A line running at a load after which the recording missed hours counts its IC and refits as at least what was recorded. A line whose country has no recorded link, or no slot holds it, is counted as not placed",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -48,7 +51,7 @@ const ON_LINE: usize = ARCHETYPES + 4;
 const MODELS: usize = ARCHETYPES + 5;
 
 const LINE_FIELDS: [&str; 3] = ["country", "variant", "active_factories"];
-const OUTPUT_FIELDS: [&str; 8] = ["country", "variant", "units", "since_hour", "exact", "spent_raw", "purpose", "ended"];
+const OUTPUT_FIELDS: [&str; 9] = ["country", "variant", "units", "since_hour", "exact", "spent_raw", "purpose", "ended", "observed_since_creation"];
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &REFIT_HISTORY,
@@ -87,29 +90,75 @@ pub const NO_SHIP: &str = "No ship on this line was read";
 pub const ENDED: &str = "The line has ended";
 pub const NO_SPENDING: &str = "Spending was not recorded";
 pub const INEXACT: &str = "Inexact output history";
+pub const MISSED_AT_LOAD: &str = "Refits in hours the recording missed at a load are not counted";
 const TOO_LARGE: &str = "The figure is too large to show";
+const TYPE_MISSING: &str = "Equipment type not recorded";
+const TYPE_UNREAD: &str = "This equipment type's name could not be read from the recording";
+const TYPE_UNNAMED: &str = "This equipment type's name was not recorded";
+const UNNAMED: &str = "This recording does not hold the name of this refit's design or type";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Id {
-    Line(u64),
-    Source(u64, u64),
-}
+const LINES_KEPT: u8 = handover::OWN;
+const SCALARS: u8 = handover::OWN + 1;
 
-#[derive(Clone, Copy, Debug)]
+const FROM_SEVERAL: u8 = 0;
+const FROM_NO_SHIP: u8 = 1;
+const TYPE_SPELT: u8 = 0;
+const TYPE_REFUSED: u8 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Run {
     units: Option<i64>,
     spent: Option<i64>,
     exact: bool,
+    whole: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Line {
     country: u32,
     target: u64,
     live: bool,
+    missed: bool,
     dockyards: Option<i64>,
     runs: BTreeMap<(i32, u32), Run>,
     sources: BTreeMap<u64, BTreeSet<u64>>,
+}
+
+fn put_line(line: &Line, w: &mut Writer) {
+    w.u64(u64::from(line.country));
+    w.u64(line.target);
+    w.bool(line.live);
+    w.bool(line.missed);
+    w.opt(&line.dockyards, |w, v| w.i64(*v));
+    let runs: Vec<(&(i32, u32), &Run)> = line.runs.iter().collect();
+    w.list(&runs, |w, ((since, ordinal), run)| {
+        w.i64(i64::from(*since));
+        w.u64(u64::from(*ordinal));
+        w.opt(&run.units, |w, v| w.i64(*v));
+        w.opt(&run.spent, |w, v| w.i64(*v));
+        w.bool(run.exact);
+        w.bool(run.whole);
+    });
+    let sources: Vec<(&u64, &BTreeSet<u64>)> = line.sources.iter().collect();
+    w.list(&sources, |w, (design, ships)| {
+        w.u64(**design);
+        let ships: Vec<u64> = ships.iter().copied().collect();
+        w.list(&ships, |w, ship| w.u64(*ship));
+    });
+}
+
+fn line_of(r: &mut Reader<'_>) -> Result<Line, CodecError> {
+    let narrow = |v: u64| u32::try_from(v).map_err(|_| CodecError::BadNumber);
+    let country = narrow(r.u64()?)?;
+    let (target, live, missed) = (r.u64()?, r.bool()?, r.bool()?);
+    let dockyards = r.opt(|r| r.i64())?;
+    let runs = r.list(|r| {
+        let since = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
+        let ordinal = narrow(r.u64()?)?;
+        Ok(((since, ordinal), Run { units: r.opt(|r| r.i64())?, spent: r.opt(|r| r.i64())?, exact: r.bool()?, whole: r.bool()? }))
+    })?;
+    let sources = r.list(|r| Ok((r.u64()?, r.list(|r| r.u64())?.into_iter().collect::<BTreeSet<u64>>())))?;
+    Ok(Line { country, target, live, missed, dockyards, runs: runs.into_iter().collect(), sources: sources.into_iter().collect() })
 }
 
 struct Cols {
@@ -125,19 +174,24 @@ struct Cols {
     exact: usize,
     spent: usize,
     purpose: usize,
+    observed: usize,
     line: usize,
     model: usize,
 }
 
 pub struct RefitHistory {
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
     designs: Designs,
-    shown: Shown<Id>,
-    lines: BTreeMap<u64, Line>,
+    shown: Shown<(u64, u64)>,
+    lines: Kept<u64, Line>,
+    keyed: Keyed,
+    named: HashMap<NameKey, Vec<Cell>>,
     cols: Cols,
-    first_hour: Option<i32>,
+    game_start: Option<i32>,
     stale: Vec<String>,
     refused: bool,
+    told: Scalars,
 }
 
 fn stirred(input: &In<'_>) -> bool {
@@ -150,13 +204,67 @@ fn key_text(key: &str) -> Cell {
 
 fn counted_since(hour: i32) -> String {
     match game_model::calendar::game_date(hour) {
-        Some(date) => format!("Counted since {:04}-{:02}-{:02}; earlier refits were not recorded", date.year, date.month, date.day),
+        Some(_) => format!("Counted since {}; earlier refits were not recorded", widget_data::date::format_day(hour)),
         None => format!("Counted since hour {hour}; earlier refits were not recorded"),
     }
 }
 
+fn type_key(lexical: &In<'_>, literal: usize, token: u32) -> NameKey {
+    let refused = |why: &str| NameKey::List(vec![NameKey::Code(TYPE_REFUSED), NameKey::Recorded(Arc::from(why))]);
+    if token == 0 {
+        return refused(TYPE_MISSING);
+    }
+    match lexical.find(u128::from(token)).and_then(|row| lexical.text(literal, row)).filter(|text| !text.is_empty()).map(std::str::from_utf8) {
+        Some(Ok(spelling)) => NameKey::List(vec![NameKey::Code(TYPE_SPELT), NameKey::Spelling(Arc::from(spelling))]),
+        Some(Err(_)) => refused(TYPE_UNREAD),
+        None if !lexical.complete() => refused(&lexical.refusal()),
+        None => refused(TYPE_UNNAMED),
+    }
+}
+
+fn type_text(names: &Names, key: &NameKey) -> Option<TextValue> {
+    match key.list() {
+        [NameKey::Code(TYPE_SPELT), NameKey::Spelling(spelling)] => Some(names.text(spelling)),
+        [NameKey::Code(TYPE_REFUSED), NameKey::Recorded(why)] => Some(TextValue::NotRecorded(reason(why))),
+        _ => None,
+    }
+}
+
+fn name_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<Vec<Cell>> {
+    let [to, from, kind] = key.list() else { return None };
+    let to = designs::design_of_key(names, definitions, to)?;
+    let (from, from_art) = match from {
+        NameKey::Code(FROM_SEVERAL) => (Cell::Text(TextValue::NotApplicable(reason(SEVERAL))), Cell::Empty),
+        NameKey::Code(FROM_NO_SHIP) => (Cell::Text(TextValue::NotRecorded(reason(NO_SHIP))), Cell::Empty),
+        design => {
+            let design = designs::design_of_key(names, definitions, design)?;
+            (design.name_cell(), design.art_cell())
+        }
+    };
+    let mut cells = Vec::with_capacity(NAMED_COLUMNS.len());
+    cells.extend(to.category_cells(names));
+    cells.extend([Cell::Text(type_text(names, kind)?), from, from_art, to.name_cell(), to.art_cell()]);
+    Some(cells)
+}
+
+pub const NAMED_COLUMNS: [&str; 9] = ["factory", "category", "category-art", "category-key", "type", "from", "from-art", "to", "to-art"];
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    name_cells(&facts.names, &facts.definitions, key?).map(Named::Cells)
+}
+
+fn unnamed_cells() -> Vec<Cell> {
+    NAMED_COLUMNS
+        .iter()
+        .map(|key| match COLUMNS.iter().find(|spec| spec.key == *key).map(|spec| spec.kind) {
+            Some(CellKind::Text) => Cell::Text(TextValue::NotRecorded(reason(UNNAMED))),
+            _ => Cell::Empty,
+        })
+        .collect()
+}
+
 impl RefitHistory {
-    pub fn new(names: Arc<Names>, definitions: Arc<dataset::definitions::Definitions>) -> Self {
+    pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         let c = fold::column;
         let columns = COLUMNS.iter().map(|spec| match spec.key {
             "ic" => Column::new(spec.key, spec.label).format(Format::Number(NumberFormat::new(2).unit("IC"))),
@@ -164,10 +272,14 @@ impl RefitHistory {
             _ => Column::new(spec.key, spec.label),
         });
         Self {
-            designs: Designs::new(Arc::clone(&names), definitions, FIRST),
+            game_start: definitions.game_start().ok(),
+            designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             names,
+            definitions,
             shown: Shown::new(columns.collect()),
-            lines: BTreeMap::new(),
+            lines: Kept::new(),
+            keyed: Keyed::default(),
+            named: HashMap::new(),
             cols: Cols {
                 archetype: c(TableId::VariantDefinitions, "archetype_token"),
                 literal: c(TableId::LexicalTokens, "literal"),
@@ -181,12 +293,31 @@ impl RefitHistory {
                 exact: c(TableId::ProductionLineOutput, "exact"),
                 spent: c(TableId::ProductionLineOutput, "spent_raw"),
                 purpose: c(TableId::ProductionLineOutput, "purpose"),
+                observed: c(TableId::ProductionLineOutput, "observed_since_creation"),
                 line: c(TableId::NavalRefitShips, "line"),
                 model: c(TableId::ShipModels, "variant"),
             },
-            first_hour: None,
             stale: Vec::new(),
             refused: false,
+            told: Scalars::default(),
+        }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.list(&self.stale, |w, why| w.str(why));
+            w.bool(self.refused);
+        })
+    }
+
+    fn settle_kept(&mut self) {
+        self.lines.settle();
+        self.keyed.settle();
+    }
+
+    fn put(&mut self, handle: u64, next: Line) {
+        if self.lines.get(&handle) != Some(&next) {
+            self.lines.insert(handle, next);
         }
     }
 
@@ -194,63 +325,89 @@ impl RefitHistory {
         let (progress, lines, output, on_line, models) = (at.input(PROGRESS), at.input(LINES), at.input(OUTPUT), at.input(ON_LINE), at.input(MODELS));
         let c = &self.cols;
         self.stale.clear();
+        let mut stale = Vec::new();
+        let mut updates: Vec<(u64, Line)> = Vec::new();
         if progress.complete() && lines.complete() {
-            for line in self.lines.values_mut() {
-                line.live = false;
-            }
+            let mut live: BTreeMap<u64, (Option<u32>, Option<u64>, Option<i64>)> = BTreeMap::new();
             for (_, handle) in progress.rows() {
                 let handle = handle as u64;
                 let Some(row) = lines.find(u128::from(handle)) else { continue };
-                let line = self.lines.entry(handle).or_default();
-                line.live = true;
-                line.country = lines.number(c.country, row).map_or(line.country, |v| v as u32);
-                line.target = lines.number(c.variant, row).map_or(line.target, |v| v as u64);
-                line.dockyards = lines.number(c.active, row);
+                live.insert(handle, (lines.number(c.country, row).map(|v| v as u32), lines.number(c.variant, row).map(|v| v as u64), lines.number(c.active, row)));
+            }
+            for (&handle, line) in self.lines.iter() {
+                if line.live && !live.contains_key(&handle) {
+                    updates.push((handle, Line { live: false, ..line.clone() }));
+                }
+            }
+            for (handle, (country, target, dockyards)) in live {
+                let line = self.lines.get(&handle).cloned().unwrap_or_default();
+                updates.push((handle, Line { live: true, country: country.unwrap_or(line.country), target: target.unwrap_or(line.target), dockyards, ..line }));
             }
         } else {
-            self.stale.push(String::from("Which refit lines run is shown as last read"));
+            stale.push(String::from("Which refit lines run is shown as last read"));
         }
+        for (handle, line) in updates.drain(..) {
+            self.put(handle, line);
+        }
+        let c = &self.cols;
         if output.complete() {
             for (row, key) in output.rows() {
                 if output.number(c.purpose, row) != Some(i64::from(OutputPurpose::Refit.raw())) {
                     continue;
                 }
                 let Some(since) = output.number(c.since, row).and_then(|since| i32::try_from(since).ok()) else { continue };
-                let line = self.lines.entry((key >> 32) as u64).or_default();
+                let handle = (key >> 32) as u64;
+                let mut line = updates.iter().rev().find(|(held, _)| *held == handle).map(|(_, line)| line.clone()).or_else(|| self.lines.get(&handle).cloned()).unwrap_or_default();
                 if line.country == 0 {
                     line.country = output.number(c.out_country, row).map_or(0, |v| v as u32);
                 }
                 if line.target == 0 {
                     line.target = output.number(c.out_variant, row).map_or(0, |v| v as u64);
                 }
-                let run = Run { units: output.number(c.units, row), spent: output.number(c.spent, row), exact: output.number(c.exact, row).is_some_and(|v| v != 0) };
-                line.runs.insert((since, key as u32), run);
+                let whole = self.game_start.is_some_and(|start| since <= start) || output.number(c.observed, row).is_some_and(|v| v != 0);
+                line.runs.insert((since, key as u32), Run { units: output.number(c.units, row), spent: output.number(c.spent, row), exact: output.number(c.exact, row).is_some_and(|v| v != 0), whole });
+                updates.push((handle, line));
             }
         } else {
-            self.stale.push(String::from("Refit IC is shown as last read"));
+            stale.push(String::from("Refit IC is shown as last read"));
         }
+        for (handle, line) in updates.drain(..) {
+            self.put(handle, line);
+        }
+        let c = &self.cols;
         if on_line.complete() && models.complete() {
+            let mut seen: BTreeMap<u64, Vec<(u64, u64)>> = BTreeMap::new();
             for (row, ship) in on_line.rows() {
                 let ship = ship as u64;
                 let Some(handle) = on_line.number(c.line, row).map(|line| line as u64).filter(|&line| line != 0) else { continue };
                 let Some(design) = models.find(u128::from(ship)).and_then(|model| models.number(c.model, model)).map(|v| v as u64).filter(|&v| v != 0) else { continue };
-                let line = self.lines.entry(handle).or_default();
-                if design != line.target {
-                    line.sources.entry(design).or_default().insert(ship);
+                seen.entry(handle).or_default().push((design, ship));
+            }
+            for (handle, ships) in seen {
+                let mut line = self.lines.get(&handle).cloned().unwrap_or_default();
+                for (design, ship) in ships {
+                    if design != line.target {
+                        line.sources.entry(design).or_default().insert(ship);
+                    }
                 }
+                updates.push((handle, line));
             }
         } else {
-            self.stale.push(String::from("The designs refitted from are shown as last read"));
+            stale.push(String::from("The designs refitted from are shown as last read"));
         }
+        for (handle, line) in updates {
+            self.put(handle, line);
+        }
+        self.stale = stale;
     }
 
     fn rebuild(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
         let (lexical, archetypes) = (at.input(LEXICAL), at.input(ARCHETYPES));
-        let first = self.first_hour.unwrap_or(at.hour);
         let mut unplaced = 0_u32;
-        self.shown.clear();
-        for (&handle, line) in &self.lines {
+        let mut rows: Vec<((u64, u64), RowKey, Vec<Cell>, NameKey)> = Vec::new();
+        let held: Vec<(u64, Line)> = self.lines.iter().map(|(&handle, line)| (handle, line.clone())).collect();
+        for (handle, line) in held {
             if line.target == 0 {
                 continue;
             }
@@ -261,12 +418,15 @@ impl RefitHistory {
             let Some(country) = holders.country(slot) else { continue };
             let tag = country.cells[3].clone();
             let archetype = archetypes.find(u128::from(line.target)).and_then(|row| archetypes.number(self.cols.archetype, row)).and_then(|t| u32::try_from(t).ok()).unwrap_or(0);
-            let kind = Cell::Text(equipment_type(&self.names, &lexical, self.cols.literal, archetype));
-            let to = self.designs.design(at, holders, line.target);
-            let category = to.category_cells(&self.names);
-            let since = line.runs.keys().map(|&(since, _)| since).min().unwrap_or(first);
+            let kind = type_key(&lexical, self.cols.literal, archetype);
+            let (_, to) = self.designs.design_keyed(at, holders, line.target);
+            let since = line.runs.iter().next().filter(|(_, run)| !run.whole).map(|(&(since, _), _)| since);
             let partial = |value: Value| match value {
-                Value::Known(fixed) if since > first => Value::partial(fixed.get(), reason(&counted_since(since)), Bound::AtLeast),
+                Value::Known(fixed) if line.missed => Value::partial(fixed.get(), reason(MISSED_AT_LOAD), Bound::AtLeast),
+                Value::Known(fixed) => match since {
+                    Some(since) => Value::partial(fixed.get(), reason(&counted_since(since)), Bound::AtLeast),
+                    None => Value::Known(fixed),
+                },
                 value => value,
             };
             let spent = line.runs.values().try_fold(0_i128, |total, run| run.spent.map(|spent| total + i128::from(spent)));
@@ -281,46 +441,38 @@ impl RefitHistory {
                 (false, _) => Value::NotApplicable(reason(ENDED)),
             };
             let ships = line.sources.values().map(BTreeSet::len).sum::<usize>();
-            let (from, from_art) = match line.sources.keys().next() {
-                Some(&only) if line.sources.len() == 1 => {
-                    let design = self.designs.design(at, holders, only);
-                    (design.name_cell(), design.art_cell())
-                }
-                Some(_) => (Cell::Text(TextValue::NotApplicable(reason(SEVERAL))), Cell::Empty),
-                None => (Cell::Text(TextValue::NotRecorded(reason(NO_SHIP))), Cell::Empty),
+            let from = match line.sources.keys().next() {
+                Some(&only) if line.sources.len() == 1 => self.designs.design_keyed(at, holders, only).1,
+                Some(_) => NameKey::Code(FROM_SEVERAL),
+                None => NameKey::Code(FROM_NO_SHIP),
             };
             let key = format!("{}/t{archetype}/v{}/r{handle}", country.key.as_str(), line.target);
+            let line_key = NameKey::List(vec![to.clone(), from, kind.clone()]);
             let mut cells = vec![tag.clone(), Cell::Empty];
-            cells.extend(category.clone());
-            cells.extend([
-                kind.clone(),
-                from,
-                from_art,
-                to.name_cell(),
-                to.art_cell(),
-                Cell::Value(spent),
-                Cell::Value(refitted),
-                Cell::Value(Value::known(Fixed::integer(ships as i128))),
-                Cell::Value(dockyards),
-            ]);
-            self.shown.set(Id::Line(handle), RowKey::new(key.clone()), cells);
+            cells.extend(self.named_cells(&line_key));
+            cells.extend([Cell::Value(spent), Cell::Value(refitted), Cell::Value(Value::known(Fixed::integer(ships as i128))), Cell::Value(dockyards)]);
+            rows.push(((handle, 0), RowKey::new(key.clone()), cells, line_key));
             for (&source, on) in &line.sources {
-                let design = self.designs.design(at, holders, source);
+                let source_key = NameKey::List(vec![to.clone(), self.designs.design_keyed(at, holders, source).1, kind.clone()]);
                 let mut cells = vec![tag.clone(), key_text(&key)];
-                cells.extend(category.clone());
+                cells.extend(self.named_cells(&source_key));
                 cells.extend([
-                    kind.clone(),
-                    design.name_cell(),
-                    design.art_cell(),
-                    to.name_cell(),
-                    to.art_cell(),
                     Cell::Value(Value::NotApplicable(reason(NOT_SPLIT))),
                     Cell::Value(Value::NotApplicable(reason(NOT_SPLIT))),
                     Cell::Value(Value::known(Fixed::integer(on.len() as i128))),
                     Cell::Value(Value::NotApplicable(reason(SEVERAL))),
                 ]);
-                self.shown.set(Id::Source(handle, source), RowKey::new(format!("{key}/v{source}")), cells);
+                rows.push(((handle, source), RowKey::new(format!("{key}/v{source}")), cells, source_key));
             }
+        }
+        self.shown.clear();
+        let kept: BTreeSet<String> = rows.iter().map(|(_, row, ..)| row.as_str().to_owned()).collect();
+        self.keyed.retain(|row| kept.contains(row));
+        for (id, row, cells, name_key) in rows {
+            if self.keyed.get(&row) != Some(&name_key) {
+                self.keyed.set(&row, name_key);
+            }
+            self.shown.set(id, row, cells);
         }
         let mut why: Vec<String> = Vec::new();
         if unplaced > 0 {
@@ -329,6 +481,11 @@ impl RefitHistory {
         why.extend(self.stale.iter().cloned());
         let refused = (!why.is_empty()).then(|| reason(&why.join("; ")));
         self.shown.populate(Population { refused, unplaced, breakdown: None });
+    }
+
+    fn named_cells(&mut self, key: &NameKey) -> Vec<Cell> {
+        let (names, definitions) = (&self.names, &self.definitions);
+        self.named.entry(key.clone()).or_insert_with(|| name_cells(names, definitions, key).unwrap_or_else(unnamed_cells)).clone()
     }
 
     fn refuse(&mut self, why: &str) {
@@ -340,21 +497,8 @@ impl RefitHistory {
     }
 }
 
-fn equipment_type(names: &Names, lexical: &In<'_>, literal: usize, token: u32) -> TextValue {
-    if token == 0 {
-        return TextValue::NotRecorded(reason("Equipment type not recorded"));
-    }
-    match lexical.find(u128::from(token)).and_then(|row| lexical.text(literal, row)).filter(|text| !text.is_empty()).map(std::str::from_utf8) {
-        Some(Ok(spelling)) => names.text(spelling),
-        Some(Err(_)) => TextValue::NotRecorded(reason("This equipment type's name could not be read from the recording")),
-        None if !lexical.complete() => TextValue::NotRecorded(reason(&lexical.refusal())),
-        None => TextValue::NotRecorded(reason("This equipment type's name was not recorded")),
-    }
-}
-
 impl Fold for RefitHistory {
     fn hour(&mut self, at: &Hour<'_>) {
-        self.first_hour.get_or_insert(at.hour);
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
         let changed = self.designs.changes(at, held);
@@ -387,14 +531,17 @@ impl Fold for RefitHistory {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.settle_kept();
         self.shown.take(out)
     }
 
     fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.settle_kept();
         self.shown.take_changed(out)
     }
 
     fn settle(&mut self) -> bool {
+        self.settle_kept();
         self.shown.settle()
     }
 
@@ -416,5 +563,51 @@ impl Fold for RefitHistory {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
+    }
+
+    fn joined(&mut self, seam: Seam) {
+        if seam.missed() {
+            let live: Vec<(u64, Line)> = self.lines.iter().filter(|(_, line)| line.live && !line.missed).map(|(&handle, line)| (handle, Line { missed: true, ..line.clone() })).collect();
+            for (handle, line) in live {
+                self.lines.insert(handle, line);
+            }
+        }
+        self.refused = true;
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.lines.export(LINES_KEPT, out, put_line) && self.keyed.export(out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SHOWN, handover::KEYS, LINES_KEPT, SCALARS])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the refit history's loose fields are not one record".to_owned());
+        };
+        let (stale, refused) = handover::read("refit history's fields", bytes, |r| Ok((r.list(|r| Ok(r.str()?.to_string()))?, r.bool()?)))?;
+        self.stale = stale;
+        self.refused = refused;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.lines.import(LINES_KEPT, records, line_of)?;
+        self.keyed.import(records)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let own = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let lines = self.lines.changed(LINES_KEPT, out, put_line);
+        let keyed = self.keyed.changed(out);
+        own && shown && lines && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }

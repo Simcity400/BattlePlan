@@ -117,6 +117,8 @@ pub fn formats() -> impl Iterator<Item = (&'static str, Format)> {
     })
 }
 
+const DESIGNER_STATS: &str = "division designer stats";
+
 pub const ICON_FIELDS: [&str; 3] = ["subunits", "country", "excluded_variants"];
 const DESIGN_FIELDS: [&str; 1] = ["design"];
 const VARIANT_FIELDS: [&str; 4] = ["equipment_token", "archetype_token", "creator_link", "design"];
@@ -210,6 +212,9 @@ impl<'a> Inputs<'a> {
     }
 
     fn incomplete(&self) -> Option<String> {
+        if self.designs.unrecorded() {
+            return Some(widget_data::missing::made_before(DESIGNER_STATS));
+        }
         [
             (&self.designs, TableId::SubunitDesigns),
             (&self.variants, TableId::VariantDefinitions),
@@ -430,8 +435,9 @@ impl Designer {
                         }
                     }
                 }
+                Some(Ok(Recorded::Value(_))) => return Err(widget_data::missing::made_before(DESIGNER_STATS)),
                 Some(Err(_)) => return Err("This design could not be read from the recording".to_owned()),
-                _ => return Err("The recording holds no stat cache for a design the template uses".to_owned()),
+                _ => return Err("The stats of a design the template uses were not recorded at this hour".to_owned()),
             }
             let lane = lanes.find(u128::from(handle)).ok_or("A design this template uses has no recorded stats")?;
             for (column, &index) in VariantStatsRow::LANE_STATS.iter().enumerate() {

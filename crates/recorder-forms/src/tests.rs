@@ -1876,15 +1876,15 @@ fn charted_over_time(registration: &Registration) -> bool {
 #[test]
 fn every_form_is_declared_once_and_every_live_one_is_registered() {
     let names: Vec<&str> = crate::decl::DECLS.iter().map(|decl| decl.name).collect();
-    assert_eq!(names.len(), 68);
+    assert_eq!(names.len(), 70);
     let mut unique = names.clone();
     unique.sort_unstable();
     unique.dedup();
-    assert_eq!(unique.len(), 68);
+    assert_eq!(unique.len(), 70);
     for decl in crate::decl::DECLS {
         assert!(registration(decl.name).is_some(), "{} is not registered by any native crate", decl.name);
     }
-    assert_eq!(fold_shapes_names().len(), 64);
+    assert_eq!(fold_shapes_names().len(), 66);
     for (name, _, _) in dataset_fixtures::shapes::SHAPES {
         assert!(names.contains(name), "{name} has a proven form but no declaration");
     }
@@ -2507,4 +2507,87 @@ fn countries_same_identities_ignores_non_identity_columns_and_detects_identity_c
     assert!(crate::back::countries_same_identities(&a, &b));
     assert!(!crate::back::countries_same_identities(&a, &c));
     assert!(!crate::back::countries_same_identities(&a, &d));
+}
+
+fn taken_up_across_a_load(child_count: i32) -> dataset::testing::Recording {
+    use dataset::testing::{holder, snapshot};
+    use replay_data::rows::{AirLossEventRow, AirLossTotalRow, ClockRow, Recorded as Held, TableId as Raw, TagNameRow};
+    dataset::testing::recording_runs(&[(0, 5), (4, 6)], |synthetic, run, ordinal| {
+        let ordinal = i32::try_from(ordinal).expect("a small ordinal");
+        let hour = if run == 0 { ordinal } else { 4 + ordinal };
+        snapshot(synthetic, Raw::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, Raw::TagHolders, &[holder("KRR", 0, 0, 100)]);
+        let count = if run == 1 && ordinal == 0 { child_count } else { 10 * hour };
+        snapshot(synthetic, Raw::Clock, &[ClockRow { hour, multiplayer_random_count: Some(count), ..ClockRow::default() }]);
+        let lost = (i64::from(ordinal) + i64::from(run == 0)) * 100_000;
+        let row = AirLossTotalRow { slot: 0, id: 100, region: 7, cause: 1, dealt_known: Held::Value(0), dealt_unknown: Held::Value(0), taken_known: Held::Value(lost), taken_unknown: Held::Value(0), late: 0 };
+        snapshot(synthetic, Raw::AirLossTotals, &[row]);
+        if run == 1 && ordinal == 0 {
+            synthetic.unavailable_unwritten(&[Raw::AirLossEvents], b"event ledger first/branch/recovery interval is partial").expect("the partial interval is written");
+        } else {
+            snapshot::<AirLossEventRow>(synthetic, Raw::AirLossEvents, &[]);
+        }
+    })
+}
+
+fn taken_up_facts() -> Facts {
+    let mut identities = dataset::Identities::default();
+    identities.known(0, 1_000);
+    identities.push("KRR", 0, dataset::Identity { name: widget_data::TextValue::Known(widget_data::Text::new("Korrland").expect("a name")), paint: widget_data::model::Paint::Series(0), art: None });
+    Facts { identities: Arc::new(identities), ..Facts::default() }
+}
+
+fn written_across_a_load<'p>(facts: &'p Facts, raw: &'p [RecordedTable], recording: &dataset::testing::Recording, stop: Option<usize>) -> (Writing<'p>, Option<Writing<'p>>) {
+    let mut writer = FileWriter::create(Vec::new()).expect("a new recording").with_codec(recording_format::Codec::Packed);
+    writer.set_parallel_compression(false);
+    let mut unbroken = Writing::with_writer(facts, raw, None, (Some(true), RecordedForms::new(facts.clone())), writer);
+    let mut resumed: Option<Writing<'p>> = None;
+    for (run, first, count) in [(0u32, 0, 5), (1, 4, 6)] {
+        let mut cursor = recording.cursor(run, &[]);
+        for ordinal in 0..count {
+            let hour = first + ordinal;
+            cursor.at(hour, ordinal == 0);
+            unbroken.seen(cursor.store(), run, hour, true);
+            if let Some(resumed) = resumed.as_mut() {
+                resumed.seen(cursor.store(), run, hour, true);
+            } else if stop == Some(unbroken.hours) {
+                resumed = Some(unbroken.fork_resumed(cursor.store()).expect("the forms are resumed"));
+            }
+        }
+    }
+    (unbroken, resumed)
+}
+
+fn air_losses_taken(writing: &Writing<'_>) -> Cell {
+    let dataset = writing.forms.datasets.iter().find(|dataset| dataset.registration.descriptor().name == "air.losses").expect("air losses are written");
+    let Folding::Chain(fold) = &dataset.fold else { panic!("air losses fold a chain") };
+    let state = fold.shown();
+    state.table.cell(state.table.position(&RowKey::from("KRR#0")).expect("the country's row"), state.table.column("taken").expect("the taken column")).clone()
+}
+
+#[test]
+fn a_run_that_starts_at_its_parents_last_hour_counts_what_the_parent_read_there_when_the_games_counters_follow() {
+    let facts = taken_up_facts();
+    let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let day = widget_data::date::format_day(4);
+    let bound = |raw_units: i128, why: String| Cell::Value(widget_data::Value::partial(widget_data::Fixed::new(raw_units, 5).expect("a figure"), dataset::rows::reason(&why), widget_data::Bound::AtLeast));
+    let follows = taken_up_across_a_load(40);
+    let (written, _) = written_across_a_load(&facts, &raw, &follows, None);
+    assert_eq!(
+        air_losses_taken(&written),
+        bound(1_000_000, format!("May miss anything done while the game was paused at the load on {day}")),
+        "the save carries what the parent read in the hour of the load, so the run is handed that reading and counts every hour an unbroken run would"
+    );
+    let behind = taken_up_across_a_load(39);
+    let (written, _) = written_across_a_load(&facts, &raw, &behind, None);
+    assert_eq!(
+        air_losses_taken(&written),
+        bound(900_000, format!("May miss anything in the hour of the load on {day}, or done while the game was paused there")),
+        "a counter the run reads behind the parent's shows the save was made before the parent read that hour, so the run takes the hour before and says it may miss the hour of the load"
+    );
+    for stop in 4..=7 {
+        let (unbroken, resumed) = written_across_a_load(&facts, &raw, &follows, Some(stop));
+        let (unbroken, resumed) = (unbroken.into_bytes(), resumed.expect("the forms were stopped").into_bytes());
+        assert!(unbroken == resumed, "the forms written after a stop at hour {stop} differ from an unbroken run: {}", where_forms_differ(&unbroken, &resumed));
+    }
 }

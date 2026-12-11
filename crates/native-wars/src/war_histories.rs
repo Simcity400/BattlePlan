@@ -329,7 +329,7 @@ pub(crate) fn opened(ongoing: &[bool]) -> Vec<bool> {
     ongoing.iter().map(|&on| on || !fighting).collect()
 }
 
-fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
+fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
     let Replayed { runs, gaps, first, hour, dark } = replay(slice, hour)?;
     let countries = Labels::of(beside);
     let book = Book::of(beside);
@@ -408,7 +408,7 @@ fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32
             }
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 struct CountryLane {
@@ -420,7 +420,7 @@ struct CountryLane {
     wars: Vec<(String, usize, bool, Run)>,
 }
 
-fn project_countries(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
+fn project_countries(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
     let Replayed { runs, gaps, first, hour, dark } = replay(slice, hour)?;
     let countries = Labels::of(beside);
     let book = Book::of(beside);
@@ -485,15 +485,15 @@ fn project_countries(options: &Options, slice: &Slice, beside: &Beside<'_>, hour
             made.label(book.label(war)).paint(paint).since(since(run.held_before)).until(until(run.unseen));
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn step_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, _gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, _gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     *model = project_wars(options, slice, beside, hour)?;
     Ok(())
 }
 
-fn step_countries(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, _gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step_countries(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, _gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     *model = project_countries(options, slice, beside, hour)?;
     Ok(())
 }

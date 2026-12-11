@@ -19,7 +19,7 @@ const DOCKYARD: MonthTable<'static> = MonthTable {
     table: &MONTH_TOTALS,
     prompt: DOCKYARD_PROMPT,
     measure: "Dockyard IC Spent",
-    unit: Some("IC"),
+    unit: "IC",
     nothing: "No Dockyard Spending",
     none: "{country} spent no dockyard output in these months",
     absent: ABSENT,
@@ -39,20 +39,20 @@ const FACTORY: MonthTable<'static> = MonthTable {
     ..DOCKYARD
 };
 
-fn dockyard(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn dockyard(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     month_bars(&DOCKYARD, options, slice, beside, hour)
 }
 
-fn dockyard_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn dockyard_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     *model = dockyard(options, slice, beside, hour)?;
     Ok(())
 }
 
-fn factory(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn factory(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     month_bars(&FACTORY, options, slice, beside, hour)
 }
 
-fn factory_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn factory_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     *model = factory(options, slice, beside, hour)?;
     Ok(())
 }

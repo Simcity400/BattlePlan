@@ -37,9 +37,9 @@ fn said(words: String) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason(NO_OUTCOME)), TextValue::Known)
 }
 
-pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if !matches!(slice.window.base, Base::History { .. }) {
-        return Err(NOT_HISTORY.to_owned());
+        return Err(NOT_HISTORY.to_owned().into());
     }
     let (tag, labels, country) = resolve_viewer(options, beside)?;
     let chosen_folders = if options.rows(FOLDERS_OPTION.name).is_empty() { None } else { Some(views::choices::any(options, beside, &FOLDERS_OPTION)?) };
@@ -116,26 +116,24 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         if let Some(paint) = paint.filter(|p| !matches!(p, widget_data::model::Paint::Role(_))) {
             named = named.paint(paint);
         }
-        let shown = match r.completed {
-            Some(hour) => said(format_day(hour)),
-            None => said(match live_progress.get(&r.slot) {
-                Some(progress) => format!("{RESEARCHING} \u{b7} {progress}"),
-                None => RESEARCHING.to_owned(),
-            }),
-        };
-        b.row(&r.key)
+        let progress = live_progress.get(&r.slot).filter(|_| r.completed.is_none());
+        let shown = said(r.completed.map_or_else(|| RESEARCHING.to_owned(), format_day));
+        let row = b.row(&r.key)
             .who(who, named)
             .value(slot, whole(i32::try_from(r.slot).unwrap_or(i32::MAX).saturating_add(1)))
             .date(started, whole(r.started))
-            .value(order, whole(r.completed.unwrap_or(i32::MAX)))
-            .text(completed, shown)
-            .value(days, r.days)
+            .value(order, whole(r.completed.unwrap_or(i32::MAX)));
+        let row = match progress {
+            Some(progress) => row.text_note(completed, shown, progress),
+            None => row.text(completed, shown),
+        };
+        row.value(days, r.days)
             .seek(r.started);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TableModel>, _gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TableModel>, _gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     *model = project(options, slice, beside, hour)?;
     Ok(())
 }

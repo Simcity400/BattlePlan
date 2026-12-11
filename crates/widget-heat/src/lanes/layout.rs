@@ -8,6 +8,7 @@ use widget_core::date::{format_day, quarter_of};
 use widget_core::legend_at::{self, LegendAt};
 use widget_core::missing::NOT_RECORDED;
 use widget_core::model::{Cell, RowKey};
+use widget_core::series::Dealt;
 use widget_core::stamp::row_stamp;
 use widget_core::{Art, Ctx, Fact, ListState, Previous, Rows, Shown, TextValue};
 
@@ -223,6 +224,7 @@ pub struct LanesLayout {
     pub window: (usize, usize),
     pub index: Index,
     pub census: Census,
+    pub series: Dealt<Arc<str>>,
     pub legend: Legend,
     pub legend_marks: legend::Placed,
     pub ticks: Vec<Tick>,
@@ -332,16 +334,16 @@ fn fits(v: f32) -> f32 {
 
 pub const ADD: &str = "Add Region";
 
-fn category_sample(c: &crate::scale::Category, cx: &Ctx<'_>) -> Sample {
-    crate::legend::category_colour(c, cx).map_or(Sample::Outline(Color::TRANSPARENT), Sample::Fill)
+fn category_sample(c: &crate::scale::Category, series: &Dealt<Arc<str>>, cx: &Ctx<'_>) -> Sample {
+    crate::legend::category_colour(c, series, cx).map_or(Sample::Outline(Color::TRANSPARENT), Sample::Fill)
 }
 
-fn legend_of(model: &LanesModel, census: &Census, cx: &Ctx<'_>) -> Legend {
+fn legend_of(model: &LanesModel, census: &Census, series: &Dealt<Arc<str>>, cx: &Ctx<'_>) -> Legend {
     let spec = &model.spec.0;
     let entries: Vec<Entry> = spec
         .categories
         .iter()
-        .map(|c| Entry { label: c.label.to_string(), look: category_sample(c, cx), id: Some(c.key.clone()), hidden: widget_core::legend_toggle::is_hidden(&spec.hidden, &c.key) })
+        .map(|c| Entry { label: c.label.to_string(), look: category_sample(c, series, cx), id: Some(c.key.clone()), hidden: widget_core::legend_toggle::is_hidden(&spec.hidden, &c.key) })
         .collect();
     let ends = spec.ends.as_ref().map(|(a, b)| (&**a, &**b));
     let ramp = census.levels.then(|| legend::ramp_key(&census.span, &spec.scale.format, ends));
@@ -405,6 +407,7 @@ struct Frame<'a> {
     next_index: Option<Index>,
     geo: &'a Geo,
     census: &'a Census,
+    series: &'a Dealt<Arc<str>>,
 }
 
 fn wanted_name(model: &LanesModel, flags: bool, cx: &Ctx<'_>) -> f32 {
@@ -440,8 +443,7 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let flags = model.lanes.column(col::ART).is_some_and(|a| model.lanes.rows().iter().any(|r| r.cells[a].art().is_some()));
     let name_w = match size {
         Size::Wide => {
-            let room = plot_area.width() - value_w - st.pad - st.pad - st.plot_keep_width;
-            if room > st.name_width { st.name_width.max(wanted_name(model, flags, cx).min(room)).ceil() } else { st.name_width }
+            widget_core::fit::Spare::beside(plot_area.width(), st.name_width + value_w + st.pad + st.pad, cx.styles.frame.plot_keep_width).grow(st.name_width, Some(wanted_name(model, flags, cx)), plot_area.width())
         }
         Size::Medium => st.name_width_compact,
         Size::Compressed | Size::Tiny => 0.0,
@@ -569,7 +571,7 @@ fn ramp_look(f: &Fact<'_>, census: &Census) -> (TileLook, Shown) {
     }
 }
 
-fn look_of(t: &TileFacts<'_>, hidden: &[Arc<str>], census: &Census, cx: &Ctx<'_>) -> (TileLook, Shown) {
+fn look_of(t: &TileFacts<'_>, hidden: &[Arc<str>], census: &Census, series: &Dealt<Arc<str>>, cx: &Ctx<'_>) -> (TileLook, Shown) {
     if t.hidden(hidden) {
         return (TileLook::Track, Shown::Exact);
     }
@@ -577,14 +579,14 @@ fn look_of(t: &TileFacts<'_>, hidden: &[Arc<str>], census: &Census, cx: &Ctx<'_>
         Said::Figure(f) => ramp_look(f, census),
         Said::Category(c, _) => {
             let look = match c {
-                Some(c) => crate::legend::category_colour(c, cx).map_or(TileLook::Track, TileLook::Fill),
+                Some(c) => crate::legend::category_colour(c, series, cx).map_or(TileLook::Track, TileLook::Fill),
                 None => TileLook::Track,
             };
             (look, Shown::Exact)
         }
         Said::Parts(..) => match t.lead(hidden) {
             Some((Some(c), lead)) if t.whole() => {
-                let colour = c.paint.map_or(cx.ink(cx.styles.heat_lanes.track_ground), |paint| paint.resolve(cx.tokens));
+                let colour = crate::legend::category_colour(c, series, cx).unwrap_or_else(|| cx.ink(cx.styles.heat_lanes.track_ground));
                 let st = &cx.styles.heat_lanes;
                 (TileLook::Fill(colour.with_alpha(st.lead_floor_opacity + (1.0 - st.lead_floor_opacity) * lead)), t.shown())
             }
@@ -677,7 +679,7 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
             continue;
         }
         let t = facts::tile(m, &r.tile);
-        let (look, shown) = look_of(&t, &m.spec.0.hidden, f.census, cx);
+        let (look, shown) = look_of(&t, &m.spec.0.hidden, f.census, f.series, cx);
         let target = LaneTarget::Run(key.clone(), r.start);
         let parts = facts::pieces(m, r);
         if r.end.is_some() {
@@ -786,7 +788,8 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
             said_at(model, &runs, &census, cx)
         })
         .collect();
-    let legend = Legend { open: state.legend_open, ..legend_of(model, &census, cx) };
+    let series = legend::categories(&model.spec.0.categories, cx.tokens);
+    let legend = Legend { open: state.legend_open, ..legend_of(model, &census, &series, cx) };
     let drilled = model.spec.0.drilled();
     let mut geo = geometry(model, body, &legend, &saids, drilled, cx);
     geo.start = axis_start(model, &census);
@@ -824,7 +827,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         None => legend::Placed::default(),
     };
     let next_index = next.map(|n| Index::of(n, None));
-    let frame = Frame { model, next, next_index, geo: &geo, census: &census };
+    let frame = Frame { model, next, next_index, geo: &geo, census: &census, series: &series };
     let mut chrome = Stamp::fresh();
     let mut overlay = Stamp::fresh();
     let mut old: HashMap<RowKey, PlacedLane> = HashMap::new();
@@ -911,6 +914,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         window: (first, end),
         index,
         census,
+        series,
         legend,
         legend_marks,
         ticks,

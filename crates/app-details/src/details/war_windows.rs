@@ -279,7 +279,8 @@ pub fn contributor(source: &dyn Source, subject: &str, hour: i32) -> Result<Tool
     let options = views::Options::of(war_opts, [(war_opts[0].name.to_owned(), OptionValue::Row(Some(Arc::from(war_text))))]).map_err(|why_not| why_not.to_string())?;
     let war = match select_war(&options, &contributions, &beside, hour) {
         Ok(views::Followed::Row(war)) => Ok(war),
-        Ok(views::Followed::Absent(why_not)) | Err(why_not) => Err(why_not),
+        Ok(views::Followed::Absent(why_not)) => Err(why_not),
+        Err(why_not) => Err(why_not.to_string()),
     };
 
     let mut rows = Vec::new();

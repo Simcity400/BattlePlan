@@ -1,6 +1,6 @@
 use scene_marks::{Area, AreaPaint, BandEdges, BandStyle, ClipId, Color, Key, Node, Point, Reach, Rect, RectStyle, Role, ShapedText, Tween};
 use scene_style::RadiusRole;
-use widget_core::art::{art, flag, flag_alone};
+use widget_core::art::{art_alone, flag, flag_alone};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::states::{Nothing, nothing};
 use widget_core::model::RowKey;
@@ -676,7 +676,7 @@ fn markers(l: &ChartLayout, lane_slot: Key, icons: &[Key], cx: &Ctx<'_>, out: &m
         let Some(icon) = &m.icon else { continue };
         out.b.select_slot(*slot);
         let h = f32::midpoint(st.marker_icon, 0.0);
-        out.owned(ChartTarget::Marker(m.key.clone()), reach, |out| art(out, Key::of(("tc", "marker-icon", m.key.as_str())).child("art"), Rect::new(-h, -h, h, h), icon, cx.radius(RadiusRole::Mark), cx));
+        out.owned(ChartTarget::Marker(m.key.clone()), reach, |out| art_alone(out, Key::of(("tc", "marker-icon", m.key.as_str())).child("art"), Rect::new(-h, -h, h, h), icon, cx.radius(RadiusRole::Mark), cx));
     }
 }
 

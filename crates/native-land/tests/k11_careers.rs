@@ -573,11 +573,11 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
 
     assert_eq!(
         run_dossier(40, vec![("leader".into(), OptionValue::Row(Some(Arc::from(two.as_str()))))]).unwrap_err(),
-        "This commander is not serving at this hour"
+        views::choices::not_here(&native_land::leader_choices::COMMANDER_OPTION, "This commander is not serving at this hour")
     );
     assert_eq!(
         run_dossier(25, vec![("leader".into(), OptionValue::Row(Some(Arc::from("999999"))))]).unwrap_err(),
-        "Commander 999999 is not in this recording at this hour, so this view draws nothing"
+        views::choices::chosen_gone(&native_land::leader_choices::COMMANDER_OPTION, false)
     );
 
     let Program::Timeline(tl_prog) = TIMELINE.program else { panic!("timeline is a timeline") };
@@ -865,7 +865,7 @@ fn leader_commands_refuse_an_hour_two_formations_share_one_command_lane_whicheve
     for hour in 2..=5 {
         assert!(high_first.at(hour) == low_first.at(hour), "hour {hour}: the lanes differ with the order storage holds the two formations: {:?} against {:?}", high_first.at(hour), low_first.at(hour));
     }
-    assert!(matches!(&high_first.at(3).dark, Some(dataset::stream::Dark::Blind(why)) if why.contains("lane")), "an hour two formations share a lane is refused by name: {:?}", high_first.at(3));
+    assert!(matches!(&high_first.at(3).dark, Some(dataset::stream::Dark::Blind(why)) if &**why == leader_commands::SHARED_LANE), "an hour two formations share a lane is refused by name: {:?}", high_first.at(3));
     assert!(high_first.at(4).dark.is_none() && high_first.at(4).open.len() == 1, "the hour after, the one formation left is shown: {:?}", high_first.at(4));
 }
 

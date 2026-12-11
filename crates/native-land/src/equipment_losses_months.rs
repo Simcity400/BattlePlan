@@ -10,8 +10,10 @@ use game_model::calendar::month_index;
 use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, TableId};
 use widget_data::{Fixed, Value};
 
-use crate::losses_month_totals::{ARMY_INPUTS, Armies, Carried, Id, MONTH, Mirror, NAME, PART, Rows, SLOT, WHOLE_MONTH, equipment_type_key, unclassified_key, whole_month_key};
+use crate::losses_month_totals::{ARMY_INPUTS, Armies, LOGGING_INPUTS, Carried, Id, MONTH, Mirror, NAME, PART, Rows, SLOT, WHOLE_MONTH, equipment_type_key, unclassified_key, whole_month_key};
 use crate::template;
+
+pub const ITEMS: &str = "Items";
 
 pub const AMOUNT: ColumnSpec = ColumnSpec::new(
     "amount",
@@ -19,7 +21,7 @@ pub const AMOUNT: ColumnSpec = ColumnSpec::new(
     "Equipment the part counts in the month in the chosen ledger across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full, at the recorded five decimals; the month in progress reads at the hour; on a row with an empty part, zero for a month the log held with nothing in the ledger or held nothing for at its last hour (so far while the month runs), or not recorded when the month could not be read",
 )
 .label("Equipment")
-.unit("Items")
+.unit(ITEMS)
 .decimals(5);
 
 pub const COLUMNS: [ColumnSpec; 5] = [SLOT, MONTH, PART, NAME, AMOUNT];
@@ -40,7 +42,7 @@ pub const STACK: ParamSpec = ParamSpec {
 
 pub static EQUIPMENT_LOSSES_MONTHS: Descriptor = Descriptor {
     name: "land.equipment-losses-months",
-    version: 3,
+    version: 4,
     title: "Army equipment ledgers of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month with nothing in the ledger, a month the log holds nothing for, for each slot held in it, or a month that could not be read",
@@ -48,7 +50,7 @@ pub static EQUIPMENT_LOSSES_MONTHS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[LEDGER, STACK],
-    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogMonths is not complete, and for the own ledgers while CombatLogEquipment, CombatLogDropped or SliceReads is not, for the enemy ledger while CombatLogEnemyEquipment is not; a month is not recorded, with its reason, while its country's equipment was not read yet, was written after the country's latest read, or its rows were not kept, or while a kept amount was not recorded; a design whose equipment type the recording does not resolve is counted as unclassified; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; a month the log holds no ledger entry of for a slot held then is zero, so far while the month runs, when the log was read without a break from the month's first day and NGame.COMBAT_LOG_MAX_MONTHS keeps a month past its end, otherwise not recorded with its reason, and not recorded once the month ends with its last hour unread; months before the branch began, and months the log held only in a gap, are not listed",
+    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogMonths is not complete, and for the own ledgers while CombatLogEquipment, CombatLogDropped or SliceReads is not, for the enemy ledger while CombatLogEnemyEquipment is not; a month is not recorded, with its reason, while its country's equipment was not read yet, was written after the country's latest read, or its rows were not kept, or while a kept amount was not recorded; a design whose equipment type the recording does not resolve is counted as unclassified; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; a month the log holds no ledger entry of for a slot held then is zero, so far while the month runs, when the log was read without a break from the month's first day and NGame.COMBAT_LOG_MAX_MONTHS keeps a month past its end, otherwise not recorded with its reason, and not recorded once the month ends with its last hour unread; months before the branch began, and months the log held only in a gap, are not listed; the game writes only a combat a player's country fights in into the combat logs, so a slot that is neither the local player's nor another player's country at an hour the month was read, or at an hour CombatLogState or Players is not complete, has its empty month not recorded and its figures at least what the log held, with that reason",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -66,6 +68,8 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::SliceReads, columns: &["sample_hour"], keyed: false },
         Input { table: TableId::VariantDefinitions, columns: &["equipment_token"], keyed: true },
         Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
+        LOGGING_INPUTS[0],
+        LOGGING_INPUTS[1],
     ],
     stored: Stored::Chain,
     seed: Seed::BranchStart,
@@ -482,6 +486,8 @@ impl Fold for EquipmentMonths {
             self.carried.refuse(None);
             dirty = true;
         }
+        let logged = self.armies.logged(&at.input(12), &at.input(13));
+        dirty |= self.carried.note_logged(at.hour, logged.as_ref(), held.holding());
         if dirty || self.carried.due(at.hour) {
             self.rebuild(held.holding(), &variants, &lexical, at.hour);
         }

@@ -24,7 +24,7 @@ const BETWEEN: OptionSpec = between(&[("touching", "Their Forces With Anyone"), 
 
 pub static READS: &[Read] = &[Read { dataset: &VOLUNTEERS, params: &[] }, LABELS];
 
-fn project(options: &Options, state: &dataset::State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, String> {
+fn project(options: &Options, state: &dataset::State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, views::Blocked> {
     let flows = views::flow::rates(state, COL_DIVISIONS, Some("part:"), NOT_RECORDED)?;
     views::flow::project(&LOOK, &Chosen::of(options), flows, beside, hour, UNIT)
 }
@@ -123,6 +123,6 @@ mod tests {
         assert_eq!(DEFAULT.options.iter().map(|o| o.name).collect::<Vec<_>>(), ["top", "follow", "countries", "between", "legend", "hidden"]);
 
         let refused = State::with_missing(widget_data::model::Table::default(), "Military aid not recorded");
-        assert!(project(&options, &refused, &Population::default(), &beside, 1).is_err_and(|why| why.contains("Military aid not recorded")));
+        assert!(project(&options, &refused, &Population::default(), &beside, 1).is_err_and(|why| why.to_string().contains("Military aid not recorded")));
     }
 }

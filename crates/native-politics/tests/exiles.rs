@@ -293,5 +293,5 @@ fn governments_in_exile_view_shows_host_legitimacy_track_and_manpower_of_cap_sor
     assert_eq!(filtered.rows().key(0).as_str(), "KRR#0");
 
     let bare = State::new(Table::new(vec![Column::new("name", "name")]));
-    assert!(program(&options, &bare, &Population::default(), &Beside::NONE, 10).unwrap_err().contains("Governments in exile"));
+    assert!(program(&options, &bare, &Population::default(), &Beside::NONE, 10).unwrap_err().to_string().contains("Governments in exile"));
 }

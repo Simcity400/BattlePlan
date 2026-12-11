@@ -81,21 +81,21 @@ pub(crate) fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], af
     }
 }
 
-pub(crate) fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<(String, Labels, usize), String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+pub(crate) fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<(String, Labels, usize), views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     match beside.of(HOLDERS.dataset) {
-        None => return Err(NO_HOLDERS.to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
-        Some(Side::Read(state)) if state.missing.is_some() => return Err(state.missing.as_deref().unwrap_or(UNREASONED).to_owned()),
+        None => return Err(NO_HOLDERS.to_owned().into()),
+        Some(Side::Without(why)) => return Err(why.to_string().into()),
+        Some(Side::Read(state)) if state.missing.is_some() => return Err(state.missing.as_deref().unwrap_or(UNREASONED).to_owned().into()),
         Some(Side::Read(_)) => {}
     }
     let labels = Labels::of(beside);
     let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
     let country = match tenancy.countries(tag) {
-        [] => return Err(format!("world.holders holds no country for {tag} up to this hour.")),
+        [] => return Err(views::common::country_absent()),
         [one] => *one,
-        [first, second, ..] => {
-            return Err(format!("More than one country holds {tag} (as {} and {}), so its research cannot be followed as one.", tenancy.id(*first), tenancy.id(*second)));
+        [_, _, ..] => {
+            return Err(views::common::shared_tag());
         }
     };
     Ok((tag.to_owned(), labels, country))
@@ -139,7 +139,7 @@ pub(crate) fn live_slots_for(beside: &Beside<'_>, tag: &str) -> (BTreeSet<u32>, 
         if matches!(cells[status_col].text(), Some(TextValue::Known(t)) if t.as_str() == STATUS_RESEARCHING)
             && let Some(val) = cells[progress_col].value()
             && val.measured().is_some()
-            && let Ok(formatted) = format_value(val, &Format::Progress, &FormatOptions::default())
+            && let Ok(formatted) = format_value(val, &Format::RecordedPercent(crate::slots::PROGRESS_GAME_DECIMALS), &FormatOptions::default())
         {
             progress_by_slot.insert(slot_index, formatted.drawn);
         }
@@ -271,7 +271,7 @@ fn saved_days(raw: i64) -> String {
 }
 
 fn progress_text(thousandths: i64) -> TextValue {
-    match Fixed::from_i64(thousandths, 3).ok().and_then(|pct| format_value(&Value::known(pct), &Format::Progress, &FormatOptions::default()).ok()) {
+    match Fixed::from_i64(thousandths, 3).ok().and_then(|pct| format_value(&Value::known(pct), &Format::RecordedPercent(crate::slots::PROGRESS_GAME_DECIMALS), &FormatOptions::default()).ok()) {
         Some(formatted) => known(&formatted.drawn),
         None => TextValue::NotRecorded(reason(PROGRESS_UNREAD)),
     }
@@ -438,9 +438,9 @@ fn blank_of(first: i32, hour: i32, open: &[ClippedRun], every: &[(i32, i32)], ho
     }
 }
 
-pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
+pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
     if !matches!(slice.window.base, Base::History { .. }) {
-        return Err(NOT_HISTORY.to_owned());
+        return Err(NOT_HISTORY.to_owned().into());
     }
     let (tag, labels, country) = resolve_viewer(options, beside)?;
     let chosen_folders = if options.rows(FOLDERS_OPTION.name).is_empty() {
@@ -637,10 +637,10 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         }
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let first = slice.window.first;
     let target = hour.min(slice.through).max(first);
     let base = model.hour;
@@ -669,7 +669,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         });
     if quiet {
         let delta = TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() };
-        return model.apply(&delta).map_err(|e| e.to_string());
+        return model.apply(&delta).map_err(views::not_built);
     }
     *model = project(options, slice, beside, target)?;
     Ok(())
@@ -872,7 +872,7 @@ mod tests {
         let beside = Beside::new(DEFAULT.beside(), &sides);
 
         let none = DEFAULT.options([]).unwrap();
-        assert_eq!(project(&none, &Slice { window: Arc::clone(&window), through: 20 }, &beside, 20).unwrap_err(), CHOOSE);
+        assert_eq!(project(&none, &Slice { window: Arc::clone(&window), through: 20 }, &beside, 20).unwrap_err(), views::common::choose_country());
 
         let opts = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
         let model = project(&opts, &Slice { window: Arc::clone(&window), through: 20 }, &beside, 20).unwrap();
@@ -897,7 +897,8 @@ mod tests {
         assert_eq!(fact(&model, coil, READ), Some(format_day(15)), "a reading shows the date it was read, before the run it describes");
         assert!(fact(&model, coil_later, PROGRESS).is_some_and(|p| p.ends_with('%')), "the latest reading is the run's progress fact");
         let sub = |m: &TimelineModel, lane: &str| m.lanes.position(&RowKey::from(lane)).and_then(|i| m.lanes.rows()[i].cells[widget_models::timeline::L::Sub.at()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()));
-        let live = format_value(&Value::known(Fixed::from_i64(42_500, 3).unwrap()), &Format::Progress, &FormatOptions::default()).unwrap().drawn;
+        let live = format_value(&Value::known(Fixed::from_i64(42_500, 3).unwrap()), &Format::RecordedPercent(crate::slots::PROGRESS_GAME_DECIMALS), &FormatOptions::default()).unwrap().drawn;
+        assert_eq!(live, "42.5%", "research progress shows the game's one decimal in every research widget");
         assert_eq!(sub(&model, "slot:1"), Some(format!("Coil Lattice \u{b7} {live}")), "a researching slot's second line is the technology and the slots table's own progress");
         assert_eq!(sub(&model, "slot:0").as_deref(), Some(IDLE), "an open slot researching nothing is idle");
         assert_eq!(fact(&model, relay, PROGRESS), None, "a completed run gives no progress");
@@ -955,7 +956,10 @@ mod tests {
         let completed = table.column("completed").unwrap();
         let shown: Vec<String> = (0..table.len())
             .map(|row| match rows.cell(row, completed) {
-                widget_models::table::TableCell::Text(text, _) => text.text().map(|t| t.as_str().to_owned()).unwrap_or_default(),
+                widget_models::table::TableCell::Text(text, note) => {
+                    let text = text.text().map(|t| t.as_str().to_owned()).unwrap_or_default();
+                    note.as_ref().map_or_else(|| text.clone(), |note| format!("{text} \u{b7} {}", note.as_str()))
+                }
                 other => format!("{other:?}"),
             })
             .collect();

@@ -490,8 +490,8 @@ fn the_occupation_mix_draws_one_countrys_resistance_and_compliance_named_by_part
     let project = |options: &views::Options, hour: i32| (stepping.project)(options, &read, &beside, hour);
     let looks = |model: &widget_models::time_chart::TimeChartModel| model.keys().map(|k| (k.as_str().to_owned(), model.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), model.role(k))).collect::<Vec<_>>();
     assert!(view.unbound(&options(None, "resistance")).is_some(), "with no country chosen the view asks for one");
-    assert!(project(&options(None, "resistance"), 7).is_err_and(|why| why.contains("no country is chosen")));
-    assert!(project(&options(Some("KZZ"), "resistance"), 7).is_err_and(|why| why.contains("holds no country KZZ")), "a country the labels do not hold is named, never another country's lines");
+    assert!(project(&options(None, "resistance"), 7).is_err_and(|why| why.to_string().contains("no country is chosen")));
+    assert!(project(&options(Some("KZZ"), "resistance"), 7).is_err_and(|why| why.to_string().contains("holds no country KZZ")), "a country the labels do not hold is named, never another country's lines");
     let resisted = project(&options(Some("KBB"), "resistance"), 7).unwrap();
     assert_eq!(looks(&resisted), [(line(RESISTED), Some("Average Resistance".to_owned()), Role::Primary)], "by default the chosen country's resistance, named by its part");
     assert_eq!(measured(&resisted, &line(RESISTED), 7), Some(Fixed::new(1_000_000, 5).unwrap()));
