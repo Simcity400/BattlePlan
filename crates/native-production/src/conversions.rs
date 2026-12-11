@@ -50,7 +50,7 @@ const OUTPUT: usize = ARCHETYPES + 1;
 const SOURCES: usize = ARCHETYPES + 2;
 const LINES: usize = ARCHETYPES + 3;
 
-const OUTPUT_FIELDS: [&str; 8] = ["country", "variant", "units", "since_hour", "exact", "spent_raw", "purpose", "ended"];
+const OUTPUT_FIELDS: [&str; 9] = ["country", "variant", "units", "since_hour", "exact", "spent_raw", "purpose", "ended", "observed_since_creation"];
 const SOURCE_FIELDS: [&str; 3] = ["source", "state", "latest_hour"];
 
 pub static DATASET: Dataset = Dataset {
@@ -88,6 +88,7 @@ pub const ENDED: &str = "The line has ended";
 pub const EARLIER: &str = "Shown on the line's current source";
 pub const NO_ROW: &str = "This conversion's output was not recorded";
 pub const MISSED_AT_LOAD: &str = "Conversions in hours the recording missed at a load are not counted";
+pub const SOURCES_PREDATE: &str = "This part of the recording was made before BattlePlan recorded which design a conversion was made from";
 const TOO_LARGE: &str = "The figure is too large to show";
 const TYPE_MISSING: &str = "Equipment type not recorded";
 const TYPE_UNNAMED: &str = "This equipment type's name was not recorded";
@@ -150,6 +151,7 @@ struct Run {
     latest: i32,
     ended: bool,
     missed: bool,
+    whole: bool,
 }
 
 fn put_run(run: &Run, w: &mut Writer) {
@@ -165,6 +167,7 @@ fn put_run(run: &Run, w: &mut Writer) {
     w.i64(i64::from(run.latest));
     w.bool(run.ended);
     w.bool(run.missed);
+    w.bool(run.whole);
 }
 
 fn run_of(r: &mut Reader<'_>) -> Result<Run, CodecError> {
@@ -174,7 +177,7 @@ fn run_of(r: &mut Reader<'_>) -> Result<Run, CodecError> {
     let source = Source::of(r.u8()?, r.u64()?)?;
     let unread = r.opt(|r| r.str())?;
     let latest = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
-    Ok(Run { country, target, units, spent, exact, source, unread, latest, ended: r.bool()?, missed: r.bool()? })
+    Ok(Run { country, target, units, spent, exact, source, unread, latest, ended: r.bool()?, missed: r.bool()?, whole: r.bool()? })
 }
 
 #[derive(Default)]
@@ -185,6 +188,7 @@ struct Sum {
     since: i32,
     ended: bool,
     missed: bool,
+    whole: bool,
     unread: Option<Arc<str>>,
 }
 
@@ -199,6 +203,7 @@ struct Cols {
     spent: usize,
     purpose: usize,
     ended: usize,
+    observed: usize,
     source: usize,
     state: usize,
     latest: usize,
@@ -214,7 +219,7 @@ pub struct Conversions {
     keyed: Keyed,
     named: HashMap<NameKey, Vec<Cell>>,
     cols: Cols,
-    first_hour: Option<i32>,
+    game_start: Option<i32>,
     stale: Option<String>,
     refused: bool,
     told: Scalars,
@@ -285,6 +290,7 @@ impl Conversions {
             _ => Column::new(spec.key, spec.label),
         });
         Self {
+            game_start: definitions.game_start().ok(),
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             names,
             definitions,
@@ -303,12 +309,12 @@ impl Conversions {
                 spent: c(TableId::ProductionLineOutput, "spent_raw"),
                 purpose: c(TableId::ProductionLineOutput, "purpose"),
                 ended: c(TableId::ProductionLineOutput, "ended"),
+                observed: c(TableId::ProductionLineOutput, "observed_since_creation"),
                 source: c(TableId::ProductionLineConversions, "source"),
                 state: c(TableId::ProductionLineConversions, "state"),
                 latest: c(TableId::ProductionLineConversions, "latest_hour"),
                 active: c(TableId::ProductionLines, "active_factories"),
             },
-            first_hour: None,
             stale: None,
             refused: false,
             told: Scalars::default(),
@@ -317,7 +323,6 @@ impl Conversions {
 
     fn scalars(&self) -> Vec<u8> {
         handover::bytes(|w| {
-            w.opt(&self.first_hour, |w, hour| w.i64(i64::from(*hour)));
             w.opt(&self.stale, |w, why| w.str(why));
             w.bool(self.refused);
         })
@@ -335,7 +340,7 @@ impl Conversions {
             return;
         }
         self.stale = None;
-        let unread: Option<Arc<str>> = (!sources.complete()).then(|| Arc::from(sources.refusal()));
+        let unread: Option<Arc<str>> = (!sources.complete()).then(|| Arc::from(if sources.never_recorded() { SOURCES_PREDATE.to_owned() } else { sources.refusal() }));
         let c = &self.cols;
         let mut read = Vec::new();
         for (row, key) in output.rows() {
@@ -355,6 +360,7 @@ impl Conversions {
             };
             let latest = found.and_then(|slot| sources.number(c.latest, slot)).and_then(|h| i32::try_from(h).ok()).unwrap_or(since);
             let missed = self.runs.get(&(since, line, ordinal)).is_some_and(|run| run.missed);
+            let whole = self.game_start.is_some_and(|start| since <= start) || output.number(c.observed, row).is_some_and(|v| v != 0);
             let run = Run {
                 country: output.number(c.country, row).map_or(0, |v| v as u32),
                 target: output.number(c.variant, row).map_or(0, |v| v as u64),
@@ -366,6 +372,7 @@ impl Conversions {
                 latest,
                 ended: output.number(c.ended, row).is_some_and(|v| v != 0),
                 missed,
+                whole,
             };
             read.push(((since, line, ordinal), run));
         }
@@ -379,7 +386,6 @@ impl Conversions {
     fn rebuild(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
         let (lexical, archetypes, lines) = (at.input(LEXICAL), at.input(ARCHETYPES), at.input(LINES));
-        let first = self.first_hour.unwrap_or(at.hour);
         let mut sums: BTreeMap<(u32, u64, u64, Source), Sum> = BTreeMap::new();
         let mut current: BTreeMap<u64, (i32, Source)> = BTreeMap::new();
         let mut unplaced: BTreeSet<u64> = BTreeSet::new();
@@ -388,11 +394,13 @@ impl Conversions {
                 unplaced.insert(line);
                 continue;
             };
-            let sum = sums.entry((slot, run.target, line, run.source)).or_insert_with(|| Sum { units: Some(0), spent: Some(0), exact: true, since, ..Sum::default() });
+            let sum = sums.entry((slot, run.target, line, run.source)).or_insert_with(|| Sum { units: Some(0), spent: Some(0), exact: true, since, whole: run.whole, ..Sum::default() });
             sum.units = sum.units.zip(run.units).map(|(total, units)| total + i128::from(units));
             sum.spent = sum.spent.zip(run.spent).map(|(total, spent)| total + i128::from(spent));
             sum.exact &= run.exact;
-            sum.since = sum.since.min(since);
+            if since < sum.since {
+                (sum.since, sum.whole) = (since, run.whole);
+            }
             sum.ended = run.ended;
             sum.missed |= run.missed;
             sum.unread = sum.unread.take().or_else(|| run.unread.clone());
@@ -413,7 +421,7 @@ impl Conversions {
             let name_key = NameKey::List(vec![to, from_key(source, design, sum.unread.as_deref()), type_key(&lexical, self.cols.literal, archetype)]);
             let partial = |value: Value| match value {
                 Value::Known(fixed) if sum.missed => Value::partial(fixed.get(), reason(MISSED_AT_LOAD), Bound::AtLeast),
-                Value::Known(fixed) if sum.since > first => Value::partial(fixed.get(), reason(&counted_since(sum.since)), Bound::AtLeast),
+                Value::Known(fixed) if !sum.whole => Value::partial(fixed.get(), reason(&counted_since(sum.since)), Bound::AtLeast),
                 value => value,
             };
             let spent = sum.spent.map_or_else(|| Value::NotRecorded(reason(NO_SPENDING)), |raw| partial(ic(raw)));
@@ -477,7 +485,6 @@ fn counted_since(hour: i32) -> String {
 
 impl Fold for Conversions {
     fn hour(&mut self, at: &Hour<'_>) {
-        self.first_hour.get_or_insert(at.hour);
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
         let changed = self.designs.changes(at, held);
@@ -565,12 +572,7 @@ impl Fold for Conversions {
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the conversions' loose fields are not one record".to_owned());
         };
-        let (first_hour, stale, refused) = handover::read("conversions' fields", bytes, |r| {
-            let first = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
-            let stale = r.opt(|r| Ok(r.str()?.to_string()))?;
-            Ok((first, stale, r.bool()?))
-        })?;
-        self.first_hour = first_hour;
+        let (stale, refused) = handover::read("conversions' fields", bytes, |r| Ok((r.opt(|r| Ok(r.str()?.to_string()))?, r.bool()?)))?;
         self.stale = stale;
         self.refused = refused;
         self.told.import();

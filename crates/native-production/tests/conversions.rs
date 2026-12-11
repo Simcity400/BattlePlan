@@ -36,6 +36,7 @@ fn output(line: u64, ordinal: u32, units: i64, spent: i64, ended: bool) -> Produ
         variant: NEW,
         units,
         exact: true,
+        observed_since_creation: true,
         ended,
         spent_raw: Recorded::Value(Some(spent)),
         purpose: Recorded::Value(OutputPurpose::Converted.raw()),
@@ -140,7 +141,7 @@ fn a_recording_without_conversion_sources_shows_one_unread_row_per_line() {
     let h3 = &by_hour[&3];
     assert_eq!(h3.missing, None);
     let unread = "KRR#0/t7/v1003/l501/unread";
-    assert!(why(cell(h3, unread, "from")).is_some_and(|why| why.ends_with("at this hour")), "{:?}", cell(h3, unread, "from"));
+    assert_eq!(why(cell(h3, unread, "from")), Some(conversions::SOURCES_PREDATE), "a recording made before the sources were recorded says so in the player's words");
     assert_eq!(cell(h3, unread, "ic"), &ic(400_000), "the line's whole Converted IC, not split by source");
     assert!(h3.table.position(&RowKey::from(FROM_OLD)).is_none());
 }
@@ -187,7 +188,7 @@ fn loaded(missed: bool) -> Campaign {
         let design = |id, name: &str| VariantDefinitionRow { id, equipment_token: TANKS, archetype_token: TANKS, creator_link: KRR, display_name: name.as_bytes().to_vec(), ..Default::default() };
         snapshot(s, TableId::VariantDefinitions, &[design(OLD, "Zeqq Tank Mk1"), design(NEW, "Zeqq Tank Mk2")]);
         snapshot(s, TableId::ProductionLines, &[ProductionLineRow { handle: 501, country: KRR, variant: NEW, active_factories: 5, ..Default::default() }]);
-        let (since, hour) = (if run == 0 { 0 } else { 5 }, i64::from(ordinal));
+        let (since, hour) = (if run == 0 { 1 } else { 5 }, i64::from(ordinal));
         snapshot(s, TableId::ProductionLineOutput, &[ProductionLineOutputRow { since_hour: since, ..output(501, 0, hour + 1, 100_000 * (hour + 1), false) }]);
         snapshot(s, TableId::ProductionLineConversions, &[source(501, 0, Some(OLD), since + ordinal as i32)]);
     });
@@ -199,7 +200,7 @@ fn loaded(missed: bool) -> Campaign {
 fn a_line_converting_across_a_load_counts_on_and_is_at_least_what_was_recorded_when_the_load_missed_hours() {
     let key = "KRR#0/t7/v1003/l501/v1001";
     let whole = states(&loaded(false), Registration::Chain(&conversions::DATASET), &instance());
-    assert_eq!(cell(&whole[&7], key, "units"), &Cell::Value(Value::known(Fixed::integer(8))), "the units before the load are kept and the new run's are added");
+    assert_eq!(cell(&whole[&7], key, "units"), &Cell::Value(Value::known(Fixed::integer(8))), "a line counted from its creation an hour after the recording began misses nothing, the units before the load are kept and the new run's are added");
     assert_eq!(cell(&whole[&7], key, "ic"), &ic(800_000));
     let missed = states(&loaded(true), Registration::Chain(&conversions::DATASET), &instance());
     let at_least = |raw: i128, scale: u8| Cell::Value(Value::partial(Fixed::new(raw, scale).unwrap(), dataset::rows::reason(conversions::MISSED_AT_LOAD), Bound::AtLeast));

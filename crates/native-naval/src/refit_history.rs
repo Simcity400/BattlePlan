@@ -51,7 +51,7 @@ const ON_LINE: usize = ARCHETYPES + 4;
 const MODELS: usize = ARCHETYPES + 5;
 
 const LINE_FIELDS: [&str; 3] = ["country", "variant", "active_factories"];
-const OUTPUT_FIELDS: [&str; 8] = ["country", "variant", "units", "since_hour", "exact", "spent_raw", "purpose", "ended"];
+const OUTPUT_FIELDS: [&str; 9] = ["country", "variant", "units", "since_hour", "exact", "spent_raw", "purpose", "ended", "observed_since_creation"];
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &REFIT_HISTORY,
@@ -110,6 +110,7 @@ struct Run {
     units: Option<i64>,
     spent: Option<i64>,
     exact: bool,
+    whole: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -136,6 +137,7 @@ fn put_line(line: &Line, w: &mut Writer) {
         w.opt(&run.units, |w, v| w.i64(*v));
         w.opt(&run.spent, |w, v| w.i64(*v));
         w.bool(run.exact);
+        w.bool(run.whole);
     });
     let sources: Vec<(&u64, &BTreeSet<u64>)> = line.sources.iter().collect();
     w.list(&sources, |w, (design, ships)| {
@@ -153,7 +155,7 @@ fn line_of(r: &mut Reader<'_>) -> Result<Line, CodecError> {
     let runs = r.list(|r| {
         let since = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
         let ordinal = narrow(r.u64()?)?;
-        Ok(((since, ordinal), Run { units: r.opt(|r| r.i64())?, spent: r.opt(|r| r.i64())?, exact: r.bool()? }))
+        Ok(((since, ordinal), Run { units: r.opt(|r| r.i64())?, spent: r.opt(|r| r.i64())?, exact: r.bool()?, whole: r.bool()? }))
     })?;
     let sources = r.list(|r| Ok((r.u64()?, r.list(|r| r.u64())?.into_iter().collect::<BTreeSet<u64>>())))?;
     Ok(Line { country, target, live, missed, dockyards, runs: runs.into_iter().collect(), sources: sources.into_iter().collect() })
@@ -172,6 +174,7 @@ struct Cols {
     exact: usize,
     spent: usize,
     purpose: usize,
+    observed: usize,
     line: usize,
     model: usize,
 }
@@ -185,7 +188,7 @@ pub struct RefitHistory {
     keyed: Keyed,
     named: HashMap<NameKey, Vec<Cell>>,
     cols: Cols,
-    first_hour: Option<i32>,
+    game_start: Option<i32>,
     stale: Vec<String>,
     refused: bool,
     told: Scalars,
@@ -269,6 +272,7 @@ impl RefitHistory {
             _ => Column::new(spec.key, spec.label),
         });
         Self {
+            game_start: definitions.game_start().ok(),
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             names,
             definitions,
@@ -289,10 +293,10 @@ impl RefitHistory {
                 exact: c(TableId::ProductionLineOutput, "exact"),
                 spent: c(TableId::ProductionLineOutput, "spent_raw"),
                 purpose: c(TableId::ProductionLineOutput, "purpose"),
+                observed: c(TableId::ProductionLineOutput, "observed_since_creation"),
                 line: c(TableId::NavalRefitShips, "line"),
                 model: c(TableId::ShipModels, "variant"),
             },
-            first_hour: None,
             stale: Vec::new(),
             refused: false,
             told: Scalars::default(),
@@ -301,7 +305,6 @@ impl RefitHistory {
 
     fn scalars(&self) -> Vec<u8> {
         handover::bytes(|w| {
-            w.opt(&self.first_hour, |w, hour| w.i64(i64::from(*hour)));
             w.list(&self.stale, |w, why| w.str(why));
             w.bool(self.refused);
         })
@@ -361,7 +364,8 @@ impl RefitHistory {
                 if line.target == 0 {
                     line.target = output.number(c.out_variant, row).map_or(0, |v| v as u64);
                 }
-                line.runs.insert((since, key as u32), Run { units: output.number(c.units, row), spent: output.number(c.spent, row), exact: output.number(c.exact, row).is_some_and(|v| v != 0) });
+                let whole = self.game_start.is_some_and(|start| since <= start) || output.number(c.observed, row).is_some_and(|v| v != 0);
+                line.runs.insert((since, key as u32), Run { units: output.number(c.units, row), spent: output.number(c.spent, row), exact: output.number(c.exact, row).is_some_and(|v| v != 0), whole });
                 updates.push((handle, line));
             }
         } else {
@@ -400,7 +404,6 @@ impl RefitHistory {
     fn rebuild(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
         let (lexical, archetypes) = (at.input(LEXICAL), at.input(ARCHETYPES));
-        let first = self.first_hour.unwrap_or(at.hour);
         let mut unplaced = 0_u32;
         let mut rows: Vec<((u64, u64), RowKey, Vec<Cell>, NameKey)> = Vec::new();
         let held: Vec<(u64, Line)> = self.lines.iter().map(|(&handle, line)| (handle, line.clone())).collect();
@@ -417,10 +420,13 @@ impl RefitHistory {
             let archetype = archetypes.find(u128::from(line.target)).and_then(|row| archetypes.number(self.cols.archetype, row)).and_then(|t| u32::try_from(t).ok()).unwrap_or(0);
             let kind = type_key(&lexical, self.cols.literal, archetype);
             let (_, to) = self.designs.design_keyed(at, holders, line.target);
-            let since = line.runs.keys().map(|&(since, _)| since).min().unwrap_or(first);
+            let since = line.runs.iter().next().filter(|(_, run)| !run.whole).map(|(&(since, _), _)| since);
             let partial = |value: Value| match value {
                 Value::Known(fixed) if line.missed => Value::partial(fixed.get(), reason(MISSED_AT_LOAD), Bound::AtLeast),
-                Value::Known(fixed) if since > first => Value::partial(fixed.get(), reason(&counted_since(since)), Bound::AtLeast),
+                Value::Known(fixed) => match since {
+                    Some(since) => Value::partial(fixed.get(), reason(&counted_since(since)), Bound::AtLeast),
+                    None => Value::Known(fixed),
+                },
                 value => value,
             };
             let spent = line.runs.values().try_fold(0_i128, |total, run| run.spent.map(|spent| total + i128::from(spent)));
@@ -493,7 +499,6 @@ impl RefitHistory {
 
 impl Fold for RefitHistory {
     fn hour(&mut self, at: &Hour<'_>) {
-        self.first_hour.get_or_insert(at.hour);
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
         let changed = self.designs.changes(at, held);
@@ -581,12 +586,7 @@ impl Fold for RefitHistory {
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the refit history's loose fields are not one record".to_owned());
         };
-        let (first_hour, stale, refused) = handover::read("refit history's fields", bytes, |r| {
-            let first = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
-            let stale = r.list(|r| Ok(r.str()?.to_string()))?;
-            Ok((first, stale, r.bool()?))
-        })?;
-        self.first_hour = first_hour;
+        let (stale, refused) = handover::read("refit history's fields", bytes, |r| Ok((r.list(|r| Ok(r.str()?.to_string()))?, r.bool()?)))?;
         self.stale = stale;
         self.refused = refused;
         self.told.import();
