@@ -409,9 +409,22 @@ fn topped(model: &TableModel, state: &TableState) -> bool {
     state.top.or(model.spec().top).is_some()
 }
 
+fn partial_reasons(cell: &TableCell) -> Vec<&widget_core::Reason> {
+    match cell {
+        TableCell::Text(widget_core::TextValue::Partial { reason, .. }, _) => vec![reason],
+        _ => cell
+            .shown_values()
+            .filter_map(|v| match v {
+                widget_core::Value::Partial { reason, .. } => Some(reason),
+                _ => None,
+            })
+            .collect(),
+    }
+}
+
 fn part_of_rows(model: &TableModel, rows: impl Iterator<Item = usize>) -> Option<Arc<str>> {
     let store = &model.rows;
-    widget_core::frame::part_not_recorded(rows.flat_map(|r| store.cells(r).iter().flat_map(TableCell::shown_values)))
+    widget_core::frame::part_reasons(rows.flat_map(|r| store.cells(r).iter().flat_map(partial_reasons)))
 }
 
 fn dash_of_rows(model: &TableModel, rows: impl Iterator<Item = usize>) -> Option<Arc<str>> {

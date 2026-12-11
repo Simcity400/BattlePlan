@@ -30,7 +30,7 @@ pub const RANGES: ColumnSpec = ColumnSpec::new("ranges", CellKind::Text, "Author
 
 pub static POWER_BALANCE: Descriptor = Descriptor {
     name: "politics.power-balance",
-    version: 2,
+    version: 3,
     title: "Balance of power by country",
     shape: Shape::Table,
     key: "Table rows are keyed by #<part> (one row per active power balance token with its localised name, side names, axis bounds and authored ranges from the recording's content); the series is keyed by (slot << 32) | part where slot is the holder slot and part is the balance token's deterministic hash (0 for unnamed/invalid or unresolved records)",

@@ -27,7 +27,7 @@ pub const CONTINUOUS: i64 = 2;
 
 pub static FOCUS: Descriptor = Descriptor {
     name: "politics.focus",
-    version: 3,
+    version: 4,
     title: "National focus",
     shape: Shape::Table,
     key: "The holder's TAG#slot, then /current for the focus in progress (or the continuous focus, or none) and /done/<ordinal> for each completed focus in the order the recording lists them; a country with no focus row has no rows",

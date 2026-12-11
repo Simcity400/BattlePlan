@@ -81,11 +81,16 @@ pub struct Foot {
 }
 
 pub fn part_not_recorded<'a>(shown: impl IntoIterator<Item = &'a crate::Value>) -> Option<std::sync::Arc<str>> {
+    part_reasons(shown.into_iter().filter_map(|value| match value {
+        crate::Value::Partial { reason, .. } => Some(reason),
+        _ => None,
+    }))
+}
+
+pub fn part_reasons<'a>(met: impl IntoIterator<Item = &'a crate::Reason>) -> Option<std::sync::Arc<str>> {
     let mut reasons: Vec<&crate::Reason> = Vec::new();
-    for value in shown {
-        if let crate::Value::Partial { reason, .. } = value
-            && !reasons.contains(&reason)
-        {
+    for reason in met {
+        if !reasons.contains(&reason) {
             reasons.push(reason);
         }
     }

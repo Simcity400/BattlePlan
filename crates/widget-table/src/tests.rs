@@ -973,6 +973,12 @@ fn a_table_says_part_not_recorded_for_the_rows_it_shows_and_not_for_those_its_to
     assert_eq!(TableFamily::not_recorded(&table(known(1), dash(), None)).as_deref(), Some(unread), "a dash in a row is keyed in the foot with its reason");
     assert_eq!(TableFamily::not_recorded(&table(dash(), dash(), None)), None, "a column of dashes is said by its own foot words, never keyed again");
     assert_eq!(TableFamily::not_recorded(&table(known(1), bound(2), None)), None, "a lower bound is no dash");
+    let unread_part = "The country this decision names was not recorded";
+    let mut t = TableBuilder::log(1, None);
+    let decision = t.text("decision", "Decision").id();
+    t.row("d1").text(decision, TextValue::Partial { text: Text::new("Eliminate \u{2039}adjective\u{203a} Guerrillas").unwrap(), reason: reason(unread_part), bound: Bound::Partial });
+    let decisions = t.build().unwrap().into_model();
+    assert_eq!(TableFamily::part_not_recorded(&decisions).as_deref(), Some(unread_part), "a text read in part is said in the foot like a figure read in part");
     let left_out = table(known(1), bound(2), Some(1));
     assert_eq!(TableFamily::part_not_recorded(&left_out), None, "a top is applied as the table is laid out");
     assert_eq!(decided(&left_out), Some(None), "so the rows it keeps decide: the lower bound it leaves out is not said");

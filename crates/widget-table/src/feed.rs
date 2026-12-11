@@ -406,11 +406,16 @@ fn chosen_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f
     let tick = st.feed_tick;
     pen.icon(Rect::from_size(x.round(), (top + f32::midpoint(height, -tick)).round(), tick, tick), Icon::Check, pen.cx.ink(st.accent_mark));
     let tx = x + tick + f32::midpoint(st.feed_part_gap, 0.0);
-    let t = pen.cx.fit_label(&words(chosen), TypeRole::Label, (room - tick - f32::midpoint(st.feed_part_gap, 0.0)).max(0.0));
+    let dot = partial(chosen).map_or(0.0, |_| pen.cx.styles.card.partial_dot + pen.cx.styles.card.partial_dot_gap);
+    let t = pen.cx.fit_label(&words(chosen), TypeRole::Label, (room - tick - f32::midpoint(st.feed_part_gap, 0.0) - dot).max(0.0));
     let (w, cut) = (t.width, t.truncated);
     pen.text(tx, top, height, t, pen.cx.ink(st.secondary_ink));
-    if cut {
-        pen.areas.push((TableTarget::Cell(m.key.clone(), Arc::from(key::CHOSEN)), Rect::new(tx, top, tx + w, top + height)));
+    let mut end = tx + w;
+    if dot > 0.0 {
+        end += pen.dot(end, top, height);
+    }
+    if cut || dot > 0.0 {
+        pen.areas.push((TableTarget::Cell(m.key.clone(), Arc::from(key::CHOSEN)), Rect::new(tx, top, end, top + height)));
     }
 }
 
@@ -593,7 +598,9 @@ pub fn tooltip(model: &TableModel, target: &TableTarget, anchor: Rect) -> Option
         return Some(Tooltip::new(words(&title), None, rows, anchor));
     }
     if &**column == key::CHOSEN {
-        return Some(Tooltip::new(words(m.chosen?), None, Vec::new(), anchor));
+        let chosen = m.chosen?;
+        let rows = partial(chosen).map(|why| vec![TipRow::new("Partial", TipValue::Text(why.to_owned()))]).unwrap_or_default();
+        return Some(Tooltip::new(words(chosen), None, rows, anchor));
     }
     None
 }
