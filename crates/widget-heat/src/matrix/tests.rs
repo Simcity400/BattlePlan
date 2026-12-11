@@ -1139,7 +1139,7 @@ fn a_legend_entry_hides_its_colour_band_so_its_cells_draw_empty() {
     let p = panel_of(build(&[]), (900.0, 420.0), &cx);
     let l = p.layout().unwrap();
     let look = |l: &MatrixLayout, c: &str| l.placed(&RowKey::from("A")).unwrap().cells.iter().find(|x| &*x.column == c).unwrap().look;
-    let top = crate::legend::category_colour(&Category::on_ramp("broken", "Broken", crate::Ramp::Sequential, Fixed::integer(1)), &cx);
+    let top = crate::legend::category_colour(&Category::on_ramp("broken", "Broken", crate::Ramp::Sequential, Fixed::integer(1)), &widget_core::series::Dealt::default(), &cx);
     assert_eq!(Some(look(l, "B")), top.map(CellLook::Fill), "Broken is the top of the ramp, drawn as one colour that clears the mark floor");
     let (rect, id, _) = l.legend_marks.hits.iter().find(|h| &*h.1 == "broken").cloned().expect("the Broken key is a toggle");
     let at = Point::new(f32::midpoint(rect.x0, rect.x1), f32::midpoint(rect.y0, rect.y1));
