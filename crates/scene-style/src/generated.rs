@@ -1058,9 +1058,9 @@ pub(crate) const GATE: GateDesign = GateDesign {
     pairings: &[
         Pairing { name: "frame.summaryInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "frame.titleInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
-        Pairing { name: "frame.chipInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::HeaderChip, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::HeaderChipHover, 1.0)])], opacity: 1.0 },
+        Pairing { name: "frame.chipInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::HeaderChip, 1.0)])], opacity: 1.0 },
         Pairing { name: "frame.chipHeldInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::HeaderChipHover, 1.0)])], opacity: 1.0 },
-        Pairing { name: "frame.viewMenuInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::HeaderChip, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::HeaderChipHover, 1.0)])], opacity: 1.0 },
+        Pairing { name: "frame.chipLiftedInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::HeaderChipHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "frame.gripMark", ink: Ink::Role(ColourRole::TextSecondary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "frame.menuMark", ink: Ink::Role(ColourRole::TextSecondary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "frame.menuHoverMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::LensHoverGlow, 1.0)])], opacity: 1.0 },
@@ -2463,7 +2463,7 @@ pub struct FrameStyle {
     pub menu_hover_band: ColourRole,
     pub chip_ink: ColourRole,
     pub chip_held_ink: ColourRole,
-    pub view_menu_ink: ColourRole,
+    pub chip_lifted_ink: ColourRole,
     pub grip_mark: ColourRole,
     pub menu_mark: ColourRole,
     pub menu_hover_mark: ColourRole,
@@ -2555,6 +2555,7 @@ pub struct FrameStyle {
     pub show_icon: bool,
     pub show_header_rule: bool,
     pub show_live_pulse: bool,
+    pub show_resting_chip_plate: bool,
     pub controls_order: FrameControlsOrder,
 }
 
@@ -2623,9 +2624,9 @@ impl FrameStyle {
         chip_hover_band: ColourRole::HeaderChipHover,
         grip_hover_band: ColourRole::FillControl,
         menu_hover_band: ColourRole::LensHoverGlow,
-        chip_ink: ColourRole::TextPrimary,
+        chip_ink: ColourRole::TextSecondary,
         chip_held_ink: ColourRole::TextPrimary,
-        view_menu_ink: ColourRole::TextPrimary,
+        chip_lifted_ink: ColourRole::TextPrimary,
         grip_mark: ColourRole::TextSecondary,
         menu_mark: ColourRole::TextSecondary,
         menu_hover_mark: ColourRole::TextPrimary,
@@ -2717,6 +2718,7 @@ impl FrameStyle {
         show_icon: true,
         show_header_rule: true,
         show_live_pulse: true,
+        show_resting_chip_plate: false,
         controls_order: FrameControlsOrder::CountryViewTime,
     };
 
@@ -2780,7 +2782,7 @@ impl FrameStyle {
             menu_hover_band: d.menu_hover_band,
             chip_ink: d.chip_ink,
             chip_held_ink: d.chip_held_ink,
-            view_menu_ink: d.view_menu_ink,
+            chip_lifted_ink: d.chip_lifted_ink,
             grip_mark: d.grip_mark,
             menu_mark: d.menu_mark,
             menu_hover_mark: d.menu_hover_mark,
@@ -2872,12 +2874,13 @@ impl FrameStyle {
             show_icon: d.show_icon,
             show_header_rule: d.show_header_rule,
             show_live_pulse: d.show_live_pulse,
+            show_resting_chip_plate: d.show_resting_chip_plate,
             controls_order: d.controls_order,
         }
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("frame", &["headerHeight", "headerPadLeft", "headerPadRight", "iconSize", "titleGap", "controlHeight", "controlGap", "menuWidth", "hitTarget", "bodyPadX", "bodyPadTop", "bodyPadBottom", "stateIconDisc", "stateMaxWidth", "statePageRatio", "stateLineGap", "heldOpacity", "heldBadgeDelayMs", "heldDimMs", "titleFont", "summaryFont", "summaryInk", "panelRadius", "panelBlur", "liveDotSize", "spinnerSize", "spinnerStroke", "spinnerTurnMs", "chevronSize", "chevronStroke", "chipFlagW", "chipFlagH", "clickSlop", "typeaheadResetMs", "scrollMotion", "scrollRestMs", "rowTighten", "loadingLabelDelayMs", "pulseMs", "pulseLowOpacity", "skeletonBarHeight", "skeletonFigureWidth", "busyDotSize", "busyDotGap", "busyDotCount", "busyPeriodMs", "busyLowOpacity", "platePad", "hatchPitch", "stateDiscOpacity", "titleInk", "chipBand", "chipHoverBand", "gripHoverBand", "menuHoverBand", "chipInk", "chipHeldInk", "viewMenuInk", "gripMark", "menuMark", "menuHoverMark", "chevronMark", "liveMark", "spinnerMark", "statePlate", "stateTitleInk", "stateQuietTitleInk", "stateDetailInk", "stateFailureBand", "stateFailureMark", "busyMark", "artEdge", "tightPadLeft", "tightPadRight", "tightGap", "tightControlGap", "compactWidth", "fitMaxRatio", "fitStepRatio", "fitChartMaxRatio", "fitChartPowerRatio", "fitTileWidth", "fitTileHeight", "fitKeptCount", "fitSpreadRatio", "fitTypeTitleRatio", "plotKeepWidth", "columnMaxWidth", "iconGlyphSize", "iconOpacity", "iconMark", "menuHeight", "gripWidth", "gripHeight", "gripHoverMark", "timeFont", "chipRadius", "chipIconSize", "countryPadLeft", "countryPadRight", "countryCompactPadRight", "countryGap", "countryChevronGap", "countryCompactGap", "viewMenuPadLeft", "viewMenuPadRight", "viewMenuGap", "measurePadX", "measureGap", "headerRule", "panelEdge", "panelHighlight", "timePadLeft", "timePadRight", "timeGap", "timeIconSize", "timeMark", "livePulseInset", "livePulseOpacity", "liveHoverMark", "labelSampleCount", "backSize", "backPlate", "backHoverPlate", "backMark", "drilledMeasureWidth", "drilledFlagWidth", "foldTimeWidth", "fitSlack", "footRowHeight", "footGap", "footSlotGap", "footWordGap", "footDotSize", "footCompactWidth", "footFont", "footFigureFont", "footInk", "footLinkInk", "footFigureInk", "footDotMark", "railWidth", "railGap", "railMinLength", "railTrack", "railMark", "showIcon", "showHeaderRule", "showLivePulse", "controlsOrder"])?;
+        let t = r.family("frame", &["headerHeight", "headerPadLeft", "headerPadRight", "iconSize", "titleGap", "controlHeight", "controlGap", "menuWidth", "hitTarget", "bodyPadX", "bodyPadTop", "bodyPadBottom", "stateIconDisc", "stateMaxWidth", "statePageRatio", "stateLineGap", "heldOpacity", "heldBadgeDelayMs", "heldDimMs", "titleFont", "summaryFont", "summaryInk", "panelRadius", "panelBlur", "liveDotSize", "spinnerSize", "spinnerStroke", "spinnerTurnMs", "chevronSize", "chevronStroke", "chipFlagW", "chipFlagH", "clickSlop", "typeaheadResetMs", "scrollMotion", "scrollRestMs", "rowTighten", "loadingLabelDelayMs", "pulseMs", "pulseLowOpacity", "skeletonBarHeight", "skeletonFigureWidth", "busyDotSize", "busyDotGap", "busyDotCount", "busyPeriodMs", "busyLowOpacity", "platePad", "hatchPitch", "stateDiscOpacity", "titleInk", "chipBand", "chipHoverBand", "gripHoverBand", "menuHoverBand", "chipInk", "chipHeldInk", "chipLiftedInk", "gripMark", "menuMark", "menuHoverMark", "chevronMark", "liveMark", "spinnerMark", "statePlate", "stateTitleInk", "stateQuietTitleInk", "stateDetailInk", "stateFailureBand", "stateFailureMark", "busyMark", "artEdge", "tightPadLeft", "tightPadRight", "tightGap", "tightControlGap", "compactWidth", "fitMaxRatio", "fitStepRatio", "fitChartMaxRatio", "fitChartPowerRatio", "fitTileWidth", "fitTileHeight", "fitKeptCount", "fitSpreadRatio", "fitTypeTitleRatio", "plotKeepWidth", "columnMaxWidth", "iconGlyphSize", "iconOpacity", "iconMark", "menuHeight", "gripWidth", "gripHeight", "gripHoverMark", "timeFont", "chipRadius", "chipIconSize", "countryPadLeft", "countryPadRight", "countryCompactPadRight", "countryGap", "countryChevronGap", "countryCompactGap", "viewMenuPadLeft", "viewMenuPadRight", "viewMenuGap", "measurePadX", "measureGap", "headerRule", "panelEdge", "panelHighlight", "timePadLeft", "timePadRight", "timeGap", "timeIconSize", "timeMark", "livePulseInset", "livePulseOpacity", "liveHoverMark", "labelSampleCount", "backSize", "backPlate", "backHoverPlate", "backMark", "drilledMeasureWidth", "drilledFlagWidth", "foldTimeWidth", "fitSlack", "footRowHeight", "footGap", "footSlotGap", "footWordGap", "footDotSize", "footCompactWidth", "footFont", "footFigureFont", "footInk", "footLinkInk", "footFigureInk", "footDotMark", "railWidth", "railGap", "railMinLength", "railTrack", "railMark", "showIcon", "showHeaderRule", "showLivePulse", "showRestingChipPlate", "controlsOrder"])?;
         Ok(Self {
             header_height: t.real("headerHeight")?,
             header_pad_left: t.real("headerPadLeft")?,
@@ -2937,7 +2940,7 @@ impl FrameStyle {
             menu_hover_band: t.colour("menuHoverBand")?,
             chip_ink: t.colour("chipInk")?,
             chip_held_ink: t.colour("chipHeldInk")?,
-            view_menu_ink: t.colour("viewMenuInk")?,
+            chip_lifted_ink: t.colour("chipLiftedInk")?,
             grip_mark: t.colour("gripMark")?,
             menu_mark: t.colour("menuMark")?,
             menu_hover_mark: t.colour("menuHoverMark")?,
@@ -3029,6 +3032,7 @@ impl FrameStyle {
             show_icon: t.flag("showIcon")?,
             show_header_rule: t.flag("showHeaderRule")?,
             show_live_pulse: t.flag("showLivePulse")?,
+            show_resting_chip_plate: t.flag("showRestingChipPlate")?,
             controls_order: t.keyword("controlsOrder", &[("country-view-time", FrameControlsOrder::CountryViewTime), ("view-country-time", FrameControlsOrder::ViewCountryTime), ("time-view-country", FrameControlsOrder::TimeViewCountry)])?,
         })
     }

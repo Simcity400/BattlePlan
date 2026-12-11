@@ -786,6 +786,7 @@ struct Routing {
     given: Vec<String>,
     under_popover: Option<Surface>,
     widget_focus: Option<app_state::layout::PlacementId>,
+    widget_open: Option<(app_state::layout::PlacementId, widget_core::FrameControl)>,
     drag: Option<(app_state::details::DetailId, egui::Pos2)>,
     pressed: Option<(app_state::details::DetailId, crate::details::Part)>,
     typed_key: Option<char>,
@@ -3057,6 +3058,7 @@ impl Shell {
         queue.push_back(AppEvent::Width(width));
         self.drain(queue);
         self.sync_widget_focus();
+        self.sync_widget_open();
         out.platform
     }
 
@@ -6455,6 +6457,37 @@ impl Shell {
             }
         }
         self.sync_widget_focus();
+        self.sync_widget_open();
+    }
+
+    fn sync_widget_open(&mut self) {
+        use app_state::frame::Popover;
+        use widget_core::FrameControl;
+        let now = match self.app.frames() {
+            app_state::frame::Frames::Open { placement, popover, .. } => Some((
+                *placement,
+                match popover {
+                    Popover::Settings => FrameControl::Menu,
+                    Popover::Countries => FrameControl::Country,
+                    Popover::Time => FrameControl::Time,
+                    Popover::View => FrameControl::ViewMenu,
+                    Popover::Measure => FrameControl::Measure,
+                },
+            )),
+            _ => None,
+        };
+        if now == self.routing.widget_open {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.routing.widget_open, now);
+        let collected = self.collected();
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).withholding(self.withheld_details()).collecting(&collected);
+        for (placement, control) in [previous.map(|(placement, _)| (placement, None)), now.map(|(placement, control)| (placement, Some(control)))].into_iter().flatten() {
+            if let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == placement) {
+                self.dashboard.input(at, &cx, dashboard_engine::Input::Opened(control));
+            }
+        }
+        self.redraw = true;
     }
 
     fn sync_widget_focus(&mut self) {

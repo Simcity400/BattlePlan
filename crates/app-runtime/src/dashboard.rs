@@ -1432,6 +1432,10 @@ impl Dashboard {
                     Input::Wheel { at: p, delta, step } => panel.wheel(cx, local(p), delta, step),
                     Input::Key { nav, mods, time_ms } => panel.key(cx, nav, mods, time_ms),
                     Input::Focus(on) => panel.focus(cx, on),
+                    Input::Opened(control) => {
+                        panel.set_opened(control);
+                        Vec::new()
+                    }
                     Input::Tab { .. } => Vec::new(),
                 };
                 let used = !intents.is_empty();

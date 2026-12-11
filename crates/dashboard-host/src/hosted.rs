@@ -1370,6 +1370,10 @@ where
             Input::Wheel { at, delta, step } => self.panel.wheel(cx, local(at), delta, step),
             Input::Key { nav, mods, time_ms } => self.panel.key(cx, nav, mods, time_ms),
             Input::Focus(on) => self.panel.focus(cx, on),
+            Input::Opened(control) => {
+                self.panel.set_opened(control);
+                Vec::new()
+            }
             Input::Tab { .. } => Vec::new(),
         };
         let drilled = self.options.clone();

@@ -173,6 +173,7 @@
   "frame.showIcon": "bool",
   "frame.showHeaderRule": "bool",
   "frame.showLivePulse": "bool",
+  "frame.showRestingChipPlate": "bool",
   "frame.controlsOrder": {
    "keyword": [
     "country-view-time",
@@ -269,7 +270,7 @@
    "menuHoverBand",
    "chipInk",
    "chipHeldInk",
-   "viewMenuInk",
+   "chipLiftedInk",
    "gripMark",
    "menuMark",
    "menuHoverMark",
@@ -361,6 +362,7 @@
    "showIcon",
    "showHeaderRule",
    "showLivePulse",
+   "showRestingChipPlate",
    "controlsOrder"
   ],
   "dateAxis": [

@@ -56,11 +56,10 @@
   "gripHoverBand": "fill-control",
   "menuHoverBand": "lens-hover-glow",
   "chipInk": {
-   "role": "text-primary",
+   "role": "text-secondary",
    "on": [
     "panel",
-    "chipBand",
-    "chipHoverBand"
+    "chipBand"
    ]
   },
   "chipHeldInk": {
@@ -69,10 +68,9 @@
     "chipHoverBand"
    ]
   },
-  "viewMenuInk": {
+  "chipLiftedInk": {
    "role": "text-primary",
    "on": [
-    "chipBand",
     "chipHoverBand"
    ]
   },
@@ -234,6 +232,7 @@
   "showIcon": true,
   "showHeaderRule": true,
   "showLivePulse": true,
+  "showRestingChipPlate": false,
   "controlsOrder": "country-view-time"
  },
  "dateAxis": {
