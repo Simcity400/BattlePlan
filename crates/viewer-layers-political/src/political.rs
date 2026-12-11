@@ -1236,10 +1236,6 @@ impl Political {
     pub fn content_bytes(&self) -> usize {
         self.content.bytes()
     }
-
-    pub fn snapshot_for_scene(&self) -> (Arc<Regions>, Option<(ClassPlan, ZonePlan)>) {
-        (Arc::new(self.regions()), self.classes.clone().zip(self.zone_plan.clone()))
-    }
 }
 
 impl Layer for Political {

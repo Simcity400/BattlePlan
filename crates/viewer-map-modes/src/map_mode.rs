@@ -1282,7 +1282,7 @@ fn operatives(inputs: &Inputs, warnings: &mut Vec<String>, quiet: &mut Option<Qu
     else {
         return Ok(None);
     };
-    *quiet = none.then_some(Quiet::Networks {});
+    *quiet = none.then_some(Quiet::Networks { country: selected });
     Ok(Some(ModeLayer {
         region_of: membership::plane(inputs, 1, &styles)?,
         styles,
@@ -1317,7 +1317,7 @@ fn occupation(
     else {
         return Ok(None);
     };
-    *quiet = none.then_some(Quiet::Occupies {});
+    *quiet = none.then_some(Quiet::Occupies { country: selected });
     Ok(Some(ModeLayer {
         region_of: membership::plane(inputs, 1, &styles)?,
         styles,

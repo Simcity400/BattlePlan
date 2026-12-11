@@ -1,5 +1,4 @@
 
-#[cfg(test)]
 use viewer_gpu::camera::MapDefines;
 #[cfg(test)]
 use viewer_gpu::camera::MapSize;
@@ -47,17 +46,21 @@ struct Placed {
     anchor: IconAnchor,
 }
 
+pub fn reach(defines: &MapDefines, reach: Option<RaidReach>) -> Option<std::ops::RangeInclusive<f32>> {
+    let [near, far] = defines.raid_icons;
+    match reach? {
+        RaidReach::Normal => Some(near..=far),
+        RaidReach::RaidMode => Some(near..=defines.raid_icons_raid_mode),
+    }
+}
+
 pub fn prepare(inputs: &RaidInputs<'_>, icons: &RaidIcons) -> PreparedRaids {
     let defines = &inputs.camera.defines;
-    let [near, far] = defines.raid_icons;
-    let far = match inputs.reach {
-        Some(RaidReach::Normal) => Some(far),
-        Some(RaidReach::RaidMode) => Some(defines.raid_icons_raid_mode),
-        None => None,
-    };
+    let near = defines.raid_icons[0];
+    let span = reach(defines, inputs.reach);
     let free = inputs.camera.free().is_some();
-    let shown = far.is_some_and(|far| free || (near..=far).contains(&inputs.camera.height));
-    let far = far.unwrap_or(near);
+    let shown = span.as_ref().is_some_and(|span| free || span.contains(&inputs.camera.height));
+    let far = span.map_or(near, |span| *span.end());
     if !shown {
         return PreparedRaids {
             report: icons.report.clone(),

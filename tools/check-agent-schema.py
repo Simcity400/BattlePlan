@@ -31,6 +31,10 @@ def kinds(schema):
 
 
 def fields(schema, path, problems, against, defs_before, defs_after):
+    if "anyOf" in against and "anyOf" in schema and len(against["anyOf"]) == len(schema["anyOf"]):
+        for at, (before, after) in enumerate(zip(against["anyOf"], schema["anyOf"])):
+            fields(after, f"{path}|{at}", problems, before, defs_before, defs_after)
+        return
     if "$ref" in against or "$ref" in schema:
         if against.get("$ref") != schema.get("$ref"):
             problems.append(f"{path}: its type changed ({against.get('$ref') or against.get('type')} to {schema.get('$ref') or schema.get('type')})")

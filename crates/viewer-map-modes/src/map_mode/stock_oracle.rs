@@ -645,7 +645,7 @@ fn operatives(inputs: &Inputs, warnings: &mut Vec<String>, quiet: &mut Option<Qu
         .map(|state| (state.id, state.controller))
         .collect::<HashMap<_, _>>();
     if !networks.iter().any(|row| row.local_strength_raw > 0 && countries.slot(row.owner_country) == Some(selected)) {
-        *quiet = Some(Quiet::Networks {});
+        *quiet = Some(Quiet::Networks { country: selected });
     }
     let mut styles = BTreeMap::new();
     let mut unknown_states = 0;
@@ -764,7 +764,7 @@ fn occupation(
         ));
     }
     if !owned.iter().any(|state| by_state.get(state).is_some_and(|row| row.country as i32 > 0)) {
-        *quiet = Some(Quiet::Occupies {});
+        *quiet = Some(Quiet::Occupies { country: selected });
     }
     warnings.push(format!(
         "The {mode} map mode shows the recording's sampled StateResistance values"

@@ -59,7 +59,6 @@ use viewer_world::scene::{Overlay, Request};
 
 mod air_orders;
 mod content_load;
-mod early;
 mod residency;
 pub(crate) mod combat_rows;
 mod drop;
@@ -139,15 +138,9 @@ fn takes_map_keys(
 #[derive(Debug, Default)]
 struct Presented {
     texture: Option<egui::TextureId>,
-    bound: Option<(Drawer, u64)>,
+    bound: Option<u64>,
     request: Option<DrawnMapRequest>,
     stamp: Option<Stamp>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Drawer {
-    Early,
-    Map,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,12 +171,12 @@ struct DrawnMapRequest {
 }
 
 impl Presented {
-    fn stale(&self, drawer: Drawer, generation: u64) -> bool {
-        self.texture.is_none() || self.bound != Some((drawer, generation))
+    fn stale(&self, generation: u64) -> bool {
+        self.texture.is_none() || self.bound != Some(generation)
     }
 
     fn kept(&self, generation: Option<u64>) -> Option<egui::TextureId> {
-        generation.filter(|&generation| !self.stale(Drawer::Map, generation)).and(self.texture)
+        generation.filter(|&generation| !self.stale(generation)).and(self.texture)
     }
 
     fn take(&mut self) -> Option<egui::TextureId> {
@@ -198,21 +191,17 @@ impl Presented {
 #[test]
 fn a_map_retired_and_shown_again_registers_its_new_target() {
     let mut presented = Presented::default();
-    assert!(presented.stale(Drawer::Map, 1));
+    assert!(presented.stale(1));
     assert_eq!(presented.kept(Some(1)), None, "nothing drawn yet: nothing to keep");
     presented.texture = Some(egui::TextureId::User(7));
-    presented.bound = Some((Drawer::Map, 1));
-    assert!(!presented.stale(Drawer::Map, 1));
+    presented.bound = Some(1);
+    assert!(!presented.stale(1));
     assert_eq!(presented.kept(Some(1)), Some(egui::TextureId::User(7)), "the picture last drawn stays on screen");
     assert_eq!(presented.kept(Some(2)), None, "a new target holds no picture yet");
     assert_eq!(presented.kept(None), None, "nor does a map without a scene");
-    assert!(presented.stale(Drawer::Map, 2));
+    assert!(presented.stale(2));
     assert_eq!(presented.take(), Some(egui::TextureId::User(7)));
-    assert!(presented.stale(Drawer::Map, 1));
-    presented.texture = Some(egui::TextureId::User(8));
-    presented.bound = Some((Drawer::Early, 1));
-    assert!(presented.stale(Drawer::Map, 1), "the map scene's first target is not the early preview's, though each scene counts its own first target as one");
-    assert_eq!(presented.kept(Some(1)), None, "nor is the early preview kept as the map's picture");
+    assert!(presented.stale(1));
 }
 
 fn profile_hover_point(
@@ -712,7 +701,6 @@ pub struct Viewer {
     options: Options,
     pub(crate) document: Option<Document>,
     loading: Option<content_load::Load<LoadedReplay>>,
-    early: early::EarlyState,
     startup_content: Option<content_reader_layers::content::Loading>,
     error: Option<String>,
     scene: Option<Scene>,
@@ -1453,7 +1441,6 @@ impl Viewer {
             options,
             document: None,
             loading: None,
-            early: early::EarlyState::default(),
             startup_content: content_reader_layers::content::Generation::loading(),
             error,
             scene: None,
@@ -1598,11 +1585,9 @@ impl Viewer {
     }
 
     pub(crate) fn take_gpu_frame_ms(&mut self, device: &wgpu::Device) -> Option<f64> {
-        let main = self.scene.as_mut().and_then(|scene| {
+        self.scene.as_mut().and_then(|scene| {
             scene.gpu_frame_times(device).into_iter().filter_map(|(_, r)| r.ok()).next_back()
-        });
-        let early = self.early.take_gpu_frame_ms(device);
-        main.or(early)
+        })
     }
 
     fn orders_policy(&self) -> crate::playhead_host::OrdersPolicy {
@@ -2097,7 +2082,6 @@ impl Viewer {
         if let Some(scene) = self.scene.as_mut() {
             scene.flush_pending_submit();
         }
-        self.early.flush_pending_submit();
     }
 
     pub(crate) fn focus_battle(&mut self, battle: Option<find_view::Battle>) {
@@ -2775,7 +2759,7 @@ impl Viewer {
     }
 
     pub(crate) fn map_loading(&self) -> bool {
-        !self.shown_whole || self.early.has_ready() || self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
+        !self.shown_whole || self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
     }
 
     pub(crate) fn loading_parts(&self) -> Vec<&'static str> {
@@ -3235,12 +3219,6 @@ impl Viewer {
         }
         let fallbacks = Arc::clone(&self.visual_fallbacks);
         let wake = ctx.clone();
-        let early_wake = ctx.clone();
-        let (early_tx, early_rx): (
-            Option<mpsc::SyncSender<viewer_playback::document::EarlyMap>>,
-            Option<mpsc::Receiver<viewer_playback::document::EarlyMap>>,
-        ) = (None, None);
-        let _ = early_wake;
         let startup_content = self.startup_content.take();
         let video_preload = self.video_preload.take();
         let prebuild_gpu = self.gpu.as_ref().map(|(device, queue)| {
@@ -3355,33 +3333,17 @@ impl Viewer {
                                     None => (!options.visual_mods.is_empty())
                                         .then_some(options.visual_mods.as_slice()),
                                 };
-                                match early_tx {
-                                    Some(sender) => Document::load_reading_progressive(
-                                        &path,
-                                        on,
-                                        &resolve,
-                                        options.allow_unverified,
-                                        &initial,
-                                        mods,
-                                        preferences.graphics.texture_quality,
-                                        None,
-                                        move |early| {
-                                            let _ = sender.try_send(early);
-                                            viewer_runtime::worker_priority::at_least(Some(0), || early_wake.request_repaint());
-                                        },
-                                    ),
-                                    None => Document::load_reading_with_gpu(
-                                        &path,
-                                        on,
-                                        &resolve,
-                                        options.allow_unverified,
-                                        &initial,
-                                        mods,
-                                        preferences.graphics.texture_quality,
-                                        None,
-                                        prebuild_gpu,
-                                    ),
-                                }
+                                Document::load_reading_with_gpu(
+                                    &path,
+                                    on,
+                                    &resolve,
+                                    options.allow_unverified,
+                                    &initial,
+                                    mods,
+                                    preferences.graphics.texture_quality,
+                                    None,
+                                    prebuild_gpu,
+                                )
                             }
                             None => Document::load_with_gpu(
                                 &path,
@@ -3413,18 +3375,12 @@ impl Viewer {
             },
         );
         match spawned {
-            Ok(loading) => {
-                self.begin_open(loading);
-                if let Some(receiver) = early_rx {
-                    self.early.expect(receiver, self.dropper.as_deref());
-                }
-            }
+            Ok(loading) => self.begin_open(loading),
             Err(error) => self.failed_load(error.to_string(), ctx),
         }
     }
 
     fn begin_open(&mut self, loading: content_load::Load<LoadedReplay>) {
-        self.early.clear(self.dropper.as_deref());
         self.loading = Some(loading);
         self.opened = Some(Instant::now());
         self.combat.close();
@@ -3557,12 +3513,6 @@ impl Viewer {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        let workers = self
-            .shared_pool
-            .as_ref()
-            .map_or_else(Default::default, |pool| pool.workers());
-        let sample = self.head_sample();
-        self.early.poll(ctx, self.gpu.as_ref(), self.graphics, workers, sample);
         let result = self.loading.as_ref().map(content_load::Load::try_recv);
         if self.options.replay.is_none()
             && result
@@ -3570,7 +3520,6 @@ impl Viewer {
                 .is_some_and(|result| !matches!(result, Err(mpsc::TryRecvError::Empty)))
         {
             self.loading = None;
-            self.early.clear(self.dropper.as_deref());
             if let Some(Ok(Ok(loaded))) = result {
                 self.retire(loaded);
             }
@@ -3644,12 +3593,10 @@ impl Viewer {
             }
             Some(Ok(Err(error))) => {
                 self.loading = None;
-                self.early.clear(self.dropper.as_deref());
                 self.failed_load(error, ctx);
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.loading = None;
-                self.early.clear(self.dropper.as_deref());
                 self.failed_load(
                     "Replay loader stopped before returning a result".into(),
                     ctx,
@@ -4842,9 +4789,6 @@ impl Viewer {
                     }
                     if let Some(scene) = self.scene.as_mut() {
                         let _f1 = initial_load.then(|| viewer_runtime::load_record::stage("frame1.upload"));
-                        if self.early.has_ready() {
-                            self.early.release_political();
-                        }
                         let upload_start = Instant::now();
                         let gpu_before = shader_pipeline::gpu::stats::peek();
                         let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: saved || !self.playing };
@@ -4919,9 +4863,6 @@ impl Viewer {
                 shown_head = shown_head.map(|head| viewer_native_gui::frame_head::shown(head, Some(covered)));
             }
             if let Some(scene) = self.scene.as_mut() {
-                if self.early.has_ready() {
-                    self.early.release_political();
-                }
                 let side = self.playhead_map.as_mut().expect("the map's side is open");
                 let written = self.playhead.map(|head| head.hour).filter(|_| !saved);
                 let install_start = Instant::now();
@@ -5020,30 +4961,14 @@ impl Viewer {
             }, ui.ctx())?;
             self.rendered = None;
             ui.ctx().request_repaint();
-            let sample = self.head_sample();
-            let deferred_submit = self.hosted.is_some() && !self.options.window_dump && self.capture.is_none();
-            let painted_early = self.early.paint(
-                ui,
-                state,
-                self.camera,
-                sample,
-                self.graphics,
-                self.postfx,
-                deferred_submit,
-                full_map_upload_busy,
-                &mut self.scene_target,
-                &mut self.placed,
-            );
-            if !painted_early {
-                if let Some(texture) = self.kept_picture() {
-                    let rect = ui.available_rect_before_wrap();
-                    ui.put(rect, egui::Image::new((texture, rect.size())));
-                    self.place_picture();
-                } else if self.shows_own_loading() {
-                    ui.centered_and_justified(|ui| {
-                        ui.spinner();
-                    });
-                }
+            if let Some(texture) = self.kept_picture() {
+                let rect = ui.available_rect_before_wrap();
+                ui.put(rect, egui::Image::new((texture, rect.size())));
+                self.place_picture();
+            } else if self.shows_own_loading() {
+                ui.centered_and_justified(|ui| {
+                    ui.spinner();
+                });
             }
             return Ok(());
         }
@@ -7135,7 +7060,7 @@ impl Viewer {
             && self.combat.selection.is_none()
             && !self.picker.find.typing()
             && !self.interacted
-            && !self.scene_target.stale(Drawer::Map, scene.generation());
+            && !self.scene_target.stale(scene.generation());
         let prev_matches_view = self.full_rendered.as_ref().is_some_and(|prev| {
             prev.pixels == pixels
                 && prev.camera == camera
@@ -7400,7 +7325,7 @@ impl Viewer {
                 crate::screen_count::readout::count(&state.device, &state.queue, scene);
             }
             let laps_render = scene.render_laps();
-            if self.scene_target.stale(Drawer::Map, scene.generation()) {
+            if self.scene_target.stale(scene.generation()) {
                 let view = scene.view().ok_or("Map target was not created")?;
                 if let Some(host) = crate::renderer_host::local(state) {
                     let target = crate::renderer_host::Target {
@@ -7429,7 +7354,7 @@ impl Viewer {
                         ));
                     }
                 }
-                self.scene_target.bound = Some((Drawer::Map, scene.generation()));
+                self.scene_target.bound = Some(scene.generation());
             }
             self.full_rendered = Some(FullRenderedKey { scene_generation: scene.generation(), ..full_key });
             laps_render
@@ -7580,9 +7505,6 @@ impl Viewer {
             .ok_or("Map target was not registered")?;
         let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
         let first_picture_slot = if self.shown_whole || self.dashboard_map {
-            if self.early.has_ready() {
-                self.early.clear(self.dropper.as_deref());
-            }
             self.remember_map_request();
             ui.painter().image(texture, rect, uv, egui::Color32::WHITE);
             self.place_picture();
@@ -8150,7 +8072,6 @@ impl Viewer {
         if let Some(loading) = &self.loading {
             loading.request_stop();
         }
-        self.early.request_stop();
         if let Some(build) = &self.scene_build {
             build.request_stop();
         }
@@ -8161,7 +8082,6 @@ impl Viewer {
         let scene_build = self.scene_build.take();
         self.close_playhead();
         self.forget_overlay_builds();
-        let mut early = std::mem::take(&mut self.early);
         let scene = self.scene.take();
         let document = self.document.take();
         let startup_content = self.startup_content.take();
@@ -8180,7 +8100,6 @@ impl Viewer {
         let shared_pool = self.shared_pool.take();
         Box::new(move || {
             drop(scene_build);
-            early.shutdown();
             if let Some(document) = &document {
                 document.content.release_loading();
             }
@@ -8405,31 +8324,11 @@ impl Viewer {
             drawn
         } else {
             self.release_audio();
-            let sample = self.head_sample();
-            let render_state = frame.wgpu_render_state();
             central_panel
                 .show(ui, |ui| {
                     let pane = ui.available_size();
                     if pane.x > 0.0 && pane.y > 0.0 {
                         self.known_pane_size = Some((pane, ui.ctx().pixels_per_point()));
-                    }
-                    let deferred_submit = self.hosted.is_some() && !self.options.window_dump && self.capture.is_none();
-                    if (self.loading.is_some() || self.building_scene())
-                        && let Some(state) = render_state
-                        && self.early.paint(
-                            ui,
-                            state,
-                            self.camera,
-                            sample,
-                            self.graphics,
-                            self.postfx,
-                            deferred_submit,
-                            false,
-                            &mut self.scene_target,
-                            &mut self.placed,
-                        )
-                    {
-                        return true;
                     }
                     if self.loading.is_some() {
                         if self.shows_own_loading() {
@@ -10731,9 +10630,7 @@ pub(crate) mod tests {
         let mut presented = Presented::default();
         assert_eq!(presented.kept(Some(7)), None);
         presented.texture = Some(texture);
-        presented.bound = Some((Drawer::Early, 7));
-        assert_eq!(presented.kept(Some(7)), None, "early drawer texture is not kept as full map");
-        presented.bound = Some((Drawer::Map, 7));
+        presented.bound = Some(7);
         assert_eq!(presented.kept(Some(8)), None, "stale generation is not kept");
         assert_eq!(presented.kept(None), None, "missing scene generation is not kept");
         assert_eq!(presented.kept(Some(7)), Some(texture), "matching map texture prevents zoom-in blank frame");

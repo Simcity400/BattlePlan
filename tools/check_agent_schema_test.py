@@ -38,6 +38,12 @@ class AdditiveTest(unittest.TestCase):
         grown["commands"].append({"name": "data export", "effect": "writes-file", "confirm": "always", "args": {}, "result": {}, "errors": []})
         grown["commands"] = [c for c in grown["commands"] if c["name"] != "dev inspect"]
         self.assertEqual(check.compare(BASE, grown), [], "additions and an unstable dev command's removal are allowed")
+        nullable = copy.deepcopy(BASE)
+        nullable["commands"][0]["result"]["properties"]["page"] = {"anyOf": [{"type": "object", "properties": {"title": {"type": "string"}}}, {"type": "null"}]}
+        grown_page = copy.deepcopy(nullable)
+        grown_page["commands"][0]["result"]["properties"]["page"]["anyOf"][0]["properties"]["says"] = {"type": "string"}
+        self.assertEqual(check.compare(nullable, grown_page), [], "a field added inside a nullable object is an addition")
+        self.assertTrue(check.compare(grown_page, nullable), "and its removal is still a break")
         bumped = {"schemaVersion": 2, "commands": []}
         self.assertEqual(check.compare(BASE, bumped), [])
 

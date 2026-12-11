@@ -570,7 +570,7 @@ impl SideThread {
         self.products.mode.as_ref()
     }
 
-    pub fn quiet_on_screen(&self) -> Option<&(viewer_map_modes::map_mode::MapMode, map_display_data::landscape::Quiet, Hour)> {
+    pub fn quiet_on_screen(&self) -> Option<&(viewer_map_modes::map_mode::MapMode, map_display_data::landscape::Quiet, String, Hour)> {
         self.products.quiet.as_ref()
     }
 
@@ -1021,7 +1021,7 @@ pub struct Products {
     pub composing: bool,
     pub applied: Option<Hour>,
     pub mode: Option<viewer_map_modes::map_mode::MapMode>,
-    pub quiet: Option<(viewer_map_modes::map_mode::MapMode, map_display_data::landscape::Quiet, Hour)>,
+    pub quiet: Option<(viewer_map_modes::map_mode::MapMode, map_display_data::landscape::Quiet, String, Hour)>,
     pub frame: Frame,
     pub branch: Option<replay_data::BranchId>,
     pub battles: Option<Landed<Option<Arc<viewer_audio::battle::Battles>>>>,

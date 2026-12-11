@@ -14,7 +14,6 @@ pub enum SceneInput<'a> {
     WarmRailways(&'a RailAssets),
     WarmOrders(&'a OrderAssets),
     WarmWeather(Arc<viewer_weather_effects::weather_effects::Assets>),
-    WarmPipelines,
     WarmPolitical {
         map: &'a content_reader_map::map::MapData,
         strategic_regions: &'a BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
@@ -111,7 +110,6 @@ impl SceneInput<'_> {
             Self::WarmOrders { .. } => "WarmOrders",
             Self::WarmWeather { .. } => "WarmWeather",
             Self::WarmPolitical { .. } => "WarmPolitical",
-            Self::WarmPipelines => "WarmPipelines",
             Self::SetBorders { .. } => "SetBorders",
             Self::SetRivers { .. } => "SetRivers",
             Self::SetTrees { .. } => "SetTrees",
@@ -175,9 +173,6 @@ impl Scene {
             }
             SceneInput::WarmWeather(assets) => {
                 self.warm_weather(device, queue, assets)?;
-            }
-            SceneInput::WarmPipelines => {
-                self.warm_pipelines(device);
             }
             SceneInput::WarmPolitical {
                 map,
