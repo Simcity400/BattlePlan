@@ -1,5 +1,4 @@
 use super::*;
-use crate::body::LoadingLabel;
 
 fn hour() -> i32 {
     crate::date::engine_hour(crate::date::GameDate { year: 1941, month: 1, day: 1, hour: 12 }).expect("a game hour")
@@ -15,13 +14,12 @@ fn long(wait: Waiting) -> Waiting {
 
 #[test]
 fn a_tile_awaits_a_read_only_while_it_has_nothing_drawn_and_its_chip_spins() {
-    let loading = Body::Loading { label: LoadingLabel::Loading, label_shown: true };
-    assert_eq!(awaits(&loading, Some(TimeChip::Reading { hour: hour(), spinner: true })), Some(hour()));
-    assert_eq!(awaits(&loading, Some(TimeChip::Reading { hour: hour(), spinner: true }.as_static())), Some(hour()));
-    assert_eq!(awaits(&loading, Some(TimeChip::Reading { hour: hour(), spinner: false })), None, "a chip that stopped spinning has its answer");
-    assert_eq!(awaits(&Body::Held { since: hour() - 1 }, Some(TimeChip::Held { hour: hour() - 1 })), None, "a held picture is not a tile saying Reading");
-    assert_eq!(awaits(&Body::Waiting, Some(TimeChip::Reading { hour: hour(), spinner: true })), None, "a tile keeping its picture says no words");
-    assert_eq!(awaits(&loading, None), None);
+    assert_eq!(awaits(true, Some(TimeChip::Reading { hour: hour(), spinner: true })), Some(hour()));
+    assert_eq!(awaits(true, Some(TimeChip::Reading { hour: hour(), spinner: true }.as_static())), Some(hour()));
+    assert_eq!(awaits(true, Some(TimeChip::Reading { hour: hour(), spinner: false })), None, "a chip that stopped spinning has its answer");
+    assert_eq!(awaits(true, Some(TimeChip::Held { hour: hour() - 1 })), None, "a held picture is not a tile saying Reading");
+    assert_eq!(awaits(false, Some(TimeChip::Reading { hour: hour(), spinner: true })), None, "a tile keeping its picture says no words");
+    assert_eq!(awaits(true, None), None);
 }
 
 #[test]

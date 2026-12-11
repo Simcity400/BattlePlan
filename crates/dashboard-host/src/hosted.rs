@@ -1171,6 +1171,10 @@ where
         self.panel.waited_long()
     }
 
+    fn awaits(&self) -> Option<i32> {
+        widget_core::page_read::awaits(self.panel.loading(), self.chip)
+    }
+
     fn quiet(&mut self, quiet: bool) {
         if std::mem::replace(&mut self.quiet, quiet) != quiet {
             if let Some(chip) = self.chip {
