@@ -18,7 +18,6 @@ pub const NOTHING_RANKED: &str = "No Country Above Zero";
 pub const NOTHING_SEEN: &str = "Nothing Seen";
 pub const ABSENT_MESSAGE: &str = "This country does not exist at this date.";
 
-/// ADR 1397: the empty reading of what is known to be nothing. Exactly nothing says the view's own words (`own`, such as No Bombing Damage); nothing where part was not recorded (a lower bound or part of zero) says Nothing Seen with that reason under it, never that nothing happened.
 pub fn nothing<'a, T: crate::value::Scalar + 'a>(own: &str, shown: impl IntoIterator<Item = &'a crate::Value<T>>) -> Empty {
     let open = shown.into_iter().find_map(|v| match v {
         crate::Value::Partial { reason, .. } => Some(reason),

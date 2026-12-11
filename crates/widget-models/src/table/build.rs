@@ -247,7 +247,6 @@ impl<K> ColumnMut<'_, K> {
         self
     }
 
-    /// The column's word for a reading that does not apply to a row, in the game's terms, such as None or No Terms.
     pub fn inapplicable(mut self, word: &str) -> Self {
         self.look().inapplicable = Some(Arc::from(word));
         self

@@ -67,7 +67,6 @@ pub fn slots(viewport: f32, cx: &Ctx<'_>) -> usize {
     if fit.is_finite() && fit > 1.0 { fit as usize - 1 } else { 1 }
 }
 
-/// The reason an edge the node's figure sums was not read: beside nothing read, the figure is not a zero but unread.
 fn unread_edge(m: &FlowModel, cols: &Cols, ix: &Index, i: usize, side: Side) -> Option<Reason> {
     let edges = match side {
         Side::Left => ix.out_of(i),

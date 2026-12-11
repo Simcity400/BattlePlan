@@ -797,7 +797,6 @@ impl TableCell {
         }
     }
 
-    /// Whether the cell holds a reading that applies to its row: a blank cell or one whose reading does not apply holds none.
     pub fn applies(&self) -> bool {
         let applies = |v: &Value| !matches!(v, Value::NotApplicable(_));
         let says = |t: &TextValue| !matches!(t, TextValue::NotApplicable(_));
@@ -814,7 +813,6 @@ impl TableCell {
         }
     }
 
-    /// The reason the cell's reading was not recorded, when that is all the cell holds.
     pub fn unrecorded(&self) -> Option<&Reason> {
         fn unread(v: &Value) -> Option<&Reason> {
             match v {
@@ -837,7 +835,6 @@ impl TableCell {
         }
     }
 
-    /// The figures the cell draws, for the foot's Part Not Recorded (ADR 1422).
     pub fn shown_values(&self) -> impl Iterator<Item = &Value> {
         let (a, b) = match self {
             TableCell::Figure(f) => (Some(&f.value), f.of.as_ref()),
@@ -1066,7 +1063,6 @@ impl TableModel {
         self.columns().iter().position(|c| &*c.key == key)
     }
 
-    /// A group heading: a parent row that holds no reading of its own beside its name, such as a category of designs.
     pub fn heading(&self, row: usize) -> bool {
         self.rows.info(row).branch && (INFO + 1..self.columns().len()).all(|c| matches!(self.look(c).kind, Kind::Who) || self.look(c).kind.decorative() || !self.rows.cell(row, c).applies())
     }
@@ -1084,7 +1080,6 @@ impl TableModel {
         readings.peek().is_some() && readings.all(|cell| !cell.applies())
     }
 
-    /// The reasons a column holds no recorded reading for any row it lists, so the table folds it into one note in its foot.
     pub fn unheld(&self, column: usize) -> Option<Vec<Reason>> {
         if let Some(reason) = &self.look(column).missing {
             return Some(vec![reason.clone()]);

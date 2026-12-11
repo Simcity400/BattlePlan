@@ -6,18 +6,11 @@ use widget_data::model::{CodecError, Reader, Writer};
 use crate::fold::Seam;
 use crate::handover::Kept;
 
-/// Why a ledger's fold could not count an hour, in the terms a player can act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cause {
     Paused,
-    /// The first hour of a run that took up its parent at the very hour the parent last recorded.
-    /// The run reads that hour again from the parent's state of the hour before, and its ledgers
-    /// hold nothing for it: the collector counts from the first hourly update after the load. So the
-    /// hour of the load is not counted, nor what the players did while the game sat paused there.
     Load,
-    /// An hour no session read.
     NotRecorded,
-    /// An hour a session read only in part.
     InPart,
 }
 
@@ -42,8 +35,6 @@ impl Cause {
     }
 }
 
-/// Why a figure stopped being whole: a reason in words, or the hours its fold could not count from
-/// this hour on, said from the fold's [`Uncounted`] so the words grow with later loads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hole {
     Said(String),
@@ -58,7 +49,6 @@ impl Hole {
         }
     }
 
-    /// The words for this hole, or `fallback` when the fold holds no uncounted hour from it on.
     pub fn text(&self, uncounted: &Uncounted, fallback: &str) -> String {
         match self {
             Hole::Said(why) => why.clone(),
@@ -114,10 +104,6 @@ fn take_seam(r: &mut Reader<'_>) -> Result<(i32, i32, i32), CodecError> {
     Ok((hour(r)?, hour(r)?, hour(r)?))
 }
 
-/// The hours a ledger's fold could not count in its branch, kept as runs of like hours so a lower
-/// bound can say what it may miss and when. A load is one entry however long the game sat paused;
-/// unread hours in a row are one entry. Noting an hour already held changes nothing, so a run read
-/// again after a handover notes it once.
 #[derive(Default)]
 pub struct Uncounted {
     runs: Kept<i32, Run>,
@@ -131,7 +117,6 @@ impl Uncounted {
         Self::default()
     }
 
-    /// The run about to start takes up its parent at this seam.
     pub fn joined(&mut self, seam: Seam) {
         self.seam.insert(0, (seam.last, seam.first, seam.handed));
     }
@@ -151,7 +136,6 @@ impl Uncounted {
         lost || stale
     }
 
-    /// The ledger could not be counted at this hour of a run.
     pub fn missed(&mut self, hour: i32) -> bool {
         let cause = match self.seam.get(&0).map(|&(last, first, handed)| Seam { last, first, handed }) {
             Some(seam) if seam.first == hour && seam.load_hour_taken_up() => Cause::Paused,
@@ -161,12 +145,10 @@ impl Uncounted {
         self.note(hour, cause)
     }
 
-    /// The ledger was read only in part at this hour, whatever the run.
     pub fn read_in_part(&mut self, hour: i32) -> bool {
         self.note(hour, Cause::InPart)
     }
 
-    /// No session read this hour.
     pub fn gap(&mut self, hour: i32) -> bool {
         self.note(hour, Cause::NotRecorded)
     }
@@ -191,12 +173,10 @@ impl Uncounted {
         self.runs.is_empty()
     }
 
-    /// What every lower bound this fold keeps may miss, one sentence per cause.
     pub fn reason(&self) -> Option<String> {
         self.since(i32::MIN)
     }
 
-    /// What a lower bound that began at `from` may miss: the hours it could not count from then on.
     pub fn since(&self, from: i32) -> Option<String> {
         self.within(from, i32::MAX)
     }

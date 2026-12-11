@@ -618,7 +618,6 @@ fn log_shown(model: &TimeChartModel, zoom: Option<Zoom>) -> bool {
     crate::facts::positive_extent(model, window, shift).is_some()
 }
 
-/// The figures at the chart's hour, which its end labels and the head of each line show (ADR 1422). A month chart's Total says its own.
 pub fn part_not_recorded(model: &TimeChartModel) -> Option<Arc<str>> {
     if model.spec().months.is_some() {
         return None;

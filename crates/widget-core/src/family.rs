@@ -96,7 +96,6 @@ pub trait Family {
         crate::frame::Foot::default()
     }
 
-    /// ADR 1422: the reasons the figures this model shows are lower bounds or read in part, through [`crate::frame::part_not_recorded`]; `None` when every shown figure is whole. The panel asks once per model and the frame's foot says it.
     fn part_not_recorded(model: &Self::Model) -> Option<std::sync::Arc<str>> {
         let _ = model;
         None

@@ -134,7 +134,6 @@ fn ranks(rank: &Rank, beside: &Beside<'_>) -> Result<HashMap<u64, Value>, String
     Ok(out)
 }
 
-/// The larger of a slot's figures; a read figure outranks an unread one.
 fn most(held: &Value, v: &Value) -> Value {
     if v.compare(held, Direction::Descending).is_lt() { v.clone() } else { held.clone() }
 }
@@ -149,7 +148,6 @@ fn traffic(state: &State, read: &Pairs, at: usize, unread: &str) -> HashMap<u64,
     each.into_iter().map(|(slot, amounts)| (slot, traffic_of(&amounts, unread))).collect()
 }
 
-/// A country's trade both ways, each pair at no less than zero. An unread pair is no zero: with something read it leaves the sum a lower bound, and with nothing else read the traffic is not recorded.
 pub fn traffic_of(amounts: &[Value], unread: &str) -> Value {
     let read: Vec<Value> = amounts.iter().filter(|v| v.measured().is_some()).map(|v| if v.is_below_zero() { Value::Zero } else { v.clone() }).collect();
     let sum = Value::sum(&read).unwrap_or_else(|_| Value::NotRecorded(reason(unread)));
@@ -164,7 +162,6 @@ pub fn traffic_of(amounts: &[Value], unread: &str) -> Value {
     }
 }
 
-/// The top count's rule (ADR 1397) on a matrix's countries: one with nothing known or known to be nothing holds no place, an unread one keeps its place after those that were read, and ties go to the lower slot. When no country holds a place, the top's empty reading comes back instead, and the followed country is not pinned.
 pub fn topped(mut candidates: Vec<u64>, score: &HashMap<u64, Value>, limit: Option<u32>) -> (Vec<u64>, Option<Empty>) {
     let Some(limit) = limit else { return (candidates, None) };
     let of = |slot: &u64| score.get(slot).unwrap_or(&Value::Zero);

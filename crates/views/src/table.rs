@@ -36,9 +36,7 @@ pub struct TableLook {
     pub empty: &'static str,
     pub hints: &'static [(&'static str, &'static str)],
     pub noun: Option<(&'static str, &'static str)>,
-    /// Each column's word for a reading that does not apply to a row, in the game's terms (ADR 1397).
     pub words: &'static [(&'static str, &'static str)],
-    /// What the recording establishes when the table holds no row, said under its empty label; `{country}` is the chosen country's recorded name.
     pub why: Option<&'static str>,
 }
 

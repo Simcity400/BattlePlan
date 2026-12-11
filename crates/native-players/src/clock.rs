@@ -272,7 +272,6 @@ fn tally(count: u64, complete: bool) -> Cell {
     }
 }
 
-/// The stretch's speed changes: counted where game speed was recorded, so a lower bound when part of the stretch went without it, and not recorded when none of it had it.
 fn speed_changes(count: u64, (speedless, speedful): (bool, bool), complete: bool) -> Cell {
     match (speedless, speedful) {
         (false, _) => tally(count, complete),

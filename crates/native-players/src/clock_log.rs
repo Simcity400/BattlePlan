@@ -21,7 +21,6 @@ const MISSED: u8 = 0;
 const SPEEDLESS: u8 = 1;
 const PART: u8 = 2;
 
-/// What went unrecorded in an hour of the seven days, worst first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trouble {
     Missed,
@@ -39,7 +38,6 @@ impl Trouble {
     }
 }
 
-/// The seven days' coverage in the player's words: what went unrecorded and for which span of hours. Where only game speed went unrecorded the sentence starts with [`SPEED_UNRECORDED`], and the pauses are known.
 pub fn coverage(trouble: Trouble, hours: impl Iterator<Item = i32>) -> String {
     let (mut first, mut last, mut count) = (i32::MAX, i32::MIN, 0i64);
     for hour in hours {

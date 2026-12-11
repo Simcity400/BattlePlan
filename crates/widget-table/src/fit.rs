@@ -504,9 +504,6 @@ pub fn fit(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorted
     Fit { terse: true, ..fit_in(model, (width - terse).max(0.0), sorted, placed, choices, cx) }
 }
 
-/// The chosen columns the table lays out; apart from them, the columns where nothing applies to any row, which it hides and counts with those hidden for room,
-/// and the columns holding no recorded reading for any row, which the foot says once (ADR 1397). The table's own first column and a column that may not hide are always laid out,
-/// whatever order the widget's choices give.
 pub(crate) fn kept(model: &TableModel, choices: &Choices) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
     let mut idle = Vec::new();
     let mut folded = Vec::new();

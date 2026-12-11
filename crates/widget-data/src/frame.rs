@@ -78,7 +78,6 @@ pub struct Foot {
     pub part: Option<std::sync::Arc<str>>,
 }
 
-/// ADR 1422: the note a foot carries when a figure the widget shows is a lower bound or read in part, each distinct reason once in the order met. `None` when every shown figure is whole.
 pub fn part_not_recorded<'a>(shown: impl IntoIterator<Item = &'a crate::Value>) -> Option<std::sync::Arc<str>> {
     let mut reasons: Vec<&crate::Reason> = Vec::new();
     for value in shown {
@@ -91,7 +90,6 @@ pub fn part_not_recorded<'a>(shown: impl IntoIterator<Item = &'a crate::Value>) 
     (!reasons.is_empty()).then(|| reasons.iter().map(|r| r.as_str()).collect::<Vec<_>>().join("\n").into())
 }
 
-/// The scope's own words when `text` ends by saying Part Not Recorded, so a slot too narrow for both can keep the scope and mark the rest.
 pub fn unsaid_part(text: &str) -> Option<&str> {
     if text == PART_NOT_RECORDED {
         return Some("");
@@ -113,7 +111,6 @@ pub fn counted_scope(scope: Option<&Scope>, counted: Option<&Scope>) -> Option<S
     }
 }
 
-/// The foot's left slot as said: the scope, then Part Not Recorded once when a shown figure is a lower bound or read in part and the shown Total does not already say it, with the reason on the slot's note.
 pub fn said_scope(scope: Option<&Scope>, part: Option<&str>, total: Option<&Total>) -> Option<Scope> {
     let part = part.filter(|_| total.is_none_or(|t| t.lower().is_none()));
     match (scope, part) {

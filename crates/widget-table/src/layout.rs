@@ -414,7 +414,6 @@ fn part_of_rows(model: &TableModel, rows: impl Iterator<Item = usize>) -> Option
     widget_core::frame::part_not_recorded(rows.flat_map(|r| store.cells(r).iter().flat_map(TableCell::shown_values)))
 }
 
-/// A table without a top shows every row it holds, so the model decides (ADR 1422).
 pub fn part_not_recorded(model: &TableModel) -> Option<Arc<str>> {
     if topped(model, &TableState::default()) {
         return None;
@@ -422,7 +421,6 @@ pub fn part_not_recorded(model: &TableModel) -> Option<Arc<str>> {
     part_of_rows(model, 0..model.rows.len())
 }
 
-/// A top is applied as the table is laid out, so the rows it keeps decide: at most the top's count and the followed row.
 pub fn part_in_top(model: &TableModel, state: &TableState, l: &TableLayout) -> Option<Option<Arc<str>>> {
     if !topped(model, state) {
         return None;
@@ -470,7 +468,6 @@ pub fn foot_in_view(model: &TableModel, state: &TableState, view: Option<(usize,
     Foot { scope: Some(scope), total: spec.total.clone(), share: None, part: None }
 }
 
-/// The chosen columns that hold no recorded reading for any row, said once in the foot with their reasons instead of drawn as columns of dashes (ADR 1397).
 pub fn folded(model: &TableModel, choices: &Choices) -> Option<(String, Vec<String>)> {
     let mut named = Vec::new();
     let mut reasons: Vec<String> = Vec::new();
@@ -737,7 +734,6 @@ fn notice(model: &TableModel, order: &Ordered) -> Option<String> {
     Some(format!("{} \u{b7} {}", kind.label(), format_date_range(first, last)))
 }
 
-/// The gaps one gap line stands for, oldest first: one gap, or a run of stretches read in part with no row between them.
 pub(crate) fn run(model: &TableModel, from: u16, through: u16) -> Vec<&Gap> {
     let gaps = &model.spec().gaps;
     let (Some(a), Some(b)) = (gaps.get(usize::from(from)), gaps.get(usize::from(through))) else { return Vec::new() };
@@ -750,8 +746,6 @@ pub(crate) fn run(model: &TableModel, from: u16, through: u16) -> Vec<&Gap> {
     run
 }
 
-/// A gap line's words and speech. A recording gap names its dates; stretches read in part are a marker between the rows they separate,
-/// with their dates and how many there are, and speak their reasons (ADR 1397).
 pub(crate) fn gap_said(model: &TableModel, from: u16, through: u16) -> Option<(Darkness, String, String)> {
     let run = run(model, from, through);
     let (first, last) = (run.first()?, run.last()?);
@@ -775,7 +769,6 @@ pub(crate) fn is_marker(model: &TableModel, from: u16) -> bool {
     model.spec().gaps.get(usize::from(from)).is_some_and(|g| g.kind.is_marker())
 }
 
-/// A marker line: its words in the missing ink, then a hairline to the row's end, so it reads as a mark between rows and never as a row.
 pub(crate) fn marker_marks(words: &str, x0: f32, x1: f32, height: f32, cx: &Ctx<'_>, marks: &mut Vec<(u16, Mark)>) {
     let st = &cx.styles.table;
     let left = x0 + st.row_margin_x + st.cell_pad_x;

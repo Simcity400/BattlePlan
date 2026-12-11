@@ -282,7 +282,6 @@ fn list_text(items: &[Item<'_>], partial: Option<&Reason>, word: Option<&str>) -
     Formatted { look: Look::Figure, unabbreviated: drawn.clone(), drawn, exact, spoken, reason: None, at_least: false }
 }
 
-/// The words a reading that does not apply is said in: the column's own, or None, never the dash of a reading not recorded (ADR 1397).
 pub fn inapplicable(look: &super::model::Look) -> &str {
     look.inapplicable.as_deref().unwrap_or(NONE)
 }

@@ -116,8 +116,6 @@ impl Tokens {
         }
     }
 
-    /// Type for a body drawn larger than `at` to fill its frame: each role grows with the scale, but no further than
-    /// `ratio` times the `title` role at `at`, and a role already past that keeps its size at `at`.
     pub fn type_capped(self, at: Scale, title: TypeRole, ratio: f32) -> Self {
         let base = self.typography.apply(&TypeScale::at(at));
         let ceiling = base.get(title).size * ratio;

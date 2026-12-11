@@ -631,7 +631,6 @@ pub fn unattributed_name() -> TextValue {
     Text::new(UNATTRIBUTED_NAME).map_or_else(|_| TextValue::NotRecorded(reason(UNATTRIBUTED)), |text| TextValue::Partial { text, reason: reason(UNATTRIBUTED), bound: Bound::Partial })
 }
 
-/// Why a country's parts chart holds no line: the recording, read in full, holds none of the measure for it.
 fn none_held(lines: &Lines, whole: bool, measure: &str) -> Option<String> {
     let Keys::Parts { tag: Ok(tag), .. } = &lines.keys else { return None };
     let name = lines.labels.tag_name(tag).filter(|_| whole)?;

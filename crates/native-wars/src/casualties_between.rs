@@ -185,7 +185,6 @@ fn totals_by_entity(pairs: &BTreeMap<(u64, u64), Value>) -> (HashMap<u64, Value>
     (dealt, taken)
 }
 
-/// The top count's rule (ADR 1397), ranked by casualties dealt: a country keeps its place while it dealt or took something, as in the casualty butterfly, and an unread total is no zero.
 fn topped(mut candidates: Vec<u64>, owners: &BTreeMap<u64, Owner>, (dealt, taken): (&HashMap<u64, Value>, &HashMap<u64, Value>), limit: Option<u32>) -> (Vec<u64>, Option<widget_data::body::Empty>) {
     let Some(limit) = limit else { return (candidates, None) };
     let side = |totals: &HashMap<u64, Value>, entity: &u64| totals.get(entity).cloned().unwrap_or(Value::Zero);

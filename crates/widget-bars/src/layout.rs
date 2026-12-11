@@ -592,7 +592,6 @@ pub fn in_view(model: &BarsModel, l: &BarsLayout) -> Option<widget_core::frame::
     seen.filter(|&(a, b)| b + 1 - a < all).map(|(first, last)| widget_core::frame::InView { first, last })
 }
 
-/// The panel keeps these words only where they join a row the foot already has.
 pub fn foot_in_view(model: &BarsModel, view: widget_core::frame::InView) -> widget_core::frame::Foot {
     let mut foot = foot(model);
     let words = view.words();
@@ -777,7 +776,6 @@ fn shown_rows(t: &Table, cols: &Cols, top: Option<u32>) -> usize {
     n
 }
 
-/// The rows a top keeps, and the followed row held from outside it, are the figures the bars show (ADR 1422).
 pub fn part_not_recorded(model: &BarsModel) -> Option<Arc<str>> {
     let t = &model.rows;
     let shown = shown_rows(t, &Cols::of(t), model.spec.0.top);

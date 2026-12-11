@@ -143,7 +143,6 @@ fn absent_of(m: &MatrixModel, row: usize) -> &Entry {
     })
 }
 
-/// A pair known to hold nothing: an exact zero on a ramp that starts at zero. A pair the reading does not apply to keeps its own state, words and reason.
 fn none(v: &Value, ramp: Ramp) -> bool {
     ramp != Ramp::Diverging && v.is_zero()
 }
@@ -260,7 +259,6 @@ fn count(n: &mut usize, add: bool) {
     *n = if add { *n + 1 } else { n.saturating_sub(1) };
 }
 
-/// The entries a row draws as figures: every listed cell and, once, the entry its unlisted cells share; a country's cell with itself draws Self and is not among them.
 pub fn row_entries(m: &MatrixModel, i: usize) -> impl Iterator<Item = &Entry> {
     let own = m.rows.rows()[i].key.as_str();
     let list = m.rows.column(col::CELLS).and_then(|c| m.rows.get(i, c)).map_or(&[][..], MCell::entries);

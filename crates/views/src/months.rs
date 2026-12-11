@@ -29,7 +29,6 @@ pub struct MonthTable<'a> {
     pub measure: &'a str,
     pub unit: &'a str,
     pub nothing: &'a str,
-    /// What the recording establishes when every month shown was read and the chosen country has nothing in them, said under `nothing`; `{country}` is its recorded name.
     pub none: &'a str,
     pub absent: &'a str,
     pub fixed: Option<&'a [&'a str]>,

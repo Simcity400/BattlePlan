@@ -9,7 +9,6 @@ pub const NOT_APPLICABLE_LABEL: &str = "None";
 pub const LOADING_LABEL: &str = "Loading…";
 pub const PENDING_SPOKEN: &str = "Loading";
 pub const NOT_APPLICABLE_SPOKEN: &str = NOT_APPLICABLE_LABEL;
-/// How a lower bound's figure is said in its hover card (ADR 1397).
 pub const AT_LEAST: &str = "At least";
 pub const MINUS: char = '\u{2212}';
 pub const DEFAULT_PERCENT_DECIMALS: u8 = 1;

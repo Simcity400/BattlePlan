@@ -15,7 +15,6 @@ use super::model::{INFO, Kind, Order, SortKey, Store, TableCell, TableModel, Tab
 pub enum LineKind {
     Row,
     Group(u16),
-    /// A stretch of hours: the first and the last of the gaps it stands for. Hours read in part with no row between them are one line (ADR 1397).
     Gap(u16, u16),
 }
 
@@ -369,7 +368,6 @@ pub fn kept(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap<
     o
 }
 
-/// The rows a top keeps in one pane: `pick` (all when `None`), the first row it leaves out (`ghost`), and, when no row holds a place, the followed one included, the top's empty reading ([`widget_data::value::keep_places`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Retained {
     pub pick: Option<Vec<u32>>,

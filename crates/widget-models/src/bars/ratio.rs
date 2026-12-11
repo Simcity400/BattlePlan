@@ -8,7 +8,6 @@ pub const RATIO: &str = "Ratio";
 pub const UNDIVIDED: &str = "The left figure is zero, so there is nothing to divide by.";
 pub const TOO_LARGE: &str = "The figures are too large to divide.";
 
-/// A butterfly row's right side over its left (ADR 1397): a figure when both sides are known amounts, the reason kept when either is a lower bound or read in part (the widget's foot says so once); not applicable when the left is known to be nothing or below zero; not recorded only when a side is not recorded, or the left is a lower bound of zero.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ratio {
     Of(widget_data::Ratio),
