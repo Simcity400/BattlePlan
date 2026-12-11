@@ -1349,6 +1349,33 @@ fn a_table_in_a_page_keeps_its_columns_at_their_content_and_a_top_n_shows_the_ro
 }
 
 #[test]
+fn a_band_of_stats_not_recorded_names_whole_stats_and_counts_the_rest() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let stat = t.who("stat", "Stat").pinned().id();
+    let a = t.figure("a", "Invented Carbine Mk2", Format::Integer).id();
+    let b = t.figure("b", "Invented Carbine Mk1", Format::Integer).id();
+    let names = ["HP", "Supply Use", "Max Speed", "Max Range", "Organization", "Soft Attack", "Hard Attack", "Piercing"];
+    t.row("seen").who(stat, Who::named("Reliability")).value(a, known(90)).value(b, known(90));
+    t.row("rest").who(stat, Who::named("8 Stats")).band(&names.join(" \u{b7} ")).value(a, Value::NotRecorded(reason("Not recorded here"))).value(b, Value::NotRecorded(reason("Not recorded here")));
+    let m = t.build().unwrap().into_model();
+    for width in [360.0, 520.0, 2000.0] {
+        let d = draw(&kit, &m, None, &TableState::default(), body(width, 200.0));
+        let row = d.layout.placed.iter().find(|p| p.key.as_str() == "rest").expect("the band row shows");
+        let said = row.scrolled.iter().find_map(|(_, mark)| if let Mark::Text { text, .. } = mark { Some(glyphs(text)) } else { None }).expect("the band says something");
+        let shown: Vec<&str> = said.split(" \u{b7} ").collect();
+        assert_eq!(shown[0], "Not recorded", "{width}: {said}");
+        let listed = &shown[1..];
+        let (named, more) = match listed.last() {
+            Some(last) if last.ends_with(" More") => (&listed[..listed.len() - 1], Some(*last)),
+            _ => (listed, None),
+        };
+        assert!(named.iter().all(|n| names.contains(n)), "{width}: every stat it names is whole: {said}");
+        assert_eq!(more.map(String::from), (named.len() < names.len()).then(|| format!("{} More", names.len() - named.len())), "{width}: the stats it leaves out are counted: {said}");
+    }
+}
+
+#[test]
 fn a_table_scaled_to_its_frame_hides_and_compacts_nothing_it_shows_at_one() {
     let kit = Kit::new();
     let cx = kit.cx();
@@ -3173,11 +3200,15 @@ fn shown_truly(m: &TableModel, s: &TableState, l: &TableLayout) -> Result<(), St
     {
         return Err(format!("the followed row {:?} is not kept under top {n}", o.lines[f].id));
     }
+    let laid = l.top.unwrap_or(n);
+    if laid < n || (laid > n && l.extent > l.viewport + 0.5) {
+        return Err(format!("top {n} is laid as top {laid}, which a page may only grow to the rows it holds whole: {} in {}", l.extent, l.viewport));
+    }
     for pane in &l.panes {
         let roots = l.nav.iter().filter(|&&(p, x)| p == pane.index && o.lines[x].is_row() && o.lines[x].level == 1 && !m.rows.info(o.lines[x].row as usize).total).count();
         let extra = usize::from(followed.is_some_and(|f| pane.lines.contains(&f)));
-        if roots > n as usize + extra {
-            return Err(format!("pane {} keeps {roots} rows under top {n}", pane.index));
+        if roots > laid as usize + extra {
+            return Err(format!("pane {} keeps {roots} rows under top {laid}", pane.index));
         }
     }
     Ok(())
@@ -3361,6 +3392,13 @@ fn a_free_wheel_on_a_log_lands_exactly_where_it_was_sent() {
     };
     let changes = vec![(KStep::Flip, vec![]), (KStep::Repane(0), vec![KPoke::Wheel(0.0, 3.325_694_8)])];
     kept_case(spec, &changes, false, (280.0, 120.0), 0).unwrap();
+}
+
+#[test]
+fn a_top_one_table_grown_in_a_wide_frame_keeps_only_the_rows_it_lays_whole() {
+    let spec = KSpec { rows: vec![], hour: 1000, gaps: vec![], sorted: None, grouped: false, ranks: 0, top: Some(1), shape: 0, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't'] };
+    let changes = vec![(KStep::Reverse, vec![]), (KStep::Grow, vec![])];
+    kept_case(spec, &changes, false, (849.62366, 366.13016), 1).unwrap();
 }
 
 #[test]
