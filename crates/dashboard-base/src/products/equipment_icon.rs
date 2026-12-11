@@ -1265,6 +1265,9 @@ fn recorded_content(stack: &recording_facts::RecordedStack) -> Result<IconConten
     let built = IconContent::native(Arc::new(layers.clone()), units, &scripted, &registry).map_err(|error| format!("The recording's equipment graphics are unreadable: {error}"));
     drop(scripted);
     drop(registry);
+    if !layers.is_loading() {
+        layers.release_caches();
+    }
     built
 }
 

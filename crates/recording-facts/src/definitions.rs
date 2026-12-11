@@ -64,6 +64,7 @@ pub trait Holder {
     fn names(&self) -> Result<&NameLists, String>;
     fn events(&self) -> Result<&LazyEvents, String>;
     fn refused(&self, _why: &str, _token: &str) {}
+    fn release_if_unheld(&self) {}
 }
 
 fn scoped<T>(from: &dyn Holder, work: impl FnOnce() -> T) -> T {
@@ -449,7 +450,9 @@ impl Decoded {
     pub fn sprites(&self, from: &dyn Holder) -> Result<&SpriteSet, String> {
         loaded(&self.sprites, || {
             let layers = from.layers()?;
-            scoped(from, || content_reader_gfx::gfx::read(layers)).map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"))
+            let result = scoped(from, || content_reader_gfx::gfx::read(layers)).map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"));
+            from.release_if_unheld();
+            result
         })
     }
 

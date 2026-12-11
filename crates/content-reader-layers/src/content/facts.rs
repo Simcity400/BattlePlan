@@ -3,7 +3,10 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use replay_identity::Identity;
@@ -25,7 +28,8 @@ const VERSION: u16 = 1;
 const ART_POLICY: u32 = 1;
 const CHUNK_BYTES: usize = 2 << 20;
 const LEVEL: i32 = 19;
-const KEPT_CHUNKS: usize = 16;
+pub(crate) const KEPT_CHUNKS: usize = 1;
+pub(crate) const LOADING_KEPT_CHUNKS: usize = 16;
 const MAX_MANIFEST: usize = 1 << 30;
 
 static FACTS_ZSTD: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("fact-pack");
@@ -184,7 +188,7 @@ pub struct Pack {
     source: Arc<dyn PackSource>,
     kept: Mutex<Vec<(usize, Arc<Vec<u8>>)>>,
     chunk_locks: Vec<Mutex<()>>,
-    keeps: usize,
+    keeps: AtomicUsize,
     tables: std::sync::OnceLock<Result<engine_executable::executable_tables::Tables, String>>,
 }
 
@@ -442,7 +446,7 @@ impl Pack {
             chunks,
             source,
             kept: Mutex::new(Vec::new()),
-            keeps: KEPT_CHUNKS,
+            keeps: AtomicUsize::new(KEPT_CHUNKS),
             tables: Default::default(),
         })
     }
@@ -487,7 +491,7 @@ impl Pack {
             chunk_locks: Vec::new(),
             source: Arc::new(Vec::new()),
             kept: Mutex::new(Vec::new()),
-            keeps: KEPT_CHUNKS,
+            keeps: AtomicUsize::new(KEPT_CHUNKS),
             tables: Default::default(),
         }
     }
@@ -515,9 +519,17 @@ impl Pack {
         None
     }
 
-    pub fn keeping(mut self, chunks: usize) -> Self {
-        self.keeps = chunks;
+    pub fn keeping(self, chunks: usize) -> Self {
+        self.set_keeps(chunks);
         self
+    }
+
+    pub fn set_keeps(&self, chunks: usize) {
+        self.keeps.store(chunks, Ordering::Release);
+        let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+        while kept.len() > chunks {
+            kept.remove(0);
+        }
     }
 
     pub fn clear_kept(&self) {
@@ -617,7 +629,8 @@ impl Pack {
     }
 
     fn decompressed(&self, index: usize, chunk: Chunk, keep: bool) -> io::Result<Arc<Vec<u8>>> {
-        if keep && self.keeps > 0 {
+        let keeps = self.keeps.load(Ordering::Acquire);
+        if keep && keeps > 0 {
             let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
             if let Some(at) = kept.iter().position(|(kept, _)| *kept == index) {
                 let entry = kept.remove(at);
@@ -626,14 +639,14 @@ impl Pack {
                 return Ok(raw);
             }
         }
-        let _chunk_guard = if keep && self.keeps > 0 {
+        let _chunk_guard = if keep && keeps > 0 {
             self.chunk_locks
                 .get(index)
                 .map(|lock| lock.lock().unwrap_or_else(|error| error.into_inner()))
         } else {
             None
         };
-        if keep && self.keeps > 0 {
+        if keep && keeps > 0 {
             let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
             if let Some(at) = kept.iter().position(|(kept, _)| *kept == index) {
                 let entry = kept.remove(at);
@@ -649,12 +662,13 @@ impl Pack {
             return Err(invalid("a fact pack chunk is damaged"));
         }
         let raw = Arc::new(raw);
-        if !keep || self.keeps == 0 {
+        let keeps = self.keeps.load(Ordering::Acquire);
+        if !keep || keeps == 0 {
             return Ok(raw);
         }
         let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
         if !kept.iter().any(|(kept, _)| *kept == index) {
-            while kept.len() >= self.keeps {
+            while kept.len() >= keeps {
                 kept.remove(0);
             }
             kept.push((index, Arc::clone(&raw)));
@@ -1311,7 +1325,7 @@ mod tests {
             chunks,
             source: Arc::new(bytes),
             kept: Mutex::new(Vec::new()),
-            keeps: KEPT_CHUNKS,
+            keeps: AtomicUsize::new(KEPT_CHUNKS),
             tables: Default::default(),
         }
     }

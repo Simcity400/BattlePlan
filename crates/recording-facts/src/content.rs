@@ -79,6 +79,9 @@ impl Content {
                 let loading = self.hold_loading.load(Ordering::Acquire).then(|| content.layers.loading());
                 if loading.is_some() {
                     self.holding.store(true, Ordering::Release);
+                } else {
+                    content.layers.release_caches();
+                    self.pack.release();
                 }
                 Ok(Opened { content, tables, loading: Mutex::new(loading) })
             })
@@ -113,10 +116,12 @@ impl Content {
     fn localised(&self) -> &Result<Arc<Localisation>, String> {
         self.localisation.get_or_init(|| {
             let opened = self.opened()?;
-            executable_tables::scope(opened.tables, || {
+            let result = executable_tables::scope(opened.tables, || {
                 localisation::read_shared(&opened.content.layers, self.language(), |layers, language| localisation::read(layers, language).and_then(Localisation::packed))
             })
-            .map_err(|error| format!("The recording's localisation is unreadable: {error}"))
+            .map_err(|error| format!("The recording's localisation is unreadable: {error}"));
+            self.release_if_unheld(&opened.content.layers);
+            result
         })
     }
 
@@ -150,7 +155,15 @@ impl Content {
             let units = content_reader_key_names::unit_leader::sub_units(&opened.content.layers).ok();
             crate::groups::groups(units.as_ref(), localisation.as_deref())
         });
+        self.release_if_unheld(&opened.content.layers);
         groups
+    }
+
+    fn release_if_unheld(&self, layers: &ResolvedLayers) {
+        if !self.hold_loading.load(Ordering::Acquire) {
+            layers.release_caches();
+            self.pack.release();
+        }
     }
 
     pub(crate) fn hold_caches(&self) {
@@ -203,12 +216,13 @@ impl Holder for Content {
             .get_or_init(|| {
                 let opened = self.opened()?;
                 let layers = &opened.content.layers;
-                executable_tables::scope(opened.tables, || {
+                let result = executable_tables::scope(opened.tables, || {
                     crate::definitions::registries().map_err(std::io::Error::other)?;
-                    let tags = content_reader_politics::ideas::read_tags(layers)?;
-                    std::io::Result::Ok(tags)
+                    content_reader_politics::ideas::read_tags(layers)
                 })
-                .map_err(|error| format!("The recording's politics content is unreadable: {error}"))
+                .map_err(|error| format!("The recording's politics content is unreadable: {error}"));
+                self.release_if_unheld(layers);
+                result
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -220,14 +234,15 @@ impl Holder for Content {
             .get_or_init(|| {
                 let opened = self.opened()?;
                 let layers = &opened.content.layers;
-                executable_tables::scope(opened.tables, || {
+                let result = executable_tables::scope(opened.tables, || {
                     crate::definitions::registries().map_err(std::io::Error::other)?;
                     let defines = content_reader_defines::defines::for_layers(layers)?;
                     let officers = crate::definitions::officers(&defines)?;
-                    let ideas = content_reader_politics::ideas::catalogue(layers, &officers)?;
-                    std::io::Result::Ok(ideas)
+                    content_reader_politics::ideas::catalogue(layers, &officers)
                 })
-                .map_err(|error| format!("The recording's politics content is unreadable: {error}"))
+                .map_err(|error| format!("The recording's politics content is unreadable: {error}"));
+                self.release_if_unheld(layers);
+                result
             })
             .as_ref()
             .map_err(Clone::clone)?;
@@ -240,14 +255,15 @@ impl Holder for Content {
             .get_or_init(|| {
                 let opened = self.opened()?;
                 let layers = &opened.content.layers;
-                executable_tables::scope(opened.tables, || {
+                let result = executable_tables::scope(opened.tables, || {
                     crate::definitions::registries().map_err(std::io::Error::other)?;
                     let defines = content_reader_defines::defines::for_layers(layers)?;
                     let officers = crate::definitions::officers(&defines)?;
-                    let characters = content_reader_politics::ideas::characters(layers, &officers)?;
-                    std::io::Result::Ok(characters)
+                    content_reader_politics::ideas::characters(layers, &officers)
                 })
-                .map_err(|error| format!("The recording's politics content is unreadable: {error}"))
+                .map_err(|error| format!("The recording's politics content is unreadable: {error}"));
+                self.release_if_unheld(layers);
+                result
             })
             .as_ref()
             .map_err(Clone::clone)?;
@@ -259,12 +275,13 @@ impl Holder for Content {
             .get_or_init(|| {
                 let opened = self.opened()?;
                 let layers = &opened.content.layers;
-                executable_tables::scope(opened.tables, || {
+                let result = executable_tables::scope(opened.tables, || {
                     crate::definitions::registries().map_err(std::io::Error::other)?;
-                    let names = content_reader_politics::names::read(layers)?;
-                    std::io::Result::Ok(names)
+                    content_reader_politics::names::read(layers)
                 })
-                .map_err(|error| format!("The recording's politics content is unreadable: {error}"))
+                .map_err(|error| format!("The recording's politics content is unreadable: {error}"));
+                self.release_if_unheld(layers);
+                result
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -273,5 +290,11 @@ impl Holder for Content {
     fn events(&self) -> Result<&LazyEvents, String> {
         let opened = self.opened()?;
         Ok(self.events.get_or_init(|| LazyEvents::from_content(Arc::clone(&opened.content))))
+    }
+
+    fn release_if_unheld(&self) {
+        if let Some(Ok(opened)) = self.opened.get() {
+            Content::release_if_unheld(self, &opened.content.layers);
+        }
     }
 }

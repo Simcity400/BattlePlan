@@ -1053,6 +1053,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
         let mut action = SurfaceAction::Draw;
         let main_visible = state.visible();
         let shown = Window { minimised: state.minimised && !popout_visible, occluded: state.occluded && !popout_visible, size: state.size };
+        let mut acquired: Option<Acquired> = None;
         let (now_turned, output, texture) = shell.turn(input, &shown, |gpu| match surface.get_current_texture() {
             _ if !main_visible => None,
             wgpu::CurrentSurfaceTexture::Success(texture) => Some(texture),
@@ -1061,7 +1062,9 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 Some(texture)
             }
             other => {
-                action = lost.after(Acquired::of(&other));
+                let got = Acquired::of(&other);
+                acquired = Some(got);
+                action = lost.after(got);
                 let _ = gpu;
                 None
             }
@@ -1077,7 +1080,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 shown_window = true;
                 let _ = proxy.send_event(Back::Show);
             }
-        } else if !shown_window && matches!(action, SurfaceAction::Skip) {
+        } else if !shown_window && matches!(acquired, Some(Acquired::Occluded)) {
             shown_window = true;
             let _ = proxy.send_event(Back::Show);
         }

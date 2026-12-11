@@ -2348,7 +2348,7 @@ impl Shell {
             self.drain([AppEvent::Library(LibraryEvent::Refresh)].into());
         }
         self.drain([AppEvent::Tick(input.dt)].into());
-        if !self.first_frame_drawn && self.held_pool.is_none() && self.app.page() == Location::Analytics {
+        if !self.first_frame_drawn && self.held_pool.is_none() {
             self.await_startup_header_and_groups();
         }
         if !self.first_frame_drawn && let Some((_, reader)) = self.country_scope() {
@@ -2494,10 +2494,12 @@ impl Shell {
         self.restyle(input.pixels_per_point);
         self.passes.end(Pass::Draw);
         let frame_cpu_ns = self.passes.frame_ns();
-        self.prewarmed.clear();
-        self.prewarmed_art = None;
-        self.first_frame_drawn = true;
-        dashboard_base::stamps::first("first frame drawn");
+        if target.is_some() {
+            self.prewarmed.clear();
+            self.prewarmed_art = None;
+            self.first_frame_drawn = true;
+            dashboard_base::stamps::first("first frame drawn");
+        }
         self.follow_dev_session();
         let mode = format!("{}/{}", if location == Location::Map { "map" } else { "dashboard" }, if sample.is_some_and(|sample| sample.playing) { "playing" } else { "paused" });
         let entry = self.meter.entry(mode).or_default();
@@ -3212,15 +3214,18 @@ impl Shell {
             }
             waiting_countries = self.countries_asked.is_some();
         }
-        let catalogue = self.app.pages().catalogue();
-        let wanted_groups: Vec<Role> = self
-            .app
-            .pages()
-            .placements()
-            .iter()
-            .filter(|placement| crate::groups::wants(catalogue, placement))
-            .map(|placement| self.app.role_for(placement.reads))
-            .collect();
+        let wanted_groups: Vec<Role> = if self.app.page() == Location::Analytics {
+            let catalogue = self.app.pages().catalogue();
+            self.app
+                .pages()
+                .placements()
+                .iter()
+                .filter(|placement| crate::groups::wants(catalogue, placement))
+                .map(|placement| self.app.role_for(placement.reads))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut waiting_groups = false;
         for role in &wanted_groups {
             if self.groups_of(*role).is_none() {
@@ -3230,15 +3235,16 @@ impl Shell {
                 }
             }
         }
-        if !waiting_countries && !waiting_groups {
+        if !waiting_countries && !waiting_groups && !self.app.header_resolving() {
             return;
         }
         while (waiting_countries && self.countries_asked.is_some())
             || (waiting_groups && wanted_groups.iter().any(|role| self.groups_of(*role).is_none() && self.groups_source(*role).is_some()))
+            || self.app.header_resolving()
         {
             let Some(done) = self.pool.wait_until(deadline) else { break };
             match done {
-                done @ (Done::Countries { .. } | Done::Groups { .. }) => self.reply(done),
+                done @ (Done::Countries { .. } | Done::Groups { .. } | Done::Header { .. }) => self.reply(done),
                 other => self.held.push(other),
             }
         }

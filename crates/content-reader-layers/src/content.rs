@@ -2844,6 +2844,10 @@ impl ResolvedLayers {
         Ok(paths)
     }
 
+    pub fn is_loading(&self) -> bool {
+        self.generation.is_loading()
+    }
+
     pub fn release_caches(&self) {
         self.derived
             .lock()
@@ -2851,8 +2855,12 @@ impl ResolvedLayers {
             .values
             .clear();
         self.generation.release_all();
+        let loading = self.is_loading();
         for layer in &self.layers {
             if let Some(facts) = &layer.facts {
+                if !loading {
+                    facts.pack.set_keeps(facts::KEPT_CHUNKS);
+                }
                 facts.pack.clear_kept();
             }
         }
@@ -3237,7 +3245,15 @@ impl ResolvedLayers {
     }
 
     pub fn loading(&self) -> Loading {
-        Loading::new(Arc::clone(&self.generation))
+        let packs: Vec<Arc<facts::Pack>> = self
+            .layers
+            .iter()
+            .filter_map(|layer| layer.facts.as_ref().map(|facts| Arc::clone(&facts.pack)))
+            .collect();
+        for pack in &packs {
+            pack.set_keeps(facts::LOADING_KEPT_CHUNKS);
+        }
+        Loading::with_packs(Arc::clone(&self.generation), packs)
     }
 
     pub fn release_parsers(&self, parsers: &[&str]) {
