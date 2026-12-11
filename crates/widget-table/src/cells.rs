@@ -615,7 +615,7 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
             x += st.icon_gap;
             drawn.push(i.text().exact.clone());
         }
-    } else if cc.col.names && l.items.len() == 1 {
+    } else if cc.col.names && l.items.len() == 1 && !l.arts[0].is_some_and(|a| *a.short == *l.items[0].text().drawn) {
         let (i, a) = (&l.items[0], l.arts[0]);
         let art = a.cloned().unwrap_or_else(|| Art::new("", i.text().drawn.chars().next().map(String::from).unwrap_or_default()));
         x += cc.art(x, st.flag_w, st.flag_h, &art, Field::Art(0), &facts.art) + st.flag_gap;

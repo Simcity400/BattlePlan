@@ -4448,3 +4448,19 @@ fn pane_titles_beside_their_flags_show_whole_or_cut_after_whole_words_and_never_
     }
     assert!(cut > 0, "some width shortens the long title");
 }
+
+#[test]
+fn a_flag_column_never_prints_a_countrys_tag_in_place_of_its_name() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("division", "Division").pinned().id();
+    let country = t.flags("country", "Country").id();
+    let n = t.figure("n", "Medals", Format::Integer).id();
+    t.row("a").who(who, Who::named("1st Vessin Lancers")).flags(country, vec![Who::named("VES").art(Art::new(format!("{}VES", widget_core::art::FLAG_PREFIX), "VES"))]).value(n, known(2));
+    t.row("b").who(who, Who::named("2nd Korrland Rifles")).flags(country, vec![Who::named("Korrland").art(Art::new(format!("{}KOR", widget_core::art::FLAG_PREFIX), "KOR"))]).value(n, known(1));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
+    let said = |k: &str| marks_of(d.layout.placed(&RowKey::from(k)).unwrap(), country.index()).into_iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(glyphs(text)) } else { None }).collect::<Vec<_>>();
+    assert!(said("a").is_empty(), "a flag whose only words are its tag stands alone: {:?}", said("a"));
+    assert_eq!(said("b"), ["Korrland"], "a flag whose country's name is held is named");
+}
