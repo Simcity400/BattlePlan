@@ -1997,6 +1997,7 @@ mod tests {
                         exact: None,
                         anchor: None,
                         present: None,
+                        zoom: None,
                     });
                 }
                 Ok::<_, ()>(())

@@ -264,6 +264,7 @@ fn quad(native: draw::Quad) -> Quad {
         shade: 0.,
         anchor: None,
         present: None,
+        zoom: None,
         exact: Some(Exact {
             native: Some(Arc::new(native)),
             corners: [[2., 2.], [14., 2.], [14., 14.], [2., 14.]],

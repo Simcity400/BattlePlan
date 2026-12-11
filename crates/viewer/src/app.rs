@@ -853,7 +853,7 @@ pub struct Viewer {
     tooltip_refused: BTreeMap<String, usize>,
     counter_report: Arc<CounterReport>,
     combat_painted: combat::Footprint,
-    pane_cut: bool,
+    pane_cut: Option<String>,
     overlay_hits: crate::document::OverlayHits,
     map_hits: std::cell::RefCell<map_hits::Resolved>,
     hits_stamp: u64,
@@ -1536,7 +1536,7 @@ impl Viewer {
             tooltip_refused: Default::default(),
             counter_report: Arc::default(),
             combat_painted: Default::default(),
-            pane_cut: false,
+            pane_cut: None,
             overlay_hits: Default::default(),
             map_hits: Default::default(),
             hits_stamp: 0,
@@ -2756,8 +2756,8 @@ impl Viewer {
         self.overlay_hour.filter(|_| self.overlay_missed.is_empty())
     }
 
-    pub(crate) fn pane_cut(&self) -> bool {
-        self.pane_cut
+    pub(crate) fn pane_cut(&self) -> Option<&str> {
+        self.pane_cut.as_deref()
     }
 
     pub(crate) fn map_loading(&self) -> bool {
@@ -6474,7 +6474,8 @@ impl Viewer {
                 ui.ctx().request_repaint();
             }
             self.combat_painted = drawn.as_ref().map(combat::Drawn::footprint).unwrap_or_default();
-            self.pane_cut = self.combat_painted.any(|[x, y, w, h]| x < 0.0 || y < 0.0 || x + w > extent[0] || y + h > extent[1]);
+            let cut = drawn.as_ref().is_some_and(|drawn| drawn.unfitted) || self.combat_painted.any(|[x, y, w, h]| x < 0.0 || y < 0.0 || x + w > extent[0] || y + h > extent[1]);
+            self.pane_cut = cut.then(|| self.combat.title().unwrap_or_default());
             if let Some(drawn) = &drawn {
                 self.interface_sounds.extend(
                     drawn
@@ -9994,6 +9995,7 @@ pub(crate) mod tests {
                     family: IconFamily::Columns,
                     moves: None,
                 }),
+                zoom: None,
                 present: None,
             });
             batch
@@ -10123,6 +10125,7 @@ pub(crate) mod tests {
                 shade: 0.0,
                 exact: None,
                 anchor: None,
+                zoom: None,
                 present: None,
             });
             batch

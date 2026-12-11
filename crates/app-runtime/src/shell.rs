@@ -4213,7 +4213,10 @@ impl Shell {
                 let expand = if expanded == Some(*id) { widget_core::Expand::Restore } else { widget_core::Expand::Expand };
                 presentation.expand = Some(expand);
                 presentation.expand_key = app_state::keys::expand_key(self.app.keymap(), expand == widget_core::Expand::Restore).map(|chord| chord.to_string());
-                presentation.expand_note = (cut == Some(*id)).then(|| crate::map::PANE_CUT.to_owned());
+                presentation.expand_note = (cut == Some(*id)).then(|| self.map.pane_cut_note()).flatten();
+                if cut == Some(*id) {
+                    presentation.counted = self.map.pane_cut_foot().map(|text| widget_core::frame::Scope { text, note: None });
+                }
             }
             let first = branch.extent.first;
             let counted = self.readers.get(&role).and_then(|reader| reader.game_start(branch.id)).filter(|&start| first > start).map(|_| {

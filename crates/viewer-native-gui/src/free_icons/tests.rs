@@ -38,6 +38,7 @@ fn anchored(world: [f32; 3], cutoff: f32, layer: u64, rect: [f32; 4]) -> Quad {
             moves: None,
         }),
         present: None,
+        zoom: None,
     }
 }
 
