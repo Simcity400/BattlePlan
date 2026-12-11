@@ -44,7 +44,7 @@ playback-clock.workspace = true
 recording.workspace = true
 recording-facts.workspace = true
 recording-format.workspace = true
-replay = { workspace = true, features = ["recorded"] }
+replay = { workspace = true, features = ["recorded", "recording"] }
 replay-data.workspace = true
 replay-files.workspace = true
 replay-frame.workspace = true
