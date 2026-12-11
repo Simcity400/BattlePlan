@@ -399,10 +399,21 @@ impl Tree {
     }
 
     pub(crate) fn at_least(&mut self, why: &str) {
+        fn bound(level: &mut BTreeMap<u64, Branch>, why: &str) {
+            for branch in level.values_mut() {
+                for sum in [&mut branch.sum, &mut branch.ic] {
+                    if sum.measured > 0 {
+                        sum.at_least(why);
+                    }
+                }
+                bound(&mut branch.kids, why);
+            }
+        }
         self.whole.at_least(why);
         if let Some(whole) = &mut self.whole_ic {
             whole.at_least(why);
         }
+        bound(&mut self.tops, why);
     }
 
     pub(crate) fn whole(&self) -> &Sum {

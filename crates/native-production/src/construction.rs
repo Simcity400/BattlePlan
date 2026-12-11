@@ -66,6 +66,7 @@ const BUILDING_NAME: u8 = 1;
 const HELD: u8 = handover::OWN;
 const BANKED: u8 = handover::OWN + 1;
 const MISSED: u8 = handover::OWN + 2;
+const UNCOUNTED: u8 = handover::OWN + 3;
 const JOINED: u8 = 0;
 const STALE: u8 = 1;
 
@@ -155,6 +156,7 @@ pub struct Construction {
     held: Kept<u128, Spent>,
     banked: Kept<u128, Spent>,
     missed: Kept<u8, ()>,
+    uncounted: dataset::uncounted::Uncounted,
     emitted: HashMap<u32, Vec<Id>>,
     unplaced: BTreeSet<u128>,
     refused: bool,
@@ -175,6 +177,7 @@ impl Construction {
             held: Kept::new(),
             banked: Kept::new(),
             missed: Kept::new(),
+            uncounted: dataset::uncounted::Uncounted::new(),
             emitted: HashMap::new(),
             unplaced: BTreeSet::new(),
             refused: true,
@@ -284,7 +287,7 @@ impl Construction {
             tree.add(&[purpose, self.building(&lexical, railway, token)], &value);
         }
         if self.missed.contains_key(&JOINED) {
-            tree.at_least(MISSED_AT_LOAD);
+            tree.at_least(&self.uncounted.reason().unwrap_or_else(|| MISSED_AT_LOAD.to_owned()));
         }
         let mut ids = Vec::new();
         tree::emit(&mut self.shown, slot, country, tree::whole_of(&tree, NOTHING), &tree, &mut ids, Some(&mut self.keyed));
@@ -346,6 +349,7 @@ impl Construction {
         self.held.settle();
         self.banked.settle();
         self.missed.settle();
+        self.uncounted.settle();
     }
 }
 
@@ -460,7 +464,8 @@ impl Fold for Construction {
             let banked = self.banked.get(&key).map_or(now, |before| Spent { total: sum_spent(before.total, now.total), unknown: before.unknown || now.unknown });
             self.banked.insert(key, banked);
         }
-        if seam.missed() || self.missed.remove(&STALE).is_some() {
+        let stale = self.missed.remove(&STALE).is_some();
+        if self.uncounted.restarted(seam, stale) {
             self.missed.insert(JOINED, ());
         }
         self.held.clear();
@@ -468,15 +473,16 @@ impl Fold for Construction {
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.shown.export(handover::SHOWN, out) && self.held.export(HELD, out, put_held) && self.banked.export(BANKED, out, put_held) && self.missed.export(MISSED, out, put_missed) && self.keyed.export(out)
+        self.shown.export(handover::SHOWN, out) && self.held.export(HELD, out, put_held) && self.banked.export(BANKED, out, put_held) && self.missed.export(MISSED, out, put_missed) && self.uncounted.export(UNCOUNTED, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, HELD, BANKED, MISSED, handover::KEYS])?;
+        handover::claimed(records, &[handover::SHOWN, HELD, BANKED, MISSED, UNCOUNTED, UNCOUNTED + 1, handover::KEYS])?;
         self.shown.import(handover::SHOWN, records)?;
         self.held.import(HELD, records, held_of)?;
         self.banked.import(BANKED, records, held_of)?;
         self.missed.import(MISSED, records, missed_of)?;
+        self.uncounted.import(UNCOUNTED, records)?;
         self.keyed.import(records)?;
         self.refused = self.shown.shown().missing.is_some();
         self.reread = true;
@@ -487,7 +493,7 @@ impl Fold for Construction {
         let shown = self.shown.changed(handover::SHOWN, out);
         let held = self.held.changed(HELD, out, put_held);
         let banked = self.banked.changed(BANKED, out, put_held);
-        let missed = self.missed.changed(MISSED, out, put_missed);
+        let missed = self.missed.changed(MISSED, out, put_missed) & self.uncounted.changed(UNCOUNTED, out);
         let keyed = self.keyed.changed(out);
         shown && held && banked && missed && keyed
     }
@@ -498,21 +504,22 @@ impl Fold for Construction {
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         let held = !self.missed.contains_key(&STALE) || self.held.export_packed(HELD, out, put_held);
-        held && self.banked.export_packed(BANKED, out, put_held) && self.missed.export_packed(MISSED, out, put_missed)
+        held && self.banked.export_packed(BANKED, out, put_held) && self.missed.export_packed(MISSED, out, put_missed) && self.uncounted.export_packed(UNCOUNTED, out)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[HELD, BANKED, MISSED])?;
+        handover::claimed(records, &[HELD, BANKED, MISSED, UNCOUNTED, UNCOUNTED + 1])?;
         self.held.import_packed(HELD, records, held_of)?;
         self.banked.import_packed(BANKED, records, held_of)?;
         self.missed.import_packed(MISSED, records, missed_of)?;
+        self.uncounted.import_packed(UNCOUNTED, records)?;
         self.kept_held = self.missed.contains_key(&STALE);
         Ok(())
     }
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let banked = self.banked.changed_packed(BANKED, out, put_held);
-        let missed = self.missed.changed_packed(MISSED, out, put_missed);
+        let missed = self.missed.changed_packed(MISSED, out, put_missed) & self.uncounted.changed_packed(UNCOUNTED, out);
         let held = self.missed.contains_key(&STALE);
         let was = std::mem::replace(&mut self.kept_held, held);
         if !(banked && missed) {
