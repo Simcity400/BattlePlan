@@ -145,6 +145,23 @@ class Pool(unittest.TestCase):
                     self.assertEqual(vm, "spare")
                 self.assertEqual([call.args[0] for call in command.call_args_list], ["list", "extend"])
 
+    def test_a_stopped_sandbox_boat_will_not_resume_is_passed_over_for_the_next_one(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            group = bt.pool_name(state, bt.SNAPSHOT)
+            machines = [dict(id=key, name=group, state="stopped", type="default") for key in ("bloated", "sound")]
+            over = bt.Failure('Boat resume failed (1): {"code":"resume_failed","error":"This sandbox uses 77.2 GB of disk","event":"error","status":409}')
+            limits = (None, [dict(canStart=True, nextStartDollars=0, planIncluded=dict(vmHoursRemaining=1), starts={})])
+            with mock.patch.object(bt, "boat", side_effect=[(None, [{"sandboxes": machines}]), limits, over, limits, (None, [])]) as command:
+                vm, lock = bt.select_vm(state, "lane", "default", set())
+                with lock:
+                    self.assertEqual(vm, "sound")
+                self.assertEqual([call.args[0] for call in command.call_args_list], ["list", "limits", "resume", "limits", "resume"])
+            other = bt.Failure("Boat resume failed (1): the service is down")
+            with mock.patch.object(bt, "boat", side_effect=[(None, [{"sandboxes": machines}]), limits, other]):
+                with self.assertRaises(bt.Failure):
+                    bt.select_vm(state, "lane", "default", set())
+
 
 TLS = '{"error":"could not reach the Boat API at https://boat.dev: error sending request for url (https://boat.dev/api/boat/sandboxes): client error (Connect): tls handshake eof","event":"error"}'
 NOT_READY = '{"code":"sandbox_not_ready","error":"Sandbox a is not ready (state: updating)","event":"error"}'
