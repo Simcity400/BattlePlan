@@ -930,6 +930,58 @@ fn a_kept_group_keeps_the_slots_it_declared_and_wrote() {
     assert_eq!(scene.transform(Key::of("earlier")), Some(Transform::translate(0.0, 9.0)));
 }
 
+#[test]
+fn a_builder_keeps_groups_only_for_the_scene_it_is_bound_to() {
+    let (old, new) = (Stamp::fresh(), Stamp::fresh());
+    let draw = |b: &mut SceneBuilder, stamp: Stamp, colour: u32| {
+        if !b.group(Key::of("g"), stamp) {
+            rect_in(b, "r", colour);
+            b.end_group();
+        }
+    };
+    let colours = |scene: &Scene| scene.draw_list().iter().map(|(r, _)| r.color).collect::<Vec<u32>>();
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    draw(&mut b, old, 0x111111);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let held = scene.clone();
+    draw(&mut b, new, 0x222222);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    scene = held;
+    b.clear();
+    b.bind(&scene);
+    draw(&mut b, new, 0x222222);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!((scene.last_reconcile().groups_kept, colours(&scene)), (0, vec![Color::hex(0x222222).0]), "a scene put back from an earlier copy is drawn again, not kept from");
+    b.clear();
+    b.bind(&scene);
+    draw(&mut b, new, 0x222222);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(scene.last_reconcile().groups_kept, 1, "the scene it last filled keeps the group");
+    b.clear();
+    draw(&mut b, new, 0x222222);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!((scene.last_reconcile().groups_kept, colours(&scene)), (0, vec![Color::hex(0x222222).0]), "a build begun without naming its scene keeps nothing");
+}
+
+#[test]
+#[should_panic(expected = "a build keeps groups only for the scene its builder was bound to")]
+fn a_build_bound_to_one_scene_is_refused_by_another() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder| {
+        if !b.group(Key::of("g"), stamp) {
+            rect_in(b, "r", 0x123456);
+            b.end_group();
+        }
+    };
+    let (mut one, mut other) = (Scene::new(), Scene::new());
+    let mut b = SceneBuilder::new();
+    draw(&mut b);
+    one.reconcile_from(&mut b, Fades::NONE);
+    draw(&mut b);
+    other.reconcile_from(&mut b, Fades::NONE);
+}
+
 fn kept_and_fresh(draw: &dyn Fn(&mut SceneBuilder, usize), steps: usize) -> Vec<(Vec<u32>, usize)> {
     let mut kept = Scene::new();
     let mut b = SceneBuilder::new();
@@ -2346,6 +2398,7 @@ fn an_abandoned_build_gives_back_the_keys_it_claimed() {
         b.end_group();
     }
     b.clear();
+    b.bind(&scene);
     g(&mut b);
     rect_in(&mut b, "k", 0x333333);
     scene.reconcile_from(&mut b, Fades::NONE);
