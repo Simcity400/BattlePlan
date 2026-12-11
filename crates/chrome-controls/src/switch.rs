@@ -15,6 +15,9 @@ pub fn paint(ui: &Ui, c: &ChromeStyle, tokens: &Tokens, rect: Rect, value: Toggl
     let painter = ui.painter();
     if value == Toggle::On {
         painter.rect_filled(rect, round, ink(c.switch_on_band));
+        if !live.held && (live.hovered || live.ring) {
+            painter.rect_filled(rect, round, ink(c.button_hover_band));
+        }
     } else {
         let band = if !live.held && (live.hovered || live.ring) { c.button_hover_band } else { c.switch_band };
         painter.rect_filled(rect, round, ink(band));
