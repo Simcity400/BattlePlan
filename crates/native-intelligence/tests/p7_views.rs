@@ -209,7 +209,7 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
     let with_unheld = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("VZZ")]))]).unwrap();
     let unheld_model = project(&with_unheld, &pair_states[&0], &Population::default(), &beside, 0).unwrap();
     assert!(matches!(entry_at(&unheld_model, "KRR#0", "unheld:VZZ"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("This country was not held")));
-    assert!(project(&opts, &pair_states[&4], &Population::default(), &beside, 4).unwrap_err().contains("Operatives are"));
+    assert!(project(&opts, &pair_states[&4], &Population::default(), &beside, 4).unwrap_err().to_string().contains("Operatives are"));
 }
 
 #[test]

@@ -65,7 +65,7 @@ fn created_only(state: &State, followed: Option<&str>) -> Result<State, String> 
     Ok(State { table: kept, missing: state.missing.clone(), population: state.population.clone() })
 }
 
-fn agencies_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn agencies_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let look = match options.choice(RANK.name) {
         "active" => &BY_ACTIVE,
         "maximum" => &BY_MAXIMUM,

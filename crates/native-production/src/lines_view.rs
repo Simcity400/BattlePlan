@@ -21,8 +21,8 @@ const ABSENT: &str = "The recording holds no reading for this production line at
 const MISSING: &str = "Production lines were not recorded";
 const EMPTY: &str = "No Production Lines";
 
-fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let filtered = filter_country_rows(state, tag)?;
     let t = &filtered.table;
     let column = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
@@ -75,7 +75,7 @@ fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
     }
     let model = b.build().map_err(|e| e.to_string())?;
     let total = views::table::column_total(&filtered, ACTIVE.key, Format::Integer, FACTORIES);
-    Valid::new(model.into_model().totalled(total)).map_err(|e| e.to_string())
+    Valid::new(model.into_model().totalled(total)).map_err(views::not_built)
 }
 
 const FACTORIES: &str = "Factories";

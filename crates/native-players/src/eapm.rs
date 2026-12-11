@@ -35,11 +35,11 @@ fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
     Lines::of(options, beside).unit(EAPM.unit.unwrap_or_default())
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     series::chart(look(options), &lines(options, beside), slice, hour)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step(look(options), &lines(options, beside), slice, model, gains, hour)
 }
 
@@ -133,9 +133,9 @@ const TABLE_LOOK: TableLook = TableLook {
 
 const TABLE_LOOK_PAUSED: TableLook = TableLook { hints: COUNTRY_HINTS_PAUSED, ..TABLE_LOOK  };
 
-fn rates(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn rates(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let named = series::label_state(&Arc::new(state.clone()), beside);
     table(if included(options) { &TABLE_LOOK_PAUSED } else { &TABLE_LOOK }, options, &named, population, beside, hour)
@@ -171,9 +171,9 @@ const PLAYER_LOOK: TableLook = TableLook {
 
 const PLAYER_LOOK_PAUSED: TableLook = TableLook { hints: PLAYER_HINTS_PAUSED, ..PLAYER_LOOK  };
 
-fn players(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn players(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let named = series::label_state(&Arc::new(state.clone()), beside);
     table(if included(options) { &PLAYER_LOOK_PAUSED } else { &PLAYER_LOOK }, options, &named, population, beside, hour)

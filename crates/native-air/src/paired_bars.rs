@@ -216,9 +216,9 @@ fn lower_bounds(table: &Table, col: usize, picks: &[Pick]) -> usize {
         .count()
 }
 
-pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let table = &state.table;
     let col = |key: &str| table.column(key).ok_or_else(|| format!("the dataset holds no column {key:?}"));
@@ -298,5 +298,5 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
         }
     }
 
-    builder.build().map_err(|e| e.to_string())
+    builder.build().map_err(views::not_built)
 }

@@ -5,6 +5,8 @@ use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, handover};
+
+use crate::losses_month_totals::{LOGGING_UNREAD, NOT_LOGGED};
 use game_model::calendar::{DAYS_PER_YEAR, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS};
 use replay_data::rows::TableId;
 use views::series::part_key;
@@ -45,7 +47,7 @@ pub const NAVY_COL: ColumnSpec = ColumnSpec::new(
 
 pub static LOSSES_MONTHS: Descriptor = Descriptor {
     name: "land.losses-months",
-    version: 2,
+    version: 3,
     title: "Army manpower losses by month and source",
     shape: Shape::Series,
     key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the loss source (0 ground, 1 air, 2 navy)",
@@ -53,7 +55,7 @@ pub static LOSSES_MONTHS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "The hour is dark while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a combat log row without a recorded date or loss count makes that country's source not recorded with its reason; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out",
+    missing: "The hour is dark while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a combat log row without a recorded date or loss count makes that country's source not recorded with its reason; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; the game writes only a combat a player's country fights in into the combat logs, so at an hour a slot is neither the local player's nor another player's country, or CombatLogState or Players is not complete, the slot reads at least what the log holds for its month so far, and not recorded where the log holds nothing, with that reason",
 };
 
 pub static DATASET: StreamDataset = StreamDataset {
@@ -65,6 +67,8 @@ pub static DATASET: StreamDataset = StreamDataset {
         Input { table: TableId::OrdersGroups, columns: &["is_army_group"], keyed: false },
         Input { table: TableId::CombatLogGroups, columns: &[], keyed: false },
         Input { table: TableId::CombatLogManpower, columns: &["date", "losses_0", "losses_1", "losses_2"], keyed: false },
+        crate::losses_month_totals::LOGGING_INPUTS[0],
+        crate::losses_month_totals::LOGGING_INPUTS[1],
     ],
     kind: Kind::Series,
     seed: Seed::HourBefore,
@@ -126,9 +130,12 @@ pub struct LossesMonths {
     manpower: BTreeMap<(u32, u32, u32), ManpowerRow>,
     last_month: Option<i32>,
     stale: bool,
+    unlogged: BTreeMap<u32, bool>,
     link_col: usize,
     is_group_col: usize,
     mp_cols: [usize; 4],
+    viewing_col: usize,
+    player_col: usize,
 }
 
 impl Default for LossesMonths {
@@ -148,6 +155,7 @@ impl LossesMonths {
             manpower: BTreeMap::new(),
             last_month: None,
             stale: true,
+            unlogged: BTreeMap::new(),
             link_col: fold::column(TableId::CountryLinks, "canonical_slot"),
             is_group_col: fold::column(TableId::OrdersGroups, "is_army_group"),
             mp_cols: [
@@ -156,7 +164,25 @@ impl LossesMonths {
                 fold::column(TableId::CombatLogManpower, "losses_1"),
                 fold::column(TableId::CombatLogManpower, "losses_2"),
             ],
+            viewing_col: fold::column(TableId::CombatLogState, "viewing_country_raw"),
+            player_col: fold::column(TableId::Players, "country"),
         }
+    }
+
+    fn note_logged(&mut self, state: &In<'_>, players: &In<'_>) -> bool {
+        let logged: Option<BTreeSet<u32>> = (state.complete() && players.complete()).then(|| {
+            let viewing = state.rows().into_iter().filter_map(|(row, _)| state.number(self.viewing_col, row)).filter(|&raw| raw > 0);
+            let played = players.rows().into_iter().filter_map(|(row, _)| players.number(self.player_col, row));
+            viewing.chain(played).filter_map(|raw| u32::try_from(raw).ok()).filter_map(|raw| self.links.get(&raw).copied()).collect()
+        });
+        let unlogged: BTreeMap<u32, bool> = self.holding.slots().into_iter().filter_map(|slot| match &logged {
+            Some(logged) if logged.contains(&slot) => None,
+            Some(_) => Some((slot, false)),
+            None => Some((slot, true)),
+        }).collect();
+        let changed = unlogged != self.unlogged;
+        self.unlogged = unlogged;
+        changed
     }
 
     fn reset_inputs(&mut self) {
@@ -227,10 +253,13 @@ impl LossesMonths {
                 part_key(u64::from(slot), AIR_PART),
                 part_key(u64::from(slot), NAVY_PART),
             ];
+            let unlogged = self.unlogged.get(&slot).map(|&unread| if unread { LOGGING_UNREAD } else { NOT_LOGGED });
             for (key, value) in keys.into_iter().zip(values) {
-                let reading = match value {
-                    Ok(v) => Reading::Value(i64::from(v)),
-                    Err(why) => Reading::Missing(Arc::from(why)),
+                let reading = match (value, unlogged) {
+                    (Ok(0), Some(why)) => Reading::Missing(Arc::from(why)),
+                    (Ok(v), Some(why)) => Reading::AtLeast(i64::from(v), Arc::from(why)),
+                    (Ok(v), None) => Reading::Value(i64::from(v)),
+                    (Err(why), _) => Reading::Missing(Arc::from(why)),
                 };
                 self.out.set(key, reading);
             }
@@ -351,6 +380,7 @@ impl Stream for LossesMonths {
             self.last_month = Some(month);
             dirty = true;
         }
+        dirty |= self.note_logged(&at.input(6), &at.input(7));
 
         let lit = self.out.lit();
         if lit || dirty {

@@ -668,7 +668,7 @@ fn labels(campaign: &Campaign, hour: i32) -> State {
     dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
 }
 
-fn table(view: &'static views::View, project: fn(&views::Options, &Page, &Beside<'_>, i32) -> Result<widget_data::model::Valid<widget_models::table::TableModel>, String>, page: &Page, labels: State, country: Option<&str>) -> widget_models::table::TableModel {
+fn table(view: &'static views::View, project: fn(&views::Options, &Page, &Beside<'_>, i32) -> Result<widget_data::model::Valid<widget_models::table::TableModel>, views::Blocked>, page: &Page, labels: State, country: Option<&str>) -> widget_models::table::TableModel {
     let sides = [Side::Read(Arc::new(labels))];
     let beside = Beside::new(view.beside(), &sides);
     let options = view.options(country.map(|c| ("country".to_owned(), OptionValue::Country(Some(c.into()))))).unwrap();
@@ -767,7 +767,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let row = comet(&later);
     assert!(
         matches!(later.rows().cell(row, later.column("choice").unwrap()), widget_models::table::TableCell::Text(TextValue::NotRecorded(why), _) if why.as_str() == feed_logs::UNSEEN_END),
-        "shown on a day after it fell due, an event the log never saw removed is not recorded, since the game removes it by then: {:?}", later.rows().cell(row, later.column("choice").unwrap())
+        "shown on a day after it fell due, an event whose removal the history it is read in never saw is not recorded"
     );
     let page = choices.page(13, all());
     let ended = shown(&CHOICES_VIEW, &page, labels(&campaign, 3), 13);

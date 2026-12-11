@@ -14,9 +14,7 @@ pub type Carried = Box<dyn Any + Send>;
 
 pub type Measure = Arc<dyn Fn(&mut dyn FnMut(&Ctx<'_>)) + Send + Sync>;
 
-pub type Detached<M> = Arc<dyn Fn(&Options, &Content, &views::Beside<'_>, i32) -> Result<(M, Option<Carried>), String> + Send + Sync>;
-
-pub const PENDING: &str = "A projection for this picture is being made off the frame thread";
+pub type Detached<M> = Arc<dyn Fn(&Options, &Content, &views::Beside<'_>, i32) -> Result<(M, Option<Carried>), views::Blocked> + Send + Sync>;
 pub const UNSIDED: &str = "A read beside this view's first read has not answered yet.";
 
 static PROJECTORS: OnceLock<Mutex<Vec<Weak<rayon::ThreadPool>>>> = OnceLock::new();

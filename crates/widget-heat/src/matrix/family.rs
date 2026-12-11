@@ -349,6 +349,10 @@ impl Family for HeatMatrix {
         out
     }
 
+    fn stops(_: &MatrixModel, layout: &MatrixLayout) -> Vec<(MatrixTarget, Rect)> {
+        layout.legend_marks.hits.iter().map(|(rect, id, _)| (MatrixTarget::Legend(id.clone()), *rect)).collect()
+    }
+
     fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget, posed: Option<Rect>) -> Option<Tooltip> {
         if let (Some(d), MatrixTarget::Part(p)) = (&layout.drilled, target) {
             return <Breakdown as Family>::tooltip(&d.model, &d.layout, p, posed);

@@ -23,10 +23,10 @@ fn held_slots(state: &dataset::State) -> std::collections::BTreeSet<u64> {
     table.rows().iter().filter_map(|row| row.cells[key].int()).map(|raw| series::split(raw as u64).0).collect()
 }
 
-fn main_bars(options: &Options, state: &dataset::State, beside: &Beside<'_>, hour: i32) -> Result<Valid<widget_models::bars::BarsModel>, String> {
+fn main_bars(options: &Options, state: &dataset::State, beside: &Beside<'_>, hour: i32) -> Result<Valid<widget_models::bars::BarsModel>, views::Blocked> {
     let model = mix(&MAIN_LOOK, options, state, beside, hour)?;
     let held = held_slots(state);
-    widget_models::bars::linked(model, DETAIL, |key| holder_slot(key.as_str()).is_some_and(|slot| held.contains(&slot))).map_err(|refusal| refusal.to_string())
+    widget_models::bars::linked(model, DETAIL, |key| holder_slot(key.as_str()).is_some_and(|slot| held.contains(&slot))).map_err(views::not_built)
 }
 
 pub const BREAKDOWN_LOOK: Look = Look { measure: "Reserve Manpower", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
@@ -41,11 +41,11 @@ fn breakdown(options: &Options, beside: &Beside<'_>) -> Lines {
     Lines::parts(options, beside, &BREAKDOWN_PARTS).with_facts(BREAKDOWN_FACTS)
 }
 
-fn project_breakdown(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project_breakdown(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     series::chart(&BREAKDOWN_LOOK, &breakdown(options, beside), slice, hour)
 }
 
-fn step_breakdown(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step_breakdown(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step(&BREAKDOWN_LOOK, &breakdown(options, beside), slice, model, gains, hour)
 }
 
@@ -82,7 +82,7 @@ pub static MAIN: View = View {
     reads: &[Read { dataset: &OCCUPATION_RESERVE, params: &[] }, LABELS],
     options: OPTIONS,
     choose: None,
-    program: Program::Stamped(views::Stamped::Bars(|o, s, _, b, h| main_bars(o, s, b, h))),
+    program: Program::Stamped(views::Stamped::Bars(|o, s, _, b, h| main_bars(o, s, b, h).map_err(Into::into))),
 };
 
 #[cfg(test)]

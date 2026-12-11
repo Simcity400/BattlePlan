@@ -555,7 +555,7 @@ fn the_matrix_shows_departed_identities_a_total_and_one_order_on_both_axes() {
     assert!(head_name(&m_75, "W03#3@59").contains("(to "), "departed label includes departure date: {}", head_name(&m_75, "W03#3@59"));
 
     let refused = &pairs[&101];
-    assert!(project(&options, refused, &dataset::rows::population(refused), &beside_10, 101).unwrap_err().starts_with("Casualties between countries are"));
+    assert!(project(&options, refused, &dataset::rows::population(refused), &beside_10, 101).unwrap_err().to_string().starts_with("Casualties between countries are"));
 }
 
 #[test]
@@ -589,7 +589,7 @@ fn by_opponent_shows_live_and_departed_opponents() {
     assert_eq!(keys(&w03_opponents.rows), [key(1)], "live W03 sees only its own opponent W01, not the former holder's W02");
 
     let refused = &pairs[&101];
-    assert!(project(&chosen(0), refused, &dataset::rows::population(refused), &empty_beside, 101).unwrap_err().starts_with("Casualties between countries are"));
+    assert!(project(&chosen(0), refused, &dataset::rows::population(refused), &empty_beside, 101).unwrap_err().to_string().starts_with("Casualties between countries are"));
 }
 
 fn text_cell(s: &str) -> Cell {

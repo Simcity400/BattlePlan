@@ -8,11 +8,11 @@ use widget_models::time_chart::{TimeChartDelta, TimeChartModel};
 
 macro_rules! lines {
     ($view:ident, $look:ident, $project:ident, $step:ident, $kind:literal, $name:literal, $title:literal, $group:literal, $label:literal, $dataset:path, $options:expr) => {
-        fn $project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+        fn $project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
             series::chart(&$look, &Lines::of(options, beside), slice, hour)
         }
 
-        fn $step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+        fn $step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
             series::step(&$look, &Lines::of(options, beside), slice, model, gains, hour)
         }
 
@@ -46,12 +46,12 @@ fn air_force_lines(options: &Options, beside: &Beside<'_>) -> (Look, Lines) {
     (Look { measure: counted.label, decimals, ..AIR_FORCE }, lines.unit(counted.unit))
 }
 
-fn air_force(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn air_force(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let (look, lines) = air_force_lines(options, beside);
     series::chart(&look, &lines, slice, hour)
 }
 
-fn air_force_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn air_force_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let (look, lines) = air_force_lines(options, beside);
     series::step(&look, &lines, slice, model, gains, hour)
 }
@@ -81,11 +81,11 @@ fn navy_look(options: &Options) -> &'static Look {
     if options.choice(crate::navy::MEASURE.name) == "strength" { &NAVY_STRENGTH } else { &NAVY }
 }
 
-fn navy(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn navy(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     series::chart(navy_look(options), &Lines::of(options, beside), slice, hour)
 }
 
-fn navy_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn navy_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step(navy_look(options), &Lines::of(options, beside), slice, model, gains, hour)
 }
 
@@ -115,12 +115,12 @@ fn territory_look(options: &Options) -> (Look, &'static str) {
     (Look { measure: meta.label, format: Format::Integer, decimals: 0, step: true, absent: crate::territory::ABSENT }, meta.unit)
 }
 
-fn territory(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn territory(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let (look, unit) = territory_look(options);
     series::chart(&look, &Lines::of(options, beside).unit(unit), slice, hour)
 }
 
-fn territory_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn territory_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let (look, unit) = territory_look(options);
     series::step(&look, &Lines::of(options, beside).unit(unit), slice, model, gains, hour)
 }
@@ -158,7 +158,7 @@ fn political_power_look(options: &Options) -> Look {
     Look { format: power_format(options), ..POLITICAL_POWER }
 }
 
-fn political_power(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn political_power(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     if series::single_country_tag(options).is_some() {
         widget_data::missing::met(game_model::chart_markers::POWER_SPEND_MARKERS, None, None);
     }
@@ -171,7 +171,7 @@ fn political_power(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: 
     Ok(model)
 }
 
-fn political_power_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn political_power_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step(&political_power_look(options), &Lines::of(options, beside), slice, model, gains, hour)
 }
 

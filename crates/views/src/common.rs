@@ -31,13 +31,44 @@ pub const SCOPE: OptionSpec = OptionSpec {
 pub const SCOPED_COUNTRY: OptionSpec = OptionSpec { kind: COUNTRY.kind.shown_when(When::equal(SCOPE.name, SELECTED)), ..COUNTRY };
 pub const SCOPED_COUNTRIES: OptionSpec = OptionSpec { label: "Chosen Countries", kind: COUNTRIES.kind.shown_when(When::equal(SCOPE.name, CHOSEN)), ..COUNTRIES };
 
-pub fn scope<'o>(options: &'o Options, choose: &str) -> Result<CountryScope<'o>, String> {
+pub const SHARED_TAG: &str = "More than one country holds this tag at this hour.";
+pub const COUNTRY_ABSENT: &str = "Country Not Present";
+
+pub fn choose_country() -> crate::Blocked {
+    use widget_data::body::{Action, Ask, Blocked};
+    Blocked::Choose(Ask::control(Action::ChooseCountry))
+}
+
+pub fn shared_tag() -> crate::Blocked {
+    use widget_data::body::{Action, Ask, Blocked};
+    Blocked::Choose(Ask::control(Action::ChooseCountry).because(SHARED_TAG))
+}
+
+pub const LEVEL_GONE: &str = "Level Not Found";
+
+pub fn leave(label: &str) -> widget_data::body::Action {
+    widget_data::body::Action::Back(std::sync::Arc::from(if label.is_empty() { "Back".to_owned() } else { format!("Leave {label}") }))
+}
+
+pub fn drill_gone(label: &str) -> crate::Blocked {
+    use widget_data::body::{Ask, Blocked};
+    let why = if label.is_empty() { "This level is not in this recording.".to_owned() } else { format!("{label} is not in this recording.") };
+    Blocked::Gone(Ask::titled(LEVEL_GONE).because(&why).offering(leave(label)))
+}
+
+pub fn country_absent() -> crate::Blocked {
+    use widget_data::body::{ABSENT_MESSAGE, Action, Ask, Blocked};
+    Blocked::NotHere(Ask::titled(COUNTRY_ABSENT).because(ABSENT_MESSAGE).offering(Action::ChooseCountry))
+}
+
+pub fn scope<'o>(options: &'o Options, choose: &'static str) -> Result<CountryScope<'o>, crate::Blocked> {
+    use widget_data::body::{Action, Ask, Blocked};
     let chosen = options.countries(COUNTRIES.name);
     match options.choice(SCOPE.name) {
         EVERY => Ok(CountryScope::Every),
-        CHOSEN if chosen.is_empty() => Err(format!("Choose countries, or {}", choose.to_lowercase())),
+        CHOSEN if chosen.is_empty() => Err(Blocked::Choose(Ask::control(Action::Choose(choose)))),
         CHOSEN => Ok(CountryScope::Among(chosen)),
-        _ => options.country(COUNTRY.name).map(CountryScope::One).ok_or_else(|| format!("Choose a country, or {}", choose.to_lowercase())),
+        _ => options.country(COUNTRY.name).map(CountryScope::One).ok_or_else(|| Blocked::Choose(Ask::control(Action::Choose(choose)))),
     }
 }
 

@@ -42,9 +42,9 @@ fn base(key: &RowKey) -> &str {
     key.as_str().split_once(':').map_or(key.as_str(), |(base, _)| base)
 }
 
-fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let (first, second) = measures(options);
     let table = &state.table;
@@ -82,7 +82,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         unplaced: population.unplaced,
         breakdown: population.breakdown.clone(),
     };
-    widget_models::bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(|e| e.to_string())
+    widget_models::bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(views::not_built)
 }
 
 pub static RACE: View = View {
@@ -167,7 +167,7 @@ mod tests {
 
         let dark_held = BTreeMap::from([(RECORDED, Held::Dark(Dark::Blind(Arc::from("OccupierTotals not recorded"))))]);
         let dark_state = label_state(&series_state(&OCCUPIERS, &dark_held), &beside);
-        assert_eq!(project(&RACE.options(Vec::new()).unwrap(), &dark_state, &Population::default(), &beside, 10).unwrap_err(), "OccupierTotals not recorded");
+        assert_eq!(project(&RACE.options(Vec::new()).unwrap(), &dark_state, &Population::default(), &beside, 10).unwrap_err(), views::Blocked::from("OccupierTotals not recorded"));
     }
 
     #[test]

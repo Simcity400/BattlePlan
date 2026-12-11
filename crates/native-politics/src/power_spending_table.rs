@@ -141,8 +141,8 @@ fn withheld(population: &Population) -> Option<String> {
     }
 }
 
-fn project(spec: TableSpec, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or(spec.choose)?;
+fn project(spec: TableSpec, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| NOT_PARTS.to_owned());
     let (owner_col, part_col, parent_col, name_col, value_col, comp_col, last_col) = (
@@ -164,9 +164,9 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
     owners.sort_unstable();
     owners.dedup();
     match owners.as_slice() {
-        [] => return Err(format!("{} {tag} at this hour", spec.none)),
+        [] => return Err(format!("{} {tag} at this hour", spec.none).into()),
         [_] => {}
-        many => return Err(format!("{tag} is held by {} at this hour; choose one of them", many.join(" and "))),
+        _ => return Err(views::common::shared_tag()),
     }
 
     let whole_idx = rows.iter().copied().find(|&i| text(t, i, part_col).is_none());
@@ -223,7 +223,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
     if tops.is_empty() {
         match &whole_val {
             Value::NotRecorded(why) => {
-                return Err(why.as_str().to_owned());
+                return Err(why.as_str().to_owned().into());
             }
             Value::NotApplicable(why) | Value::Pending(why) => {
                 b.unavailable(why.as_str());
@@ -235,7 +235,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
                 b.empty("Nothing Spent Yet", None);
             }
         }
-        return b.build().map_err(|e| e.to_string());
+        return b.build().map_err(views::not_built);
     }
 
     if let Some(why) = whole_val.reason() {
@@ -278,14 +278,14 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
         }
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn political_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn political_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     project(POLITICAL_SPEC, options, state, population, hour)
 }
 
-fn command_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn command_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     project(COMMAND_SPEC, options, state, population, hour)
 }
 

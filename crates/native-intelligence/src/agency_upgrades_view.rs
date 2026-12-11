@@ -145,10 +145,10 @@ fn held_levels(seen: &Seen) -> Vec<Value> {
     (1..=top).map(|n| seen.reached.get(&n).cloned().unwrap_or_else(|| Value::NotRecorded(reason(levels::SEEN_LATE)))).collect()
 }
 
-fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<UpgradesModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<UpgradesModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let t = &state.table;
     let c = Column(state);
@@ -209,7 +209,7 @@ fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         }
     };
     let model = UpgradesModel { hour, tree: widget_data::model::Spec(Tree { lead, branches }) };
-    Valid::new(model).map_err(|e| e.to_string())
+    Valid::new(model).map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

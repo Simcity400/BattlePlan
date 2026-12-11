@@ -10,7 +10,7 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape
 use game_model::calendar::{HOURS_PER_DAY, month_first_hour, month_index, month_last_hour};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
-use widget_data::{Fixed, Text, TextValue, Value};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 use crate::losses_months::{AIR_COL, GROUND_COL, NAVY_COL};
 
@@ -42,7 +42,7 @@ pub const STACK: ParamSpec = ParamSpec {
 
 pub static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
     name: "land.losses-month-totals",
-    version: 4,
+    version: 5,
     title: "Army manpower losses of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month the log holds nothing for, for each slot held in it",
@@ -50,8 +50,13 @@ pub static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[STACK],
-    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a loss count not recorded makes its part's month not recorded with its reason; a combat log row with no recorded date makes every month of its country the log holds not recorded, and its current month is listed so; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; a slot held at an hour whose log holds nothing for that hour's month has one row with an empty part for it: zero, so far while the month runs, when the log was read without a break from the month's first day and NGame.COMBAT_LOG_MAX_MONTHS keeps a month past its end, otherwise not recorded with its reason, and not recorded once the month ends with its last hour unread; months before the branch began, and months the log held only in a gap, are not listed",
+    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a loss count not recorded makes its part's month not recorded with its reason; a combat log row with no recorded date makes every month of its country the log holds not recorded, and its current month is listed so; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; a slot held at an hour whose log holds nothing for that hour's month has one row with an empty part for it: zero, so far while the month runs, when the log was read without a break from the month's first day and NGame.COMBAT_LOG_MAX_MONTHS keeps a month past its end, otherwise not recorded with its reason, and not recorded once the month ends with its last hour unread; months before the branch began, and months the log held only in a gap, are not listed; the game writes only a combat a player's country fights in into the combat logs, so a slot that is neither the local player's nor another player's country at an hour the month was read, or at an hour CombatLogState or Players is not complete, has its empty month not recorded and its figures at least what the log held, with that reason",
 };
+
+pub const LOGGING_INPUTS: [Input; 2] = [
+    Input { table: TableId::CombatLogState, columns: &["viewing_country_raw"], keyed: false },
+    Input { table: TableId::Players, columns: &["country"], keyed: false },
+];
 
 pub const ARMY_INPUTS: [Input; 3] = [
     Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: false },
@@ -68,6 +73,8 @@ pub static DATASET: Dataset = Dataset {
         ARMY_INPUTS[1],
         ARMY_INPUTS[2],
         Input { table: TableId::CombatLogManpower, columns: &["date", "losses_0", "losses_1", "losses_2"], keyed: false },
+        LOGGING_INPUTS[0],
+        LOGGING_INPUTS[1],
     ],
     stored: Stored::Chain,
     seed: Seed::BranchStart,
@@ -87,6 +94,14 @@ const INDEPENDENT_LABEL: &str = "Independent armies";
 const LAST_HOUR_UNREAD: &str = "The month's last hour was not read, so whether the combat log held anything for it is not known";
 const READ_LATE: &str = "The combat log was not read from the month's first day, so an army that fought in it and was disbanded before the recording read it may be missing";
 const RETENTION_UNREAD: &str = "How long the game keeps its Combat Log is not known, so a month with no entries may have had some the game already deleted";
+pub const NOT_LOGGED: &str = "The game logs a battle only when a player's country fights in it, and no one played this country at an hour of this month, so its battles against countries the game runs are not counted";
+pub const LOGGING_UNREAD: &str = "Which countries the game logged battles for was not recorded at an hour of this month, so battles may be missing";
+const NOT_LOGGED_CODE: u8 = 0;
+const LOGGING_UNREAD_CODE: u8 = 1;
+
+fn unlogged_reason(code: u8) -> &'static str {
+    if code == LOGGING_UNREAD_CODE { LOGGING_UNREAD } else { NOT_LOGGED }
+}
 pub const INDEPENDENT: u64 = 0;
 pub const UNRESOLVED: u64 = u64::MAX;
 pub const WHOLE_MONTH: u64 = u64::MAX - 1;
@@ -251,6 +266,8 @@ pub struct Armies {
     group_names: Kept<u64, Option<Arc<str>>>,
     link_col: usize,
     order_cols: [usize; 3],
+    viewing_col: usize,
+    player_col: usize,
 }
 
 const PLACED: u8 = handover::OWN + 3;
@@ -280,6 +297,8 @@ impl Armies {
             group_names: Kept::new(),
             link_col: fold::column(TableId::CountryLinks, "canonical_slot"),
             order_cols: ["is_army_group", "parent", "name"].map(|c| fold::column(TableId::OrdersGroups, c)),
+            viewing_col: fold::column(TableId::CombatLogState, "viewing_country_raw"),
+            player_col: fold::column(TableId::Players, "country"),
         }
     }
 
@@ -305,6 +324,15 @@ impl Armies {
             self.remember();
         }
         a || b || c
+    }
+
+    pub fn logged(&self, state: &In<'_>, players: &In<'_>) -> Option<BTreeSet<u32>> {
+        if !state.complete() || !players.complete() {
+            return None;
+        }
+        let viewing = state.rows().into_iter().filter_map(|(row, _)| state.number(self.viewing_col, row)).filter(|&raw| raw > 0);
+        let played = players.rows().into_iter().filter_map(|(row, _)| players.number(self.player_col, row));
+        Some(viewing.chain(played).filter_map(|raw| u32::try_from(raw).ok()).filter_map(|raw| self.links.rows.get(&raw).copied()).collect())
     }
 
     fn remember(&mut self) {
@@ -393,6 +421,7 @@ impl Armies {
 const KEPT_ROWS: u8 = handover::OWN + 1;
 const OPEN_ROWS: u8 = handover::OWN + 2;
 const READ_SINCE: u8 = handover::OWN + 5;
+const UNLOGGED: u8 = handover::OWN + 6;
 
 type KeptRow = (String, NameKey, Value);
 
@@ -418,6 +447,7 @@ pub struct Carried {
     keyed: Keyed,
     set: BTreeMap<Id, RowKey>,
     frozen: Kept<Group, ()>,
+    unlogged: Kept<Group, u8>,
     kept_rows: Kept<Id, KeptRow>,
     open_rows: BTreeMap<Id, KeptRow>,
     refused: bool,
@@ -437,6 +467,7 @@ impl Carried {
             keyed: Keyed::default(),
             set: BTreeMap::new(),
             frozen: Kept::new(),
+            unlogged: Kept::new(),
             kept_rows: Kept::new(),
             open_rows: BTreeMap::new(),
             refused: false,
@@ -489,8 +520,12 @@ impl Carried {
             }
         }
         let whole = since < month_first_hour(month).saturating_add(HOURS_PER_DAY);
-        let amount = if whole { self.empty.clone() } else { Value::NotRecorded(reason(READ_LATE)) };
+        let read = if whole { self.empty.clone() } else { Value::NotRecorded(reason(READ_LATE)) };
         for slot in held.slots() {
+            let amount = match self.unlogged.get(&(slot, month)) {
+                Some(&code) if whole => Value::NotRecorded(reason(unlogged_reason(code))),
+                _ => read.clone(),
+            };
             let (group, id) = ((slot, month), (slot, month, WHOLE_MONTH));
             if self.frozen.contains_key(&group) || rows.range((slot, month, 0)..=(slot, month, u64::MAX)).next().is_some() {
                 continue;
@@ -498,8 +533,25 @@ impl Carried {
             if self.set.range((slot, month, 0)..=(slot, month, u64::MAX)).any(|(&held_id, _)| held_id != id || !self.quiet_id(id)) {
                 continue;
             }
-            rows.insert(id, (String::new(), quiet.clone(), amount.clone()));
+            rows.insert(id, (String::new(), quiet.clone(), amount));
         }
+    }
+
+    pub fn note_logged(&mut self, hour: i32, logged: Option<&BTreeSet<u32>>, held: &Holding) -> bool {
+        let month = month_index(hour);
+        let mut marked = false;
+        for slot in held.slots() {
+            let code = match logged {
+                Some(logged) if logged.contains(&slot) => continue,
+                Some(_) => NOT_LOGGED_CODE,
+                None => LOGGING_UNREAD_CODE,
+            };
+            if !self.unlogged.contains_key(&(slot, month)) {
+                self.unlogged.insert((slot, month), code);
+                marked = true;
+            }
+        }
+        marked
     }
 
     pub fn due(&self, hour: i32) -> bool {
@@ -533,6 +585,11 @@ impl Carried {
         let current = month_index(hour);
         self.published = Some(current);
         let since = *self.since.get_or_insert(hour);
+        for (&(slot, month, _), (_, _, amount)) in rows.iter_mut() {
+            if let (Some(&code), Some(exact)) = (self.unlogged.get(&(slot, month)), amount.exact()) {
+                *amount = Value::partial(exact, reason(unlogged_reason(code)), Bound::AtLeast);
+            }
+        }
         self.add_quiet(&mut rows, current, since, held);
         let mut live: BTreeMap<Group, bool> = BTreeMap::new();
         for (&(slot, month, _), (_, _, amount)) in &rows {
@@ -607,6 +664,7 @@ impl Carried {
     pub fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.keyed.settle();
         self.frozen.settle();
+        self.unlogged.settle();
         self.kept_rows.settle();
         self.shown.take(out)
     }
@@ -614,6 +672,7 @@ impl Carried {
     pub fn settle(&mut self) -> bool {
         self.keyed.settle();
         self.frozen.settle();
+        self.unlogged.settle();
         self.kept_rows.settle();
         self.shown.settle()
     }
@@ -644,14 +703,15 @@ impl Carried {
 
     pub fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(READ_SINCE, 0), self.since_record().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.frozen.export(handover::OWN, out, |_, _| {}) && self.keyed.export(out)
+        self.shown.export(handover::SHOWN, out) && self.frozen.export(handover::OWN, out, |_, _| {}) && self.unlogged.export(UNLOGGED, out, |code, w| w.u8(*code)) && self.keyed.export(out)
     }
 
     pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::KEYS, PLACED, GROUP_NAMES, READ_SINCE])?;
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::KEYS, PLACED, GROUP_NAMES, READ_SINCE, UNLOGGED])?;
         self.import_since(records)?;
         self.shown.import(handover::SHOWN, records)?;
         self.frozen.import(handover::OWN, records, |_| Ok(()))?;
+        self.unlogged.import(UNLOGGED, records, |r| r.u8())?;
         self.keyed.import(records)?;
         self.refused = self.shown.shown().missing.is_some();
         self.set = self.shown.ids().zip(self.shown.shown().table.rows()).map(|(id, row)| (id, row.key.clone())).collect();
@@ -662,8 +722,9 @@ impl Carried {
         let since = self.told_since.changed(handover::key(READ_SINCE, 0), self.since_record(), out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let frozen = self.frozen.changed(handover::OWN, out, |_, _| {});
+        let unlogged = self.unlogged.changed(UNLOGGED, out, |code, w| w.u8(*code));
         let keyed = self.keyed.changed(out);
-        since && shown && frozen && keyed
+        since && shown && frozen && unlogged && keyed
     }
 
     pub fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -673,13 +734,14 @@ impl Carried {
         {
             out(handover::key(OPEN_ROWS, 0), blob.as_slice());
         }
-        self.frozen.export_packed(handover::OWN, out, |_, _| {}) && self.kept_rows.export_by_key(KEPT_ROWS, out, put_kept_row)
+        self.frozen.export_packed(handover::OWN, out, |_, _| {}) && self.unlogged.export_packed(UNLOGGED, out, |code, w| w.u8(*code)) && self.kept_rows.export_by_key(KEPT_ROWS, out, put_kept_row)
     }
 
     pub fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::OWN, KEPT_ROWS, OPEN_ROWS, PLACED, GROUP_NAMES, READ_SINCE])?;
+        handover::claimed(records, &[handover::OWN, KEPT_ROWS, OPEN_ROWS, PLACED, GROUP_NAMES, READ_SINCE, UNLOGGED])?;
         self.import_since(records)?;
         self.frozen.import_packed(handover::OWN, records, |_| Ok(()))?;
+        self.unlogged.import_packed(UNLOGGED, records, |r| r.u8())?;
         self.kept_rows.import_by_key(KEPT_ROWS, records, kept_row_of)?;
         let entries: Vec<(Id, KeptRow)> = self.kept_rows.iter().map(|(&id, row)| (id, row.clone())).collect();
         for (id, (part_text, key, amount)) in entries {
@@ -709,10 +771,11 @@ impl Carried {
     pub fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let since = self.told_since_kept.changed(handover::key(READ_SINCE, 0), self.since_record(), out);
         let frozen = self.frozen.changed_packed(handover::OWN, out, |_, _| {});
+        let unlogged = self.unlogged.changed_packed(UNLOGGED, out, |code, w| w.u8(*code));
         let kept = self.kept_rows.changed_by_key(KEPT_ROWS, out, put_kept_row);
         let keep_open = self.refused && !self.open_rows.is_empty();
         let was = std::mem::replace(&mut self.kept_open, keep_open);
-        if !(since && frozen && kept) {
+        if !(since && frozen && unlogged && kept) {
             return false;
         }
         if keep_open {
@@ -864,6 +927,8 @@ impl Fold for MonthTotals {
             self.carried.refuse(None);
             dirty = true;
         }
+        let logged = self.armies.logged(&at.input(6), &at.input(7));
+        dirty |= self.carried.note_logged(at.hour, logged.as_ref(), held.holding());
         if dirty || self.carried.due(at.hour) || self.manpower.rows.values().any(|row| row.date.is_none()) {
             self.rebuild(held.holding(), at.hour);
         }

@@ -597,7 +597,7 @@ fn country(tag: &str) -> (&'static str, OptionValue) {
     ("country", OptionValue::Country(Some(Arc::from(tag))))
 }
 
-fn project(view: &'static View, options: &views::Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn project(view: &'static View, options: &views::Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     let (Program::Breakdown(program) | Program::Stamped(views::Stamped::Breakdown(program))) = view.program else { panic!("{} is a ring", view.id()) };
     program(options, state, &Population::default(), beside, hour)
 }
@@ -635,7 +635,7 @@ fn spending_views_are_three_views_per_widget_and_split_each_type_by_purpose() {
     let land = scope(&campaign, "land");
     let air = scope(&campaign, "air");
     let view = &FACTORY_PARTS;
-    assert!(project(view, &options(view, &[]), &land[&2], &Beside::NONE, 2).unwrap_err().contains("Choose a country"));
+    assert!(project(view, &options(view, &[]), &land[&2], &Beside::NONE, 2).unwrap_err() == views::common::choose_country());
     let only_land = project(view, &options(view, &[country("KRR"), ("scope", OptionValue::Choice(Arc::from("land")))]), &land[&2], &Beside::NONE, 2).unwrap();
     let got = model_keys(&only_land);
     let leaf = got.iter().find(|k| k.ends_with("/t7/new/v1001")).unwrap_or_else(|| panic!("a category, then the equipment type, then the purpose, then the design: {got:?}"));

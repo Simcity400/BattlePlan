@@ -1369,7 +1369,14 @@ impl ShardWorker {
         Ok(())
     }
 
-    fn finish(self, through: Hour) -> io::Result<FormShard> {
+    fn finish(mut self, through: Hour) -> io::Result<FormShard> {
+        if let WorkerKind::Datasets { datasets, .. } = &mut self.kind {
+            let (reg, rw) = self.writer.run_with_forms();
+            let mut ft = FormTables::new(reg, rw);
+            for dataset in datasets.iter_mut() {
+                RecordedForms::end(dataset, &mut ft, through)?;
+            }
+        }
         self.writer.finish(through)
     }
 }

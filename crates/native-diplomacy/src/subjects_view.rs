@@ -126,7 +126,7 @@ fn count_text(count: usize) -> TextValue {
     TextValue::Known(Text::new(text).expect("a fixed count"))
 }
 
-pub fn timeline(options: &Options, beside: &Beside<'_>, slice: &Slice, hour: i32) -> Result<Valid<TimelineModel>, String> {
+pub fn timeline(options: &Options, beside: &Beside<'_>, slice: &Slice, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
     let (runs, gaps, hour) = history::runs(slice, hour)?;
     let labels = Labels::of(beside);
     let chosen = chosen(options, beside, &labels)?;
@@ -166,14 +166,14 @@ pub fn timeline(options: &Options, beside: &Beside<'_>, slice: &Slice, hour: i32
             }
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
     timeline(options, beside, slice, hour)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let target = hour.min(slice.through).max(slice.window.first);
     let base = model.hour;
     let quiet = target >= base
@@ -181,7 +181,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
         && !Labels::of(beside).tenancy().is_some_and(|t| t.changes_in(base, target))
         && gains.iter().filter(|(h, _)| *h > base && *h <= target).all(|(_, gain)| matches!(gain, Gain::History { records, .. } if records.is_empty()));
     if quiet {
-        return model.apply(&TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() }).map_err(|e| e.to_string());
+        return (model.apply(&TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() }).map_err(|e| e.to_string())).map_err(Into::into);
     }
     *model = timeline(options, beside, slice, target)?;
     Ok(())

@@ -81,7 +81,7 @@ fn signed(paid: Value, buyer: bool) -> Value {
     }
 }
 
-pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let chosen = filter(options);
     let amount = Format::Number(NumberFormat::new(FIXED5));
@@ -148,7 +148,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     if page.total == 0 {
         t.empty(EMPTY, None);
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
 pub static LEDGER_VIEW: View = View {
