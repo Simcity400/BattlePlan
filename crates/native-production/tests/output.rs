@@ -885,7 +885,7 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     assert_eq!(keys, ["item", "produced", "need", "balance"], "three game figures in their own labelled columns; Stored is a hover fact");
     let at = |model: &TableModel, key: &str| model.columns().iter().position(|c| &*c.key == key).unwrap();
     let labels: Vec<&str> = ["produced", "need", "balance"].iter().map(|key| &*table_model.columns()[at(&table_model, key)].label).collect();
-    assert_eq!(labels, ["Output Per Day At Line Speed", "Need / Day", "Balance / Day"]);
+    assert_eq!(labels, ["Output Per Day At Line Speed", "Need", "Balance"], "the game's own words for its logistics figures: its need and balance are amounts of equipment, not rates, so only the output is a day's");
     let kinds: Vec<widget_models::table::Kind> = ["produced", "need", "balance"].iter().map(|key| table_model.look(at(&table_model, key)).kind).collect();
     assert_eq!(kinds, [widget_models::table::Kind::Figure, widget_models::table::Kind::Figure, widget_models::table::Kind::TwoWay], "the balance is the game's own signed figure, drawn either side of zero");
     let (produced, balance) = (table_model.look(at(&table_model, "produced")), table_model.look(at(&table_model, "balance")));

@@ -24,11 +24,11 @@ pub const STORED: ColumnSpec = ColumnSpec::new("stored", CellKind::Value, "Total
 pub const PRODUCED: ColumnSpec = ColumnSpec::new("produced", CellKind::Value, "Daily units the production lines making this equipment type complete, the military, naval, refit and railway-gun lines alike as the lines table counts them (sum of speed_raw * 100,000 / cost_raw, five decimals); ships and railway guns are deployed rather than stored, and a refit remakes a unit it already holds")
     .label("Output Per Day At Line Speed")
     .decimals(5);
-pub const NEED: ColumnSpec = ColumnSpec::new("need", CellKind::Value, "Daily equipment need from LogisticsEquipment (available_raw or stock_raw.max(0) minus balance_raw, five decimals)")
-    .label("Need / Day")
+pub const NEED: ColumnSpec = ColumnSpec::new("need", CellKind::Value, "The game's logistics need for this equipment type (LOGISTICS_NEEDS_LABEL): the equipment its deployments, reinforcements, garrisons, air requirements and outgoing lend-lease call for, an amount rather than a rate (LogisticsEquipment available_raw, or stock_raw.max(0), minus balance_raw, five decimals)")
+    .label("Need")
     .decimals(5);
-pub const BALANCE: ColumnSpec = ColumnSpec::new("balance", CellKind::Value, "Daily equipment surplus or shortage from LogisticsEquipment.balance_raw (five decimals)")
-    .label("Balance / Day")
+pub const BALANCE: ColumnSpec = ColumnSpec::new("balance", CellKind::Value, "The game's logistics balance for this equipment type (LOGISTICS_BALANCE_LABEL): the equipment available once the need is met, negative for a shortage, an amount the game records once a day rather than a rate (LogisticsEquipment.balance_raw, five decimals)")
+    .label("Balance")
     .decimals(5);
 
 const COLUMNS: [ColumnSpec; 6] = [NAME, ART, STORED, PRODUCED, NEED, BALANCE];
