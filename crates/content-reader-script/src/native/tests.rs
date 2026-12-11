@@ -1617,6 +1617,8 @@ fn sparse_punctuation_scalars_and_skip_mark_bom_spans() {
     assert_eq!(read.items[0].value.scalar(), Some(&b">"[..]));
     assert_eq!(read.items[1].value.scalar(), Some(&b"<"[..]));
     assert_eq!(read.items[2].value.scalar(), Some(&b"="[..]));
+    let read = test_read(b"a = { n = 2 n =");
+    assert_eq!(block(&read.items, "a")[1].value, Value::Scalar(b"=".to_vec()), "a text ending after an operator leaves the operator as the value");
 
     let bom = b"\xef\xbb\xbfx = { y = 1 } ";
     let read = super::read(bom, Mode::SkipMark, Top::File(()), None, &mut |(), _| Shape::Object(()));
