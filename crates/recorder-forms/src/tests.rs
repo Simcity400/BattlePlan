@@ -1713,7 +1713,7 @@ fn a_seeded_log_amends_an_occurrence_born_before_the_load_on_its_own_line_only_a
     use dataset::log::{Amendment, Birth, Entry, IndexAdd};
     let mut lab = Lab::new();
     let indexed = lab.indexed();
-    let born = Birth { id: 7, index: vec![(indexed, 3)], cells: lab.cells(1), children: Vec::new() };
+    let born = Birth { id: 7, index: vec![(indexed, 3)], cells: lab.cells(1), children: vec![Child { hour: 100, cells: lab.cells(9), named: None }] };
     lab.run(0, 100, None, &[vec![Entry::Seed, Entry::Sight, Entry::Born(born)]]).expect("the parent records its occurrence");
     let join = |carried| Some(Join { parent: RunId(0), hour: 101, evidence: Evidence::Only, carried });
     let amendment = Amendment { born: 100, id: 7, index: vec![IndexAdd { column: indexed, prior: vec![3], added: vec![5] }], cells: lab.cells(2), children: vec![Child { hour: 101, cells: lab.cells(4), named: None }] };
@@ -1733,11 +1733,12 @@ fn a_seeded_log_amends_an_occurrence_born_before_the_load_on_its_own_line_only_a
     assert_eq!(counts_of(1, 102), (Counted::from([((indexed, 5), 1), ((indexed, 6), 1)]), Counted::from([((indexed, 3), 1), ((indexed, 5), 1), ((indexed, 6), 1)])), "the amending child counts the values it added, and its line adds the parent's");
     assert_eq!(counts_of(2, 101), (Counted::new(), Counted::from([((indexed, 3), 1)])), "the other child counts nothing of its own");
     assert_eq!(counts_of(3, 101), (Counted::new(), Counted::new()), "an uncarried join counts nothing of the parent's");
-    let parent = Occurrence { born: 100, id: 7, index: vec![(indexed, 3)], cells: blank_cells(1), children: Vec::new(), amended: None };
-    let amended = Occurrence { index: vec![(indexed, 3), (indexed, 5)], cells: blank_cells(2), children: vec![Child { hour: 101, cells: child_cells(4), named: None }], amended: Some(101), ..parent };
+    let fired = Child { hour: 100, cells: child_cells(9), named: None };
+    let parent = Occurrence { born: 100, id: 7, index: vec![(indexed, 3)], cells: blank_cells(1), children: vec![fired.clone()], amended: None };
+    let amended = Occurrence { index: vec![(indexed, 3), (indexed, 5)], cells: blank_cells(2), children: vec![fired.clone(), Child { hour: 101, cells: child_cells(4), named: None }], amended: Some(101), ..parent.clone() };
     assert_eq!(log_of(&reader, 0, 100).occurrences, vec![parent.clone()], "the parent's own line");
-    let later = Occurrence { index: vec![(indexed, 3), (indexed, 5), (indexed, 6)], cells: blank_cells(3), children: vec![Child { hour: 101, cells: child_cells(4), named: None }, Child { hour: 102, cells: child_cells(5), named: None }], amended: Some(102), ..parent };
-    assert_eq!(log_of(&reader, 1, 101).occurrences, vec![amended], "the amending child's line shows the parent's occurrence as amended");
+    let later = Occurrence { index: vec![(indexed, 3), (indexed, 5), (indexed, 6)], cells: blank_cells(3), children: vec![fired, Child { hour: 101, cells: child_cells(4), named: None }, Child { hour: 102, cells: child_cells(5), named: None }], amended: Some(102), ..parent.clone() };
+    assert_eq!(log_of(&reader, 1, 101).occurrences, vec![amended], "the amending child's line shows the parent's occurrence as amended, with the child rows the parent wrote");
     assert_eq!(log_of(&reader, 1, 102).occurrences, vec![later], "after a stop and a take-up, the child amends its own amendment row");
     assert_eq!(log_of(&reader, 2, 101).occurrences, vec![parent], "another child of the same parent does not see the first child's amendment");
     let uncarried = log_of(&reader, 3, 101).occurrences;
