@@ -25,7 +25,7 @@ def settings(root):
     try:
         return json.loads((root / "settings.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"cap": 6, "boat": False}
+        return {"cap": 4, "boat": False}
 
 
 def live(root, prefix):
@@ -271,8 +271,6 @@ def main(args):
         args = expanded
 
     heavy = is_heavy_build(args)
-    if not heavy and not settings(root).get("boat", False):
-        return run_local(args, None)
 
     @cache
     def can_spill():

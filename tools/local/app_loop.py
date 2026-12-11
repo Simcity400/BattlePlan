@@ -391,8 +391,9 @@ def build(scheduler=None, offline=False):
         prev_cwd = os.getcwd()
         os.chdir(ROOT)
         try:
-            with cargo_tool.admission(slot_root, lambda: False) as slot:
-                code = cargo_tool.run_local(cargo_args(offline=offline), slot)
+            args = cargo_args(offline=offline)
+            with cargo_tool.admission(slot_root, lambda: False, heavy=cargo_tool.is_heavy_build(args)) as slot:
+                code = cargo_tool.run_local(args, slot)
         finally:
             os.chdir(prev_cwd)
     else:

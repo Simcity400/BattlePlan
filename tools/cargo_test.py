@@ -138,18 +138,52 @@ class Slots(unittest.TestCase):
             with cargo.admission(self.root, lambda: True, heavy=False) as light:
                 self.assertIsNotNone(light)
 
-    def test_light_builds_skip_outer_queue_when_boat_is_off(self):
+    def test_light_builds_use_open_slots_when_heavy_cap_is_full_and_respect_total_cap(self):
         shared = self.root / "cargo-slots"
         directories = {"--git-common-dir": self.root, "--show-toplevel": ROOT}
         with (
             mock.patch.object(cargo, "git_directory", side_effect=directories.__getitem__),
             mock.patch.object(Path, "cwd", return_value=ROOT),
         ):
-            cargo.main(["config", "cap", "1"])
+            self.assertEqual(cargo.settings(shared), {"cap": 4, "boat": False})
+            cargo.main(["config", "cap", "4"])
             cargo.main(["config", "boat", "off"])
-            with cargo.admission(shared, lambda: False), mock.patch.object(cargo, "run_local", return_value=0) as local:
+            with (
+                cargo.admission(shared, lambda: False, heavy=True),
+                cargo.admission(shared, lambda: False, heavy=True),
+                mock.patch.object(cargo, "run_local", return_value=0) as local,
+            ):
                 self.assertEqual(cargo.main(["clippy", "-p", "replay", "--no-deps"]), 0)
-                local.assert_called_once_with(["clippy", "-p", "replay", "--no-deps"], None)
+                self.assertEqual(local.call_args.args[0], ["clippy", "-p", "replay", "--no-deps"])
+                self.assertIsNotNone(local.call_args.args[1], "light commands hold a real slot so total concurrency stays bounded")
+            with (
+                cargo.admission(shared, lambda: False, heavy=True),
+                cargo.admission(shared, lambda: False, heavy=True),
+                cargo.admission(shared, lambda: False, heavy=False),
+                cargo.admission(shared, lambda: False, heavy=False),
+            ):
+                cargo.main(["config", "boat", "on"])
+                with cargo.admission(shared, lambda: True, heavy=False) as fifth:
+                    self.assertIsNone(fifth, "a fifth concurrent command overflows the 4-slot cap")
+
+    def test_heavy_profile_classification(self):
+        for args in (
+            ["build", "--release", "-p", "app-shell"],
+            ["build", "-r", "-p", "collector"],
+            ["build", "--profile", "dev-app", "-p", "app-dev"],
+            ["build", "--profile=dev-app", "-p", "app-dev"],
+            ["build", "--profile=release-lto", "-p", "app-shell"],
+        ):
+            with self.subTest(heavy=args):
+                self.assertTrue(cargo.is_heavy_build(args))
+        for args in (
+            ["clippy", "-p", "app-shell", "--all-targets", "--no-deps"],
+            ["test", "-p", "app-ui", "frame::"],
+            ["test", "-p", "replay", "--", "--release"],
+            ["build", "-p", "collector"],
+        ):
+            with self.subTest(light=args):
+                self.assertFalse(cargo.is_heavy_build(args))
 
 
 class Routing(unittest.TestCase):
