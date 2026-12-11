@@ -3289,3 +3289,30 @@ fn a_resized_race_lands_every_row_on_its_new_place_in_the_same_frame_rather_than
         assert_eq!(grown.scene().transform(row.ids.slot), fresh.scene().transform(row.ids.slot), "row {} is where a panel laid out at this size draws it", row.index);
     }
 }
+
+#[test]
+fn a_two_sided_row_keeps_its_names_values_and_bars_apart_at_every_width() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::opponents(1, "Equipment Destroyed", Format::Share);
+    let share = |permyriad: i128| Value::known(Fixed::new(permyriad, 4).unwrap());
+    b.pair_row("ARA", Some((Who::named("Regional Defense Council of Aragon", Paint::Series(1)).art(Art::new("flag:ARA", "ARA")), share(100))), Some(("SPA", Who::named("Nationalist Spain", Paint::Series(2)).art(Art::new("flag:SPA", "SPA")), share(9_800))));
+    let m = b.build().unwrap();
+    for w in [520.0, 420.0, 360.0, 300.0, 260.0, 220.0, 200.0] {
+        let l = layout_of(&kit, &m, None, w, 160.0);
+        let g = &l.geo;
+        assert!(g.plot_left <= g.plot_right && g.right_plot_left <= g.right_plot_right, "at {w} px a plot runs backwards: {g:?}");
+        assert!(g.plot_right <= g.centre && g.right_plot_left >= g.centre, "at {w} px a side's bars cross the centre: {g:?}");
+        let p = l.placed(&RowKey::from("ARA")).unwrap();
+        let mut spans: Vec<(String, f32, f32)> = p.marks.iter().filter_map(|m| match m {
+            Mark::Text { origin, text, .. } => Some((glyph_string(text), origin.from.x, origin.from.x + text.width)),
+            _ => None,
+        }).collect();
+        spans.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for pair in spans.windows(2) {
+            assert!(pair[0].2 <= pair[1].1 + 0.5, "at {w} px {:?} runs into {:?}", pair[0], pair[1]);
+        }
+        let values: Vec<&(String, f32, f32)> = spans.iter().filter(|s| s.0.ends_with('%')).collect();
+        assert_eq!(values.len(), 2, "at {w} px both sides keep their figure: {spans:?}");
+        assert!(values[0].1 >= g.plot_right - 0.5 && values[1].2 <= g.right_plot_left + 0.5, "at {w} px a figure sits over its bars: {values:?} against {g:?}");
+    }
+}

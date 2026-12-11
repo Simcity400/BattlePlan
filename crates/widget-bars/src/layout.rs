@@ -1709,18 +1709,21 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
         }
         Form::Split => {
             let narrow = w < st.split_narrow_below;
-            let side = if narrow { st.split_name_narrow } else { clamp(ratio(st.split_name_ratio), st.split_name_min, st.split_name_max) };
-            let val = if narrow { st.split_value_narrow } else { st.split_value };
+            let wanted = if narrow { st.split_name_narrow } else { clamp(ratio(st.split_name_ratio), st.split_name_min, st.split_name_max) };
             let half = f32::midpoint(st.centre_gap, 0.0).round();
+            let figures = sample_value_width(t, cols.value, shown, sample, false, st.value_font, cx).max(sample_value_width(t, cols.opp_value, shown, sample, false, st.value_font, cx));
+            let val = (if narrow { st.split_value_narrow } else { st.split_value }).max((st.split_value_inset + figures + st.split_gap - half).ceil());
+            let room = (g.centre - half - val - name_x - st.split_gap).max(0.0);
+            let side = wanted.min((room - st.split_min_plot).max(st.split_name_narrow.min(room)));
             g.name_w = side;
             g.plot_left = name_x + side + st.split_gap;
-            g.plot_right = (g.centre - half - val).max(g.plot_left + st.split_min_plot);
+            g.plot_right = (g.centre - half - val).max(g.plot_left);
             g.gutter_left = val;
             g.gutter_right = val;
             g.right_plot_left = g.centre + half + val;
             g.right_name_w = side;
             g.right_name_x = right - media_w - media_gap - side;
-            g.right_plot_right = (g.right_name_x - st.split_gap).max(g.right_plot_left + st.split_min_plot);
+            g.right_plot_right = (g.right_name_x - st.split_gap).max(g.right_plot_left);
         }
         Form::StackedPair => {
             let narrow = w < st.stacked_pair_narrow_below;
