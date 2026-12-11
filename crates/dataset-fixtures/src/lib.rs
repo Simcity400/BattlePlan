@@ -112,8 +112,8 @@ pub fn read_again_at_a_load(campaign: &Campaign, registration: Registration, ins
         assert_eq!(fresh.table(), unbroken.table(), "{instance} hands nothing over a load, so a run that starts at the load at {load} reads at {last} what an unbroken run holds");
         return;
     }
-    let [before, taken_up] = [load - 1, load].map(|handed| across_a_load(campaign, registration, instance, (run, first), (run, load, last), handed).state.expect("a table"));
-    assert_eq!(before, taken_up, "{instance}: handed the hour before the load at {load}, the table at {last} is not the one handed the hour of the load, so the run loses that hour");
+    let handed_before = across_a_load(campaign, registration, instance, (run, first), (run, load, last), load - 1).state;
+    assert_eq!(handed_before, unbroken.table(), "{instance}: handed the hour before the load at {load}, the run's table at {last} is not what an unbroken run holds, so it loses the hour of the load");
 }
 
 pub fn folded(campaign: &Campaign, registration: Registration, instance: &Instance) -> shapes::Hours {
