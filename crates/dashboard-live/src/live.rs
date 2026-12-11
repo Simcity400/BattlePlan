@@ -329,19 +329,24 @@ impl Live {
                         charted
                     }
                     Windowed::Log(decl, registration) => guarded_window(&ask.instance, ask.at.hour, || {
-                        let prev = {
+                        let cacheable = ask.scope.log.as_ref().is_some_and(|log| log.offset == 0);
+                        let prev = if cacheable {
                             let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
                             logs.retain(|((rev, ..), _)| *rev == ask.at.revision);
                             logs.iter().position(|((_, inst, sc), _)| *inst == ask.instance && *sc == ask.scope).map(|at| logs.remove(at).1)
+                        } else {
+                            None
                         };
                         let res = crate::reader_windows::log(on, decl, registration, &ask.instance, &ask.scope, ask.at.hour, generation, span, prev.as_ref());
                         match res {
                             Ok((charted, cursor)) => {
-                                let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
-                                logs.retain(|((rev, inst, sc), _)| *rev == ask.at.revision && !(*inst == ask.instance && *sc == ask.scope));
-                                logs.push(((ask.at.revision, ask.instance.clone(), ask.scope.clone()), cursor));
-                                if logs.len() > LOGS_KEPT {
-                                    logs.remove(0);
+                                if cacheable {
+                                    let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
+                                    logs.retain(|((rev, inst, sc), _)| *rev == ask.at.revision && !(*inst == ask.instance && *sc == ask.scope));
+                                    logs.push(((ask.at.revision, ask.instance.clone(), ask.scope.clone()), cursor));
+                                    if logs.len() > LOGS_KEPT {
+                                        logs.remove(0);
+                                    }
                                 }
                                 Ok(charted)
                             }
@@ -355,19 +360,24 @@ impl Live {
                         }
                     }),
                     Windowed::Raw(registration) => guarded_window(&ask.instance, ask.at.hour, || {
-                        let prev = {
+                        let cacheable = ask.scope.log.as_ref().is_some_and(|log| log.offset == 0);
+                        let prev = if cacheable {
                             let mut logs = self.raw_logs.lock().unwrap_or_else(PoisonError::into_inner);
                             logs.retain(|((rev, ..), _)| *rev == ask.at.revision);
                             logs.iter().position(|((_, inst, sc), _)| *inst == ask.instance && *sc == ask.scope).map(|at| logs.remove(at).1)
+                        } else {
+                            None
                         };
                         let res = crate::reader_windows::raw_log(on, registration, &ask.instance, &ask.scope, ask.at.hour, generation, span, prev.as_ref());
                         match res {
                             Ok((charted, cursor)) => {
-                                let mut logs = self.raw_logs.lock().unwrap_or_else(PoisonError::into_inner);
-                                logs.retain(|((rev, inst, sc), _)| *rev == ask.at.revision && !(*inst == ask.instance && *sc == ask.scope));
-                                logs.push(((ask.at.revision, ask.instance.clone(), ask.scope.clone()), cursor));
-                                if logs.len() > LOGS_KEPT {
-                                    logs.remove(0);
+                                if cacheable {
+                                    let mut logs = self.raw_logs.lock().unwrap_or_else(PoisonError::into_inner);
+                                    logs.retain(|((rev, inst, sc), _)| *rev == ask.at.revision && !(*inst == ask.instance && *sc == ask.scope));
+                                    logs.push(((ask.at.revision, ask.instance.clone(), ask.scope.clone()), cursor));
+                                    if logs.len() > LOGS_KEPT {
+                                        logs.remove(0);
+                                    }
                                 }
                                 Ok(charted)
                             }
