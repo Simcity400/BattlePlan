@@ -4,7 +4,7 @@ Status: Accepted · Date: 2026-11-21
 
 ## Context
 
-The map aims to look like the game. Some differences are chosen on purpose: a recording lacks the input the game used, matching would cost frame time for little visible gain, or a stand-in gives a better picture than an honest blank. Without a record, agents read these as shortcuts and file issues to undo them. Recorded facts and the numbers the app reports still match the game exactly. This register covers only how the map looks.
+The map aims to look like the game. Some differences are chosen on purpose: a recording lacks the input the game used, matching would cost frame time for little visible gain, or a stand-in gives a better picture than an honest blank. Without a record, agents read these as shortcuts and file issues to undo them. Recorded facts and the numbers the app reports still match the game exactly. This register covers only how the map looks. Keeping the game's own windows, tooltips and controls in the game's look, rather than the app's, is not a departure; it is decided in [ADR 1419](1419-campaign-map-chrome.md).
 
 ## Decision
 
