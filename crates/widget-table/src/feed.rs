@@ -593,14 +593,18 @@ pub fn tooltip(model: &TableModel, target: &TableTarget, anchor: Rect) -> Option
         return Some(Tooltip::new(words(&w.name), None, Vec::new(), anchor).art(w.art.clone()));
     }
     if &**column == key::TITLE {
-        let title = m.title();
-        let rows = partial(&title).map(|why| vec![TipRow::new("Partial", TipValue::Text(why.to_owned()))]).unwrap_or_default();
-        return Some(Tooltip::new(words(&title), None, rows, anchor));
+        return Some(text_tip(&m.title(), anchor));
     }
     if &**column == key::CHOSEN {
-        let chosen = m.chosen?;
-        let rows = partial(chosen).map(|why| vec![TipRow::new("Partial", TipValue::Text(why.to_owned()))]).unwrap_or_default();
-        return Some(Tooltip::new(words(chosen), None, rows, anchor));
+        return Some(text_tip(m.chosen?, anchor));
     }
     None
+}
+
+fn text_tip(text: &TextValue, anchor: Rect) -> Tooltip {
+    let tip = Tooltip::new(words(text), None, Vec::new(), anchor);
+    match partial(text) {
+        Some(why) if tip.unrecorded().is_empty() => Tooltip { rows: vec![TipRow::new("Partial", TipValue::Text(why.to_owned()))], ..tip },
+        _ => tip,
+    }
 }

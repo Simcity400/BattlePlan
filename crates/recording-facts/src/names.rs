@@ -129,11 +129,11 @@ mod tests {
         assert!(matches!(names.text(""), TextValue::NotRecorded(_)), "a key that is not recorded is not known");
         let literal = " [From.Getname] cored [?EVENT_marked_states] states to [From.From.Owner.Getname]";
         assert!(names.is_scripted(literal), "a key with no entry is shown as the game shows it: the key's own text, expanded in the scope it is shown in");
-        assert!(
-            matches!(names.text(literal), TextValue::Partial { text, .. } if text.as_str() == "\u{2026} cored \u{2026} states to \u{2026}"),
-            "outside a scope its expressions are shortened as an entry's are, never shown raw: {:?}",
-            names.text(literal)
-        );
+        let TextValue::Partial { text, .. } = names.text(literal) else { panic!("outside a scope its expressions are not recorded: {:?}", names.text(literal)) };
+        assert_eq!(text.as_str(), "\u{2039}name\u{203a} cored \u{2039}value\u{203a} states to \u{2039}name\u{203a}", "each expression is a token naming what the recording lacks, never shown raw");
+        use scene_marks::{Part, Unrecorded};
+        let kinds: Vec<Unrecorded> = scene_marks::parts(text.as_str()).into_iter().filter_map(|part| if let Part::Unrecorded(kind) = part { Some(kind) } else { None }).collect();
+        assert_eq!(kinds, [Unrecorded::Name, Unrecorded::Value, Unrecorded::Name], "and every token is one the app draws as a pill");
         assert_eq!(names.text("zz plain words"), TextValue::Known(Text::new("zz plain words").unwrap()), "a key without an expression still shows as itself");
         let none = super::recorded(Arc::new(Localisation::default()));
         assert!(matches!(none.text("zz_carbine"), TextValue::Partial { text, .. } if text.as_str() == "zz_carbine"), "a recording holding no localisation shows the key, as the game does, saying why");

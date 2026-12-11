@@ -43,7 +43,7 @@ impl TextMeasure for MonoMeasure {
                 width += advance;
             }
         }
-        ShapedText { glyphs, width, ascent: style.size * self.em, descent: style.size * self.em * self.em, truncated }
+        ShapedText { glyphs, width, ascent: style.size * self.em, descent: style.size * self.em * self.em, truncated, pills: Vec::new() }
     }
 }
 

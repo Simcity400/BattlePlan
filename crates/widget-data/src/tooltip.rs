@@ -1,4 +1,4 @@
-use scene_marks::Rect;
+use scene_marks::{Part, Rect, Unrecorded};
 
 use crate::art::Art;
 use crate::format::{Formatted, Look};
@@ -211,7 +211,36 @@ impl Tooltip {
         for why in &self.said_once {
             say(&mut lines, why.clone());
         }
+        for kind in self.unrecorded() {
+            let row = TipRow::new(kind.word(), TipValue::NotRecorded(Reason::from(crate::missing::unrecorded_part(kind))));
+            let why = row.value.why();
+            lines.push(Line::Row(row));
+            if let Some(why) = why {
+                say(&mut lines, why);
+            }
+        }
         lines
+    }
+
+    pub fn unrecorded(&self) -> Vec<Unrecorded> {
+        let texts = self.rows.iter().flat_map(|row| {
+            let value = match &row.value {
+                TipValue::Figure(text) | TipValue::Text(text) | TipValue::Partial { figure: text, .. } => Some(text.as_str()),
+                TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_) => None,
+            };
+            std::iter::once(row.label.as_str()).chain(value)
+        });
+        let mut kinds = Vec::new();
+        for text in std::iter::once(self.title.as_str()).chain(self.sub.as_deref()).chain(texts) {
+            for part in scene_marks::parts(text) {
+                if let Part::Unrecorded(kind) = part
+                    && !kinds.contains(&kind)
+                {
+                    kinds.push(kind);
+                }
+            }
+        }
+        kinds
     }
 
     pub fn shown_note(&self) -> Option<String> {
@@ -270,7 +299,7 @@ fn shortened(line: String, room: f32, width: &impl Fn(&str) -> f32) -> String {
     if width(&line) <= room {
         return line;
     }
-    let ends: Vec<usize> = line.char_indices().map(|(at, _)| at).skip(1).collect();
+    let ends: Vec<usize> = scene_marks::cuts(&line).into_iter().filter(|&at| at > 0).collect();
     let fits = ends.partition_point(|&end| width(&format!("{}\u{2026}", &line[..end])) <= room);
     fits.checked_sub(1).map_or_else(|| "\u{2026}".to_owned(), |n| format!("{}\u{2026}", &line[..ends[n]]))
 }
@@ -363,5 +392,20 @@ mod tests {
         assert!(named.value.iter().all(|line| width(line) <= 144.0), "{:?}", named.value);
         let word = super::fit_row(width("Name"), "Supercalifragilisticexpialidocious-and-more", 120.0, 12.0, width);
         assert_eq!(word.value, ["Supercalifrag\u{2026}"], "a word too long for its line shortens with an ellipsis");
+        let pilled = super::fit_row(width("Decision"), "Eliminate\u{2039}adjective\u{203a}Guerrillas", 130.0, 12.0, width);
+        assert_eq!(pilled.value, ["Eliminate\u{2026}"], "a cut never ends inside a part that was not recorded");
+    }
+
+    #[test]
+    fn a_card_holding_a_part_not_recorded_says_its_kind_is_not_recorded_once_with_a_players_reason() {
+        use super::Line;
+        let tip = Tooltip::new("Eliminate \u{2039}name\u{203a} Guerrillas", Some(100), vec![TipRow::new("Chosen", TipValue::Text("Elect \u{2039}name\u{203a}".into())), TipRow::new("Cost", TipValue::Figure("50".into()))], Rect::new(0.0, 0.0, 1.0, 1.0));
+        let lines: Vec<String> = tip.lines().into_iter().map(|line| match line {
+            Line::Row(row) => format!("{}: {}", row.label, row.value.why().map_or_else(|| format!("{:?}", row.value), |why| why.state.words().to_owned())),
+            Line::Why(why) => why.reason.as_str().to_owned(),
+        }).collect();
+        assert_eq!(&lines[2..], ["Name: Not Recorded", "This recording does not hold the name the game shows here"], "the kind is said once, after the rows, with its reason: {lines:?}");
+        let whole = Tooltip::new("Eliminate Guerrillas", None, Vec::new(), Rect::new(0.0, 0.0, 1.0, 1.0));
+        assert!(whole.lines().is_empty(), "a card whose texts are whole says nothing of it");
     }
 }

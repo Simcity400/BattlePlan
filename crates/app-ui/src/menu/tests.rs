@@ -12,7 +12,7 @@ struct Mono;
 impl TextMeasure for Mono {
     fn shape(&self, text: &str, style: &scene_style::TypeStyle, max_width: Option<f32>) -> scene_marks::ShapedText {
         let width = text.chars().count() as f32 * style.size * 0.5;
-        scene_marks::ShapedText { glyphs: Vec::new(), width: max_width.map_or(width, |most| width.min(most)), ascent: style.size * 0.8, descent: style.size * 0.2, truncated: false }
+        scene_marks::ShapedText { glyphs: Vec::new(), width: max_width.map_or(width, |most| width.min(most)), ascent: style.size * 0.8, descent: style.size * 0.2, truncated: false, pills: Vec::new() }
     }
 }
 

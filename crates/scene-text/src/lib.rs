@@ -500,7 +500,7 @@ impl Inner {
         let primary = self.fonts.primary();
         let ascent = primary.ascent * style.size / primary.upem;
         let descent = primary.descent * style.size / primary.upem;
-        Some(ShapedText { glyphs, width: pen, ascent, descent, truncated: false })
+        Some(ShapedText { glyphs, width: pen, ascent, descent, truncated: false, pills: Vec::new() })
     }
 
     fn numeral(&mut self, c: char, style: &Style) -> Option<(GlyphId, f32)> {
@@ -551,7 +551,7 @@ impl Inner {
         let primary = self.fonts.primary();
         let ascent = primary.ascent * style.size / primary.upem;
         let descent = primary.descent * style.size / primary.upem;
-        Some(ShapedText { glyphs, width: pen, ascent, descent, truncated: false })
+        Some(ShapedText { glyphs, width: pen, ascent, descent, truncated: false, pills: Vec::new() })
     }
 
     fn intern(&mut self, face: u16, glyph: u32, size_dev: f32, weight: f32) -> GlyphId {
@@ -652,7 +652,7 @@ impl Inner {
         let primary = self.fonts.face(first);
         let ascent = primary.ascent * style.size / primary.upem;
         let descent = primary.descent * style.size / primary.upem;
-        ShapedText { glyphs: laid.glyphs, width: laid.pen, ascent, descent, truncated }
+        ShapedText { glyphs: laid.glyphs, width: laid.pen, ascent, descent, truncated, pills: Vec::new() }
     }
 
     fn truncate(&mut self, text: &str, style: &Style, max: f32, levels: &[Level], first: Option<u16>) -> Laid {

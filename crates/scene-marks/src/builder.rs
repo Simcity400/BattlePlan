@@ -1405,10 +1405,20 @@ impl SceneBuilder {
     pub fn text(&mut self, key: Key, origin: impl Into<Tween<Point>>, text: &ShapedText, color: Color) {
         let o = origin.into();
         self.begin_mark(key, true, laid_box(text));
-        for g in &text.glyphs {
+        let faded = |c: Color| Color::rgba(c.r(), c.g(), c.b(), ((u16::from(c.a()) * u16::from(color.a()) + 127) / 255) as u8);
+        for pill in &text.pills {
+            let Some(g) = text.glyphs.get(pill.first as usize).filter(|_| pill.first < pill.end && pill.end as usize <= text.glyphs.len()) else { continue };
+            let (x0, y0) = (g.x as f32 + pill.lead, g.y as f32 - text.ascent);
+            let (x1, y1) = (x0 + pill.width, g.y as f32 + text.descent);
+            let at = |p: Point| [p.x + x0, p.y + y0, p.x + x1, p.y + y1];
+            let (a, f, two) = Self::two(at(o.to), at(o.from));
+            self.push(Record { a, f, b: [pill.radius, 0.0, 0.0, 0.0], kind: kind::RECT, flags: two | Corners::ROUND.0, color: faded(pill.plate).0, color2: Color::TRANSPARENT.0, ..Record::default() });
+        }
+        for (i, g) in text.glyphs.iter().enumerate() {
             let (dx, dy) = (g.x as f32, g.y as f32);
             let (a, f, two) = Self::two([o.to.x, o.to.y, dx, dy], [o.from.x, o.from.y, dx, dy]);
-            self.push(Record { a, f, kind: kind::GLYPH, flags: two, color: color.0, color2: g.id.0, ..Record::default() });
+            let ink = text.pills.iter().find(|p| (p.first as usize..p.end as usize).contains(&i)).map_or(color, |p| faded(p.ink));
+            self.push(Record { a, f, kind: kind::GLYPH, flags: two, color: ink.0, color2: g.id.0, ..Record::default() });
         }
     }
 
@@ -1628,11 +1638,11 @@ impl SceneBuilder {
 
     pub fn node(&mut self, node: Node) -> NodeId {
         let parent = node.parent.map_or(Parent::Active, Parent::Index);
-        self.push_node(Node { parent: None, ..node }, parent)
+        self.push_node(Node { parent: None, ..node.spoken() }, parent)
     }
 
     pub fn node_in(&mut self, node: Node, parent: Key) -> NodeId {
-        self.push_node(Node { parent: None, ..node }, Parent::Key(parent))
+        self.push_node(Node { parent: None, ..node.spoken() }, Parent::Key(parent))
     }
 
     fn push_node(&mut self, node: Node, parent: Parent) -> NodeId {
