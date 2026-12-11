@@ -115,6 +115,28 @@ fn battle_counts_carry_across_a_load() {
     assert!(matches!(&fought, Value::Partial { value, bound: widget_data::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == crate::leaders::MISSED_AT_LOAD), "hours missed at the load make the carried count a lower bound: {fought:?}");
 }
 
+#[test]
+fn battle_counts_handed_the_parents_reading_of_the_load_hour_count_it() {
+    let recording = dataset::testing::recording_runs(&[(0, 10), (9, 11)], |synthetic, run, ordinal| {
+        let fought = ordinal + u32::from(run == 0);
+        write_leaders(synthetic, 30 + ordinal, LeaderBattleTotalRow { leader: handle(1), fought, won: fought / 2, lost: fought / 5 });
+    });
+    let facts = Facts { names: Arc::new(names()), ..Facts::default() };
+    let campaign = Campaign { facts, recording, stretches: vec![(0, 0, 9), (1, 9, 19)], span: Span::new(0, 19).unwrap(), witnessed: BTreeMap::new() };
+    let one = handle(1).to_string();
+    for (registration, instance) in [
+        (Registration::Chain(&crate::leader_career::DATASET), crate::leader_career::LEADER_CAREER.instance(crate::leader_career::LEADER_CAREER.defaults())),
+        (Registration::Chain(&crate::leader_choices::DATASET), crate::leader_choices::LEADER_CHOICES.instance(crate::leader_choices::LEADER_CHOICES.defaults())),
+    ] {
+        let fought = |handed: i32| {
+            let state = dataset_fixtures::across_a_load(&campaign, registration, &instance, (0, 0), (1, 9, 19), handed).state.expect("a table");
+            number(cell(&state, &one, "fought"))
+        };
+        assert_eq!(fought(9), whole(20), "handed the parent's reading of the hour of the load, the branch counts every battle an unbroken run would");
+        assert_eq!(fought(8), whole(19), "handed the hour before, the battle the parent counted in the hour of the load is lost, as the run counts again from its second hour");
+    }
+}
+
 fn force(name: &str) -> Instance {
     leaders::LEADERS.instance(leaders::LEADERS.params([("force", name)]).unwrap())
 }

@@ -184,7 +184,7 @@ fn scale(look: &LanesLook) -> Scale {
 }
 
 pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, only: Option<&[u64]>, legend: widget_data::legend_at::LegendAt, hidden: &[Arc<str>]) -> Result<Valid<LanesModel>, crate::Blocked> {
-    let read = read_of(slice)?;
+    let read = read_of(slice).map_err(crate::not_recorded)?;
     let shift = read.shift;
     let origin = series::origin(read);
     let hour = hour.min(slice.through).max(origin);
@@ -361,7 +361,7 @@ pub fn step_beside(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, model: 
     if let Some(tenancy) = names.tenancy() {
         let base = model.hour;
         if tenancy.changes_in(base, hour) || gains.iter().any(|(at, g)| *at > base && *at <= hour && matches!(g, Gain::Series(chart_read::Gain::Hour { .. }))) {
-            return Err(REHELD.to_owned().into());
+            return Err(crate::not_recorded(REHELD));
         }
     }
     step(look, slice, model, gains, hour, only)
@@ -371,7 +371,7 @@ pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gain
     let base = model.hour;
     let hour = hour.min(slice.through);
     if hour < base {
-        return Err(BACKWARD.to_owned().into());
+        return Err(crate::not_recorded(BACKWARD));
     }
     let through = slice.through.max(hour);
     let held = &model.spec.0;
@@ -400,14 +400,14 @@ pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gain
         }
         for (key, held) in changes {
             if *key == RECORDED {
-                return Err(RECOVERED.to_owned().into());
+                return Err(crate::not_recorded(RECOVERED));
             }
             if only.is_some_and(|only| !only.contains(key)) {
                 continue;
             }
             let lane = RowKey::new(lane_key(*key));
             if model.lanes.position(&lane).is_none() {
-                return Err(NEW_LANE.to_owned().into());
+                return Err(crate::not_recorded(NEW_LANE));
             }
             let now = tile(look, held);
             let was = match open.get(&lane) {

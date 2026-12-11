@@ -74,7 +74,7 @@ fn agencies_table(options: &Options, state: &State, population: &Population, bes
     if options.toggle(UNCREATED.name) {
         tipped(look, TIPS, options, state, population, beside, hour)
     } else {
-        tipped(look, TIPS, options, &created_only(state, options.country(FOLLOW.name))?, population, beside, hour)
+        tipped(look, TIPS, options, &created_only(state, options.country(FOLLOW.name)).map_err(views::not_recorded)?, population, beside, hour)
     }
 }
 

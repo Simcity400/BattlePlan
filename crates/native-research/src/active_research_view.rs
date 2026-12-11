@@ -97,7 +97,7 @@ fn days_note(days: &Value) -> TextValue {
 pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     if let Some(Side::Read(labels)) = beside.of(LABELS.dataset)
         && labels.missing.is_none()
@@ -105,7 +105,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
     {
         return Err(views::common::country_absent());
     }
-    let c = Columns::of(state)?;
+    let c = Columns::of(state).map_err(views::not_recorded)?;
     let chosen_folders = if options.rows(FOLDERS_OPTION.name).is_empty() {
         None
     } else {
@@ -128,7 +128,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
             }
             None => {
                 if let Some(TextValue::NotRecorded(why)) = cells[c.status].text() {
-                    return Err(why.as_str().to_owned().into());
+                    return Err(views::not_recorded(why.as_str().to_owned()));
                 }
             }
         }
@@ -262,7 +262,7 @@ mod tests {
 
         assert_eq!(project_at(None, start).unwrap_err(), views::common::choose_country());
         assert!(project_at(Some("KZZ"), start).unwrap_err() == views::common::country_absent());
-        assert_eq!(project_at(Some("KQB"), start).unwrap_err(), views::Blocked::from(NO_COVERAGE));
+        assert_eq!(project_at(Some("KQB"), start).unwrap_err(), views::not_recorded(NO_COVERAGE));
 
         let m0 = project_at(Some("KQA"), start).unwrap();
         let keys: Vec<&str> = m0.rows.rows().iter().map(|r| r.key.as_str()).collect();

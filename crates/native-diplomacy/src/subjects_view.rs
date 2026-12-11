@@ -127,9 +127,9 @@ fn count_text(count: usize) -> TextValue {
 }
 
 pub fn timeline(options: &Options, beside: &Beside<'_>, slice: &Slice, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
-    let (runs, gaps, hour) = history::runs(slice, hour)?;
+    let (runs, gaps, hour) = history::runs(slice, hour).map_err(views::not_recorded)?;
     let labels = Labels::of(beside);
-    let chosen = chosen(options, beside, &labels)?;
+    let chosen = chosen(options, beside, &labels).map_err(views::not_recorded)?;
     let mut b = TimelineBuilder::new(hour, slice.window.first);
     for g in gaps {
         b.gap(g.first, g.last, g.kind, g.reason);
@@ -181,7 +181,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
         && !Labels::of(beside).tenancy().is_some_and(|t| t.changes_in(base, target))
         && gains.iter().filter(|(h, _)| *h > base && *h <= target).all(|(_, gain)| matches!(gain, Gain::History { records, .. } if records.is_empty()));
     if quiet {
-        return (model.apply(&TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() }).map_err(|e| e.to_string())).map_err(Into::into);
+        return (model.apply(&TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() }).map_err(|e| e.to_string())).map_err(views::not_recorded);
     }
     *model = timeline(options, beside, slice, target)?;
     Ok(())

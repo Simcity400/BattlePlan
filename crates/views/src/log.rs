@@ -118,8 +118,8 @@ pub fn options_for(program: &LogProgram, options: &Options, beside: &Beside<'_>)
 }
 
 pub fn project(program: &LogProgram, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
-    let options = options_for(program, options, beside)?;
-    let model = (program.project)(&options, &page(slice, hour)?, beside, hour)?;
+    let options = options_for(program, options, beside).map_err(crate::not_recorded)?;
+    let model = (program.project)(&options, &page(slice, hour).map_err(crate::not_recorded)?, beside, hour)?;
     matched(program, &options, beside, model)
 }
 
@@ -250,7 +250,7 @@ mod tests {
     }
 
     fn unprojected(_: &Options, _: &dataset::log_read::Page, _: &Beside<'_>, _: i32) -> Result<widget_data::model::Valid<widget_models::table::TableModel>, crate::Blocked> {
-        Err("these tests ask only for the filter".to_owned().into())
+        Err(crate::not_recorded("these tests ask only for the filter".to_owned()))
     }
 
     const ONE: LogProgram = LogProgram { project: unprojected, filter: |o| country(&LOG, "country", o, COUNTRY.name) };

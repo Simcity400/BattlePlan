@@ -217,7 +217,7 @@ struct AxisEnd {
 }
 
 fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, views::Blocked> {
-    let read = read_pairs(state)?;
+    let read = read_pairs(state).map_err(views::not_recorded)?;
     let (dealt_totals, taken_totals) = totals_by_entity(&read.pairs);
     let everyone: BTreeSet<u64> = read.pairs.keys().flat_map(|&(a, b)| [a, b]).filter(|id| read.owners.contains_key(id)).collect();
     let chosen_tags = options.countries(COUNTRIES.name);
@@ -236,7 +236,7 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
     };
     if chosen_tags.is_empty() {
         if everyone.is_empty() {
-            return Err(NONE_YET.to_owned().into());
+            return Err(views::not_recorded(NONE_YET));
         }
         let (kept, empty) = topped(everyone.iter().copied().collect(), &read.owners, (&dealt_totals, &taken_totals), options.count(TOP.name));
         shown.extend(kept);
@@ -356,7 +356,7 @@ pub(crate) fn resolve_subject(owners: &BTreeMap<u64, Owner>, tag: &str) -> Resul
     let latest: Vec<&Owner> = matched.into_iter().filter(|o| o.last_hour == latest_hour).collect();
     match latest.as_slice() {
         [one] => Ok(one.entity),
-        _ => Err(format!("{tag} names more than one departed country, so its opponents cannot be told apart").into()),
+        _ => Err(views::not_recorded(format!("{tag} names more than one departed country, so its opponents cannot be told apart"))),
     }
 }
 
@@ -379,7 +379,7 @@ fn format_integer(value: i128) -> String {
 
 pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
-    let read = read_pairs(state)?;
+    let read = read_pairs(state).map_err(views::not_recorded)?;
     let subject = resolve_subject(&read.owners, tag)?;
     let opponents: BTreeSet<u64> = read
         .pairs

@@ -81,8 +81,8 @@ fn every(interval: &Value) -> TextValue {
 
 fn elections_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let source = &state.table;
-    let last_col = source.column("last").ok_or_else(|| MISSING.to_owned())?;
-    let next_col = source.column("next").ok_or_else(|| MISSING.to_owned())?;
+    let last_col = source.column("last").ok_or_else(|| MISSING.to_owned()).map_err(views::not_recorded)?;
+    let next_col = source.column("next").ok_or_else(|| MISSING.to_owned()).map_err(views::not_recorded)?;
     let (name_col, paint_col, art_col, tag_col, interval_col) = (source.column(NAME.key), source.column(PAINT.key), source.column(ART.key), source.column(TAG.key), source.column("interval"));
     let mut derived = Table::new(vec![
         Column::new(NAME.key, NAME.label),
@@ -108,7 +108,7 @@ fn elections_table(options: &Options, state: &State, population: &Population, be
             Cell::Value(next),
             Cell::Text(every(&interval_col.map_or_else(|| Value::NotRecorded(reason(MISSING)), |c| value_at(source, i, c)))),
         ];
-        derived.push(source.rows()[i].key.clone(), cells).map_err(|e| format!("{e:?}"))?;
+        derived.push(source.rows()[i].key.clone(), cells).map_err(|e| format!("{e:?}")).map_err(views::not_recorded)?;
     }
     let state = State { table: derived, missing: state.missing.clone(), population: state.population.clone() };
     tipped(&TABLE_LOOK, &["interval"], options, &state, population, beside, hour)

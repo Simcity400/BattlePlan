@@ -60,11 +60,11 @@ pub fn item(templates: &State, labels: &Labels, key: &str) -> Item {
 }
 
 fn comparison(options: &Options, panels: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    let templates = read(beside)?;
+    let templates = read(beside).map_err(views::not_recorded)?;
     let labels = Labels::of(beside);
     let items: Vec<Item> = options.rows(TEMPLATES_OPTION.name).iter().map(|key| item(templates, &labels, key)).collect();
     let t = &templates.table;
-    let rows: Vec<Stat> = compare::stats(panels, DIVISION_ROW)?.into_iter().map(|stat| Stat { format: t.column(&stat.key).map(|column| t.columns()[column].format.clone()), ..stat }).collect();
+    let rows: Vec<Stat> = compare::stats(panels, DIVISION_ROW).map_err(views::not_recorded)?.into_iter().map(|stat| Stat { format: t.column(&stat.key).map(|column| t.columns()[column].format.clone()), ..stat }).collect();
     let keys: Vec<Arc<str>> = items.iter().map(|item| Arc::clone(&item.key)).collect();
     let value = |i: usize, stat: &Stat| -> Value {
         let Some(row) = t.position(&RowKey::from(&*keys[i])) else { return Value::NotRecorded(reason(NOT_READ)) };

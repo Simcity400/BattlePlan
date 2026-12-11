@@ -222,7 +222,7 @@ fn scale() -> Scale {
 
 pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, views::Blocked> {
     let kept = Kept::of(options, beside)?;
-    let read = read_of(slice)?;
+    let read = read_of(slice).map_err(views::not_recorded)?;
     let shift = read.shift;
     let origin = series::origin(read);
     let hour = hour.min(slice.through).max(origin);
@@ -302,7 +302,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         lane.end(hour);
     }
     lanes.retain(|_, lane| !lane.runs.is_empty());
-    if let Some(chosen) = regions_of_chosen(options, beside)? {
+    if let Some(chosen) = regions_of_chosen(options, beside).map_err(views::not_recorded)? {
         lanes.retain(|region, _| chosen.contains(region));
     }
 
@@ -347,13 +347,13 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
     let base = model.hour;
     let hour = hour.min(slice.through);
     if hour < base {
-        return Err(BACKWARD.to_owned().into());
+        return Err(views::not_recorded(BACKWARD));
     }
     let kept = Kept::of(options, beside)?;
-    let chosen = regions_of_chosen(options, beside)?;
+    let chosen = regions_of_chosen(options, beside).map_err(views::not_recorded)?;
     let picks = picked(options);
     let manual = !views::lanes::manual(options).is_empty();
-    let read = read_of(slice)?;
+    let read = read_of(slice).map_err(views::not_recorded)?;
     let mut own: BTreeMap<u32, BTreeMap<u64, Reading>> = BTreeMap::new();
     let hold = |own: &mut BTreeMap<u32, BTreeMap<u64, Reading>>, key: u64, held: &Held| {
         let readings = own.entry(split_series_key(key).0).or_default();
@@ -410,7 +410,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
         let mut touched: BTreeSet<u32> = BTreeSet::new();
         for (key, held) in changes {
             if *key == RECORDED {
-                return Err(RECOVERED.to_owned().into());
+                return Err(views::not_recorded(RECOVERED));
             }
             hold(&mut own, *key, held);
             let region = split_series_key(*key).0;
@@ -425,12 +425,12 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
                 if now.is_none() || !picks.is_empty() || region == UNNAMED_REGION {
                     continue;
                 }
-                return views::lanes::in_place(model, project(options, slice, beside, hour)?, manual).map_err(Into::into);
+                return views::lanes::in_place(model, project(options, slice, beside, hour)?, manual).map_err(views::not_recorded);
             }
             if let Some(Tile::Parts(parts)) = &now
                 && parts.iter().any(|(key, _)| !declared.contains(&**key))
             {
-                return Err(NEW_SIDE.to_owned().into());
+                return Err(views::not_recorded(NEW_SIDE));
             }
             let was = match open.get(&lane) {
                 Some(Open::Held(_, run)) => Some(&run.tile),

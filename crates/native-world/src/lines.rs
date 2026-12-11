@@ -166,7 +166,7 @@ fn political_power(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: 
     if options.toggle(AREA.name) && options.countries(COUNTRIES.name).len() == 1 {
         let mut spec = model.spec().clone();
         spec.area = true;
-        model.apply(&TimeChartDelta { spec: Some(spec), ..TimeChartDelta::default() }).map_err(|e| e.to_string())?;
+        model.apply(&TimeChartDelta { spec: Some(spec), ..TimeChartDelta::default() }).map_err(|e| e.to_string()).map_err(views::not_recorded)?;
     }
     Ok(model)
 }

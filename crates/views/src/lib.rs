@@ -173,6 +173,10 @@ impl<'a> Beside<'a> {
 
 pub use widget_data::body::{Ask, Blocked};
 
+pub fn not_recorded(reason: impl fmt::Display) -> Blocked {
+    Blocked::NotRecorded(reason.to_string())
+}
+
 pub fn not_built(why: impl fmt::Display) -> Blocked {
     Blocked::NotRecorded(why.to_string())
 }

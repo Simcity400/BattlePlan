@@ -135,7 +135,7 @@ const TABLE_LOOK_PAUSED: TableLook = TableLook { hints: COUNTRY_HINTS_PAUSED, ..
 
 fn rates(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let named = series::label_state(&Arc::new(state.clone()), beside);
     table(if included(options) { &TABLE_LOOK_PAUSED } else { &TABLE_LOOK }, options, &named, population, beside, hour)
@@ -173,7 +173,7 @@ const PLAYER_LOOK_PAUSED: TableLook = TableLook { hints: PLAYER_HINTS_PAUSED, ..
 
 fn players(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let named = series::label_state(&Arc::new(state.clone()), beside);
     table(if included(options) { &PLAYER_LOOK_PAUSED } else { &PLAYER_LOOK }, options, &named, population, beside, hour)

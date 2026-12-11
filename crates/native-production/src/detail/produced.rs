@@ -43,7 +43,7 @@ const UNNAMED: [Cell; NAMED] = [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Emp
 
 pub static PRODUCED_MODELS: Descriptor = Descriptor {
     name: "production.produced-models",
-    version: 2,
+    version: 3,
     title: "Equipment produced by model",
     shape: Shape::Table,
     key: "Country summary row C/TAG#slot and model rows M/TAG#slot/d:variant or M/TAG#slot/r:variant for every held country with recorded production in the branch",
@@ -1049,6 +1049,10 @@ impl Fold for ProducedModels {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        true
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {

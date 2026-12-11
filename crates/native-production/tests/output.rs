@@ -565,7 +565,7 @@ fn each_country_s_factory_ic_is_the_sum_of_the_types_each_kind_of_factory_builds
         out.set(produced::key_of(0, 44), Reading::Value(1_000 * i64::from(h)));
     });
     let older = slice(&mut older, 0, 3);
-    assert_eq!((stepping.project)(&view.options(Vec::new()).unwrap(), &older, &beside, 3).err(), Some(views::Blocked::from(produced_view::TOTALS_UNKEPT)), "a series written before it kept factory totals says they are not recorded, never that no country produced");
+    assert_eq!((stepping.project)(&view.options(Vec::new()).unwrap(), &older, &beside, 3).err(), Some(views::not_recorded(produced_view::TOTALS_UNKEPT)), "a series written before it kept factory totals says they are not recorded, never that no country produced");
 }
 
 #[test]
@@ -1767,4 +1767,40 @@ fn produced_types_carry_across_a_load() {
     let missed = dataset_fixtures::states(&loaded_types(true), reg, &instance);
     let at_least = Value::partial(Fixed::new(i128::from(90 * produced::UNIT_SCALE), 5).unwrap(), dataset::rows::reason(produced_types::MISSED_AT_LOAD), Bound::AtLeast);
     assert_eq!(units(&missed[&9], "t#41"), Some(Cell::Value(at_least)), "hours missed at the load make the carried units a lower bound");
+}
+
+fn produced_at_the_parents_last_hour() -> Campaign {
+    let recording = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |synthetic, run, ordinal| {
+        let from = if run == 0 { 0 } else { 4 };
+        let read = from + i32::try_from(ordinal).unwrap();
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KQA".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KQA", 0, 0, KQA)]);
+        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 41, literal: b"zq_carbine_arch".to_vec() }]);
+        let made = Recorded::Value((i64::from(ordinal) + i64::from(run == 0)) * 10);
+        let rows = [
+            ProducedValueRow { country: ProducedValueRow::CLOCK, archetype: 0, since: Some(from), as_of: Some(read), ..Default::default() },
+            ProducedValueRow { country: KQA, archetype: ProducedValueRow::WHOLE, units: made.clone(), units_without_refits: made.clone(), ..Default::default() },
+            ProducedValueRow { country: KQA, archetype: 41, units: made.clone(), units_without_refits: made, ..Default::default() },
+        ];
+        snapshot(synthetic, TableId::ProducedValues, &rows);
+    });
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), ..Facts::default() };
+    Campaign { recording, stretches: vec![(0, 0, 4), (1, 4, 9)], span: Span::new(0, 9).unwrap(), facts, witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn produced_totals_handed_the_parents_reading_of_the_load_hour_count_it() {
+    let campaign = produced_at_the_parents_last_hour();
+    let whole = produced::key_of(0, produced::WHOLE);
+    let total = |handed: i32| dataset_fixtures::across_a_load(&campaign, Registration::Stream(&produced::DATASET), &produced_instance("units", "without", "total"), (0, 0), (1, 4, 9), handed).series.get(&whole).cloned();
+    assert_eq!(total(4), Some(amount(100)), "handed the parent's reading of the hour of the load, the branch counts every hour an unbroken run would");
+    assert_eq!(total(3), Some(amount(90)), "handed the hour before, what the parent counted in the hour of the load is lost, as the run counts again from zero");
+    let instance = produced_types::TYPES.instance(produced_types::TYPES.defaults());
+    let units = |handed: i32| {
+        let state = dataset_fixtures::across_a_load(&campaign, Registration::Chain(&produced_types::DATASET), &instance, (0, 0), (1, 4, 9), handed).state.expect("a table");
+        state.table.position(&RowKey::from("t#41")).map(|at| state.table.cell(at, state.table.column(produced_types::UNITS.key).unwrap()).clone())
+    };
+    let whole = |units: i64| Some(Cell::Value(Value::known(Fixed::new(i128::from(units * produced::UNIT_SCALE), 5).unwrap())));
+    assert_eq!(units(4), whole(100), "the types count it as the totals do");
+    assert_eq!(units(3), whole(90));
 }

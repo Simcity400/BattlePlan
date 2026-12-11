@@ -137,4 +137,10 @@ fn the_newest_type_then_upgrades_then_own_newest_design_is_picked() {
     assert_eq!(pick(1, &[&foreign, &own_older, &own_newer], &[own_newer.variant], &canonical), Some(&own_older));
     let invalid = Candidate { valid: false, ..own_newer };
     assert_eq!(pick(1, &[&invalid, &own_older], &[], &canonical), Some(&own_older));
+    assert_eq!(
+        super::pick::best(1, &[&own_older, &invalid], &canonical),
+        Some(&invalid),
+        "the cost estimate's best design is ordered as the pick is, with neither module validation nor the template's exclusions"
+    );
+    assert_eq!(super::pick::best(1, &[], &canonical), None, "a type the owner has no best design of adds nothing to the estimate");
 }

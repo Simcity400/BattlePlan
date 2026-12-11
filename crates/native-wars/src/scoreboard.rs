@@ -31,7 +31,7 @@ pub const MEASURES: [ColumnSpec; 10] = [MANPOWER, STATES, PLANES, SHIPS, PRODUCE
 
 pub static SCOREBOARD: Descriptor = Descriptor {
     name: "wars.scoreboard",
-    version: 2,
+    version: 3,
     title: "Scoreboard measures by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot a country holds that ArmyTotals, TerritoryTotals, AirForceTotals or NavyTotals has a row for at the hour, each keyed by the holder slot",
@@ -414,6 +414,10 @@ impl Fold for Scoreboard {
     fn settle(&mut self) -> bool {
         self.settle_all();
         self.shown.settle()
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        true
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {

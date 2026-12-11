@@ -49,16 +49,16 @@ fn read_of(slice: &Slice) -> Result<&ChartRead, String> {
 fn slot_at(options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Option<u64>, crate::Blocked> {
     let Some(tag) = options.country(COUNTRY.name) else { return Err(crate::common::choose_country()) };
     match beside.of(&dataset::holders::HOLDERS) {
-        None => return Err(NO_HOLDERS.to_owned().into()),
-        Some(Side::Without(why)) => return Err(why.to_string().into()),
+        None => return Err(crate::not_recorded(NO_HOLDERS)),
+        Some(Side::Without(why)) => return Err(crate::not_recorded(why)),
         Some(Side::Read(state)) => {
             if let Some(why) = &state.missing {
-                return Err(why.to_string().into());
+                return Err(crate::not_recorded(why));
             }
         }
     }
     let labels = Labels::of(beside);
-    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(crate::not_recorded)?;
     Ok(tenancy.countries(tag).iter().flat_map(|&country| tenancy.stints(country, hour, hour)).map(|(slot, ..)| slot).next())
 }
 
@@ -151,18 +151,18 @@ fn parts_of(spec: &MonthTable<'_>, state: &State, slot: u64, first: i32, last: i
 }
 
 pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, crate::Blocked> {
-    let read = read_of(slice)?;
+    let read = read_of(slice).map_err(crate::not_recorded)?;
     let origin = series::origin(read);
     let hour = hour.min(slice.through).max(origin);
     let first = slice.window.first.max(origin);
     let slot = slot_at(options, beside, hour)?;
     let state = match beside.of(spec.table) {
         Some(Side::Read(state)) => state,
-        Some(Side::Without(why)) => return Err(why.to_string().into()),
-        None => return Err(format!("{} is not read beside this chart.", spec.table.name).into()),
+        Some(Side::Without(why)) => return Err(crate::not_recorded(why)),
+        None => return Err(crate::not_recorded(format!("{} is not read beside this chart.", spec.table.name))),
     };
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(crate::not_recorded(why));
     }
     let bands = slice.window.gains(None, hour, |g| series::gaps(read, first, g));
     let mut b = TimeChartBuilder::stacked(origin, hour, spec.measure, spec.format.clone());

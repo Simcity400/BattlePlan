@@ -71,11 +71,11 @@ fn faction_labels(beside: &Beside<'_>) -> Labels {
 
 fn race(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let table = &state.table;
-    let key_col = table.column(KEY).ok_or("wars.faction-strength holds no series key column")?;
-    let val_col = table.column(FACTORIES.key).ok_or("wars.faction-strength holds no value column")?;
+    let key_col = table.column(KEY).ok_or("wars.faction-strength holds no series key column").map_err(views::not_recorded)?;
+    let val_col = table.column(FACTORIES.key).ok_or("wars.faction-strength holds no value column").map_err(views::not_recorded)?;
     let names = faction_labels(beside);
     let shown = chosen(options);
     let mut b = BarsBuilder::race(hour, shown.label, Format::Integer);

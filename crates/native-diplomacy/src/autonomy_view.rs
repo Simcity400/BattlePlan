@@ -92,16 +92,16 @@ struct MeterRow {
 
 pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string().into());
+        return Err(views::not_recorded(why));
     }
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("diplomacy.autonomy-levels is missing column {name}"));
-    let subject_col = col(COL_SUBJECT_SLOT)?;
-    let overlord_col = col(COL_OVERLORD_SLOT)?;
-    let tier_col = col(COL_TIER)?;
-    let score_col = col(COL_SCORE)?;
-    let lower_col = col(COL_LOWER)?;
-    let upper_col = col(COL_UPPER)?;
-    let progress_col = col(COL_PROGRESS)?;
+    let subject_col = col(COL_SUBJECT_SLOT).map_err(views::not_recorded)?;
+    let overlord_col = col(COL_OVERLORD_SLOT).map_err(views::not_recorded)?;
+    let tier_col = col(COL_TIER).map_err(views::not_recorded)?;
+    let score_col = col(COL_SCORE).map_err(views::not_recorded)?;
+    let lower_col = col(COL_LOWER).map_err(views::not_recorded)?;
+    let upper_col = col(COL_UPPER).map_err(views::not_recorded)?;
+    let progress_col = col(COL_PROGRESS).map_err(views::not_recorded)?;
 
     let labels = Labels::of(beside);
     let chosen = options.countries(COUNTRIES.name);
