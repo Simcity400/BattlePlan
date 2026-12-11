@@ -127,7 +127,7 @@ pub fn families(theme: &app_state::settings::Theme) -> scene_text::Families {
 }
 
 pub fn typography(settings: &Settings, families: &scene_text::Families) -> scene_style::Typography {
-    let size = f32::from(settings.typography.size) / f32::from(app_state::settings::Typography::default().size);
+    let size = settings.typography.factor();
     scene_style::Typography { interface: size, display: size, diagnostics: size, own: families.clone().map(|family| family.is_some()) }
 }
 

@@ -314,8 +314,9 @@ impl Draw<'_> {
 
     fn row<R>(&mut self, ui: &mut Ui, label: &str, hover: Option<&str>, add: impl FnOnce(&mut Self, &mut Ui) -> R) -> R {
         let width = ui.available_width();
-        ui.allocate_ui_with_layout(Vec2::new(width, ROW_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.set_min_height(ROW_HEIGHT);
+        let height = self.kit.grown(ROW_HEIGHT);
+        ui.allocate_ui_with_layout(Vec2::new(width, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_min_height(height);
             let shown = ui.label(self.kit.text(label, TypeRole::Body, self.kit.c.overlay_ink));
             if let Some(hover) = hover {
                 shown.on_hover_text(hover);
@@ -704,7 +705,7 @@ impl Draw<'_> {
                 }
                 return;
             };
-            egui::ScrollArea::vertical().max_height(LIST_HEIGHT).min_scrolled_height(LIST_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(draw.kit.grown(LIST_HEIGHT)).min_scrolled_height(draw.kit.grown(LIST_HEIGHT)).auto_shrink([false, true]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = BODY_GAP;
                 draw.waiting_group(ui);
                 if let Some(unreadable) = &recordings.unreadable {
@@ -737,11 +738,11 @@ impl Draw<'_> {
         let name = words::recording_name(row.name.as_deref());
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                ui.set_min_height(ROW_HEIGHT + 8.0);
+                ui.set_min_height(self.kit.grown(ROW_HEIGHT + 8.0));
                 self.flag(ui, row.flag.as_ref(), words::name_parts(&name).0, ROW_FLAG);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    let room = (ui.available_width() - 130.0).max(60.0);
+                    let room = (ui.available_width() - self.kit.grown(130.0)).max(60.0);
                     let font = self.kit.font(TypeRole::Body);
                     let shown = words::fitted_name(&name, |text| text_width(ui, &font, text) <= room);
                     let label = ui.label(self.kit.text(shown.clone(), TypeRole::Body, self.kit.c.overlay_ink));
@@ -793,7 +794,7 @@ impl Draw<'_> {
         let full = words::qualified_name(folder, &row.path);
         let menu_open = self.model.row_menu.as_deref() == Some(row.path.as_str());
         let width = ui.available_width();
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT + 8.0), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, self.kit.grown(ROW_HEIGHT + 8.0)), Sense::click());
         if response.hovered() {
             ui.painter().rect_filled(rect, egui::CornerRadius::same(6), self.kit.ink(ColourRole::FillControlHover));
         }
@@ -855,7 +856,7 @@ impl Draw<'_> {
                         draw.act(Act::SaveFolder);
                     }
                     let name = words::folder_name(&view.recordings_folder);
-                    ui.label(draw.kit.text(short(ui, draw.kit, &name, 110.0), TypeRole::Label, ColourRole::TextSecondary)).on_hover_text(&hover);
+                    ui.label(draw.kit.text(short(ui, draw.kit, &name, draw.kit.grown(110.0)), TypeRole::Label, ColourRole::TextSecondary)).on_hover_text(&hover);
                 });
             });
             if let Some(unread) = &view.folders_unread {
@@ -898,7 +899,7 @@ impl Draw<'_> {
         let pad = kit.tokens.space.get(SpaceRole::Sm);
         let block = ui.id().with("version text block");
         let text_height: f32 = ui.ctx().data(|data| data.get_temp(block)).unwrap_or(0.0);
-        let height = (text_height.max(kit::button_height(kit)) + 2.0 * pad).max(ROW_HEIGHT);
+        let height = (text_height.max(kit::button_height(kit)) + 2.0 * pad).max(kit.grown(ROW_HEIGHT));
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
         let mut right = rect.right();
         if let Some((label, enabled)) = row.and_then(|row| row.button.map(|label| (label, row.enabled))) {
@@ -970,7 +971,19 @@ fn corner(radius: f32) -> egui::CornerRadius {
     egui::CornerRadius::same(radius.round().clamp(0.0, f32::from(u8::MAX)) as u8)
 }
 
-pub fn draw(ui: &mut Ui, kit: &Kit, model: &Model, now: u64, pictures: &mut Pictures) -> Out {
+pub fn panel(ui: &mut Ui, kit: &Kit, model: &Model, now: u64, pictures: &mut Pictures) -> (Out, f32) {
+    let frame = kit.panel();
+    let response = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let scrolled = egui::ScrollArea::vertical().auto_shrink([false, true]).scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..egui::scroll_area::ScrollSource::ALL }).show(ui, |ui| ui.vertical(|ui| draw(ui, kit, model, now, pictures)).inner);
+        (scrolled.inner, scrolled.content_size.y)
+    });
+    kit.rim(&ui.ctx().layer_painter(response.response.layer_id), response.response.rect);
+    let (out, content) = response.inner;
+    (out, (content + frame.total_margin().sum().y).ceil())
+}
+
+fn draw(ui: &mut Ui, kit: &Kit, model: &Model, now: u64, pictures: &mut Pictures) -> Out {
     let mut draw = Draw { kit, model, now, pictures, out: Out::default() };
     ui.spacing_mut().item_spacing.y = 0.0;
     if model.compact {
