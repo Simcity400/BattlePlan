@@ -405,8 +405,8 @@ impl Fold for AgencyUpgrades {
         self.refuse(why.to_owned());
     }
 
-    fn joined(&mut self, missed: bool) {
-        if missed {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        if seam.missed() {
             self.read_before = false;
         }
     }

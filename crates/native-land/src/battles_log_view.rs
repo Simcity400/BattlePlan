@@ -141,7 +141,7 @@ fn status(cell: &Cell) -> (Status, bool) {
     (Status { word, mark, tone }, live)
 }
 
-pub fn battles_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub fn battles_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
@@ -191,7 +191,8 @@ pub fn battles_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, h
     t.counted(page.total, "Land Battle", "Land Battles");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(EMPTY, None);
+        let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("{name} has fought no land battle"), "No land battle has been fought");
+        t.empty(EMPTY, why.as_deref());
     }
     t.build().map_err(views::not_built)
 }

@@ -153,7 +153,7 @@ fn text_at<'a>(t: &'a Table, i: usize, c: Option<usize>) -> Option<&'a TextValue
 }
 
 fn parts_of<'a>(t: &'a Table, cols: &Cols, i: usize) -> Vec<Part<'a>> {
-    let mut parts: Vec<Part<'a>> = cols.parts.iter().map(|&c| Part { key: t.columns()[c].key.clone(), paint: t.columns()[c].paint, count: fact_at(t, i, c), share: None }).collect();
+    let mut parts: Vec<Part<'a>> = cols.parts.iter().map(|&c| Part { key: t.columns()[c].key.clone(), paint: cols.part_paint(t, c), count: fact_at(t, i, c), share: None }).collect();
     if let Some(&first) = cols.other.first() {
         let values: Vec<Value> = cols.other.iter().map(|&c| t.cell(i, c).value().cloned().unwrap_or_else(unrecorded)).collect();
         let sum = Value::sum(values.iter()).unwrap_or_else(|_| Value::NotRecorded(fixed(UNSUMMED)));
@@ -349,6 +349,7 @@ impl Facts<'_> {
                 if let Some((r, decimals)) = ratio {
                     let value = match r {
                         Ratio::Of(_) => TipValue::Figure(r.text(*decimals)),
+                        Ratio::Bounded(_, why) => TipValue::Partial { figure: r.text(*decimals), reason: why.clone() },
                         Ratio::Undivided => TipValue::NotApplicable(fixed(ratio::UNDIVIDED)),
                         Ratio::Unknown(why) => TipValue::NotRecorded(why.clone()),
                     };

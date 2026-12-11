@@ -488,6 +488,11 @@ impl BreakdownBuilder {
         self
     }
 
+    pub fn empty_state(&mut self, empty: widget_data::body::Empty) -> &mut Self {
+        self.spec.empty = Some(empty);
+        self
+    }
+
     pub fn outside(&mut self, name: &str, value: Value, unit: &str) -> &mut Self {
         self.spec.outside.push(Outside { name: name.into(), value, unit: unit.into() });
         self

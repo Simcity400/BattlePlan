@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use app_state::document::Stored;
-use app_state::layout::{Catalogue, Cell, PageId, PagesDocument, Placement, PlacementId, ViewRef};
+use app_state::layout::{Catalogue, Cell, Share, PageId, PagesDocument, Placement, PlacementId, ViewRef};
 use app_state::settings::{Motion, Scheme, Settings};
 use serde_json::{Value, json};
 
@@ -94,7 +94,7 @@ fn fixture_pages() -> PagesDocument {
         .map(|(at, &(kind, view))| {
             let entry = catalogue.view(&ViewRef { kind: kind.to_owned(), view: view.to_owned() }).unwrap_or_else(|| panic!("{kind}/{view} is in the catalogue"));
             let at = u16::try_from(at).unwrap();
-            let cell = Cell { x: at % 3 * 4, y: at / 3 * 10, w: 4, h: 10 };
+            let cell = Cell { x: Share::new(u32::from(at % 3), 3), y: at / 3 * 10, w: Share::new(1, 3), h: 10 };
             catalogue.placement(&entry.view, PlacementId(u32::from(at) + 1), Some(cell)).unwrap()
         })
         .collect();

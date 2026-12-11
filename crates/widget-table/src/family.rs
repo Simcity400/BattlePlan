@@ -194,7 +194,7 @@ fn reveal_column(model: &TableModel, l: &TableLayout, s: &mut TableState) {
     if c.pinned {
         return;
     }
-    let view = l.panes.first().map_or(0.0, |p| p.width);
+    let view = l.fit.room;
     s.scroll_x = s.scroll_x.max(c.x + c.width - view).min(c.x - l.fit.pinned_w).clamp(0.0, l.max_scroll_x);
 }
 
@@ -407,7 +407,11 @@ fn picked(model: &TableModel, column: &Arc<str>, tool: crate::layout::HeadTool) 
 fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Tooltip> {
     let look = model.spec().looks.get(column)?;
     let label = model.columns()[column].label.to_string();
-    let anchor = l.heads.iter().find(|h| h.column == column).map_or(l.body, |h| h.rect);
+    let head = l.heads.iter().find(|h| h.column == column);
+    if look.hint.is_none() && head.is_some_and(|h| h.whole) {
+        return None;
+    }
+    let anchor = head.map_or(l.body, |h| h.rect);
     let title = match crate::layout::head_unit(&label, look.unit.as_deref()) {
         Some(u) => format!("{label} ({u})"),
         None => label,
@@ -440,11 +444,17 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let id = order::LineId::Gap { pane: *pane, first: *first };
         let anchor = line_anchor(&id);
         let gl = l.order.lines.iter().find(|x| x.id == id)?;
-        let order::LineKind::Gap(g) = gl.kind else { return None };
-        let gap = model.spec().gaps.get(usize::from(g))?;
-        let span = format_hour_span(gap.first, gap.last.min(model.hour));
-        let why = gap.kind.gives_reason().then(|| gap.reason.as_str().to_owned());
-        return Some(Tooltip::new(gap.kind.label(), None, vec![TipRow::new("Span", TipValue::Text(span))], anchor).note(why));
+        let order::LineKind::Gap(from, through) = gl.kind else { return None };
+        let run = crate::layout::run(model, from, through);
+        let kind = run.first()?.kind;
+        let rows = run.iter().map(|g| TipRow::new("Span", TipValue::Text(format_hour_span(g.first, g.last.min(model.hour))))).collect();
+        let mut why: Vec<&str> = Vec::new();
+        for g in run.iter().filter(|g| g.kind.gives_reason()) {
+            if !why.contains(&g.reason.as_str()) {
+                why.push(g.reason.as_str());
+            }
+        }
+        return Some(Tooltip::new(kind.label(), None, rows, anchor).note((!why.is_empty()).then(|| why.join("\n"))));
     }
     let key = target.row()?;
     let anchor = line_anchor(&order::LineId::Row(key.clone()));
@@ -520,6 +530,14 @@ pub fn drawn(model: &TableModel, l: &TableLayout) -> Vec<Drawn> {
                 if let Mark::Shown { field, shown } = m {
                     out.push(Drawn { subject: subject.clone(), fact: field.name(key), shown: *shown });
                 }
+            }
+        }
+        let Some(row) = p.row else { continue };
+        let said_elsewhere = l.fit.folded.iter().chain(l.fit.hidden.iter().filter(|&&c| model.idle(c)));
+        for &column in said_elsewhere {
+            let key = &model.columns()[column].key;
+            for item in facts::compose(model, row, column, None).items() {
+                out.push(Drawn { subject: subject.clone(), fact: item.field.name(key), shown: item.shown() });
             }
         }
     }

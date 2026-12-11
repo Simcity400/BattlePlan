@@ -55,7 +55,7 @@ fn ready_map_app() -> (App, Token, u64) {
         content_ready: true,
         launch: None,
         paths: PathSyntax::Unix,
-        grid: GridMetrics { row: 48.0, gap: 8.0 },
+        grid: GridMetrics { row: 48.0, gap: 8.0, least: 300.0 },
     };
     let (mut app, _) = App::new(start);
     let loaded = app.step(AppEvent::Load(PathBuf::from("/recordings/alpha.battleplan"))).effects();
@@ -135,6 +135,7 @@ fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
         detail,
         announcement: None,
         map_access: None,
+        map_ring: None,
         icon_menu: None,
         fonts: None,
         uses: &[],
@@ -701,7 +702,7 @@ fn playing_page(entries: usize, added_pages: usize) -> App {
         content_ready: true,
         launch: None,
         paths: PathSyntax::Unix,
-        grid: GridMetrics { row: 48.0, gap: 8.0 },
+        grid: GridMetrics { row: 48.0, gap: 8.0, least: 300.0 },
     };
     let (mut app, started) = App::new(start);
     let listing = started
@@ -928,6 +929,7 @@ fn a_loading_pop_out_shows_its_loading_state_centred_in_its_map_area_and_nothing
         loading,
         pane_cut: false,
         access: None,
+        ring: None,
         map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },
         flag: None,
         full_screen: false,
@@ -964,6 +966,7 @@ fn the_pop_out_s_full_screen_plate_brings_the_map_back() {
         loading: None,
         pane_cut: false,
         access: None,
+        ring: None,
         map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },
         flag: None,
         full_screen: true,

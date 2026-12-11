@@ -22,6 +22,7 @@ struct Env {
 
 struct Zoomed {
     revision: u64,
+    zoom: f32,
     factor: f32,
     base_scale: f32,
     tokens: scene_style::Tokens,
@@ -29,7 +30,7 @@ struct Zoomed {
 }
 
 impl Zoomed {
-    fn matches(&self, cx: &Ctx<'_>, factor: f32) -> bool {
+    fn matches(&self, cx: &Ctx<'_>, zoom: f32, factor: f32) -> bool {
         let scene_style::Tokens { mode, typography, appearance, colour, marks, series, sequential, diverging, .. } = &self.tokens;
         let scene_style::Tokens {
             mode: other_mode,
@@ -44,6 +45,7 @@ impl Zoomed {
         } = cx.tokens;
         self.revision == cx.revision
             && self.factor == factor
+            && self.zoom == zoom
             && self.base_scale == cx.tokens.scale.factor()
             && mode == other_mode
             && typography == other_typography
@@ -78,7 +80,7 @@ impl ZoomCache {
         }
     }
 
-    fn lookup(&mut self, cx: &Ctx<'_>, factor: f32) -> (Option<Arc<Zoomed>>, Vec<Arc<Zoomed>>) {
+    fn lookup(&mut self, cx: &Ctx<'_>, zoom: f32, factor: f32) -> (Option<Arc<Zoomed>>, Vec<Arc<Zoomed>>) {
         let dropped = self.sync_revision(cx.revision);
         let mut found = None;
         self.live.retain(|weak| {
@@ -87,7 +89,7 @@ impl ZoomCache {
             }
             match weak.upgrade() {
                 Some(entry) => {
-                    if entry.matches(cx, factor) {
+                    if entry.matches(cx, zoom, factor) {
                         found = Some(entry);
                     }
                     true
@@ -106,7 +108,7 @@ impl ZoomCache {
     }
 
     fn insert_or_get(&mut self, cx: &Ctx<'_>, entry: Arc<Zoomed>, kept: usize) -> ((Arc<Zoomed>, bool), Vec<Arc<Zoomed>>) {
-        let (existing, mut dropped) = self.lookup(cx, entry.factor);
+        let (existing, mut dropped) = self.lookup(cx, entry.zoom, entry.factor);
         if let Some(existing) = existing {
             dropped.push(entry);
             return ((existing, false), dropped);
@@ -124,21 +126,22 @@ impl ZoomCache {
     }
 }
 
-fn shared_zoomed(cx: &Ctx<'_>, factor: f32) -> Option<(Arc<Zoomed>, bool)> {
+fn shared_zoomed(cx: &Ctx<'_>, zoom: f32, factor: f32) -> Option<(Arc<Zoomed>, bool)> {
     if factor == 1.0 || !factor.is_finite() || factor <= 0.0 {
         return None;
     }
     let (found, dropped) = {
         let mut cache = ZOOM_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-        cache.lookup(cx, factor)
+        cache.lookup(cx, zoom, factor)
     };
     drop(dropped);
     if let Some(entry) = found {
         return Some((entry, false));
     }
-    let (tokens, styles) = zoomed_pair(cx, factor)?;
+    let (tokens, styles) = zoomed_pair(cx, zoom, factor)?;
     let created = Arc::new(Zoomed {
         revision: cx.revision,
+        zoom,
         factor,
         base_scale: cx.tokens.scale.factor(),
         tokens,
@@ -159,20 +162,27 @@ pub(crate) fn with_zoom_cache_locked<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-fn bodied<'a>(zoomed: Option<&'a Arc<Zoomed>>, factor: f32, cx: &Ctx<'a>) -> Ctx<'a> {
-    match zoomed.filter(|z| z.factor == factor && z.revision == cx.revision) {
+fn bodied<'a>(zoomed: Option<&'a Arc<Zoomed>>, zoom: f32, factor: f32, cx: &Ctx<'a>) -> Ctx<'a> {
+    match zoomed.filter(|z| z.factor == factor && z.zoom == zoom && z.revision == cx.revision) {
         Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, ..*cx },
         None => *cx,
     }
 }
 
-fn zoomed_pair(cx: &Ctx<'_>, zoom: f32) -> Option<(scene_style::Tokens, scene_style::FamilyStyles)> {
-    if zoom == 1.0 || !zoom.is_finite() || zoom <= 0.0 {
+fn zoomed_pair(cx: &Ctx<'_>, zoom: f32, factor: f32) -> Option<(scene_style::Tokens, scene_style::FamilyStyles)> {
+    if factor == 1.0 || !factor.is_finite() || factor <= 0.0 {
         return None;
     }
-    let scale = scene_style::Scale::new(cx.tokens.scale.factor() * zoom).ok()?;
+    let base = cx.tokens.scale.factor();
+    let scale = scene_style::Scale::new(base * factor).ok()?;
     let theme = scene_style::Theme::built_in(cx.tokens.mode).with_appearance(&cx.tokens.appearance);
     let mut tokens = scene_style::Tokens::resolve(&theme, scale).typed(cx.tokens.typography);
+    if factor > zoom
+        && let Ok(zoomed) = scene_style::Scale::new(base * zoom)
+    {
+        let rules = fit_rules(cx);
+        tokens = tokens.type_capped(zoomed, rules.title, rules.type_title);
+    }
     tokens.colour = cx.tokens.colour;
     tokens.marks = cx.tokens.marks;
     tokens.series = cx.tokens.series.clone();
@@ -210,11 +220,11 @@ impl<F: Family> Measure<F> {
             let factor = self.zoom * fit;
             if factor == 1.0 {
                 *held = None;
-            } else if !held.as_ref().is_some_and(|z| z.matches(cx, factor)) {
-                *held = if self.zoomed.as_ref().is_some_and(|z| z.matches(cx, factor)) {
+            } else if !held.as_ref().is_some_and(|z| z.matches(cx, self.zoom, factor)) {
+                *held = if self.zoomed.as_ref().is_some_and(|z| z.matches(cx, self.zoom, factor)) {
                     self.zoomed.clone()
                 } else {
-                    shared_zoomed(cx, factor).map(|(entry, _)| entry)
+                    shared_zoomed(cx, self.zoom, factor).map(|(entry, _)| entry)
                 };
             }
         };
@@ -519,10 +529,10 @@ impl<F: Family> Panel<F> {
             self.zoomed = None;
             return;
         }
-        if self.zoomed.as_ref().is_some_and(|z| z.matches(cx, factor)) {
+        if self.zoomed.as_ref().is_some_and(|z| z.matches(cx, self.zoom, factor)) {
             return;
         }
-        match shared_zoomed(cx, factor) {
+        match shared_zoomed(cx, self.zoom, factor) {
             Some((entry, created)) => {
                 if created {
                     self.solves += 1;
@@ -696,7 +706,7 @@ impl<F: Family> Panel<F> {
         self.fault = None;
         self.resized |= self.built_size.is_some_and(|built| built != self.size);
         self.built_size = Some(self.size);
-        let _within = crate::missing::within(&self.subject.subject);
+        let _within = crate::missing::within(if self.frame.title.is_empty() { &self.subject.subject } else { &self.frame.title });
         if self.env != Some(env) {
             self.env = Some(env);
             self.out.forget();
@@ -733,7 +743,7 @@ impl<F: Family> Panel<F> {
                 }
             });
             let full = fl.body;
-            let body_cx = bodied(self.zoomed.as_ref(), self.factor(), cx);
+            let body_cx = bodied(self.zoomed.as_ref(), self.zoom, self.factor(), cx);
             self.foot = match (&self.model, shows) {
                 (Some(model), true) => parted(F::foot(model, &self.state, &body_cx), self.part.as_ref()),
                 _ => frame::Foot::default(),
@@ -745,7 +755,7 @@ impl<F: Family> Panel<F> {
         let foot_h = measured.min(full.height());
         let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
         let laid = self.fitted(shows, body, cx);
-        let body_cx = bodied(self.zoomed.as_ref(), self.factor(), cx);
+        let body_cx = bodied(self.zoomed.as_ref(), self.zoom, self.factor(), cx);
         let empty = match (&laid, self.model.as_deref()) {
             (Some(layout), Some(model)) => F::empty(model, layout),
             _ => false,
@@ -866,7 +876,7 @@ impl<F: Family> Panel<F> {
     fn lay(&mut self, shows: bool, body: Rect, cx: &Ctx<'_>, origin: Option<&mut Origin<F>>) -> Option<F::Layout> {
         let model: &F::Model = self.model.as_deref().filter(|_| shows)?;
         let factor = self.factor();
-        let body_cx = bodied(self.zoomed.as_ref(), factor, cx);
+        let body_cx = bodied(self.zoomed.as_ref(), self.zoom, factor, cx);
         let layout = match origin {
             Some(origin) => {
                 let (m, n) = match &origin.inputs {
@@ -1119,7 +1129,7 @@ impl<F: Family> Panel<F> {
 
     fn body_input(&mut self, cx: &Ctx<'_>, input: Input<F::Target>) -> Vec<Intent> {
         self.ensure_zoom(cx);
-        let body_cx = bodied(self.zoomed.as_ref(), self.factor(), cx);
+        let body_cx = bodied(self.zoomed.as_ref(), self.zoom, self.factor(), cx);
         let Some((model, layout)) = self.shown() else { return Vec::new() };
         let (mut state, intents) = F::reduce(model, layout, &self.state, &input, &body_cx);
         let scroll_due = F::scroll(&mut state).map(|scroll| {

@@ -268,6 +268,20 @@ fn every_pause_and_speed_change_is_listed_with_its_real_time_and_the_player_who_
     let model = clock_changes::clock_table(&options, state, &Population::default(), &Beside::NONE, 12).unwrap();
     assert_eq!(model.len(), 4);
     assert_eq!(model.columns()[model.column(clock_log::TIME.key).unwrap()].format, Format::ClockSeconds);
+
+    let quiet = &decoded[&17];
+    let empty = |refused: Option<String>| {
+        let population = Population { refused: refused.map(|why| dataset::rows::reason(&why)), ..Population::default() };
+        let model = clock_changes::clock_table(&options, quiet, &population, &Beside::NONE, 17).unwrap();
+        let said = model.spec().empty.clone().unwrap();
+        (said.message.to_string(), said.why.map(|w| w.to_string()))
+    };
+    assert_eq!(empty(None), (clock_changes::EMPTY.to_owned(), Some(clock_changes::EMPTY_DETAIL.to_owned())), "seven fully recorded days with no change say so");
+    let speedless = clock_log::coverage(clock_log::Trouble::Speedless, [5, 6, 7].into_iter());
+    assert_eq!(empty(Some(speedless.clone())), (clock_changes::NO_PAUSES.to_owned(), Some(speedless.clone())), "where only game speed went unrecorded, the pauses are known and said, and the span speed was not recorded for is named");
+    assert!(speedless.starts_with(clock_log::SPEED_UNRECORDED) && speedless.contains(&widget_data::date::format_hour_span(5, 7)), "{speedless}");
+    let missed = clock_log::coverage(clock_log::Trouble::Missed, [5, 9].into_iter());
+    assert_eq!(empty(Some(missed.clone())), ("Nothing Seen".to_owned(), Some(missed)), "where pause and speed went unrecorded, no change is asserted");
 }
 
 #[test]
@@ -282,7 +296,7 @@ fn a_recording_from_before_game_speed_keeps_its_clock_eapm_and_pauses() {
     for (column, expected) in [(RECORDED.key, 120), (PLAYING.key, 50), (PAUSED.key, 70), (PAUSES.key, 1)] {
         assert_eq!(measured_whole_seconds(cell(state, "100", column)), Some(expected), "{column}");
     }
-    assert!(matches!(cell(state, "100", SPEED_CHANGES.key), Cell::Value(Value::NotRecorded(why)) if why.as_str() == SPEED_UNRECORDED_REASON));
+    assert!(matches!(cell(state, "100", SPEED_CHANGES.key), Cell::Value(Value::NotRecorded(why)) if why.as_str() == SPEED_UNRECORDED_REASON), "a stretch with no hour of recorded game speed has no speed change count");
 
     let apm = states(&campaign, Registration::Chain(&native_players::apm::DATASET), &native_players::apm::APM.instance(native_players::apm::APM.defaults()));
     let eapm = apm[&100].table.column(native_players::apm::EAPM.key).unwrap();
@@ -294,5 +308,5 @@ fn a_recording_from_before_game_speed_keeps_its_clock_eapm_and_pauses() {
     assert_eq!(table.len(), 1);
     assert!(matches!(table.cell(0, table.column(clock_log::CHANGE.key).unwrap()), Cell::Text(TextValue::Known(word)) if word.as_str() == "Paused"));
     assert!(matches!(table.cell(0, table.column(clock_log::PLAYER.key).unwrap()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == clock_log::EARLIER));
-    assert!(changes[&100].population.refused.as_ref().is_some_and(|why| why.as_str() == clock_log::SPEED_UNRECORDED));
+    assert!(changes[&100].population.refused.as_ref().is_some_and(|why| why.as_str().starts_with(clock_log::SPEED_UNRECORDED)));
 }

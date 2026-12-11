@@ -1067,8 +1067,8 @@ impl Fold for DivisionChoices {
 
     }
 
-    fn joined(&mut self, missed: bool) {
-        self.bank.joined(missed);
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.bank.joined(seam.missed());
         self.seen = u64::MAX;
     }
 

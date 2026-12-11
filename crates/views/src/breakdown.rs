@@ -337,9 +337,9 @@ pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, ho
     if let Some(e) = &parts.empty {
         b.empty(e);
     }
-    let zero = parts.whole.measured().is_some_and(|f| f.is_zero());
+    let zero = parts.whole.is_nothing();
     if zero && parts.parts.is_empty() && parts.empty.is_none() {
-        b.empty(look.nothing);
+        b.empty_state(widget_data::body::nothing(look.nothing, [&parts.whole]));
     }
     let unsplit = parts.unsplit.filter(|_| parts.parts.is_empty() && parts.whole.measured().is_some() && !zero);
     b.whole(parts.whole);

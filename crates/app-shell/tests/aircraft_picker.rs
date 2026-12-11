@@ -57,7 +57,7 @@ fn ready_fly_app() -> (App, Token) {
         content_ready: true,
         launch: None,
         paths: PathSyntax::Unix,
-        grid: GridMetrics { row: 48.0, gap: 8.0 },
+        grid: GridMetrics { row: 48.0, gap: 8.0, least: 300.0 },
     };
     let (mut app, _) = App::new(start);
     let loaded = app.step(AppEvent::Load(PathBuf::from("/recordings/alpha-rev-1.battleplan"))).effects();
@@ -134,6 +134,7 @@ fn run_chrome(
         detail: None,
         announcement: None,
         map_access: None,
+        map_ring: None,
         aircraft: Some(picker.view(status, flags)),
         icon_menu: None,
         fonts: None,

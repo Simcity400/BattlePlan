@@ -125,7 +125,7 @@ impl Painter<'_> {
             Ctl::Speed => transport.is_some_and(|t| t.open),
             Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Timeline => self.model.timeline.as_ref().is_some_and(|t| t.enabled),
             Ctl::ResetLayout => matches!(self.model.bar.page_actions, super::PageActions::Arranging { reset: true, .. }),
-            _ => self.model.bar.page_actions.held_back(ctl).is_none(),
+            _ => true,
         }
     }
 

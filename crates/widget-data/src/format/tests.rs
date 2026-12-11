@@ -92,7 +92,9 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
         ),
         ("15", "15", "15")
     );
-    assert_eq!(crate::tooltip::TipValue::of(&at_least), crate::tooltip::TipValue::Partial { figure: "15".into(), reason: "Gaps".into() });
+    assert_eq!(crate::tooltip::TipValue::of(&at_least), crate::tooltip::TipValue::Partial { figure: "At least 15".into(), reason: "Gaps".into() }, "a lower bound's hover says what is known in words, its reason beneath; the body draws the bare figure and its foot says Part Not Recorded");
+    assert_eq!(crate::tooltip::TipValue::of(&at_least).unit(Some("PP")), crate::tooltip::TipValue::Partial { figure: "At least 15 PP".into(), reason: "Gaps".into() });
+    assert_eq!(crate::tooltip::TipValue::of(&part), crate::tooltip::TipValue::Partial { figure: "120".into(), reason: "Gaps excluded".into() }, "a figure read in part is not a lower bound and keeps its plain figure");
     assert_eq!(crate::tooltip::TipValue::of(&missing), crate::tooltip::TipValue::NotRecorded("Unrecorded".into()));
 }
 
@@ -395,6 +397,14 @@ fn display_precision_rules_for_units_signs_shares_progress_and_recorded_percent(
         (percent.drawn.as_str(), percent.unabbreviated.as_str(), percent.exact.as_str(), percent.spoken.as_str()),
         ("12.3%", "12.3456789%", "12.3456789%", "12.3456789%"),
         "a recorded percent shows the game's decimals and keeps every recorded digit for the hover, speech and export"
+    );
+    let two = Format::Number(NumberFormat::new(2).fixed());
+    let cut = state(&Value::known(f(99.55902)), &two);
+    let whole = state(&Value::known(Fixed::integer(8_000)), &two);
+    assert_eq!(
+        (cut.drawn.as_str(), cut.unabbreviated.as_str(), whole.drawn.as_str(), whole.unabbreviated.as_str()),
+        ("99.55", "99.55902", "8,000.00", "8,000.00"),
+        "a quantity shown at one precision keeps every recorded digit for the hover, and a figure the precision holds whole is not abbreviated"
     );
     assert_eq!(
         state(&Value::known(Fixed::integer(0)), &Format::Share).exact,
@@ -907,4 +917,25 @@ fn a_date_figure_prints_an_hour_as_the_app_draws_dates_and_every_older_format_ke
     for format in older.into_iter().chain([Format::Number(number(3).signed().unit("days")), Format::Date, Format::RecordedPercent(0), Format::RecordedPercent(2)]) {
         assert_eq!(Format::from_bytes(&format.to_bytes()), Ok(format.clone()), "{format:?} round-trips");
     }
+}
+
+#[test]
+fn a_set_of_figures_shown_together_shares_one_precision_and_one_compaction() {
+    let print = |values: &[f64], format: &Format, compact: bool| -> Vec<String> {
+        let values: Vec<Fixed> = values.iter().map(|x| f(*x)).collect();
+        let shared = shared_form(values.iter().copied(), format, compact);
+        values.iter().map(|v| format_shared(*v, format, &shared).unwrap()).collect()
+    };
+    assert_eq!(print(&[24_659.6, 16_984.14, 8_000.0, 0.0], &Format::Amount, false), ["24,659.60", "16,984.14", "8,000.00", "0"], "the column takes the most decimals any row shows and pads the rest; an exact zero stays 0");
+    assert_eq!(print(&[24_659.0, 8_000.0], &Format::Amount, false), ["24,659", "8,000"], "no row needs a decimal, so none shows one");
+    assert_eq!(print(&[60.37, 43.0], &Format::RecordedPercent(1), false), ["60.3%", "43.0%"], "a recorded percentage keeps its game precision for every row");
+    assert_eq!(print(&[1_037_319.0, 842_674.0, 17_900.0, 8_000.0, 12.0], &Format::Integer, true), ["1.03M", "842K", "17.9K", "8.00K", "12"], "a compacted set gives every figure from a thousand up three significant digits, zeros kept, and leaves smaller ones whole");
+    assert_eq!(print(&[13_023.75, 16_250.0], &Format::Amount, true), ["13.0K", "16.2K"], "13K and 16.2K become one precision");
+    assert_eq!(print(&[1_000.0, 2_000.0], &Format::Integer, true), ["1K", "2K"], "round figures need no decimals, so none is padded");
+    assert_eq!(print(&[850.0, 12.5], &Format::Amount, true), ["850.0", "12.5"], "nothing reaches a thousand, so nothing is compacted");
+    assert_eq!(print(&[1_500.0, -2_250.0], &Format::Number(number(0).signed()), true), ["+1.50K", "\u{2212}2.25K"], "signs survive a shared compaction");
+    assert_eq!(print(&[0.5, 0.25], &Format::Percent2, false), ["0.50%", "0.25%"], "a fixed format keeps its own precision");
+    let shared = shared_form([f(1_234.5)], &Format::Amount, false);
+    assert_eq!(format_exact(f(1_234.5), &Format::Amount).unwrap(), "1,234.5", "the exact figure is untouched by the shared form");
+    assert_eq!(format_shared(f(1_234.5), &Format::Amount, &shared).unwrap(), "1,234.5");
 }

@@ -789,8 +789,8 @@ impl Fold for NavalLosses {
         self.refuse(why);
     }
 
-    fn joined(&mut self, missed: bool) {
-        self.tracker.joined(missed);
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.tracker.joined(seam.missed());
     }
 
     fn series(&mut self) -> Option<&mut SeriesOut> {

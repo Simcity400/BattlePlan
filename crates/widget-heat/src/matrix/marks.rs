@@ -1,5 +1,5 @@
 use scene_marks::{Color, Corners, Key, Node, Paint, Point, Rect, RectStyle, Role};
-use widget_core::art::flag;
+use widget_core::art::{flag, flag_alone};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::icons::{self, Icon};
 use widget_core::out::{Eased, Exit, Leave, Moving, Out, Slide};
@@ -155,6 +155,7 @@ pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ct
     out.clock(m.hour);
     out.node(Node::new(table_key(), Role::Table, g.grid).clocked());
     out.group(Key::of(("heat-matrix", "chrome")), l.chrome, |out| chrome(l, cx, out));
+    rails(l, &c, cx, out);
     lift(model, l, state, &c, cx, out);
     out.group(Key::of(("heat-matrix", "under")), l.overlay, |out| under(model, l, state, &c, cx, out));
     slides(m, l, out);
@@ -183,6 +184,17 @@ pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ct
     out.group(Key::of(("heat-matrix", "over")), l.overlay, |out| over(model, l, state, &c, cx, out));
 }
 
+fn rails(l: &MatrixLayout, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
+    let (g, f) = (&l.geo, &cx.styles.frame);
+    leave(out);
+    if let Some(rail) = widget_core::list::rail(c.rows, (l.scroll_y, l.whole, g.extent_y), f) {
+        widget_core::frame::rail(Key::of(("heat-matrix", "rail", "down")), (rail, l.chrome), cx, out);
+    }
+    if let Some(rail) = widget_core::list::rail_across(c.cells, (l.scroll_x, g.grid.width(), g.extent_x), f) {
+        widget_core::frame::rail(Key::of(("heat-matrix", "rail", "across")), (rail, l.chrome), cx, out);
+    }
+}
+
 fn chrome(l: &MatrixLayout, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     let st = &cx.styles.heat_matrix;
     let g = &l.geo;
@@ -206,7 +218,7 @@ fn columns(l: &MatrixLayout, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget
         enter_slot(out, column_slot(&p.key), c.cols);
         let k = Key::of(("heat-matrix", "col", &*p.key));
         if let Some((r, a)) = &p.art {
-            flag(out, k.child("art"), *r, a, cx);
+            flag_alone(out, k.child("art"), *r, a, cx);
         }
         if let Some((x, t, ink)) = &p.code {
             out.b.text(k.child("code"), Point::new(*x, baseline(g.top, st.column_head_height, t)), t, *ink);

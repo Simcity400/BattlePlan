@@ -153,6 +153,7 @@ pub struct Shown<'a> {
     pub pointer: Option<egui::Pos2>,
     pub announcement: Option<&'a str>,
     pub map_access: Option<crate::access::MapTree<'a>>,
+    pub map_ring: Option<egui::Rect>,
     pub details: &'a [crate::access::Window],
     pub aircraft: Option<AircraftView<'a>>,
     pub recording: Option<RecordingMeta>,

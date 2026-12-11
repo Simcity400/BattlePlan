@@ -1644,7 +1644,7 @@ fn by_enemy(dealt: bool, whole: Option<Value>, pairs: &Pairs) -> Result<Parts, v
         }
         out.parts.push(part);
     }
-    if out.parts.is_empty() && out.whole.measured().is_some_and(|f| f.is_zero()) {
+    if out.parts.is_empty() && out.whole.is_zero() {
         out.empty = Some(NO_CASUALTIES.to_owned());
     }
     Ok(out)

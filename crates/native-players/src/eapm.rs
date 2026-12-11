@@ -31,12 +31,16 @@ fn look(options: &Options) -> &'static Look {
     if included(options) { &LOOK_PAUSED } else { &LOOK }
 }
 
+fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
+    Lines::of(options, beside).unit(EAPM.unit.unwrap_or_default())
+}
+
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
-    series::chart(look(options), &Lines::of(options, beside), slice, hour)
+    series::chart(look(options), &lines(options, beside), slice, hour)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
-    series::step(look(options), &Lines::of(options, beside), slice, model, gains, hour)
+    series::step(look(options), &lines(options, beside), slice, model, gains, hour)
 }
 
 pub static GRAPH: View = View {
@@ -123,9 +127,11 @@ const TABLE_LOOK: TableLook = TableLook {
     empty: "No Player Commands",
     hints: COUNTRY_HINTS,
     noun: None,
+    words: &[],
+    why: None,
 };
 
-const TABLE_LOOK_PAUSED: TableLook = TableLook { hints: COUNTRY_HINTS_PAUSED, ..TABLE_LOOK };
+const TABLE_LOOK_PAUSED: TableLook = TableLook { hints: COUNTRY_HINTS_PAUSED, ..TABLE_LOOK  };
 
 fn rates(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {
@@ -151,7 +157,7 @@ pub static TABLE: View = View {
 const PLAYER_LOOK: TableLook = TableLook {
     who: "Country",
     countries: true,
-    shown: &[Shown::Text(PLAYER.key), Shown::Figure(EAPM.key), Shown::Figure(ORDERS.key), Shown::Figure(PAUSED.key), Shown::Figure(PLAYED.key)],
+    shown: &[Shown::Identity(&Shown::Text(PLAYER.key)), Shown::Figure(EAPM.key), Shown::Figure(ORDERS.key), Shown::Figure(PAUSED.key), Shown::Figure(PLAYED.key)],
     sort: Some((EAPM.key, Direction::Descending)),
     ranked: false,
     absent: "This player was not observed since the stretch's first hour.",
@@ -159,9 +165,11 @@ const PLAYER_LOOK: TableLook = TableLook {
     empty: "No Player Commands",
     hints: PLAYER_HINTS,
     noun: Some(("Player", "Players")),
+    words: &[],
+    why: None,
 };
 
-const PLAYER_LOOK_PAUSED: TableLook = TableLook { hints: PLAYER_HINTS_PAUSED, ..PLAYER_LOOK };
+const PLAYER_LOOK_PAUSED: TableLook = TableLook { hints: PLAYER_HINTS_PAUSED, ..PLAYER_LOOK  };
 
 fn players(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {

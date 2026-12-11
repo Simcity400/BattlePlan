@@ -5,6 +5,7 @@ use eframe::egui;
 use std::sync::{Arc, Weak};
 use viewer_native_gui::native_gui::pointer::Input;
 use viewer_combat::picker::{self, Control, ModeButton, Open, Toggles};
+use viewer_combat::stack::{Pane, Stack};
 use viewer_map_modes::map_mode::{MapMode, Stock};
 
 pub const DEFAULT_SLOTS: [Stock; 11] = [
@@ -51,6 +52,7 @@ struct PickerCacheKey {
     slide: i32,
     ping: Option<bool>,
     shortcuts: Vec<(usize, Option<String>)>,
+    stack: Stack,
 }
 
 struct PickerCache {
@@ -73,6 +75,8 @@ pub struct PickerState {
     pub minimap: super::minimap::MinimapState,
     pub find: super::find_view::FindState,
     pub shortcuts: Vec<(usize, Option<String>)>,
+    pub stack: Stack,
+    pub hints: Vec<(String, String)>,
 }
 
 impl Default for PickerState {
@@ -92,6 +96,8 @@ impl Default for PickerState {
             cached: None,
             minimap: Default::default(),
             find: Default::default(),
+            stack: Stack::default(),
+            hints: Vec::new(),
         }
     }
 }
@@ -99,6 +105,12 @@ impl Default for PickerState {
 impl PickerState {
     pub fn holding(&self) -> bool {
         self.picker.holding() || self.minimap.holding() || self.find.view.holding()
+    }
+
+    pub fn mode_names(&self) -> (Vec<String>, Vec<(String, String)>) {
+        self.labels.as_ref().map_or_else(Default::default, |labels| {
+            (labels.slots.iter().map(|button| button.name.clone()).collect(), labels.modes.iter().map(|button| (button.token.clone(), button.name.clone())).collect())
+        })
     }
 
     pub fn pointing(&self) -> bool {
@@ -128,7 +140,13 @@ impl PickerState {
         {
             self.labels = Some(PickerLabels::new(document, &self.slots, four));
         }
+        if let Some(labels) = self.labels.as_mut() {
+            for button in labels.slots.iter_mut().chain(labels.modes.iter_mut()) {
+                button.hint = self.hints.iter().find(|(token, _)| *token == button.token).map(|(_, hint)| hint.clone());
+            }
+        }
         let selected = mode.token();
+        let find: Vec<[f32; 4]> = self.find.rect.filter(|_| self.find.open).into_iter().collect();
         let labels = self.labels.as_ref().unwrap();
         let state = picker::State {
             four_buttons: four,
@@ -143,6 +161,8 @@ impl PickerState {
             all_tooltip: &labels.all_tooltip,
             default_tooltip: &labels.default_tooltip,
             shortcuts: &self.shortcuts,
+            over_root: find.as_slice(),
+            over_modes: if self.stack.above(Pane::Find, Some(Pane::Modes)) { find.as_slice() } else { &[] },
         };
         let fingerprint = {
             use std::hash::{Hash, Hasher};
@@ -153,6 +173,7 @@ impl PickerState {
             self.open.hash(&mut hasher);
             toggles.hash(&mut hasher);
             self.shortcuts.hash(&mut hasher);
+            self.hints.hash(&mut hasher);
             hasher.finish()
         };
         self.picker
@@ -200,7 +221,7 @@ pub(crate) fn dump(
         None,
         four_buttons(document),
     )?;
-    drawn.lift_popup();
+    drawn.stack(&[Pane::Modes]);
     Ok(drawn)
 }
 
@@ -252,6 +273,18 @@ fn localised(document: &Document, key: &str) -> String {
         .unwrap_or_else(|_| key.to_owned())
 }
 
+pub const RESOURCES_HIDDEN: &str = "Zoom in to see resources";
+
+pub fn zoom_hints(document: &Document, camera: Option<viewer_gpu::camera::Placement>) -> Vec<(String, String)> {
+    let resources = MapMode::Stock(Stock::Resources);
+    let hidden = camera.filter(|camera| camera.pose == viewer_gpu::camera::Pose::Map).is_some_and(|camera| {
+        document.resource_icons.as_ref().is_ok_and(|icons| {
+            viewer_map_icons::resource_icons::shown(&viewer_map_modes::map_mode::visibility::of(&resources), camera.height, &icons.defines).is_none()
+        })
+    });
+    if hidden { vec![(resources.token(), RESOURCES_HIDDEN.to_owned())] } else { Vec::new() }
+}
+
 pub fn mode_button(document: &Document, mode: &MapMode) -> ModeButton {
     match mode {
         MapMode::Stock(stock) => ModeButton {
@@ -262,6 +295,7 @@ pub fn mode_button(document: &Document, mode: &MapMode) -> ModeButton {
             name: localised(document, &format!("{}_NAME", stock.key())),
             tooltip: localised(document, stock.key()),
             description: localised(document, &format!("{}_DESCRIPTION", stock.key())),
+            hint: None,
         },
         MapMode::Scripted(name) => {
             let key = format!("MAPMODE_{}", name.to_ascii_uppercase());
@@ -273,6 +307,7 @@ pub fn mode_button(document: &Document, mode: &MapMode) -> ModeButton {
                 name: localised(document, &format!("{key}_NAME")),
                 tooltip: localised(document, &format!("{name}_tooltip")),
                 description: localised(document, &format!("{name}_tooltip_delayed")),
+                hint: None,
             }
         }
     }
@@ -673,6 +708,8 @@ impl Viewer {
         };
         let four = self.head_rows.four_buttons(super::head_rows::head(super::live_of(&self.playhead_map)), document);
         self.refresh_find_view(document);
+        self.settle_stack();
+        self.picker.hints = zoom_hints(document, self.camera);
         self.picker.shortcuts = (0..DEFAULT_SLOTS.len()).filter_map(|slot| self.keys.given(&crate::keys::slot_id(slot)).map(|chords| (slot, chords.first().map(|chord| chord.game.clone())))).collect();
         let idle_input = input.as_ref().is_none_or(|input| {
             input.place.is_none() && input.buttons.is_empty() && !input.held
@@ -701,6 +738,7 @@ impl Viewer {
                 slide,
                 ping: self.picker.minimap.ping,
                 shortcuts: self.picker.shortcuts.clone(),
+                stack: self.picker.stack.clone(),
             }
         });
         if let Some(key) = &cache_key
@@ -723,7 +761,7 @@ impl Viewer {
         );
         Some(drawn.map(|mut drawn| {
             self.draw_map_windows(document, extent, hovers, time, advance, input, &mut drawn);
-            drawn.lift_popup();
+            drawn.stack(self.picker.stack.order());
             if let Some(key) = cache_key {
                 self.picker.cached = Some(PickerCache { key, drawn: drawn.clone() });
             } else {
@@ -731,6 +769,15 @@ impl Viewer {
             }
             drawn
         }))
+    }
+
+    pub(crate) fn settle_stack(&mut self) {
+        let open = [
+            (Pane::Window, self.combat_painted.any(|_| true)),
+            (Pane::Modes, !self.picker.hidden && self.picker.open != Open::None),
+            (Pane::Find, !self.picker.hidden && self.picker.find.open),
+        ];
+        self.picker.stack.settle(|pane| open.iter().any(|(held, open)| *held == pane && *open));
     }
 
     pub(crate) fn picker_click(&mut self, document: &Document, control: &Control, secondary: bool) {

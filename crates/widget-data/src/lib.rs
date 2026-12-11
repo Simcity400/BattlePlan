@@ -14,6 +14,7 @@ pub mod legend_at;
 pub mod legend_toggle;
 pub mod missing;
 pub mod model;
+pub mod series;
 pub mod tooltip;
 pub mod value;
 
@@ -29,6 +30,7 @@ pub use frame::{Drill, Total};
 pub use hold::{HeldOption, OptionHold};
 pub use model::{Cell, Codec, Column, Model, Paint, Refusal, RowKey, Scalars, Spec, Table, Valid};
 pub use scene_style::ColourRole;
+pub use series::{Dealt, SeriesColours};
 pub use tooltip::{TipRow, TipValue, Tone, Tooltip};
 pub use value::{Bound, Direction, Reason, Text, TextValue, Value, ValueKind};
 pub use ctx::Ctx;

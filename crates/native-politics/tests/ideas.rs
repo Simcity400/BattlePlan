@@ -951,7 +951,7 @@ fn politics_active_ideas_keep_a_seat_and_its_since_across_a_load_the_recording_c
     assert!(fold.export(&mut |key, bytes| records.push((key, bytes.to_vec()))));
     let mut next = (ACTIVE_DATASET.open)(&instance, &campaign.facts);
     next.import(&records).expect("the new run's fold takes the hand-over");
-    next.joined(false);
+    next.joined(dataset::fold::Seam { last: 4, first: 5, handed: 4 });
     let mut cursor = campaign.recording.cursor(1, ACTIVE_DATASET.inputs);
     for hour in 5..=9 {
         next.hour(&cursor.at(hour, hour == 5));

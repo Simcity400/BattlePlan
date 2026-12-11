@@ -7,6 +7,7 @@ use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::parts::{self, Row};
 use dataset::rows::{Population, reason};
+use dataset::uncounted::Uncounted;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{BuildingBombingDamageCause, TableId};
 use widget_data::model::{Cell, CodecError, Column, Paint, Reader, Writer};
@@ -32,7 +33,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(VALUE_SPEC);
 
 pub static BOMBING: Descriptor = Descriptor {
     name: "air.bombing",
-    version: 2,
+    version: 4,
     title: "Bombing damage breakdown",
     shape: Shape::Table,
     key: "A parts table keyed by owner (TAG#slot), building type (TAG#slot/building:<token_or_id>) and state (TAG#slot/building:<token_or_id>/state:<id>) for cumulative aircraft bombing damage since the branch began",
@@ -40,7 +41,7 @@ pub static BOMBING: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[DIRECTION],
-    missing: "The hour is refused while TagHolders, CountryLinks or BuildingBombingDamage is not complete; after any unread or incomplete hour in the branch, a gap or the hours a load missed among them, an unsupported building damage cause for this country, or an event with no resolved victim (taken) or attacker (dealt), totals become at-least lower bounds with their named reason (at least zero when no attributed damage was witnessed); building tokens missing from LexicalTokens show Building <id> as partial; states without recorded custom_name or owner_name resolve through the recording's state definitions and names, showing State <id> as partial with why when missing",
+    missing: "The hour is refused while TagHolders, CountryLinks or BuildingBombingDamage is not complete; after any unread or incomplete hour in the branch, a gap or the hours a load missed among them, an unsupported building damage cause for this country, or an event with no resolved victim (taken) or attacker (dealt), totals become at-least lower bounds with their named reason (hours it could not count are named with their cause and date: a load whose run starts at its parent's last hour (the pause there alone when the run is handed the parent's reading of that hour, ADR 0904), hours not recorded, or hours read only in part) (at least zero when no attributed damage was witnessed); building tokens missing from LexicalTokens show Building <id> as partial; states without recorded custom_name or owner_name resolve through the recording's state definitions and names, showing State <id> as partial with why when missing",
 };
 
 const BOMBING_FIELDS: [&str; 6] = ["attacker", "victim", "state", "building_type", "cause", "amount_raw"];
@@ -271,7 +272,8 @@ pub struct Bombing {
     tokens: Kept<u32, String>,
     emitted: Kept<u32, Vec<RowId>>,
     seen_observed: bool,
-    had_gap_before: bool,
+    uncounted: Uncounted,
+    missed: Option<String>,
     unattributed: bool,
     unsupported_all: bool,
     unsupported_slots: Kept<u32, ()>,
@@ -286,6 +288,7 @@ const DAMAGE: u8 = handover::OWN + 1;
 const TOKENS: u8 = handover::OWN + 2;
 const EMITTED: u8 = handover::OWN + 3;
 const UNSUPPORTED: u8 = handover::OWN + 4;
+const UNCOUNTED: u8 = handover::OWN + 5;
 
 fn put_damage(damage: &CountryDamage, w: &mut Writer) {
     let buildings: Vec<(u32, &BTreeMap<u32, i128>)> = damage.by_building.iter().map(|(&building, states)| (building, states)).collect();
@@ -343,7 +346,8 @@ impl Bombing {
             tokens: Kept::new(),
             emitted: Kept::new(),
             seen_observed: false,
-            had_gap_before: false,
+            uncounted: Uncounted::new(),
+            missed: None,
             unattributed: false,
             unsupported_all: false,
             unsupported_slots: Kept::new(),
@@ -357,7 +361,6 @@ impl Bombing {
     fn scalars(&self) -> Vec<u8> {
         handover::bytes(|w| {
             w.bool(self.seen_observed);
-            w.bool(self.had_gap_before);
             w.bool(self.unattributed);
             w.bool(self.unsupported_all);
             w.bool(self.refused);
@@ -374,7 +377,14 @@ impl Bombing {
         self.tokens.settle();
         self.emitted.settle();
         self.unsupported_slots.settle();
+        self.uncounted.settle();
         self.keyed.settle();
+    }
+
+    fn note(&mut self, noted: bool) {
+        if noted {
+            self.missed = self.uncounted.reason();
+        }
     }
 
     fn refuse(&mut self, why: &str) {
@@ -417,9 +427,9 @@ impl Bombing {
     }
 
     fn partial_reason(&self, slot: u32) -> Option<String> {
-        let mut reasons: Vec<&'static str> = Vec::new();
-        if self.had_gap_before {
-            reasons.push(MISSED_HOURS);
+        let mut reasons: Vec<&str> = Vec::new();
+        if let Some(missed) = &self.missed {
+            reasons.push(missed);
         }
         if self.unsupported_all || self.unsupported_slots.contains_key(&slot) {
             reasons.push(UNSUPPORTED_CAUSE);
@@ -594,7 +604,8 @@ impl Fold for Bombing {
             .or_else(|| (!bombing.complete()).then(|| bombing.refused("Bombing damage is")));
         if let Some(why) = refusal {
             if self.seen_observed {
-                self.had_gap_before = true;
+                let noted = self.uncounted.missed(at.hour);
+                self.note(noted);
             }
             if !self.refused || bombing.moved || links.moved || holders_in.moved {
                 self.refuse(&why);
@@ -695,14 +706,31 @@ impl Fold for Bombing {
         }
     }
 
+    fn gap_at(&mut self, hour: i32, why: &str) {
+        if self.seen_observed {
+            let noted = self.uncounted.gap(hour);
+            self.note(noted);
+        }
+        self.gap(why);
+    }
+
     fn gap(&mut self, why: &str) {
-        self.had_gap_before |= self.seen_observed;
         self.seen_holders = u64::MAX;
         self.refuse(why);
     }
 
-    fn joined(&mut self, missed: bool) {
-        self.had_gap_before |= missed && self.seen_observed;
+    fn takes_up_load_hour(&self) -> bool {
+        true
+    }
+
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.uncounted.joined(seam);
+        if self.seen_observed {
+            for hour in seam.last.saturating_add(1)..seam.first {
+                let noted = self.uncounted.gap(hour);
+                self.note(noted);
+            }
+        }
         self.seen_holders = u64::MAX;
     }
 
@@ -757,23 +785,26 @@ impl Fold for Bombing {
             && self.tokens.export(TOKENS, out, put_token)
             && self.emitted.export(EMITTED, out, put_ids)
             && self.unsupported_slots.export(UNSUPPORTED, out, put_unit)
+            && self.uncounted.export(UNCOUNTED, out)
             && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, DAMAGE, TOKENS, EMITTED, UNSUPPORTED, handover::KEYS])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, DAMAGE, TOKENS, EMITTED, UNSUPPORTED, UNCOUNTED, UNCOUNTED + 1, handover::KEYS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the bombing damage's loose fields are not one record".to_owned());
         };
-        let flags = handover::read("bombing damage's fields", bytes, |r| Ok([r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?]))?;
-        [self.seen_observed, self.had_gap_before, self.unattributed, self.unsupported_all, self.refused] = flags;
+        let flags = handover::read("bombing damage's fields", bytes, |r| Ok([r.bool()?, r.bool()?, r.bool()?, r.bool()?]))?;
+        [self.seen_observed, self.unattributed, self.unsupported_all, self.refused] = flags;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.damage.import(DAMAGE, records, damage_of)?;
         self.tokens.import(TOKENS, records, token_of)?;
         self.emitted.import(EMITTED, records, ids_of)?;
         self.unsupported_slots.import(UNSUPPORTED, records, unit_of)?;
+        self.uncounted.import(UNCOUNTED, records)?;
+        self.missed = self.uncounted.reason();
         self.keyed.import(records)
     }
 
@@ -784,8 +815,9 @@ impl Fold for Bombing {
         let tokens = self.tokens.changed(TOKENS, out, put_token);
         let emitted = self.emitted.changed(EMITTED, out, put_ids);
         let unsupported = self.unsupported_slots.changed(UNSUPPORTED, out, put_unit);
+        let uncounted = self.uncounted.changed(UNCOUNTED, out);
         let keyed = self.keyed.changed(out);
-        scalars && shown && damage && tokens && emitted && unsupported && keyed
+        scalars && shown && damage && tokens && emitted && unsupported && uncounted && keyed
     }
 
     fn keys(&self) -> Option<&Keyed> {

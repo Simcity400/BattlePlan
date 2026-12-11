@@ -237,7 +237,8 @@ pub fn heights(model: &TableModel, order: &Ordered, width: f32, density: Density
                     };
                     lead_height(feed, lead(model, order, i, span.start as usize), cx) + band
                 }
-                LineKind::Gap(_) => row_h,
+                LineKind::Gap(from, _) if crate::layout::is_marker(model, from) => cx.styles.table.marker_row_height,
+                LineKind::Gap(..) => row_h,
                 LineKind::Group(_) => st.group_head_height,
             };
         }
@@ -259,15 +260,15 @@ impl Pen<'_, '_> {
         w
     }
 
-    fn art(&mut self, rect: Rect, art: Option<&Art>, name: &str) {
+    fn art(&mut self, rect: Rect, art: Option<&Art>, name: &str, alone: bool) {
         let radius = self.cx.radius(RadiusRole::Mark).min(f32::midpoint(rect.height(), 0.0));
         let art = art.cloned().unwrap_or_else(|| Art::new("", name));
-        self.marks.push((ROW, Mark::Art { rect, art, radius }));
+        self.marks.push((ROW, Mark::Art { rect, art, radius, alone }));
     }
 
     fn flag(&mut self, rect: Rect, w: &Who, target: TableTarget) {
         let rect = Rect::from_size(rect.x0.round(), rect.y0.round(), rect.width(), rect.height());
-        self.art(rect, w.art.as_ref(), &words(&w.name));
+        self.art(rect, w.art.as_ref(), &words(&w.name), true);
         self.areas.push((target, rect));
     }
 
@@ -477,7 +478,7 @@ fn card_row(m: &Moment<'_>, band: Rect, density: Density, pen: &mut Pen<'_, '_>)
     let art_box = Rect::from_size(band.x0, top, aw, ah);
     let mut flag_in_box = false;
     match m.art() {
-        Some(art) => pen.art(art_box, Some(art), &words(&m.title())),
+        Some(art) => pen.art(art_box, Some(art), &words(&m.title()), false),
         None if m.war() => {
             let mut x = art_box.x0;
             let y = art_box.y0 + f32::midpoint(ah, -st.flag_h);

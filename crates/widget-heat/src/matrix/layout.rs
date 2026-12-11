@@ -8,6 +8,7 @@ use widget_core::art::unshown;
 use widget_core::ctx::readable_on;
 use widget_core::legend_at::{self, LegendAt};
 use widget_core::model::{Cell, RowKey, Table, Valid};
+use widget_core::series::Dealt;
 use widget_core::stamp::{row_stamp, unchanged};
 use widget_core::{Art, Ctx, Family, ListState, Previous, Rows, Shown, TextValue, Value};
 
@@ -496,10 +497,12 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let (cw, ch) = if roomy {
         (across(gutter, margin_w).min(st.cell_grow_max.max(st.cell_max)), widget_core::list::whole(fitted.min(st.row_grow_height.max(st.row_height))))
     } else {
-        let cw = clamp(across(gutter, margin_w), row_min_tiny(cx), st.cell_max);
+        let need = figure_need(model, sums, cx);
+        let cw = clamp(across(gutter, margin_w), row_min_tiny(cx).max(need), st.cell_max.max(need));
         (cw, widget_core::list::whole(clamp(cw.min(fitted), row_min, st.row_height.max(row_min))))
     };
-    let grid_x1 = (grid_x0 + model.columns.len() as f32 * cw).min(room_x1);
+    let whole_columns = if cw > 0.0 { ((room_x1 - grid_x0) / cw).floor().max(1.0) * cw } else { room_x1 - grid_x0 };
+    let grid_x1 = grid_x0 + (model.columns.len() as f32 * cw).min(whole_columns);
     let ch = ch - widget_core::list::pitch(ch, lines * ch, fits(grid_y1 - grid_y0)).tighten(0.0, cx.styles.frame.row_tighten);
     let shown = (fits(grid_y1 - grid_y0) / ch).floor();
     let grid_y1 = if shown < lines { (grid_y0 + shown * ch).min(grid_y1) } else { grid_y1 };
@@ -529,6 +532,19 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     }
 }
 
+fn figure_need(model: &MatrixModel, sums: &Sums, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.heat_matrix;
+    let font = cx.ty(st.cell_compact_font);
+    let scale = &model.spec.0.scale;
+    let signed = |k: widget_core::Fixed| match scale.ramp {
+        crate::Ramp::Diverging => [scale.midpoint.checked_add(k).ok(), scale.midpoint.checked_sub(k).ok()],
+        crate::Ramp::Sequential | crate::Ramp::Status => [Some(k), None],
+    };
+    let width = |x: widget_core::Fixed| cx.text.width(&figure(&Value::known(x), &scale.format, true, cx), &font);
+    let widest = widget_core::fixed::decade_ends(sums.tally.measured()).into_iter().flat_map(signed).flatten().map(width).fold(0.0, f32::max);
+    if widest > 0.0 { (widest + st.cell_text_pad + st.cell_gap).ceil().max(st.cell_text_min_width + st.cell_gap) } else { 0.0 }
+}
+
 fn row_min_tiny(cx: &Ctx<'_>) -> f32 {
     cx.styles.heat_matrix.row_min_tiny
 }
@@ -537,18 +553,14 @@ fn self_shown(model: &MatrixModel) -> bool {
     model.rows.rows().iter().any(|r| model.columns.position(&r.key).is_some())
 }
 
-fn legend_of(model: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Legend {
+fn legend_of(model: &MatrixModel, census: &Census, series: &Dealt<Arc<str>>, cx: &Ctx<'_>) -> Legend {
     let st = &cx.styles.heat_matrix;
     let spec = &model.spec.0;
     let mut entries: Vec<Entry> = spec
         .categories
         .iter()
         .map(|c| {
-            let look = match (c.ramp_at(), c.paint) {
-                (Some((ramp, t)), _) => Sample::Shade(ramp, t),
-                (None, Some(p)) => Sample::Fill(p.resolve(cx.tokens)),
-                (None, None) => Sample::Fill(cx.ink(st.track_ground)),
-            };
+            let look = Sample::Fill(legend::category_colour(c, series, cx).unwrap_or_else(|| cx.ink(st.track_ground)));
             Entry { label: c.label.to_string(), look, id: Some(c.key.clone()), hidden: widget_core::legend_toggle::is_hidden(&spec.hidden, &c.key) }
         })
         .collect();
@@ -556,11 +568,17 @@ fn legend_of(model: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Legend {
     if self_shown(model) {
         entries.push(Entry::key(facts::OWN, Sample::Own));
     }
+    if census.none {
+        entries.push(Entry::key(facts::NONE, Sample::Outline(cx.ink(st.track_ground))));
+    }
+    if census.seen.not_applicable {
+        entries.push(Entry::key(facts::NOT_APPLICABLE, Sample::Blank));
+    }
     let ramp = (census.span.known() || census.seen.missing || census.seen.partial || model.rows.is_empty()).then(|| legend::ramp_key(&census.span, &spec.scale.format, None));
     Legend { states: legend::states(&census.seen, false), ramp, unit: None, entries, states_last: false, open: false }
 }
 
-fn look_of(cell: &CellFacts<'_>, hidden: &[Arc<str>], now: &Census, next: Option<(&CellFacts<'_>, &Census)>, cx: &Ctx<'_>) -> (CellLook, Shown) {
+fn look_of(cell: &CellFacts<'_>, hidden: &[Arc<str>], now: &Census, next: Option<(&CellFacts<'_>, &Census)>, series: &Dealt<Arc<str>>, cx: &Ctx<'_>) -> (CellLook, Shown) {
     if cell.own {
         return (CellLook::Own, Shown::Exact);
     }
@@ -587,17 +605,13 @@ fn look_of(cell: &CellFacts<'_>, hidden: &[Arc<str>], now: &Census, next: Option
                     });
                     (CellLook::Ramp { t: Tween::new(t, to.unwrap_or(t)) }, shown)
                 }
-                (Shown::Withheld, _) => (CellLook::Empty, Shown::Withheld),
+                (Shown::Withheld, _) => (CellLook::Nothing, Shown::Withheld),
                 _ => (CellLook::Missing, Shown::Missing),
             }
         }
         Said::Word(w) if is_dash(w) => (CellLook::Nothing, Shown::Exact),
         Said::Word(_) => (CellLook::Track, Shown::Exact),
-        Said::Category(c) => match (c.ramp_at(), c.paint) {
-            (Some((_, t)), _) => (CellLook::Ramp { t: Tween::new(t, t) }, Shown::Exact),
-            (None, Some(p)) => (CellLook::Fill(p.resolve(cx.tokens)), Shown::Exact),
-            (None, None) => (CellLook::Track, Shown::Exact),
-        },
+        Said::Category(c) => (legend::category_colour(c, series, cx).map_or(CellLook::Track, CellLook::Fill), Shown::Exact),
     }
 }
 
@@ -643,6 +657,7 @@ struct Frame<'a> {
     census: &'a Census,
     next_census: Option<&'a Census>,
     compact: &'a [bool],
+    series: &'a Dealt<Arc<str>>,
 }
 
 fn place_row(f: &Frame<'_>, i: usize, y: f32, cx: &Ctx<'_>) -> PlacedRow {
@@ -677,7 +692,7 @@ fn place_row(f: &Frame<'_>, i: usize, y: f32, cx: &Ctx<'_>) -> PlacedRow {
         let column = m.columns.rows()[c].key.0.clone();
         let cf = facts::cell(m, i, &column);
         let nf = next_row.filter(|(n, _)| n.columns.position(&RowKey(column.clone())).is_some()).map(|(n, j)| facts::cell(n, j, &column));
-        let (look, shown) = look_of(&cf, &m.spec.0.hidden, f.census, nf.as_ref().zip(f.next_census), cx);
+        let (look, shown) = look_of(&cf, &m.spec.0.hidden, f.census, nf.as_ref().zip(f.next_census), f.series, cx);
         let rect = Rect::new(x + half, y + half, x + g.cw - half, y + g.ch - half);
         let label = cell_label(&cf, &look, rect, m, f.census, f.compact.get(k).copied().unwrap_or(true), cx);
         let col_name = facts::column_head(m, c).name.drawn;
@@ -781,7 +796,8 @@ pub fn drilled_model(model: &MatrixModel, state: &MatrixState) -> Option<Valid<B
         None => (Value::Zero, &[]),
     };
     let mut b = BreakdownBuilder::new(model.hour, Form::Parts, &drill.noun, model.spec.0.scale.format.clone());
-    b.title(&drill.title).whole(value.clone()).unit(&drill.unit).hierarchy(PAIR).basis(&format!("{}>{column}", row.as_str())).empty(facts::NOTHING);
+    b.title(&drill.title).whole(value.clone()).unit(&drill.unit).hierarchy(PAIR).basis(&format!("{}>{column}", row.as_str()));
+    b.empty_state(widget_core::body::nothing(facts::NONE_BETWEEN, [&value]));
     b.part(PAIR, Who::unpainted(TextValue::from_option(Some(&pair), widget_core::value::Reason::new(crate::matrix::model::NO_NAME).expect("a fixed reason"))), value).title(&format!("{pair} {}", drill.noun)).rest();
     let mut sorted: Vec<&Part> = parts.iter().collect();
     sorted.sort_by(|a, b| b.value.measured().cmp(&a.value.measured()).then_with(|| a.key.cmp(&b.key)));
@@ -855,7 +871,8 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let next_sums = next.map(|n| Sums::of(n, cx));
     let census = sums.tally.census(&base.spec.0.scale);
     let next_census = next.zip(next_sums.as_ref()).map(|(n, s)| s.tally.census(&n.spec.0.scale));
-    let legend = Legend { open: state.legend_open, ..legend_of(base, &census, cx) };
+    let series = legend::categories(&base.spec.0.categories, cx.tokens);
+    let legend = Legend { open: state.legend_open, ..legend_of(base, &census, &series, cx) };
     let geo = geometry(base, body, &legend, &sums, cx);
     let shown = match dragged_order(base, state, &geo).and_then(|o| reordered(base, &o)) {
         Some(m) => Some(Arc::new(m)),
@@ -924,7 +941,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         prev_model = Some(p.model);
         prev_next = p.next;
     }
-    let frame = Frame { model: m, next, geo: &geo, slots: &slots, census: &census, next_census: next_census.as_ref(), compact: &compact };
+    let frame = Frame { model: m, next, geo: &geo, slots: &slots, census: &census, next_census: next_census.as_ref(), compact: &compact, series: &series };
     let mut visible = Vec::with_capacity(row_slots.len());
     for &(i, y) in &row_slots {
         let key = &m.rows.rows()[i].key;

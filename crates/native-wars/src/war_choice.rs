@@ -27,7 +27,7 @@ pub static WAR_CHOICES: Choices = Choices {
 pub const WAR_OPTION: OptionSpec = OptionSpec { name: "war", label: "War", kind: OptionKind::Row(&WAR_CHOICES) };
 
 pub const NOT_IN_A_LISTED_WAR: &str = "This country has fought in no war the player's war overview lists through this hour.";
-pub const READS: &[Read] = &[Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }];
+pub const READS: &[Read] = &[Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, views::series::HOLDERS];
 
 #[inline(never)]
 pub fn war_options() -> &'static [OptionSpec] {

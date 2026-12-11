@@ -17,7 +17,7 @@ const DOCTRINES_LABEL: &str = "Shared doctrines";
 const NO_NAME: &str = "The recording holds no name for this entry.";
 const SHARING_NO_VALUE: &str = "Research sharing membership has no numeric bar value";
 const DOCTRINE_NO_VALUE: &str = "Shared doctrines have no numeric bar value";
-const READS: &[Read] = &[Read { dataset: &FACTION_POOLS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &FACTION_POOLS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }, views::series::HOLDERS];
 const OPTIONS: &[OptionSpec] = &[COUNTRY, FACTION_OPTION];
 
 fn known_str(state: &State, row: usize, col: Option<usize>) -> Option<&str> {
@@ -51,7 +51,7 @@ fn who(state: &State, row: usize) -> Who {
 fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &why)),
+        Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
     };
     if let Some(why) = &state.missing {
         return Err(why.to_string().into());
@@ -112,7 +112,7 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
 fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &why)),
+        Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
     };
     if let Some(why) = &state.missing {
         return Err(why.to_string().into());
@@ -130,7 +130,8 @@ fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_
         doctrines.push((t.rows()[row].key.as_str(), who(state, row)));
     }
     if doctrines.is_empty() {
-        return no_pool(hour, DOCTRINES_LABEL, NO_DOCTRINES);
+        let why = faction.name.text().map(|name| format!("No member shares a doctrine with {}", name.as_str()));
+        return no_pool(hour, DOCTRINES_LABEL, NO_DOCTRINES, why.as_deref());
     }
     let mut b = BarsBuilder::race(hour, DOCTRINES_LABEL, Format::Integer);
     b.axis(AxisChoice::Off);

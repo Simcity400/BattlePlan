@@ -15,7 +15,9 @@ use widget_data::value::{Bound, Reason};
 use widget_data::Fixed;
 
 pub const OWN: &str = "Self";
-pub const NOTHING: &str = "Nothing Recorded Between Them";
+pub const NONE_BETWEEN: &str = "None Between Them";
+pub const NONE: &str = "None";
+pub const NOT_APPLICABLE: &str = "Not Applicable";
 
 pub fn name_of(t: &TextValue) -> Formatted {
     format_text(t, &FormatOptions { figure: Some("Name"), ..FormatOptions::default() })
@@ -80,7 +82,7 @@ impl CellFacts<'_> {
             Said::Word(w) => (*w).to_owned(),
             Said::Category(c) => c.label.to_string(),
         };
-        if self.own { OWN.to_owned() } else if self.empty { NOTHING.to_owned() } else { said }
+        if self.own { OWN.to_owned() } else if self.empty { NONE_BETWEEN.to_owned() } else { said }
     }
 
     pub fn tip(&self, label: &str) -> TipRow {
@@ -140,11 +142,9 @@ fn absent_of(m: &MatrixModel, row: usize) -> &Entry {
     })
 }
 
-fn nothing(v: &Value, ramp: Ramp) -> bool {
-    match v {
-        Value::NotApplicable(_) => true,
-        _ => ramp != Ramp::Diverging && v.exact().is_some_and(Fixed::is_zero),
-    }
+/// A pair known to hold nothing: an exact zero on a ramp that starts at zero. A pair the reading does not apply to keeps its own state, words and reason.
+fn none(v: &Value, ramp: Ramp) -> bool {
+    ramp != Ramp::Diverging && v.is_zero()
 }
 
 pub fn cell<'a>(m: &'a MatrixModel, row: usize, column: &str) -> CellFacts<'a> {
@@ -158,7 +158,7 @@ pub fn cell<'a>(m: &'a MatrixModel, row: usize, column: &str) -> CellFacts<'a> {
             None => Said::Word(k),
         },
     };
-    let empty = !own && matches!(&said, Said::Figure(f) if nothing(f.value(), spec.scale.ramp));
+    let empty = !own && matches!(&said, Said::Figure(f) if none(f.value(), spec.scale.ramp));
     CellFacts { said, own, empty, parts: parts_of(m, row, column) }
 }
 
@@ -229,6 +229,7 @@ pub struct Census {
     pub span: Span,
     pub seen: Seen,
     pub words: Vec<Arc<str>>,
+    pub none: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -239,6 +240,7 @@ pub struct Tally {
     missing: usize,
     partial: usize,
     not_applicable: usize,
+    none: usize,
     words: BTreeMap<Arc<str>, usize>,
 }
 
@@ -257,13 +259,22 @@ fn count(n: &mut usize, add: bool) {
     *n = if add { *n + 1 } else { n.saturating_sub(1) };
 }
 
+/// The entries a row draws as figures: every listed cell and, once, the entry its unlisted cells share; a country's cell with itself draws Self and is not among them.
 pub fn row_entries(m: &MatrixModel, i: usize) -> impl Iterator<Item = &Entry> {
+    let own = m.rows.rows()[i].key.as_str();
     let list = m.rows.column(col::CELLS).and_then(|c| m.rows.get(i, c)).map_or(&[][..], MCell::entries);
-    let absent = m.rows.column(col::ABSENT).and_then(|c| m.rows.get(i, c)).and_then(MCell::entry).filter(|_| list.len() < m.columns.len());
-    list.iter().map(|(_, e)| e).chain(absent)
+    let own_column = m.columns.position(&RowKey(Arc::from(own))).is_some();
+    let own_listed = list.binary_search_by(|(k, _)| (**k).cmp(own)).is_ok();
+    let unlisted = m.columns.len() - list.len() - usize::from(own_column && !own_listed);
+    let absent = m.rows.column(col::ABSENT).and_then(|c| m.rows.get(i, c)).and_then(MCell::entry).filter(|_| unlisted > 0);
+    list.iter().filter(move |(k, _)| &**k != own).map(|(_, e)| e).chain(absent)
 }
 
 impl Tally {
+    pub fn measured(&self) -> &BTreeMap<Fixed, usize> {
+        &self.measured
+    }
+
     pub fn of(m: &MatrixModel) -> Tally {
         let mut t = Tally::default();
         for i in 0..m.rows.len() {
@@ -278,6 +289,9 @@ impl Tally {
             match e {
                 Entry::Value(v) => {
                     let below = scale.ramp == Ramp::Diverging && v.measured().is_some_and(|x| x < scale.midpoint);
+                    if none(v, scale.ramp) {
+                        count(&mut self.none, add);
+                    }
                     match v {
                         Value::NotRecorded(_) | Value::Pending(_) => count(&mut self.missing, add),
                         Value::NotApplicable(_) => count(&mut self.not_applicable, add),
@@ -318,7 +332,7 @@ impl Tally {
             (Range::Data, Ramp::Diverging, None) => (unknown(), unknown()),
         };
         let seen = Seen { missing: self.missing > 0, partial: self.partial > 0, not_applicable: self.not_applicable > 0, ..Seen::default() };
-        Census { span: Span { low, high, midpoint: scale.midpoint, ramp: scale.ramp }, seen, words: self.words.keys().cloned().collect() }
+        Census { span: Span { low, high, midpoint: scale.midpoint, ramp: scale.ramp }, seen, words: self.words.keys().cloned().collect(), none: self.none > 0 }
     }
 }
 

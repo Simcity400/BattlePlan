@@ -357,6 +357,12 @@ impl Labels {
         }
     }
 
+    /// The recorded name of the country holding a tag, for a sentence about it; none where the recording names no holder.
+    pub fn tag_name(&self, tag: &str) -> Option<String> {
+        let slot = *self.slots(tag).first()?;
+        self.who(slot).0.text().map(|name| name.as_str().to_owned())
+    }
+
     pub fn slots(&self, tag: &str) -> Vec<u64> {
         if let Some(tenancy) = self.tenancy() {
             let mut slots: Vec<u64> = tenancy.countries(tag).iter().flat_map(|&c| tenancy.stints.iter().filter(move |s| s.country == c && s.last.is_none()).map(|s| s.slot)).collect();

@@ -92,7 +92,7 @@ fn a_lower_bound_is_drawn_as_a_plain_number_and_its_hover_adds_no_digits() {
 }
 
 #[test]
-fn a_lower_bound_reads_as_a_plain_number_on_every_surface() {
+fn a_lower_bound_reads_as_a_plain_number_in_the_row_and_says_at_least_in_its_hover() {
     let kit = Kit::new();
     let m = bounds();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
@@ -101,7 +101,7 @@ fn a_lower_bound_reads_as_a_plain_number_on_every_surface() {
     assert_eq!(copy(&m, "a", 2), "300");
     let t_a = row_tip(&m, &d, "a");
     let row = t_a.rows.iter().find(|r| r.label == "Value").expect("the value's row");
-    assert_eq!(row.value, TipValue::Partial { figure: "300".into(), reason: "2 days unread".into() }, "the tooltip keeps the typed reason, shown as a plain number: {}", rows_said(&t_a));
+    assert_eq!(row.value, TipValue::Partial { figure: "At least 300".into(), reason: "2 days unread".into() }, "the body and speech show the plain number, and the tooltip says what is known in words with the typed reason: {}", rows_said(&t_a));
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").id();
     let date = t.date("d", "Date").id();
@@ -156,7 +156,23 @@ fn each_operand_of_a_compound_cell_keeps_its_own_state() {
     assert!(b.printed.contains("20") && b.spoken.contains("20"), "a missing numerator still draws and speaks its recorded denominator: {b:?}");
     assert_eq!((shown(&m, &d, "b", "of"), shown(&m, &d, "b", "of of")), (Some(Shown::Missing), Some(Shown::Exact)));
     let c = cell_of(placed(&d, "c"), of.index());
-    assert_eq!(c.spoken, "Not applicable", "a fraction with no recorded whole is not spoken as one, and the part says its own state: {c:?}");
+    assert_eq!(c.spoken, "None", "a fraction with no recorded whole is not spoken as one, and the part says its own state in its column's words: {c:?}");
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let of = t.figure_as("of", "Delivered", Format::Integer, Kind::OutOf).id();
+    t.row("d").who(who, Who::named("D")).figure(of, Figure::of(Value::NotApplicable(reason("Nothing delivered"))).out_of(known(180)));
+    let m = t.build().unwrap().into_model();
+    for width in [90.0, 120.0, 160.0, 400.0] {
+        let d = draw(&kit, &m, None, &TableState::default(), body(width, 200.0));
+        let mut spans: Vec<(f32, f32)> = placed(&d, "d").all_marks().filter(|(tag, _)| usize::from(*tag) == of.index()).filter_map(|(_, m)| match m {
+            Mark::Text { origin, text, .. } if !text.glyphs.is_empty() => Some((origin.x, origin.x + text.width)),
+            _ => None,
+        }).collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0 + 0.5), "at {width}, a worded part never overprints the whole beside it: {spans:?}");
+        let printed: Vec<String> = placed(&d, "d").all_marks().filter(|(tag, _)| usize::from(*tag) == of.index()).filter_map(|(_, m)| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect();
+        assert!(printed.is_empty() || printed.iter().any(|t| t == "None"), "at {width}, the word stays when the whole cannot sit beside it: {printed:?}");
+    }
 }
 
 #[test]
@@ -473,7 +489,10 @@ fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
     };
     match (&row.value, f.look) {
         (TipValue::Figure(x), Look::Figure | Look::Zero) => f.reason.is_none() && exact(x),
-        (TipValue::Partial { figure, reason }, Look::Figure | Look::Zero) => (exact(figure) || figure == "None") && f.reason.as_ref() == Some(reason),
+        (TipValue::Partial { figure, reason }, Look::Figure | Look::Zero) => {
+            let figure = if f.at_least { figure.strip_prefix(widget_core::format::AT_LEAST).map(str::trim_start).map(str::to_owned).unwrap_or_default() } else { figure.clone() };
+            (exact(&figure) || figure == "None") && f.reason.as_ref() == Some(reason)
+        }
         (TipValue::NotRecorded(r), Look::NotRecorded) | (TipValue::NotApplicable(r), Look::NotApplicable) | (TipValue::Pending(r), Look::Pending) => f.reason.as_ref() == Some(r),
         _ => false,
     }
@@ -499,8 +518,16 @@ proptest! {
             let spaced = format!("{key} ");
             let entries: Vec<_> = read.iter().filter(|x| &*x.subject == "r" && (x.fact == *key || x.fact.starts_with(&spaced))).collect();
             prop_assert!(!drew || decorative || !entries.is_empty(), "column {} draws but reports nothing it drew", key);
+            let Some(cell) = p.cells().find(|x| x.column == c) else {
+                prop_assert!(m.idle(c) || m.unheld(c).is_some(), "column {} is left out though it holds a reading that applies", key);
+                let f = compose(&m, 0, c, None);
+                for item in f.items() {
+                    prop_assert!(read.iter().any(|x| &*x.subject == "r" && x.fact == item.field.name(&key) && x.shown == item.shown()), "{} is left out of the row but must still be read in its state", item.field.name(&key));
+                }
+                continue;
+            };
             let f = compose(&m, 0, c, None);
-            let speech = cell_of(p, c).spoken.clone();
+            let speech = cell.spoken.clone();
             let copied = exact_text(&m, 0, c);
             for x in entries {
                 if x.fact.strip_prefix(&spaced).is_some_and(|rest| rest.starts_with("art")) {
@@ -638,6 +665,24 @@ fn column_headers_never_repeat_unit_and_stack_distinct_unit_on_subline() {
     assert_eq!(fac_node.name, "Factories");
     let spent_node = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Spent")).expect("spent header");
     assert!(spent_node.name.contains("PP"), "distinct unit is kept in header semantics: {}", spent_node.name);
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let cost = t.figure("k", "Cost", Format::Integer).unit("Industrial Capacity").id();
+    t.sort(cost, Direction::Descending);
+    t.row("a").who(who, Who::named("Kandor")).value(cost, known(10));
+    let m = t.build().unwrap().into_model();
+    let arrow = kit.styles.table.sort_arrow_width;
+    for w in [900.0, 260.0, 200.0] {
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 300.0));
+        let head = d.layout.heads.iter().find(|h| h.column == cost.index()).expect("header");
+        let (x0, x1) = (head.rect.x0, head.rect.x1);
+        let glyph = (head.arrow_x - arrow / 2.0, head.arrow_x + arrow / 2.0);
+        assert!(glyph.0 >= x0 - 0.5, "at {w} px the sort arrow {glyph:?} starts outside its column {x0}");
+        for (x, t) in [(head.x, &head.text)].into_iter().chain(head.unit.as_ref().map(|(x, t)| (*x, t))) {
+            assert!(x >= glyph.1 - 0.5 && x + t.width <= x1 + 0.5, "at {w} px {:?} at {x} meets the sort arrow {glyph:?} or leaves its column ending {x1}", glyphs(t));
+        }
+    }
 }
 
 #[test]

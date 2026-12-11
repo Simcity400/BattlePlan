@@ -116,20 +116,18 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         if let Some(paint) = paint.filter(|p| !matches!(p, widget_data::model::Paint::Role(_))) {
             named = named.paint(paint);
         }
-        let shown = match r.completed {
-            Some(hour) => said(format_day(hour)),
-            None => said(match live_progress.get(&r.slot) {
-                Some(progress) => format!("{RESEARCHING} \u{b7} {progress}"),
-                None => RESEARCHING.to_owned(),
-            }),
-        };
-        b.row(&r.key)
+        let progress = live_progress.get(&r.slot).filter(|_| r.completed.is_none());
+        let shown = said(r.completed.map_or_else(|| RESEARCHING.to_owned(), format_day));
+        let row = b.row(&r.key)
             .who(who, named)
             .value(slot, whole(i32::try_from(r.slot).unwrap_or(i32::MAX).saturating_add(1)))
             .date(started, whole(r.started))
-            .value(order, whole(r.completed.unwrap_or(i32::MAX)))
-            .text(completed, shown)
-            .value(days, r.days)
+            .value(order, whole(r.completed.unwrap_or(i32::MAX)));
+        let row = match progress {
+            Some(progress) => row.text_note(completed, shown, progress),
+            None => row.text(completed, shown),
+        };
+        row.value(days, r.days)
             .seek(r.started);
     }
     b.build().map_err(views::not_built)

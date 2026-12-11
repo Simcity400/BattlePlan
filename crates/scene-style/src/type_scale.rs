@@ -113,6 +113,18 @@ impl Typography {
 }
 
 impl TypeScale {
+    pub(crate) fn capped(&self, base: &TypeScale, ceiling: f32) -> TypeScale {
+        let mut out = *self;
+        for role in TypeRole::ALL {
+            let limit = base.get(role).size.max(ceiling);
+            let style = out.slot(role);
+            if style.size > limit {
+                *style = style.scaled(limit / style.size);
+            }
+        }
+        out
+    }
+
     fn slot(&mut self, role: TypeRole) -> &mut TypeStyle {
         match role {
             TypeRole::FigureHero => &mut self.figure_hero,

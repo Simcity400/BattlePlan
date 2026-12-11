@@ -189,7 +189,12 @@ pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hou
     t.counted(page.total, "Operation", "Operations");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(EMPTY, None);
+        let why = match options.choice(ROLE.name) {
+            "target" => views::log::none(options, CHOSEN.name, beside, page, |name| format!("No espionage operation has targeted {name}"), "No espionage operation has been run"),
+            "either" => views::log::none(options, CHOSEN.name, beside, page, |name| format!("No espionage operation involves {name}"), "No espionage operation has been run"),
+            _ => views::log::none(options, CHOSEN.name, beside, page, |name| format!("{name} has run no espionage operation"), "No espionage operation has been run"),
+        };
+        t.empty(EMPTY, why.as_deref());
     }
     t.build().map_err(views::not_built)
 }

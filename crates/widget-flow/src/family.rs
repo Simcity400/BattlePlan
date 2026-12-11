@@ -5,7 +5,7 @@ use widget_core::list::{ListEvent, ListRules};
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous};
 
-use crate::facts::{Cols, Index, compose_edge, compose_node, ends_named, format_of, others_label, tip, title};
+use crate::facts::{Index, compose_edge, compose_node, ends_named, format_of, others_label, tip, title};
 use crate::layout::{self, FlowLayout, FlowState, FlowTarget, end_name};
 use crate::marks;
 use crate::model::FlowModel;
@@ -140,7 +140,7 @@ fn anchor(l: &FlowLayout, target: &FlowTarget) -> Rect {
 }
 
 pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option<Tooltip> {
-    let cols = Cols::of(model);
+    let cols = &l.cols;
     let ix = Index::of(model, &cols);
     let plan = &l.plan;
     let format = format_of(model, &cols);

@@ -74,6 +74,27 @@ impl Facts {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seam {
+    pub last: i32,
+    pub first: i32,
+    pub handed: i32,
+}
+
+impl Seam {
+    pub fn missed(self) -> bool {
+        self.first > self.last.saturating_add(1)
+    }
+
+    pub fn same_hour(self) -> bool {
+        self.first == self.last
+    }
+
+    pub fn load_hour_taken_up(self) -> bool {
+        self.same_hour() && self.handed == self.last
+    }
+}
+
 pub struct Dataset {
     pub descriptor: &'static Descriptor,
     pub inputs: &'static [Input],
@@ -145,8 +166,12 @@ pub trait Fold: Send {
         Err("this fold keeps no state it can hand over".to_owned())
     }
 
-    fn joined(&mut self, missed: bool) {
-        let _ = missed;
+    fn joined(&mut self, seam: Seam) {
+        let _ = seam;
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        false
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -858,8 +883,12 @@ impl<F: Fold> Fold for Lent<F> {
         self.fold.import(records)
     }
 
-    fn joined(&mut self, missed: bool) {
-        self.fold.joined(missed);
+    fn joined(&mut self, seam: Seam) {
+        self.fold.joined(seam);
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        self.fold.takes_up_load_hour()
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

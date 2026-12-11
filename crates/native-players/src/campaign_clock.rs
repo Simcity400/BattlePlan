@@ -26,6 +26,8 @@ const LOOK: TableLook = TableLook {
     empty: "No Player Clock Entries",
     hints: &[],
     noun: Some(("Stretch", "Stretches")),
+    words: &[],
+    why: None,
 };
 
 fn campaign_clock(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {

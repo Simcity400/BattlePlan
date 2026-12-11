@@ -132,6 +132,8 @@ const fn look(shown: &'static [Shown], sort: &'static str, missing: &'static str
         empty: "No Armies",
     hints: &[],
     noun: None,
+        words: &[],
+        why: None,
     }
 }
 

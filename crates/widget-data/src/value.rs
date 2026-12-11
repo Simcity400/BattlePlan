@@ -679,6 +679,53 @@ pub fn holds_place<'a, T: Scalar + 'a>(shown: impl IntoIterator<Item = &'a Value
     shown.into_iter().any(|value| !value.is_nothing())
 }
 
+/// What the measures a row draws say in a top count: something, or nothing (with the first reason when part of it was not recorded).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place<T: Scalar = Fixed> {
+    Holds,
+    Nothing(Value<T>),
+}
+
+impl<T: Scalar> Place<T> {
+    pub fn of<'a>(shown: impl IntoIterator<Item = &'a Value<T>>) -> Place<T>
+    where
+        T: 'a,
+    {
+        let mut said: Option<&Value<T>> = None;
+        for value in shown {
+            if !value.is_nothing() {
+                return Place::Holds;
+            }
+            if said.is_none_or(|s| s.reason().is_none()) {
+                said = Some(value);
+            }
+        }
+        Place::Nothing(said.cloned().unwrap_or(Value::Zero))
+    }
+}
+
+/// The top count's rule over a list of rows ([`holds_place`]): drops each row that holds no place, keeping the followed one, and when no row holds a place, the followed one included, drops every row and gives the top's empty reading ([`crate::body::nothing`], `own` when every row is exactly nothing).
+pub fn keep_places<P, T: Scalar>(rows: &mut Vec<P>, own: &str, followed: impl Fn(&P) -> bool, place: impl Fn(&P) -> Place<T>) -> Option<crate::body::Empty> {
+    let mut dropped: Vec<Value<T>> = Vec::new();
+    let mut held = false;
+    rows.retain(|row| match place(row) {
+        Place::Holds => {
+            held = true;
+            true
+        }
+        Place::Nothing(value) => {
+            let keep = followed(row);
+            dropped.push(value);
+            keep
+        }
+    });
+    if held || dropped.is_empty() {
+        return None;
+    }
+    rows.clear();
+    Some(crate::body::nothing(own, &dropped))
+}
+
 pub fn compare_rows<T: Scalar, K: Ord>(
     a: (&Value<T>, &str, &K),
     b: (&Value<T>, &str, &K),

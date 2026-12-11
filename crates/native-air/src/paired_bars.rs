@@ -8,7 +8,8 @@ use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Beside, Options, Population};
 use widget_models::bars::{BarsBuilder, BarsModel, Head, RatioTone, Who};
 use widget_data::model::{Cell, RowKey, Table, Valid};
-use widget_data::value::{Direction, compare_shown, holds_place, ranks_zero};
+use widget_data::body::{Empty, NOTHING_RANKED};
+use widget_data::value::{Direction, Place, compare_shown, keep_places, ranks_zero};
 use widget_data::{Fixed, Format, TextValue, Value, ValueKind};
 
 const NOT_A_VALUE: &str = "This figure was not recorded";
@@ -159,17 +160,18 @@ fn sides<'a>(table: &'a Table, cols: [usize; 2], fallback: &'a Value, pick: &'a 
     cols.map(|col| measure_of(table, col, fallback, pick))
 }
 
-fn order(options: &Options, table: &Table, cols @ [rank_col, _]: [usize; 2], name: Option<usize>, chosen: Chosen) -> Vec<Pick> {
+fn order(options: &Options, table: &Table, cols @ [rank_col, _]: [usize; 2], name: Option<usize>, chosen: Chosen) -> (Vec<Pick>, Option<Empty>) {
     let fallback = Value::NotApplicable(reason(NOT_A_VALUE));
     let cmp = |a: &Pick, b: &Pick| compare_shown((sides(table, cols, &fallback, a), name_of(table, name, a), key_of(table, a)), (sides(table, cols, &fallback, b), name_of(table, name, b), key_of(table, b)), Direction::Descending);
     let Chosen { mut picks, followed } = chosen;
     let top = if options.countries(COUNTRIES.name).is_empty() { options.count(TOP.name) } else { None };
+    let mut empty = None;
     if top.is_some() && !ranks_zero(Direction::Descending, picks.iter().map(|p| measure_of(table, rank_col, &fallback, p))) {
-        picks.retain(|p| followed.as_ref() == Some(key_of(table, p)) || holds_place(sides(table, cols, &fallback, p)));
+        empty = keep_places(&mut picks, NOTHING_RANKED, |p| followed.as_ref() == Some(key_of(table, p)), |p| Place::of(sides(table, cols, &fallback, p)));
     }
     let Some(top) = top.map(|t| t as usize).filter(|&t| t > 0 && t < picks.len()) else {
         picks.sort_by(cmp);
-        return picks;
+        return (picks, empty);
     };
     let followed = followed.and_then(|f| picks.iter().find(|p| *key_of(table, p) == f).cloned());
     picks.select_nth_unstable_by(top - 1, cmp);
@@ -179,7 +181,7 @@ fn order(options: &Options, table: &Table, cols @ [rank_col, _]: [usize; 2], nam
     if let Some(f) = followed.filter(|f| !picks.iter().any(|p| key_of(table, p) == key_of(table, f))) {
         picks.push(f);
     }
-    picks
+    (picks, None)
 }
 
 fn unread(table: &Table, col: usize, picks: &[Pick]) -> usize {
@@ -245,7 +247,7 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
     }
 
     let other = if rank == l { r } else { l };
-    let picks = order(options, table, [rank, other], name, chosen);
+    let (picks, nothing) = order(options, table, [rank, other], name, chosen);
 
     let mut builder = BarsBuilder::butterfly(hour, spec.left_label, spec.right_label, spec.format.clone());
     builder.name_header(COUNTRY_HEAD);
@@ -278,6 +280,9 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
         builder.follow(followed.as_str());
     }
     builder.emphasis(options.emphasis());
+    if let Some(nothing) = nothing {
+        builder.empty_state(nothing);
+    }
 
     let followed_who = views::common::followed_who(options, beside);
     for pick in picks {

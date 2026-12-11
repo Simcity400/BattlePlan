@@ -117,6 +117,12 @@ pub(crate) struct Recorded {
     pub(crate) bytes: Vec<u8>,
     pub(crate) carry: Option<CarryWriter>,
     pub(crate) reseed: bool,
+    pub(crate) at_load: Option<AtLoad>,
+}
+
+pub(crate) struct AtLoad {
+    fold: Folding,
+    parent: branch_links::Counters,
 }
 
 pub struct RecordedForms {
@@ -164,6 +170,7 @@ impl RecordedForms {
                     bytes: Vec::new(),
                     carry: None,
                     reseed: false,
+                    at_load: None,
                 });
             }
         }
@@ -285,6 +292,33 @@ impl RecordedForms {
             Writer::Series(_) => Some(dataset.name.clone()),
             Writer::Chain { series: Some(_), .. } | Writer::Charted(_) => Some(format!("{}{SERIES}", dataset.name)),
             Writer::Chain { series: None, .. } | Writer::History(_) | Writer::Log(_) | Writer::Counts(_) | Writer::Withheld => None,
+        }
+    }
+
+    pub(crate) fn prepare_at_load(dataset: &Recorded, (file, parent): (&RecordingFile, &Replayer), first: Hour, read: Hour, facts: &Facts) -> Option<AtLoad> {
+        let through = parent.dir().through;
+        if through != first || read == first || !dataset.fold.takes_up_load_hour() {
+            return None;
+        }
+        let counters = branch_links::run_counters(file, parent.dir(), first)?;
+        let (handed, hour) = carry::parent_records_at(file, parent.dir(), &dataset.name, dataset.fold.reach(), first).ok()?;
+        let mut fold = Folding::open(dataset.registration, &dataset.instance, facts);
+        match handed {
+            carry::Handed::Whole(records) => fold.import(&records).ok()?,
+            carry::Handed::Kept(kept) => {
+                fold.import_kept(&kept.records).ok()?;
+                parent.replay_batch(facts, vec![ReplayJob { registration: dataset.registration, fold: &mut fold, from: kept.from, through: hour }]).ok()?;
+            }
+        }
+        fold.joined(dataset::fold::Seam { last: through, first, handed: hour });
+        Some(AtLoad { fold, parent: counters })
+    }
+
+    pub(crate) fn take_up_at_load(dataset: &mut Recorded, seen: Option<branch_links::Counters>) {
+        if let Some(at) = dataset.at_load.take()
+            && seen.is_some_and(|seen| branch_links::follows(&at.parent, &seen))
+        {
+            dataset.fold = at.fold;
         }
     }
 
@@ -436,6 +470,7 @@ impl Forms for RecordedForms {
             }
             dataset.withheld = None;
             dataset.reseed = false;
+            dataset.at_load = None;
             dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
             let Some(carry) = dataset.carry.as_mut() else { continue };
             carry.reaches(dataset.fold.reach());
@@ -503,7 +538,8 @@ impl Forms for RecordedForms {
                     for &idx in &carried_indices {
                         if let Some(Ok(read)) = outcomes[idx] {
                             let dataset = &mut self.datasets[idx];
-                            dataset.fold.joined(!carry::gaps(read, begin.start.first).is_empty());
+                            dataset.fold.joined(dataset::fold::Seam { last: parent.dir().through, first: begin.start.first, handed: read });
+                            dataset.at_load = Self::prepare_at_load(dataset, (file, &parent), begin.start.first, read, facts);
                             for hour in carry::gaps(read, begin.start.first) {
                                 dataset.fold.gap(hour);
                             }
@@ -531,6 +567,7 @@ impl Forms for RecordedForms {
                             Some(Err(why)) => {
                                 let dataset = &mut self.datasets[idx];
                                 dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
+                                dataset.at_load = None;
                                 Err(why)
                             }
                             None => Ok(()),
@@ -554,6 +591,12 @@ impl Forms for RecordedForms {
     }
 
     fn hour(&mut self, hour: &HourIn<'_>, tables: &mut FormTables<'_>) -> io::Result<()> {
+        if hour.first {
+            let seen = branch_links::store_counters(hour.store);
+            for dataset in &mut self.datasets {
+                Self::take_up_at_load(dataset, seen);
+            }
+        }
         let engaged = &mut self.engaged;
         let engaged_rows = {
             let mut folds: Vec<&mut Folding> = self.datasets.iter_mut().map(|dataset| &mut dataset.fold).collect();

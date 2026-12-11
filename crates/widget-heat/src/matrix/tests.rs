@@ -171,10 +171,12 @@ fn a_missing_cell_is_the_neutral_ground_and_never_the_lowest_ramp_colour() {
     let m = b.build().unwrap();
     let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(400.0, 200.0));
     let cells = &d.layout.visible[0].cells;
-    assert_eq!((cells[0].look, cells[2].look), (CellLook::Empty, CellLook::Empty), "nothing between a pair is an outline, never the lowest colour");
+    assert_eq!((cells[0].look, cells[2].look), (CellLook::Empty, CellLook::Nothing), "none between a pair is an outline, never the lowest colour, and a pair the reading does not apply to draws nothing");
     assert_eq!(cells[1].look, CellLook::Missing);
     assert!(matches!(cells[3].look, CellLook::Ramp { .. }));
     assert!(d.layout.legend.states.iter().any(|e| e.label == widget_core::missing::NOT_RECORDED), "a hatched cell is keyed");
+    let keyed = |label: &str| d.layout.legend.entries.iter().find(|e| e.label == label).map(|e| e.look);
+    assert_eq!((keyed(crate::matrix::facts::NONE), keyed(crate::matrix::facts::NOT_APPLICABLE)), (Some(crate::legend::Sample::Outline(kit.cx().ink(kit.cx().styles.heat_matrix.track_ground))), Some(crate::legend::Sample::Blank)), "none and not applicable are each keyed in their own words");
     assert!(!d.layout.legend.entries.iter().any(|e| e.label == crate::matrix::facts::OWN), "no Self key without a Self cell");
 }
 
@@ -960,6 +962,7 @@ fn a_cell_carries_further_hover_facts_and_an_empty_cell_says_what_it_is() {
         .fact("ENG", "Operatives", text("Hans, Greta"))
         .fact_value("ENG", "Strength", unread(), Format::Integer);
     b.row("ENG", Head::named("ENG")).cell("FRA", Entry::value(known(1)));
+    b.row("FRA", Head::named("FRA")).cell("GER", Entry::value(Value::NotApplicable(reason("Not at war with each other")))).cell("ENG", Entry::value(Value::Zero));
     let m = b.build().unwrap();
     assert_eq!(MatrixModel::from_bytes(&m.to_bytes()).unwrap(), *m, "the facts round-trip through bytes");
     let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(520.0, 260.0));
@@ -969,8 +972,12 @@ fn a_cell_carries_further_hover_facts_and_an_empty_cell_says_what_it_is() {
     assert_eq!((full.rows[0].label.as_str(), &full.rows[0].value), ("GER \u{2192} ENG", &TipValue::Figure("2".into())), "the cell's own value leads under its pair: {:?}", full.rows);
     assert!(full.rows.iter().any(|r| r.label == "Operatives" && r.value == TipValue::Text("Hans, Greta".into())), "{:?}", full.rows);
     assert!(full.rows.iter().any(|r| r.label == "Strength" && matches!(r.value, TipValue::NotRecorded(_))), "an unread fact is a dash: {:?}", full.rows);
-    let empty = tip("GER", "FRA").rows;
-    assert_eq!(empty.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), [crate::matrix::facts::NOTHING], "an empty pair says so and nothing else: {empty:?}");
+    let empty = tip("FRA", "ENG").rows;
+    assert_eq!(empty.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), [crate::matrix::facts::NONE_BETWEEN], "a pair known to hold none says so and nothing else: {empty:?}");
+    let apart = tip("FRA", "GER").rows;
+    assert!(matches!(&apart[..], [r] if r.value == TipValue::NotApplicable(reason("Not at war with each other"))), "a pair the reading does not apply to says so with its reason, never that nothing was recorded: {apart:?}");
+    let spoken = |row: &str, column: &str| crate::matrix::facts::cell(&m, m.rows.position(&RowKey::from(row)).unwrap(), column).spoken();
+    assert_eq!((spoken("FRA", "ENG"), spoken("FRA", "GER")), (crate::matrix::facts::NONE_BETWEEN.to_owned(), widget_core::format::NOT_APPLICABLE_SPOKEN.to_owned()), "and speech tells the two apart");
     let own = tip("GER", "GER").rows;
     assert_eq!(own.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), [crate::matrix::facts::OWN]);
     let mut wrong = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
@@ -1132,7 +1139,8 @@ fn a_legend_entry_hides_its_colour_band_so_its_cells_draw_empty() {
     let p = panel_of(build(&[]), (900.0, 420.0), &cx);
     let l = p.layout().unwrap();
     let look = |l: &MatrixLayout, c: &str| l.placed(&RowKey::from("A")).unwrap().cells.iter().find(|x| &*x.column == c).unwrap().look;
-    assert!(matches!(look(l, "B"), CellLook::Ramp { .. }), "Broken is the top of the ramp");
+    let top = crate::legend::category_colour(&Category::on_ramp("broken", "Broken", crate::Ramp::Sequential, Fixed::integer(1)), &widget_core::series::Dealt::default(), &cx);
+    assert_eq!(Some(look(l, "B")), top.map(CellLook::Fill), "Broken is the top of the ramp, drawn as one colour that clears the mark floor");
     let (rect, id, _) = l.legend_marks.hits.iter().find(|h| &*h.1 == "broken").cloned().expect("the Broken key is a toggle");
     let at = Point::new(f32::midpoint(rect.x0, rect.x1), f32::midpoint(rect.y0, rect.y1));
     let mut p = p;
@@ -1344,4 +1352,57 @@ fn a_leaving_country_slides_out_past_the_grid_while_the_rest_close_up() {
     assert!((ty(&p, row_slot("C")).unwrap().y - row_rest.y).abs() < 1.0, "and C rests in B's old place");
     let (q, ..) = leaving(true);
     assert_eq!(away(&q), (None, None), "reduced motion takes it straight out");
+}
+
+#[test]
+fn every_ramp_cell_drawn_carries_its_figure_however_narrow_the_matrix() {
+    let kit = Kit::new();
+    let tags = ["USA", "GER", "SOV", "ITA", "JAP", "ENG", "TUR", "SPR", "AST", "COL"];
+    let mut b = MatrixBuilder::new(1, Scale::diverging(Format::Integer).fixed(Fixed::integer(-100), Fixed::integer(100)));
+    for (i, t) in tags.iter().enumerate() {
+        b.column(t, head(t, i));
+    }
+    for (r, t) in tags.iter().take(4).enumerate() {
+        let mut row = b.row(t, head(t, r));
+        for (c, other) in tags.iter().enumerate().filter(|(_, o)| *o != t) {
+            row = row.cell(other, Entry::value(known([-100, 100, -92, 72, -35, 2][(r + c) % 6])));
+        }
+    }
+    let m = b.build().unwrap();
+    for w in [420.0, 380.0, 300.0, 240.0] {
+        let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(w, 150.0));
+        let cells: Vec<&crate::PlacedCell> = d.layout.visible.iter().flat_map(|p| &p.cells).filter(|c| matches!(c.look, CellLook::Ramp { .. })).collect();
+        assert!(!cells.is_empty(), "at {w}: the matrix draws its cells");
+        let bare: Vec<(&str, &str)> = cells.iter().filter(|c| c.label.is_none()).map(|c| (&*c.column, c.printed.as_str())).collect();
+        assert!(bare.is_empty(), "at {w}: a cell shows its colour without its figure: {bare:?} cw {} ch {} rects {:?}", d.layout.geo.cw, d.layout.geo.ch, cells.iter().filter(|c| c.label.is_none()).map(|c| c.rect).collect::<Vec<_>>());
+        let cut: Vec<&str> = cells.iter().filter(|c| c.rect.x1 > d.layout.geo.grid.width() + 1.0).map(|c| &*c.column).collect();
+        assert!(cut.is_empty(), "at {w}: a column is cut at the grid's edge, so its figures read short: {cut:?}");
+        let g = &d.layout.geo;
+        let across = d.scene.painted_bounds(Key::of(("heat-matrix", "rail", "across")).child("thumb")).map(|(r, _)| r);
+        let hidden = d.layout.columns.len() < tags.len();
+        assert_eq!(across.is_some(), hidden, "at {w}: columns off to the side are told by the rail, and only then ({} of {} shown)", d.layout.columns.len(), tags.len());
+        if let Some(thumb) = across {
+            assert!(thumb.y0 >= g.grid.y1 && (thumb.width() - g.grid.width() * g.grid.width() / g.extent_x).abs() <= 1.0, "at {w}: the rail sits under the grid and its thumb is the share of columns in view: {thumb:?} grid {:?} extent {}", g.grid, g.extent_x);
+        }
+    }
+    let short = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(420.0, 90.0));
+    let down = short.scene.painted_bounds(Key::of(("heat-matrix", "rail", "down")).child("thumb")).map(|(r, _)| r);
+    assert!(short.layout.rows_window.1 - short.layout.rows_window.0 < 4 && down.is_some_and(|t| t.x0 >= short.layout.geo.grid.x1), "rows cut off below are told by a rail beside the grid: {:?} {down:?}", short.layout.rows_window);
+    let tall = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(900.0, 300.0));
+    assert!(tall.scene.painted_bounds(Key::of(("heat-matrix", "rail", "down")).child("thumb")).is_none() && tall.scene.painted_bounds(Key::of(("heat-matrix", "rail", "across")).child("thumb")).is_none(), "a matrix that shows everything draws no rail");
+}
+
+#[test]
+fn a_flag_that_stands_alone_names_its_country_when_its_picture_fails() {
+    let kit = Kit::new();
+    let failed = Art::missing("GER", widget_core::flag::NOT_RECORDED);
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+    b.column("GER", Head::named("German Reich").art(failed.clone()));
+    b.column("FRA", head("France", 1));
+    b.row("GER", Head::named("German Reich").art(failed)).cell("FRA", Entry::value(known(12)));
+    let d = draw::<HeatMatrix>(&kit, &b.build().unwrap(), None, &MatrixState::default(), body(600.0, 200.0));
+    let column_tag = Key::of(("heat-matrix", "col", "GER")).child("art").child("tag");
+    assert!(d.scene.painted_bounds(column_tag).is_some(), "a column head is its flag alone, so a failed flag carries the country's tag");
+    let row_tag = Key::of(("heat-matrix", "GER", "art")).child("tag");
+    assert!(d.scene.painted_bounds(row_tag).is_none(), "a row head names its country beside the flag, so its placeholder stays a plain hatch");
 }

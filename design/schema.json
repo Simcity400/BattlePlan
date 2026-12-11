@@ -228,6 +228,7 @@
    "bodyPadBottom",
    "stateIconDisc",
    "stateMaxWidth",
+   "statePageRatio",
    "stateLineGap",
    "heldOpacity",
    "heldBadgeDelayMs",
@@ -299,6 +300,7 @@
    "fitTileHeight",
    "fitKeptCount",
    "fitSpreadRatio",
+   "fitTypeTitleRatio",
    "iconGlyphSize",
    "iconOpacity",
    "iconMark",
@@ -403,7 +405,9 @@
    "hatchLine",
    "hatchGround",
    "cellHatchPitch",
-   "cellHatchMin"
+   "cellHatchMin",
+   "tagFont",
+   "tagInk"
   ],
   "table": [
    "rowHeight",
@@ -449,6 +453,7 @@
    "childRowHeight",
    "groupHeadHeight",
    "gapRowHeight",
+   "markerRowHeight",
    "liveEndGap",
    "rowMarginX",
    "sortArrowWidth",
@@ -590,6 +595,7 @@
    "endLabelInnerGap",
    "endLabelPad",
    "endLabelSample",
+   "endLabelNamedWidth",
    "padTopRatio",
    "padBelowRatio",
    "minGapWidth",
@@ -926,7 +932,6 @@
    "pairHeight",
    "pairBarHeight",
    "backSize",
-   "paletteCount",
    "openPartsCount",
    "smallLevelCount",
    "minSubRowCount",
@@ -1019,6 +1024,7 @@
   "heatLanes": [
    "nameWidth",
    "nameWidthCompact",
+   "plotKeepWidth",
    "wideMin",
    "mediumMin",
    "compressedMin",
@@ -1159,6 +1165,7 @@
    "outcomeMaxRatio",
    "outcomeMinWidth",
    "outcomeGap",
+   "plotKeepWidth",
    "indent",
    "chevronWidth",
    "chevronGap",
@@ -2628,6 +2635,7 @@
    "marks": "number",
    "cvdTarget": "number",
    "normalFloor": "number",
+   "seriesApart": "number",
    "chromaFloor": "number",
    "lightnessBand": {
     "dark": [
@@ -2670,6 +2678,7 @@
   "grid": {
    "row": "number",
    "gap": "number",
+   "least": "number",
    "use?": "text"
   },
   "controlDensity": {

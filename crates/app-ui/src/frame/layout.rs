@@ -609,10 +609,7 @@ impl Builder<'_> {
         let mut actions = Vec::new();
         match bar.page_actions {
             super::PageActions::None => {}
-            super::PageActions::View { narrow } => {
-                if narrow {
-                    actions.push(self.ghost(Ctl::AddWidget, c.bar_ghost_size, false, Icon::Plus, c.bar_icon_size));
-                }
+            super::PageActions::View => {
                 actions.push(self.ghost(Ctl::Edit, c.bar_ghost_size, false, Icon::Edit, c.bar_icon_size));
                 actions.push(self.ghost(Ctl::ExportPage, c.bar_ghost_size, false, Icon::Upload, c.bar_icon_size));
             }
@@ -1044,7 +1041,7 @@ mod tests {
                 country: Some(crate::frame::CountryChip { title: "Nationalist Spain".into(), note: None, flag: None, spoken: "Nationalist Spain".into(), open: false }),
                 transport: Some(Transport { playing: false, can_play: true, open: true, speed: "1 day/s".into(), speed_name: app_state::speeds::Surface::Pages.speed_name(), speed_open: false, paused_by: 0.0, speed_was: None, steps: steps() }),
                 history: Some("Main History".into()),
-                page_actions: if location == Location::Analytics { crate::frame::PageActions::View { narrow: false } } else { crate::frame::PageActions::None },
+                page_actions: if location == Location::Analytics { crate::frame::PageActions::View } else { crate::frame::PageActions::None },
                 aircraft: None,
                 exporting: None,
                 agent: None,
@@ -1458,10 +1455,10 @@ mod tests {
         let centre = l.rect_of(Ctl::DoneMenu).expect("menu").centre();
         assert_eq!(l.hit(centre.x, centre.y), Some(Ctl::DoneMenu), "the menu half of Done is its own target");
         assert!(l.leaving.is_empty(), "nothing fades out once the switch has settled");
-        m.bar.actions_was = Some(crate::frame::PageActions::View { narrow: false });
+        m.bar.actions_was = Some(crate::frame::PageActions::View);
         let crossing = laid(&m, (1600.0, 900.0), &Scroll::default());
         assert_eq!(crossing.items, l.items, "the outgoing set never moves the incoming one");
-        let view = laid(&Model { bar: Bar { page_actions: crate::frame::PageActions::View { narrow: false }, actions_was: None, ..m.bar.clone() }, ..m }, (1600.0, 900.0), &Scroll::default());
+        let view = laid(&Model { bar: Bar { page_actions: crate::frame::PageActions::View, actions_was: None, ..m.bar.clone() }, ..m }, (1600.0, 900.0), &Scroll::default());
         let at = |items: &[Placed], ctl: Ctl| items.iter().find(|p| matches!(p.kind, Kind::Control(at, _) if at == ctl)).map(|p| p.rect);
         for ctl in [Ctl::Edit, Ctl::ExportPage] {
             assert_eq!(at(&crossing.leaving, ctl), view.rect_of(ctl), "{ctl:?} fades out where it stood before editing");
@@ -1469,19 +1466,5 @@ mod tests {
         }
         let right = |items: &[Placed]| items.iter().find(|p| p.kind == Kind::Region(Region::Actions)).map(|p| p.rect.x1);
         assert_eq!(right(&crossing.leaving), right(&crossing.items), "both sets end at the same right edge, so they overlap");
-    }
-
-    #[test]
-    fn a_narrow_page_offers_add_widget_beside_an_edit_held_back_by_name() {
-        let mut m = model(Location::Analytics, 3, 3, false);
-        m.bar.page_actions = crate::frame::PageActions::View { narrow: true };
-        let l = laid(&m, (680.0, 760.0), &Scroll::default());
-        let (add, edit) = (l.rect_of(Ctl::AddWidget).expect("Add Widget is offered on a stacked page"), l.rect_of(Ctl::Edit).expect("Edit stays in place"));
-        assert!(add.x1 <= edit.x0 + 0.5, "add comes before edit");
-        assert_eq!(m.bar.page_actions.held_back(Ctl::Edit), Some(app_state::layout::WIDEN_TO_EDIT), "and edit says why it can't be used");
-        assert_eq!(m.bar.page_actions.held_back(Ctl::AddWidget), None);
-        let wide = crate::frame::PageActions::View { narrow: false };
-        m.bar.page_actions = wide;
-        assert!(laid(&m, (1600.0, 900.0), &Scroll::default()).find(Ctl::AddWidget).is_none() && wide.held_back(Ctl::Edit).is_none(), "a wide page edits as before");
     }
 }

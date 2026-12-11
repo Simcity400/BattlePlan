@@ -133,6 +133,10 @@ impl<K: StateKey + Ord + Debug, const N: usize> Banked<K, N> {
         std::array::from_fn(|at| before[at].saturating_add(now[at]))
     }
 
+    pub fn is_stale(&self) -> bool {
+        self.flags.contains_key(&STALE)
+    }
+
     pub fn missed(&self) -> bool {
         self.flags.contains_key(&MISSED)
     }

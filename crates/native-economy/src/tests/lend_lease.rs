@@ -161,4 +161,9 @@ fn lend_lease_view_leads_with_the_giver_and_sorts_by_delivered() {
     assert_eq!(keys[1..], ["item", "receiver", "equipment", "monthly", "delivered", "lost", "last", "since"]);
     assert_eq!(model.columns()[1].label.as_ref(), "Giver");
     assert_eq!(model.spec().sort, Some((u16::try_from(model.column("delivered").unwrap()).unwrap(), Direction::Descending)));
+    for column in ["delivered", "lost"] {
+        let format = &model.columns()[model.column(column).unwrap()].format;
+        let shown = |raw: i128, places: u8| widget_data::format::format_shown(widget_data::Fixed::new(raw, places).unwrap(), format).unwrap();
+        assert_eq!([shown(83_433_332, 1), shown(225_581_212, 2), shown(9_955_902, 5), shown(20, 0)], ["8,343,333.20", "2,255,812.12", "99.55", "20.00"], "{column} shows one precision at every magnitude, as the balance does; the hover keeps every recorded digit");
+    }
 }

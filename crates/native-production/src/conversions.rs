@@ -29,7 +29,7 @@ pub const COLUMNS: [ColumnSpec; 13] = [COUNTRY, categories::FACTORY, categories:
 
 pub static CONVERSIONS: Descriptor = Descriptor {
     name: "production.conversions",
-    version: 1,
+    version: 2,
     title: "Equipment conversions",
     shape: Shape::Table,
     key: "TAG#slot/t<archetype token>/v<design converted to>/l<line handle>/<source> for each design a line of the country converted from since the branch began, where <source> is v<design converted from>, none when the line had no equipment in stock to convert from, or unread when the recording does not name it; the type and design parts match production.spending's keys",
@@ -325,7 +325,7 @@ impl Conversions {
 
 fn counted_since(hour: i32) -> String {
     match game_model::calendar::game_date(hour) {
-        Some(date) => format!("Counted since {:04}-{:02}-{:02}; earlier conversions were not recorded", date.year, date.month, date.day),
+        Some(_) => format!("Counted since {}; earlier conversions were not recorded", widget_data::date::format_day(hour)),
         None => format!("Counted since hour {hour}; earlier conversions were not recorded"),
     }
 }

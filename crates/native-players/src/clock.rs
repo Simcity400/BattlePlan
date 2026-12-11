@@ -13,7 +13,8 @@ pub const OVERLAP_REASON: &str = "Overlapping recordings prevent a unique campai
 pub const INCOMPLETE_WARNING: &str = "Some time was not recorded, so totals count only the time recorded.";
 pub const PAUSE_UNKNOWN_REASON: &str = "Whether the game was paused is not known for some of this time, so playing and paused totals are not known.";
 pub const NO_COMMANDS_REASON: &str = "Player commands were not recorded in this recording.";
-pub const SPEED_UNRECORDED_REASON: &str = "Game speed was not recorded in part of this stretch, so its speed changes are not counted.";
+pub const SPEED_UNRECORDED_REASON: &str = "Game speed was not recorded in this stretch";
+pub const SPEED_IN_PART_REASON: &str = "Game speed was not recorded in part of this stretch, so speed changes then are not counted";
 pub const NO_CLOCK_YET_REASON: &str = "No campaign time was recorded in this stretch yet.";
 const OVERFLOW_REASON: &str = "The exact campaign clock total exceeds the supported range.";
 
@@ -26,7 +27,7 @@ pub const COVERAGE: ColumnSpec = ColumnSpec::new("coverage", CellKind::Text, "Wh
 
 pub static CLOCK: Descriptor = Descriptor {
     name: "players.clock",
-    version: 3,
+    version: 4,
     title: "Campaign clock",
     shape: Shape::Table,
     key: "The stretch's first recorded hour; one row holding the running totals since that hour",
@@ -69,12 +70,13 @@ struct Stretch {
     pauses: u64,
     speed_changes: u64,
     speedless: bool,
+    speedful: bool,
 }
 
 impl Stretch {
     fn new(first_hour: i32) -> Self {
         let label = match widget_data::date::clock(first_hour) {
-            Some(d) => format!("{:04}-{:02}-{:02} {:02}:00", d.year, d.month, d.day, d.hour),
+            Some(_) => widget_data::date::format_date_time(first_hour),
             None => format!("Hour {first_hour}"),
         };
         Self {
@@ -86,6 +88,7 @@ impl Stretch {
             pauses: 0,
             speed_changes: 0,
             speedless: false,
+            speedful: false,
         }
     }
 
@@ -102,6 +105,7 @@ impl Stretch {
     fn absorb(&mut self, hour: i32, readings: &[ClockReading]) {
         for reading in readings {
             self.speedless |= !reading.controls;
+            self.speedful |= reading.controls;
             match self.regions.get_mut(&reading.timeline) {
                 Some(region) => {
                     let continuous = reading.from_qpc == region.to_qpc
@@ -196,6 +200,7 @@ fn put_stretch(w: &mut Writer, stretch: &Stretch) {
     w.u64(stretch.pauses);
     w.u64(stretch.speed_changes);
     w.bool(stretch.speedless);
+    w.bool(stretch.speedful);
 }
 
 fn take_stretch(r: &mut Reader<'_>) -> Result<Stretch, CodecError> {
@@ -212,6 +217,7 @@ fn take_stretch(r: &mut Reader<'_>) -> Result<Stretch, CodecError> {
     stretch.pauses = r.u64()?;
     stretch.speed_changes = r.u64()?;
     stretch.speedless = r.bool()?;
+    stretch.speedful = r.bool()?;
     Ok(stretch)
 }
 
@@ -263,6 +269,19 @@ fn tally(count: u64, complete: bool) -> Cell {
     match i128::from(count).try_into().ok().and_then(|units: i128| Fixed::new(units, 0).ok()) {
         Some(value) => figure(value, complete),
         None => Cell::Value(Value::NotRecorded(reason(OVERFLOW_REASON))),
+    }
+}
+
+/// The stretch's speed changes: counted where game speed was recorded, so a lower bound when part of the stretch went without it, and not recorded when none of it had it.
+fn speed_changes(count: u64, (speedless, speedful): (bool, bool), complete: bool) -> Cell {
+    match (speedless, speedful) {
+        (false, _) => tally(count, complete),
+        (true, false) => Cell::Value(Value::NotRecorded(reason(SPEED_UNRECORDED_REASON))),
+        (true, true) => match tally(count, true) {
+            Cell::Value(Value::Known(n)) => Cell::Value(Value::partial(n.get(), reason(SPEED_IN_PART_REASON), Bound::AtLeast)),
+            Cell::Value(Value::Zero) => Cell::Value(Value::partial(Fixed::ZERO, reason(SPEED_IN_PART_REASON), Bound::AtLeast)),
+            other => other,
+        },
     }
 }
 
@@ -371,7 +390,7 @@ impl Fold for ClockFold {
         });
         let stretch_first = stretch.first_hour;
         let (stretch_pauses, stretch_speed_changes) = (stretch.pauses, stretch.speed_changes);
-        let speeds = if stretch.speedless { Cell::Value(Value::NotRecorded(reason(SPEED_UNRECORDED_REASON))) } else { tally(stretch_speed_changes, complete) };
+        let speeds = speed_changes(stretch_speed_changes, (stretch.speedless, stretch.speedful), complete);
         let row_key = stretch.key.clone();
         let label = Cell::Text(TextValue::Known(stretch.label.clone()));
         self.shown.refuse(None);
@@ -436,5 +455,26 @@ impl Fold for ClockFold {
         let (_, own) = handover::of(records, handover::OWN).next().ok_or_else(|| "the handed-over campaign clock holds no stretch".to_owned())?;
         self.stretch = handover::read("campaign clock", own, |r| r.opt(take_stretch))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speed_changes_are_a_lower_bound_where_part_of_the_stretch_went_without_game_speed() {
+        let known = |n: i64| Cell::Value(Value::known(Fixed::integer(i128::from(n))));
+        assert_eq!(speed_changes(3, (false, true), true), known(3), "a stretch with game speed throughout counts its changes exactly");
+        assert_eq!(speed_changes(3, (true, true), true), Cell::Value(Value::partial(Fixed::integer(3), reason(SPEED_IN_PART_REASON), Bound::AtLeast)), "where part of it went without game speed, the changes counted are a lower bound");
+        assert_eq!(speed_changes(0, (true, true), true), Cell::Value(Value::partial(Fixed::ZERO, reason(SPEED_IN_PART_REASON), Bound::AtLeast)), "even at zero, never a known zero");
+        assert_eq!(speed_changes(0, (true, false), true), Cell::Value(Value::NotRecorded(reason(SPEED_UNRECORDED_REASON))), "with no hour of game speed there is no count");
+    }
+
+    #[test]
+    fn a_stretch_is_named_in_the_apps_date_and_hour_form() {
+        let hour = widget_data::date::HOUR_EPOCH + 24 * (365 * 1940 + 288) + 6;
+        assert_eq!(super::Stretch::new(hour).label.as_str(), widget_data::date::format_date_time(hour));
+        assert!(!super::Stretch::new(hour).label.as_str().contains('-'), "never the ISO form");
     }
 }

@@ -8,7 +8,7 @@ use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program
 use widget_models::bars::{BarsBuilder, BarsModel, Head, RatioTone, Who};
 use widget_data::date::format_day;
 use widget_data::model::{Cell, Paint, RowKey, Table, Valid};
-use widget_data::value::{Direction, compare_shown, holds_place, ranks_zero};
+use widget_data::value::{Direction, Place, compare_shown, keep_places, ranks_zero};
 use widget_data::{Fixed, Format, Text, TextValue, Value};
 
 use crate::casualty_totals::{CASUALTY_TOTALS, DEALT, LAST_HOUR, NOT_SUMMED, TAKEN, UNKNOWN, UNKNOWN_NOT_RECORDED};
@@ -245,8 +245,9 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
     });
 
     let everyone_zero = selected.iter().all(|e| e.shown(butterfly).all(Value::is_zero));
+    let mut nothing = None;
     if chosen.is_empty() && options.count(TOP.name).is_some() && !everyone_zero && !ranks_zero(Direction::Descending, selected.iter().map(|e| &e.rank)) {
-        selected.retain(|e| followed_key.as_ref() == Some(&e.key) || holds_place(e.shown(butterfly)));
+        nothing = keep_places(&mut selected, widget_data::body::NOTHING_RANKED, |e| followed_key.as_ref() == Some(&e.key), |e| Place::of(e.shown(butterfly)));
     }
 
     if chosen.is_empty()
@@ -300,6 +301,9 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         b.follow(key.as_str());
     }
     b.emphasis(options.emphasis());
+    if let Some(nothing) = nothing {
+        b.empty_state(nothing);
+    }
     for (entry, label) in selected.into_iter().zip(labels) {
         let name = with_label(&entry.base_name, label);
         let who = match entry.paint {

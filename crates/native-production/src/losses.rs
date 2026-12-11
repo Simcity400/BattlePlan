@@ -10,6 +10,7 @@ use dataset::keyed::{Keyed, NameKey, Named, SharedKey};
 use dataset::handover;
 use dataset::parts;
 use dataset::rows::{Population, reason};
+use dataset::uncounted::{Hole, Uncounted};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{
     EQUIPMENT_DESTRUCTION_PARTIAL_REASON, EquipmentDestructionCause, EquipmentDomain, EquipmentLossCoverageRow, EquipmentLossTotalRow, ShipLossRow, TableId,
@@ -52,7 +53,7 @@ const COLUMNS: [ColumnSpec; 13] = {
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "production.losses",
-    version: 2,
+    version: 4,
     title: "Equipment losses",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the loss cause (TAG#slot/cause), the equipment type under it (TAG#slot/cause/type) and the design under that (TAG#slot/cause/type/design)",
@@ -60,7 +61,7 @@ pub static LOSSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[SOURCE],
-    missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated over the branch. The recorder counts EquipmentLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Hours the recording did not read, at a gap or a load, make the totals at least the sum, with that reason. Land combat and attrition are named by the combat log's In Combat and By Attrition headings from recorded localisation; the game's sunk convoy and lend-lease texts are templates for a count and a date, so those causes take plain labels; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation. IC prices each lost design from ProductionTotals, banked across loads like the losses, or, for a design never produced in the recording, from the first VariantStats build cost the branch recorded, kept across loads: an incomplete ProductionTotals leaves every IC not recorded with the table's reason, and production with no recorded IC, inexact units, hours missed at a load or unread ProductionCoverage mark the average partial",
+    missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated over the branch. The recorder counts EquipmentLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Hours the recording did not read, at a gap or a load, make the totals at least the sum, with that reason, and a drain the collector could not count (its first interval after an attach or a load) leaves the destruction part partial; both are said from the hours the fold could not count, each cause with its dates, a load whose run starts at its parent's last hour (the pause there alone when the run is handed the parent's reading of that hour, ADR 0904) included. Land combat and attrition are named by the combat log's In Combat and By Attrition headings from recorded localisation; the game's sunk convoy and lend-lease texts are templates for a count and a date, so those causes take plain labels; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation. IC prices each lost design from ProductionTotals, banked across loads like the losses, or, for a design never produced in the recording, from the first VariantStats build cost the branch recorded, kept across loads: an incomplete ProductionTotals leaves every IC not recorded with the table's reason, and production with no recorded IC, inexact units, hours missed at a load or unread ProductionCoverage mark the average partial",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -116,6 +117,7 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const MISSED_HOURS: &str = "Losses in hours not recorded are not counted";
+const EQUIPMENT_DESTRUCTION_PARTIAL_WHY: &str = "Equipment losses were not counted for the whole of this period";
 const SCALE: u8 = 5;
 const AMOUNT_SCALE: i128 = 100_000;
 const LEND_LEASE_SUNK_CODE: u8 = EquipmentLossTotalRow::LEND_LEASE + 1;
@@ -310,7 +312,7 @@ fn plain_destruction_reason(text: &str) -> String {
             EquipmentLossCoverageRow::DRAIN_NOT_RECORDED => "This recording does not hold equipment losses",
             EquipmentLossCoverageRow::DRAIN_NOT_READ => "Equipment losses were not read at this hour",
             EquipmentLossCoverageRow::DRAIN_LOST => "Equipment losses were not recorded at some hours",
-            EQUIPMENT_DESTRUCTION_PARTIAL_REASON => "Equipment losses were not counted for the whole of this period",
+            EQUIPMENT_DESTRUCTION_PARTIAL_REASON => EQUIPMENT_DESTRUCTION_PARTIAL_WHY,
             other => other,
         }
     }
@@ -376,6 +378,7 @@ const SHIP_RECORD: u128 = (handover::OWN as u128 + 2) << 120;
 const LOSS_BANK: u8 = handover::OWN + 3;
 const SHIP_BANK: u8 = handover::OWN + 6;
 const COST_BANK: u8 = handover::OWN + 9;
+const UNCOUNTED: u8 = COST_BANK + DesignCosts::PARTS;
 
 fn variant_code(variant: Option<u32>) -> u64 {
     variant.map_or(0, |variant| u64::from(variant) + 1)
@@ -399,7 +402,7 @@ struct RunCoverage {
     seen: bool,
     counted_from: Option<i32>,
     withheld_from: Option<i32>,
-    drain_issue: Option<String>,
+    drain_issue: Option<Hole>,
     unread_mask: u8,
 }
 
@@ -611,6 +614,7 @@ pub struct Losses {
     records: Records,
     keyed: Keyed,
     loss_bank: Banked<(u32, u32, u8, u64), 2>,
+    uncounted: Uncounted,
     ship_bank: Banked<(u32, u32, u64), 1>,
     costs: DesignCosts,
     convoys: BTreeSet<u32>,
@@ -681,6 +685,7 @@ impl Losses {
             records: Records { reset: true, dirty: BTreeSet::new() },
             keyed: Keyed::default(),
             loss_bank: Banked::default(),
+            uncounted: Uncounted::new(),
             ship_bank: Banked::default(),
             costs: DesignCosts::new(),
             convoys: BTreeSet::new(),
@@ -921,16 +926,24 @@ impl Losses {
                 }
                 let drain_text = cov.text(f.cov_drain, slot_row).and_then(|b| std::str::from_utf8(b).ok()).filter(|s| !s.is_empty());
                 let drain_state = cov.number(f.cov_drain_state, slot_row).and_then(|v| u8::try_from(v).ok());
+                let partial = drain_state == Some(EquipmentLossCoverageRow::DRAIN_STATE_PARTIAL_INTERVAL);
                 let issue = match (drain_state, drain_text) {
+                    _ if partial => {
+                        if self.uncounted.missed(at.hour) {
+                            dirty.all = true;
+                        }
+                        Some(Hole::From(at.hour))
+                    }
                     (Some(EquipmentLossCoverageRow::DRAIN_STATE_COMPLETE), None) => None,
-                    (Some(EquipmentLossCoverageRow::DRAIN_STATE_COMPLETE), Some(text)) => Some(plain_destruction_reason(text)),
-                    (Some(_), Some(text)) => Some(plain_destruction_reason(text)),
-                    (Some(state), None) => Some(plain_destruction_reason(default_drain_reason(state))),
-                    (None, Some(text)) => Some(plain_destruction_reason(text)),
+                    (Some(EquipmentLossCoverageRow::DRAIN_STATE_COMPLETE), Some(text)) => Some(Hole::Said(plain_destruction_reason(text))),
+                    (Some(_), Some(text)) => Some(Hole::Said(plain_destruction_reason(text))),
+                    (Some(state), None) => Some(Hole::Said(plain_destruction_reason(default_drain_reason(state)))),
+                    (None, Some(text)) => Some(Hole::Said(plain_destruction_reason(text))),
                     (None, None) => None,
                 };
-                if let Some(why) = issue {
-                    run.drain_issue.get_or_insert(why);
+                let run = &mut self.run_cov;
+                if let Some(hole) = issue {
+                    run.drain_issue.get_or_insert(hole);
                 }
                 if self.run_cov != before {
                     dirty.all = true;
@@ -1218,12 +1231,16 @@ impl Losses {
         let run = &self.run_cov;
         let destruction_withheld = run.withheld_from.is_some_and(|w| hour >= w);
         let destruction_counting = run.counted_from.is_some_and(|c| hour >= c);
+        let issue = run.drain_issue.as_ref().map(|hole| match hole {
+            Hole::From(_) => self.uncounted.reason().unwrap_or_else(|| EQUIPMENT_DESTRUCTION_PARTIAL_WHY.to_owned()),
+            Hole::Said(why) => why.clone(),
+        });
         let destruction_reason = if destruction_withheld {
-            run.drain_issue.clone().or_else(|| Some("Equipment losses were not recorded in this part of the recording".to_owned()))
+            issue.or_else(|| Some("Equipment losses were not recorded in this part of the recording".to_owned()))
         } else if !destruction_counting {
-            run.drain_issue.clone().or_else(|| Some(if run.seen { DESTRUCTION_NOT_COUNTING } else { NO_DESTRUCTION_READ }.to_owned()))
+            issue.or_else(|| Some(if run.seen { DESTRUCTION_NOT_COUNTING } else { NO_DESTRUCTION_READ }.to_owned()))
         } else {
-            run.drain_issue.clone()
+            issue
         };
         let unread = |bit: u8| (run.unread_mask & bit != 0).then_some("Equipment loss cause was not read at some hours");
         Context {
@@ -1720,7 +1737,7 @@ impl Losses {
             has_placeholder = true;
         }
         if self.loss_bank.missed() || self.ship_bank.missed() {
-            tree.at_least(MISSED_HOURS);
+            tree.at_least(&self.uncounted.reason().unwrap_or_else(|| MISSED_HOURS.to_owned()));
         }
         (tree, leaves, inert, has_placeholder)
     }
@@ -1743,7 +1760,7 @@ impl Losses {
         w.bool(run.seen);
         w.opt(&run.counted_from, |w, hour| put_hour(w, *hour));
         w.opt(&run.withheld_from, |w, hour| put_hour(w, *hour));
-        w.opt(&run.drain_issue, |w, why| w.str(why));
+        w.opt(&run.drain_issue, |w, hole| hole.put(w));
         w.u8(run.unread_mask);
         w.bytes
     }
@@ -1787,7 +1804,7 @@ impl Losses {
                     seen: r.bool()?,
                     counted_from: r.opt(get_hour)?,
                     withheld_from: r.opt(get_hour)?,
-                    drain_issue: r.opt(|r| r.str().map(|why| why.to_string()))?,
+                    drain_issue: r.opt(Hole::take)?,
                     unread_mask: r.u8()?,
                 };
             }
@@ -1948,16 +1965,32 @@ impl Fold for Losses {
         self.populate(holders);
     }
 
+    fn gap_at(&mut self, hour: i32, why: &str) {
+        self.uncounted.gap(hour);
+        self.gap(why);
+    }
+
     fn gap(&mut self, why: &str) {
         self.ship_bank.joined(true);
         self.reset();
         self.refuse(why);
     }
 
-    fn joined(&mut self, missed: bool) {
-        self.loss_bank.joined(missed);
-        self.ship_bank.joined(missed);
-        self.costs.joined(missed);
+    fn takes_up_load_hour(&self) -> bool {
+        true
+    }
+
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.uncounted.joined(seam);
+        if self.loss_bank.is_stale() || self.ship_bank.is_stale() {
+            self.uncounted.read_in_part(seam.last);
+        }
+        for hour in seam.last.saturating_add(1)..seam.first {
+            self.uncounted.gap(hour);
+        }
+        self.loss_bank.joined(seam.missed());
+        self.ship_bank.joined(seam.missed());
+        self.costs.joined(seam.missed());
         self.whole = true;
     }
 
@@ -1968,6 +2001,7 @@ impl Fold for Losses {
         self.loss_bank.settle();
         self.ship_bank.settle();
         self.costs.settle();
+        self.uncounted.settle();
         taken
     }
 
@@ -1978,6 +2012,7 @@ impl Fold for Losses {
         self.loss_bank.settle();
         self.ship_bank.settle();
         self.costs.settle();
+        self.uncounted.settle();
         taken
     }
 
@@ -1988,6 +2023,7 @@ impl Fold for Losses {
         self.loss_bank.settle();
         self.ship_bank.settle();
         self.costs.settle();
+        self.uncounted.settle();
         settled
     }
 
@@ -2024,12 +2060,12 @@ impl Fold for Losses {
                 out(SHIP_RECORD | u128::from(entry.record), &Self::ship_bytes(pair, listing, entry));
             }
         }
-        self.loss_bank.export(LOSS_BANK, out) && self.ship_bank.export(SHIP_BANK, out) && self.costs.export(COST_BANK, out) && self.keyed.export(out)
+        self.loss_bank.export(LOSS_BANK, out) && self.ship_bank.export(SHIP_BANK, out) && self.costs.export(COST_BANK, out) && self.uncounted.export(UNCOUNTED, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         let costs: Vec<u8> = (COST_BANK..COST_BANK + DesignCosts::PARTS).collect();
-        let banks = [&[LOSS_BANK, LOSS_BANK + 1, LOSS_BANK + 2, SHIP_BANK, SHIP_BANK + 1, SHIP_BANK + 2][..], &costs[..]].concat();
+        let banks = [&[LOSS_BANK, LOSS_BANK + 1, LOSS_BANK + 2, SHIP_BANK, SHIP_BANK + 1, SHIP_BANK + 2, UNCOUNTED, UNCOUNTED + 1][..], &costs[..]].concat();
         handover::claimed(records, &[&[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::OWN + 2, handover::KEYS][..], &banks[..]].concat())?;
         self.reset();
         self.shown.import(handover::SHOWN, records)?;
@@ -2037,6 +2073,7 @@ impl Fold for Losses {
         self.loss_bank.import(LOSS_BANK, records)?;
         self.ship_bank.import(SHIP_BANK, records)?;
         self.costs.import(COST_BANK, records)?;
+        self.uncounted.import(UNCOUNTED, records)?;
         for (key, bytes) in records.iter().filter(|(key, _)| [handover::OWN, handover::OWN + 1, handover::OWN + 2].contains(&handover::part(*key))) {
             self.load(*key, bytes).map_err(unreadable)?;
         }
@@ -2048,7 +2085,7 @@ impl Fold for Losses {
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let shown = self.shown.changed(handover::SHOWN, out);
         let keyed = self.keyed.changed(out);
-        let banks = self.loss_bank.changed(LOSS_BANK, out) & self.ship_bank.changed(SHIP_BANK, out) & self.costs.changed(COST_BANK, out);
+        let banks = self.loss_bank.changed(LOSS_BANK, out) & self.ship_bank.changed(SHIP_BANK, out) & self.costs.changed(COST_BANK, out) & self.uncounted.changed(UNCOUNTED, out);
         if std::mem::take(&mut self.records.reset) {
             self.records.dirty.clear();
             return false;
@@ -2073,16 +2110,17 @@ impl Fold for Losses {
                 out(SHIP_RECORD | u128::from(entry.record), &Self::ship_bytes(pair, listing, entry));
             }
         }
-        self.loss_bank.export_kept(LOSS_BANK, out) && self.ship_bank.export_tally(SHIP_BANK, out) && self.costs.export_kept(COST_BANK, out)
+        self.loss_bank.export_kept(LOSS_BANK, out) && self.ship_bank.export_tally(SHIP_BANK, out) && self.costs.export_kept(COST_BANK, out) && self.uncounted.export_packed(UNCOUNTED, out)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let banks: Vec<u8> = [LOSS_BANK, LOSS_BANK + 1, LOSS_BANK + 2, SHIP_BANK, SHIP_BANK + 1, SHIP_BANK + 2].into_iter().chain(COST_BANK..COST_BANK + DesignCosts::PARTS).collect();
+        let banks: Vec<u8> = [LOSS_BANK, LOSS_BANK + 1, LOSS_BANK + 2, SHIP_BANK, SHIP_BANK + 1, SHIP_BANK + 2, UNCOUNTED, UNCOUNTED + 1].into_iter().chain(COST_BANK..COST_BANK + DesignCosts::PARTS).collect();
         handover::claimed(records, &[&[handover::OWN, handover::OWN + 1, handover::OWN + 2][..], &banks[..]].concat())?;
         self.reset();
         self.loss_bank.import_kept(LOSS_BANK, records)?;
         self.ship_bank.import_tally(SHIP_BANK, records)?;
         self.costs.import_kept(COST_BANK, records)?;
+        self.uncounted.import_packed(UNCOUNTED, records)?;
         for (key, bytes) in records.iter().filter(|(key, _)| [handover::OWN, handover::OWN + 1, handover::OWN + 2].contains(&handover::part(*key))) {
             self.load(*key, bytes).map_err(unreadable)?;
         }
@@ -2092,7 +2130,7 @@ impl Fold for Losses {
     }
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        let banks = self.loss_bank.changed_kept(LOSS_BANK, out) & self.ship_bank.changed_tally(SHIP_BANK, out) & self.costs.changed_kept(COST_BANK, out);
+        let banks = self.loss_bank.changed_kept(LOSS_BANK, out) & self.ship_bank.changed_tally(SHIP_BANK, out) & self.costs.changed_kept(COST_BANK, out) & self.uncounted.changed_packed(UNCOUNTED, out);
         if std::mem::take(&mut self.records.reset) {
             self.records.dirty.clear();
             return false;

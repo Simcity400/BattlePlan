@@ -768,7 +768,7 @@ fn section<'a>(t: &'a Map<String, Value>, key: &str) -> Result<(&'a Map<String, 
 
 fn grid(t: &Map<String, Value>) -> Result<Grid, String> {
     let (g, at) = section(t, "grid")?;
-    Ok(Grid { row: size(field(g, "row", &at)?, &format!("{at}.row"))?, gap: size(field(g, "gap", &at)?, &format!("{at}.gap"))? })
+    Ok(Grid { row: size(field(g, "row", &at)?, &format!("{at}.row"))?, gap: size(field(g, "gap", &at)?, &format!("{at}.gap"))?, least: size(field(g, "least", &at)?, &format!("{at}.least"))? })
 }
 
 fn control_density(t: &Map<String, Value>) -> Result<f32, String> {

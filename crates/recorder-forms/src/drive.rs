@@ -61,6 +61,13 @@ impl Folding {
         self.changed_with(&mut put).then_some(changed)
     }
 
+    pub(crate) fn takes_up_load_hour(&self) -> bool {
+        match self {
+            Folding::Chain(fold) => fold.takes_up_load_hour(),
+            Folding::Stream(_) | Folding::Off => false,
+        }
+    }
+
     pub(crate) fn reach(&self) -> Option<u32> {
         match self {
             Folding::Chain(fold) => fold.reach(),
@@ -104,10 +111,10 @@ impl Folding {
         }
     }
 
-    pub(crate) fn joined(&mut self, missed: bool) {
+    pub(crate) fn joined(&mut self, seam: dataset::fold::Seam) {
         match self {
-            Folding::Chain(fold) => fold.joined(missed),
-            Folding::Stream(stream) => stream.joined(missed),
+            Folding::Chain(fold) => fold.joined(seam),
+            Folding::Stream(stream) => stream.joined(seam),
             Folding::Off => {}
         }
     }

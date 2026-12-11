@@ -1,6 +1,6 @@
 use scene_marks::{Area, AreaPaint, BandEdges, BandStyle, ClipId, Color, Key, Node, Point, Reach, Rect, RectStyle, Role, ShapedText, Tween};
 use scene_style::RadiusRole;
-use widget_core::art::{art, flag};
+use widget_core::art::{art_alone, flag, flag_alone};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::states::{Nothing, nothing};
 use widget_core::model::RowKey;
@@ -676,7 +676,7 @@ fn markers(l: &ChartLayout, lane_slot: Key, icons: &[Key], cx: &Ctx<'_>, out: &m
         let Some(icon) = &m.icon else { continue };
         out.b.select_slot(*slot);
         let h = f32::midpoint(st.marker_icon, 0.0);
-        out.owned(ChartTarget::Marker(m.key.clone()), reach, |out| art(out, Key::of(("tc", "marker-icon", m.key.as_str())).child("art"), Rect::new(-h, -h, h, h), icon, cx.radius(RadiusRole::Mark), cx));
+        out.owned(ChartTarget::Marker(m.key.clone()), reach, |out| art_alone(out, Key::of(("tc", "marker-icon", m.key.as_str())).child("art"), Rect::new(-h, -h, h, h), icon, cx.radius(RadiusRole::Mark), cx));
     }
 }
 
@@ -724,7 +724,11 @@ fn who_marks(e: &EndLabel, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let row = (-f32::midpoint(h, 0.0), h);
     if let Some(a) = &e.art {
         let r = Rect::from_size(0.0, (-f32::midpoint(b.flag_h, 0.0)).round(), b.flag_w, b.flag_h);
-        flag(out, k.child("art"), r, a, cx);
+        if e.name.is_some() {
+            flag(out, k.child("art"), r, a, cx);
+        } else {
+            flag_alone(out, k.child("art"), r, a, cx);
+        }
     } else {
         let sw = cx.styles.legend.swatch;
         out.b.rect(k.child("swatch"), Rect::from_size(0.0, (-f32::midpoint(sw, 0.0)).round(), sw, sw), &RectStyle::fill(e.colour).radius(cx.radius(RadiusRole::Mark)));

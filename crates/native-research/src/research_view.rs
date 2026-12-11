@@ -139,7 +139,7 @@ pub(crate) fn live_slots_for(beside: &Beside<'_>, tag: &str) -> (BTreeSet<u32>, 
         if matches!(cells[status_col].text(), Some(TextValue::Known(t)) if t.as_str() == STATUS_RESEARCHING)
             && let Some(val) = cells[progress_col].value()
             && val.measured().is_some()
-            && let Ok(formatted) = format_value(val, &Format::Progress, &FormatOptions::default())
+            && let Ok(formatted) = format_value(val, &Format::RecordedPercent(crate::slots::PROGRESS_GAME_DECIMALS), &FormatOptions::default())
         {
             progress_by_slot.insert(slot_index, formatted.drawn);
         }
@@ -271,7 +271,7 @@ fn saved_days(raw: i64) -> String {
 }
 
 fn progress_text(thousandths: i64) -> TextValue {
-    match Fixed::from_i64(thousandths, 3).ok().and_then(|pct| format_value(&Value::known(pct), &Format::Progress, &FormatOptions::default()).ok()) {
+    match Fixed::from_i64(thousandths, 3).ok().and_then(|pct| format_value(&Value::known(pct), &Format::RecordedPercent(crate::slots::PROGRESS_GAME_DECIMALS), &FormatOptions::default()).ok()) {
         Some(formatted) => known(&formatted.drawn),
         None => TextValue::NotRecorded(reason(PROGRESS_UNREAD)),
     }
@@ -897,7 +897,8 @@ mod tests {
         assert_eq!(fact(&model, coil, READ), Some(format_day(15)), "a reading shows the date it was read, before the run it describes");
         assert!(fact(&model, coil_later, PROGRESS).is_some_and(|p| p.ends_with('%')), "the latest reading is the run's progress fact");
         let sub = |m: &TimelineModel, lane: &str| m.lanes.position(&RowKey::from(lane)).and_then(|i| m.lanes.rows()[i].cells[widget_models::timeline::L::Sub.at()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()));
-        let live = format_value(&Value::known(Fixed::from_i64(42_500, 3).unwrap()), &Format::Progress, &FormatOptions::default()).unwrap().drawn;
+        let live = format_value(&Value::known(Fixed::from_i64(42_500, 3).unwrap()), &Format::RecordedPercent(crate::slots::PROGRESS_GAME_DECIMALS), &FormatOptions::default()).unwrap().drawn;
+        assert_eq!(live, "42.5%", "research progress shows the game's one decimal in every research widget");
         assert_eq!(sub(&model, "slot:1"), Some(format!("Coil Lattice \u{b7} {live}")), "a researching slot's second line is the technology and the slots table's own progress");
         assert_eq!(sub(&model, "slot:0").as_deref(), Some(IDLE), "an open slot researching nothing is idle");
         assert_eq!(fact(&model, relay, PROGRESS), None, "a completed run gives no progress");
@@ -955,7 +956,10 @@ mod tests {
         let completed = table.column("completed").unwrap();
         let shown: Vec<String> = (0..table.len())
             .map(|row| match rows.cell(row, completed) {
-                widget_models::table::TableCell::Text(text, _) => text.text().map(|t| t.as_str().to_owned()).unwrap_or_default(),
+                widget_models::table::TableCell::Text(text, note) => {
+                    let text = text.text().map(|t| t.as_str().to_owned()).unwrap_or_default();
+                    note.as_ref().map_or_else(|| text.clone(), |note| format!("{text} \u{b7} {}", note.as_str()))
+                }
                 other => format!("{other:?}"),
             })
             .collect();

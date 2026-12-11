@@ -12,7 +12,7 @@ const READS: &[Read] = &[Read { dataset: &INVENTORY, params: &[] }];
 const LOOK: TableLook = TableLook {
     who: "Seller",
     countries: false,
-    shown: &[Shown::Who { name: "equipment", art: "equipment-art" }, Shown::Figure("amount"), Shown::Text("level")],
+    shown: &[Shown::Identity(&Shown::Who { name: "equipment", art: "equipment-art" }), Shown::Figure("amount"), Shown::Text("level")],
     sort: Some(("amount", Direction::Descending)),
     ranked: false,
     absent: "This listing was not recorded at this hour",
@@ -20,6 +20,8 @@ const LOOK: TableLook = TableLook {
     empty: "No Equipment On The Market",
     hints: &[],
     noun: Some(("Listing", "Listings")),
+    words: &[],
+    why: None,
 };
 
 pub const LINK: Link = Link { detail: crate::market::DETAIL, subject: Subject::Key(|key| Some(format!("{}{key}", crate::market::INVENTORY_SUBJECT))) };

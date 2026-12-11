@@ -13,6 +13,7 @@ use timeline::Span;
 use views::{Beside, Family, OptionValue, Program};
 use widget_models::bars::{Form, col as bars_col};
 use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::date::format_day;
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 const KRR_ID: u32 = 100;
@@ -246,6 +247,25 @@ fn bombing_damage_view_projects_butterfly_ranked_by_the_chosen_side_without_rati
     assert_eq!(ranked(&every), ["MNN#1", "QRR#3", "KRR#0", "PQQ#2"], "without a top every country is listed, the one with neither side last");
     let pinned = project(&followed, &bounded, &pop_bounded, &Beside::NONE, 0).unwrap();
     assert!(matches!(bar_cell(&pinned, "PQQ#2", bars_col::LEFT), Cell::Value(Value::Partial { bound: Bound::AtLeast, .. })), "the pinned row keeps its lower bound, never an exact zero");
+    let nothing = |value: Value| {
+        let t = &bounded.table;
+        let (taken, dealt) = (t.column(TAKEN_COL.key).unwrap(), t.column(DEALT_COL.key).unwrap());
+        let mut table = widget_data::model::Table::new(t.columns().to_vec());
+        for row in t.rows() {
+            let mut cells = row.cells.to_vec();
+            (cells[taken], cells[dealt]) = (Cell::Value(value.clone()), Cell::Value(value.clone()));
+            table.push(row.key.clone(), cells).unwrap();
+        }
+        let state = State::new(table);
+        let model = project(&followed, &state, &dataset::rows::population(&state), &Beside::NONE, 0).unwrap();
+        (bar_keys(&model).len(), model.spec.0.empty.clone().map(|e| (e.label().to_owned(), e.why().map(str::to_owned))))
+    };
+    assert_eq!(nothing(Value::Zero), (0, Some(("No Country Above Zero".to_owned(), None))), "with no country holding a place, the followed one included, the top says so rather than listing a lone zero");
+    assert_eq!(
+        nothing(Value::partial(Fixed::ZERO, dataset::rows::reason(native_air::bombing::MISSED_HOURS), Bound::AtLeast)),
+        (0, Some(("Nothing Seen".to_owned(), Some(native_air::bombing::MISSED_HOURS.to_owned())))),
+        "when every total is at least nothing the top says what is known, with the reason, never that no country is above zero"
+    );
 
     let h3 = &by_hour[&3];
     let pop3 = dataset::rows::population(h3);
@@ -290,12 +310,88 @@ fn loaded_totals(load: Load) -> Campaign {
 fn bombing_totals_carry_across_a_load() {
     let instance = BOMBING_TOTALS.instance(BOMBING_TOTALS.defaults());
     let taken = |state: &State| state.table.cell(state.table.position(&RowKey::from("KRR#0")).expect("the country's row"), state.table.column(TAKEN_COL.key).unwrap()).clone();
-    let at_least = |raw: i128| Cell::Value(Value::partial(Fixed::new(raw, 7).unwrap(), dataset::rows::reason(native_air::bombing::MISSED_HOURS), Bound::AtLeast));
+    let at_least = |raw: i128, why: &str| Cell::Value(Value::partial(Fixed::new(raw, 7).unwrap(), dataset::rows::reason(why), Bound::AtLeast));
     let carried = states(&loaded_totals(Load::Whole), Registration::Chain(&bombing_totals::DATASET), &instance);
     assert_eq!([4, 9].map(|hour| taken(&carried[&hour])), [Cell::Value(Value::known(Fixed::new(50_000_000, 7).unwrap())), Cell::Value(Value::known(Fixed::new(100_000_000, 7).unwrap()))], "the recorder counts bombing again from zero after a load, and the branch's damage so far is carried on");
     let missed = states(&loaded_totals(Load::Missed), Registration::Chain(&bombing_totals::DATASET), &instance);
-    assert_eq!(taken(&missed[&9]), at_least(90_000_000), "hours missed at the load make the carried damage a lower bound");
+    let unread = format!("May miss anything in an hour not recorded on {}", format_day(4));
+    assert_eq!(taken(&missed[&9]), at_least(90_000_000, &unread), "hours missed at the load make the carried damage a lower bound that names them");
     let partial = states(&loaded_totals(Load::PartialFirstHour), Registration::Chain(&bombing_totals::DATASET), &instance);
     assert_eq!(taken(&partial[&4]), Cell::Value(Value::known(Fixed::new(50_000_000, 7).unwrap())), "before the load every event was read");
-    assert_eq!([5, 9].map(|hour| taken(&partial[&hour])), [at_least(60_000_000), at_least(100_000_000)], "the events of a partial interval after a load are not all recorded, so the totals from it on are lower bounds, as in air.bombing");
+    let in_part = format!("May miss anything in an hour read only in part on {}", format_day(5));
+    assert_eq!([5, 9].map(|hour| taken(&partial[&hour])), [at_least(60_000_000, &in_part), at_least(100_000_000, &in_part)], "a run that starts an hour after its parent's last read misses that hour's update, so the totals from it on are lower bounds naming it, as in air.bombing");
+}
+
+#[test]
+fn bombing_totals_after_a_load_at_the_parents_last_hour_say_they_may_miss_what_was_done_while_the_game_was_paused() {
+    let recorded = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |synthetic, run, ordinal| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID)]);
+        snapshot(synthetic, TableId::BombingTotals, &[bombing_row(0, KRR_ID, BuildingBombingDamageCause::AirMission, 0, (i64::from(ordinal) + i64::from(run == 0)) * 10_000_000)]);
+        if run == 1 && ordinal == 0 {
+            synthetic.unavailable_unwritten(&[TableId::BuildingBombingDamage], b"event ledger first/branch/recovery interval is partial").unwrap();
+        } else {
+            snapshot::<BuildingBombingDamageRow>(synthetic, TableId::BuildingBombingDamage, &[]);
+        }
+    });
+    let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 4), (1, 4, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() };
+    let instance = BOMBING_TOTALS.instance(BOMBING_TOTALS.defaults());
+    let reg = &bombing_totals::DATASET;
+    let mut fold = (reg.open)(&instance, &campaign.facts);
+    let mut cursor = campaign.recording.cursor(0, reg.inputs);
+    for hour in 0..=3 {
+        fold.hour(&cursor.at(hour, hour == 0));
+        fold.take(&mut Vec::new());
+    }
+    let mut records = Vec::new();
+    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))), "the recorder hands the run the parent's state of the hour before the join");
+    let mut next = (reg.open)(&instance, &campaign.facts);
+    next.import(&records).expect("the new run's fold takes the hand-over");
+    next.joined(dataset::fold::Seam { last: 4, first: 4, handed: 3 });
+    let mut cursor = campaign.recording.cursor(1, reg.inputs);
+    for hour in 4..=9 {
+        next.hour(&cursor.at(hour, hour == 4));
+        next.take(&mut Vec::new());
+    }
+    let paused = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", format_day(4));
+    let state = next.shown();
+    let taken = state.table.cell(state.table.position(&RowKey::from("KRR#0")).expect("the country's row"), state.table.column(TAKEN_COL.key).unwrap());
+    assert_eq!(taken, &Cell::Value(Value::partial(Fixed::new(90_000_000, 7).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)), "handed the parent's state of the hour before, the run loses the hour of the load, and the bound names that hour, the pause there and its date");
+}
+
+#[test]
+fn bombing_totals_handed_the_parents_reading_of_the_load_hour_count_it_and_may_miss_only_the_pause() {
+    let recorded = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |synthetic, run, ordinal| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID)]);
+        snapshot(synthetic, TableId::BombingTotals, &[bombing_row(0, KRR_ID, BuildingBombingDamageCause::AirMission, 0, (i64::from(ordinal) + i64::from(run == 0)) * 10_000_000)]);
+        if run == 1 && ordinal == 0 {
+            synthetic.unavailable_unwritten(&[TableId::BuildingBombingDamage], b"event ledger first/branch/recovery interval is partial").unwrap();
+        } else {
+            snapshot::<BuildingBombingDamageRow>(synthetic, TableId::BuildingBombingDamage, &[]);
+        }
+    });
+    let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 4), (1, 4, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() };
+    let instance = BOMBING_TOTALS.instance(BOMBING_TOTALS.defaults());
+    let reg = &bombing_totals::DATASET;
+    let mut fold = (reg.open)(&instance, &campaign.facts);
+    let mut cursor = campaign.recording.cursor(0, reg.inputs);
+    for hour in 0..=4 {
+        fold.hour(&cursor.at(hour, hour == 0));
+        fold.take(&mut Vec::new());
+    }
+    let mut records = Vec::new();
+    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))), "the recorder hands the run the parent's reading of the hour of the load");
+    let mut next = (reg.open)(&instance, &campaign.facts);
+    next.import(&records).expect("the new run's fold takes the hand-over");
+    next.joined(dataset::fold::Seam { last: 4, first: 4, handed: 4 });
+    let mut cursor = campaign.recording.cursor(1, reg.inputs);
+    for hour in 4..=9 {
+        next.hour(&cursor.at(hour, hour == 4));
+        next.take(&mut Vec::new());
+    }
+    let paused = format!("May miss anything done while the game was paused at the load on {}", format_day(4));
+    let state = next.shown();
+    let taken = state.table.cell(state.table.position(&RowKey::from("KRR#0")).expect("the country's row"), state.table.column(TAKEN_COL.key).unwrap());
+    assert_eq!(taken, &Cell::Value(Value::partial(Fixed::new(100_000_000, 7).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)), "handed the parent's reading of the hour of the load, the run counts it as an unbroken run would, and the bound names only the pause");
 }

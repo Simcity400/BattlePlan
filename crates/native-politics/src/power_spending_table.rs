@@ -14,6 +14,7 @@ const POLITICAL_READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("
 const COMMAND_READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Fixed("command"))] }];
 const NOT_PARTS: &str = "The dataset is not a power spending table";
 const NO_SHARE_WHOLE: &str = "No share where the whole is not known";
+const NOTHING_SPENT: &str = "Nothing was spent, so there is no share to take";
 const SHARE_OF_COUNTED: &str = "A share of the spending counted, not of all spending";
 const CHILD_SHARE: &str = "A share is shown for each category";
 const DATE_NOT_RECORDED: &str = "Date not recorded";
@@ -100,7 +101,7 @@ fn rescale(f: Fixed, scale: u8) -> Option<i128> {
 fn share_of(part: &Value, whole: &Value) -> Value {
     match whole {
         Value::NotRecorded(why) | Value::NotApplicable(why) | Value::Pending(why) => return Value::NotRecorded(why.clone()),
-        Value::Zero => return Value::NotRecorded(reason(NO_SHARE_WHOLE)),
+        Value::Zero => return Value::NotApplicable(reason(NOTHING_SPENT)),
         Value::Known(_) | Value::Partial { .. } => {}
     }
     let Some(w) = whole.measured().filter(|f| f.units() > 0) else {
@@ -124,9 +125,10 @@ fn share_of(part: &Value, whole: &Value) -> Value {
     };
     let tenths = (pu.saturating_mul(1_000).saturating_add(wu / 2)) / wu;
     let Ok(share) = Fixed::new(tenths, 1) else { return Value::NotRecorded(reason(NO_SHARE_WHOLE)) };
-    match whole.reason().or_else(|| part.reason()) {
-        Some(why) => Value::partial(share, reason(&format!("{SHARE_OF_COUNTED}: {}", why.as_str())), Bound::Partial),
-        None => Value::known(share),
+    if whole.reason().or_else(|| part.reason()).is_some() {
+        Value::partial(share, reason(SHARE_OF_COUNTED), Bound::Partial)
+    } else {
+        Value::known(share)
     }
 }
 
@@ -312,3 +314,14 @@ pub static COMMAND: View = View {
     choose: Some(Choose { option: COUNTRY.name, prompt: COMMAND_SPEC.choose }),
     program: Program::Stamped(views::Stamped::Table(command_table)),
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_share_of_a_whole_known_to_be_nothing_does_not_apply() {
+        assert!(matches!(share_of(&Value::Zero, &Value::Zero), Value::NotApplicable(why) if why.as_str() == NOTHING_SPENT), "no spending at all leaves no share to take, which is not a reading missed");
+        assert!(matches!(share_of(&Value::Zero, &Value::NotRecorded(reason("Spending was not recorded at this hour"))), Value::NotRecorded(_)), "a whole not recorded leaves the share not recorded");
+    }
+}

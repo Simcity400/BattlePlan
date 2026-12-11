@@ -1139,7 +1139,7 @@ struct HandedOver {
     at: Option<i32>,
     ledger: BTreeMap<u128, Vec<u8>>,
     hour: i32,
-    pending_join: Option<bool>,
+    pending_join: Option<dataset::fold::Seam>,
 }
 
 impl Fold for HandedOver {
@@ -1150,8 +1150,8 @@ impl Fold for HandedOver {
             self.inner = (losses::DATASET.open)(&self.instance, &self.facts);
             self.inner.import(&records).unwrap_or_else(|why| panic!("hour {}: {why}", at.hour));
         }
-        if let Some(missed) = self.pending_join.take() {
-            self.inner.joined(missed);
+        if let Some(seam) = self.pending_join.take() {
+            self.inner.joined(seam);
         }
         self.hour = at.hour;
         self.inner.hour(at);
@@ -1162,8 +1162,13 @@ impl Fold for HandedOver {
         self.inner.gap(why);
     }
 
-    fn joined(&mut self, missed: bool) {
-        self.pending_join = Some(missed);
+    fn gap_at(&mut self, hour: i32, why: &str) {
+        self.pending_join = None;
+        self.inner.gap_at(hour, why);
+    }
+
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.pending_join = Some(seam);
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
@@ -1562,10 +1567,15 @@ fn production_losses_number_ship_listings_first_read_in_one_hour_by_their_record
 }
 
 fn loaded_losses(missed: bool) -> Campaign {
+    loaded_losses_from(missed, 5)
+}
+
+fn loaded_losses_from(missed: bool, load: i32) -> Campaign {
     let rifle = variant_handle(11);
     let ship = variant_handle(14);
-    let recording = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |synthetic, run, ordinal| {
-        let from = if run == 0 { 0 } else { 5 };
+    let paused = load == 4;
+    let recording = dataset::testing::recording_runs(&[(0, 5), (load, u32::try_from(10 - load).unwrap())], |synthetic, run, ordinal| {
+        let from = if run == 0 { 0 } else { load };
         let hour = from + i32::try_from(ordinal).unwrap();
         snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KQA".to_vec() }]);
         snapshot(synthetic, TableId::TagHolders, &[holder("KQA", 0, 0, KQA)]);
@@ -1582,7 +1592,7 @@ fn loaded_losses(missed: bool) -> Campaign {
             country: KQA,
             source: EquipmentLossTotalRow::DESTRUCTION + EquipmentDestructionCause::LandCombat as u8,
             variant: Some(11),
-            total: Recorded::Value((i64::from(ordinal) + 1) * 1_000_000),
+            total: Recorded::Value((i64::from(ordinal) + i64::from(!(paused && run == 1))) * 1_000_000),
             incomplete_from: None,
             freed: Recorded::Value(0),
         };
@@ -1590,12 +1600,13 @@ fn loaded_losses(missed: bool) -> Campaign {
         let made = i64::from(ordinal) + 1;
         let cost = if run == 0 { 2_000_000 } else { 4_000_000 };
         snapshot(synthetic, TableId::ProductionTotals, &[ProductionTotalRow { country: KQA, variant: rifle, purpose: PURPOSE_NEW, units: 10 * made, spent: Recorded::Value(cost * made), ..ProductionTotalRow::default() }]);
+        let partial = paused && ordinal == 0;
         let counting = EquipmentLossCoverageRow {
             slot: EquipmentLossCoverageRow::RUN,
             country: EquipmentLossCoverageRow::RUN,
-            counted_from: Recorded::Value(Some(from)),
+            counted_from: Recorded::Value(Some(if paused { from + 1 } else { from })),
             withheld_from: Recorded::Value(None),
-            drain_state: Recorded::Value(EquipmentLossCoverageRow::DRAIN_STATE_COMPLETE),
+            drain_state: Recorded::Value(if partial { EquipmentLossCoverageRow::DRAIN_STATE_PARTIAL_INTERVAL } else { EquipmentLossCoverageRow::DRAIN_STATE_COMPLETE }),
             unread: Recorded::Value(0),
             ..Default::default()
         };
@@ -1607,7 +1618,63 @@ fn loaded_losses(missed: bool) -> Campaign {
         snapshot(synthetic, TableId::ShipLosses, &sunk);
     });
     let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true }))), ..Facts::default() };
-    Campaign { recording, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, 5, 9)], span: Span::new(0, 9).unwrap(), facts, witnessed: BTreeMap::new() }
+    Campaign { recording, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, load, 9)], span: Span::new(0, 9).unwrap(), facts, witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn equipment_losses_after_a_load_at_the_parents_last_hour_say_they_may_miss_what_was_done_while_the_game_was_paused() {
+    let campaign = loaded_losses_from(false, 4);
+    let instance = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
+    let reg = &losses::DATASET;
+    let mut fold = (reg.open)(&instance, &campaign.facts);
+    let mut cursor = campaign.recording.cursor(0, reg.inputs);
+    for hour in 0..=3 {
+        fold.hour(&cursor.at(hour, hour == 0));
+        fold.take(&mut Vec::new());
+    }
+    let mut records = Vec::new();
+    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))), "the recorder hands the run the parent's state of the hour before the join");
+    let mut next = (reg.open)(&instance, &campaign.facts);
+    next.import(&records).expect("the new run's fold takes the hand-over");
+    next.joined(dataset::fold::Seam { last: 4, first: 4, handed: 3 });
+    let mut cursor = campaign.recording.cursor(1, reg.inputs);
+    for hour in 4..=9 {
+        next.hour(&cursor.at(hour, hour == 4));
+        next.take(&mut Vec::new());
+    }
+    let paused = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", widget_data::date::format_day(4));
+    let state = next.shown();
+    let whole = state.table.cell(state.table.position(&RowKey::new("KQA#0")).expect("the country's row"), state.table.column(dataset::parts::VALUE).unwrap()).value().cloned().unwrap();
+    let both = format!("{paused}; May miss anything in an hour read only in part on {}", widget_data::date::format_day(0));
+    assert!(matches!(&whole, Value::Partial { reason, .. } if reason.as_str() == both), "the drain the collector could not count at the load and at the attach before it are both named, though each run's coverage starts again: {whole:?}");
+}
+
+#[test]
+fn equipment_losses_handed_the_parents_reading_of_the_load_hour_count_it_and_may_miss_only_the_pause() {
+    let campaign = loaded_losses_from(false, 4);
+    let instance = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
+    let reg = &losses::DATASET;
+    let mut fold = (reg.open)(&instance, &campaign.facts);
+    let mut cursor = campaign.recording.cursor(0, reg.inputs);
+    for hour in 0..=4 {
+        fold.hour(&cursor.at(hour, hour == 0));
+        fold.take(&mut Vec::new());
+    }
+    let mut records = Vec::new();
+    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))), "the recorder hands the run the parent's reading of the hour of the load");
+    let mut next = (reg.open)(&instance, &campaign.facts);
+    next.import(&records).expect("the new run's fold takes the hand-over");
+    next.joined(dataset::fold::Seam { last: 4, first: 4, handed: 4 });
+    let mut cursor = campaign.recording.cursor(1, reg.inputs);
+    for hour in 4..=9 {
+        next.hour(&cursor.at(hour, hour == 4));
+        next.take(&mut Vec::new());
+    }
+    let paused = format!("May miss anything done while the game was paused at the load on {}", widget_data::date::format_day(4));
+    let state = next.shown();
+    let whole = state.table.cell(state.table.position(&RowKey::new("KQA#0")).expect("the country's row"), state.table.column(dataset::parts::VALUE).unwrap()).value().cloned().unwrap();
+    let both = format!("{paused}; May miss anything in an hour read only in part on {}", widget_data::date::format_day(0));
+    assert!(matches!(&whole, Value::Partial { reason, .. } if reason.as_str() == both), "the drain the collector could not count at the load and at the attach before it are both named, though each run's coverage starts again: {whole:?}");
 }
 
 #[test]
@@ -1619,7 +1686,8 @@ fn equipment_losses_carry_across_a_load() {
 
     let missed = dataset_fixtures::states(&loaded_losses(true), Registration::Chain(&losses::DATASET), &instance);
     let at_least = whole(&missed[&9]);
-    assert!(matches!(&at_least, Value::Partial { value, bound: Bound::AtLeast, reason } if *value == Fixed::new(9_200_000, 5).unwrap() && reason.as_str() == losses::MISSED_HOURS), "hours missed at the load make the carried losses a lower bound: {at_least:?}");
+    let unread = format!("May miss anything in an hour not recorded on {}", widget_data::date::format_day(4));
+    assert!(matches!(&at_least, Value::Partial { value, bound: Bound::AtLeast, reason } if *value == Fixed::new(9_200_000, 5).unwrap() && reason.as_str() == unread), "hours missed at the load make the carried losses a lower bound that names them: {at_least:?}");
 
     let rifles = |state: &State| state.table.cell(state.table.position(&RowKey::new("KQA#0/destruction-land_combat/t41/v11")).expect("the rifle row"), state.table.column(losses::IC.key).unwrap()).value().cloned().unwrap();
     assert_eq!(rifles(&carried[&9]), Value::known(Fixed::new(30_000_000, 5).unwrap()), "the recorder counts production again from zero after a load; 100 rifles lost are priced at the 300 IC the branch spent on 100, not at this run's 4 IC each");

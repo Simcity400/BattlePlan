@@ -544,6 +544,11 @@ impl MatrixBuilder {
         self
     }
 
+    pub fn empty_state(&mut self, empty: widget_data::body::Empty) -> &mut Self {
+        self.spec.empty = Some(empty);
+        self
+    }
+
     pub fn column(&mut self, key: &str, head: Head) -> &mut Self {
         if self.columns.push(RowKey::from(key), head_cells(&head)).is_err() {
             self.fail(Refusal::new(DUPLICATE_KEY).column(key));

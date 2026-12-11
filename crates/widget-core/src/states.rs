@@ -196,16 +196,18 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     let gap = matches!(body, Body::NotRecorded { span: Some(_), .. });
     let strong = failed || matches!(body, Body::Choose { .. } | Body::Blocked { block: crate::body::Block::Choose | crate::body::Block::Gone, .. });
 
+    let kit = &cx.styles.chrome;
     let pad = cx.space(SpaceRole::Lg);
-    let width = f.state_max_width.min(rect.width() - pad - pad).max(0.0);
+    let page = rect.width() >= f.fit_tile_width * f.state_page_ratio && rect.height() >= f.fit_tile_height * f.state_page_ratio;
+    let title_role = if page { kit.empty_title_font } else if strong { TypeRole::BodyStrong } else { TypeRole::Body };
+    let line = cx.ty(TypeRole::Body).line_height;
+    let title_line = cx.ty(title_role).line_height.max(line);
+    let width = (f.state_max_width * title_line / line).min(rect.width() - pad - pad).max(0.0);
     let gap_line = f.state_line_gap;
-    let title_role = if strong { TypeRole::BodyStrong } else { TypeRole::Body };
     let title_ink = if strong { f.state_title_ink } else { f.state_quiet_title_ink };
     let titles: Vec<ShapedText> = text.title.as_deref().map(|t| cx.wrap(t, title_role, width)).unwrap_or_default();
     let details: Vec<ShapedText> = text.detail.as_deref().map(|t| cx.wrap(t, TypeRole::Body, width)).unwrap_or_default();
-    let line = cx.ty(TypeRole::Body).line_height;
     let whys: Vec<ShapedText> = text.why.as_deref().map(|t| cx.wrap(t, TypeRole::Body, width)).unwrap_or_default();
-    let kit = &cx.styles.chrome;
     let (btn_pad, btn_gap, btn_h) = (kit.button_small_pad_x, kit.button_gap, kit.button_small_height);
     let buttons: Vec<(ShapedText, f32)> = text
         .actions
@@ -219,7 +221,7 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     let row_w = buttons.iter().map(|(_, w)| w).sum::<f32>() + buttons.len().saturating_sub(1) as f32 * btn_gap;
 
     let disc = if failed { f.state_icon_disc + gap_line + gap_line } else if loading { f.busy_dot_size + gap_line } else { 0.0 };
-    let lines = (titles.len() + details.len()) as f32 * line + if details.is_empty() || titles.is_empty() { 0.0 } else { gap_line };
+    let lines = titles.len() as f32 * title_line + details.len() as f32 * line + if details.is_empty() || titles.is_empty() { 0.0 } else { gap_line };
     let actions = if buttons.is_empty() { 0.0 } else { cx.space(SpaceRole::Md) + btn_h };
     let said = disc + lines + actions;
     let why_h = whys.len() as f32 * line + if titles.is_empty() && details.is_empty() { 0.0 } else { gap_line };
@@ -246,9 +248,9 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     let mut spoken = Vec::new();
     let block_top = y;
     for (i, t) in titles.iter().enumerate() {
-        let at = Point::new((cxm - f32::midpoint(t.width, 0.0)).round(), baseline(y, line, t));
+        let at = Point::new((cxm - f32::midpoint(t.width, 0.0)).round(), baseline(y, title_line, t));
         out.b.text(Key::of(("state", "title", i)), at, t, cx.ink(title_ink));
-        y += line;
+        y += title_line;
     }
     spoken.extend(text.title.clone());
     spoken.extend(text.detail.clone());
@@ -265,7 +267,9 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     }
     if let Some(why) = text.why.as_deref() {
         spoken.push(why.to_owned());
-        let widest = titles.iter().chain(&details).chain(&whys).map(|t| t.width).fold(0.0, f32::max);
+    }
+    if let Some(why) = text.why.as_deref().filter(|why| whys.is_empty() && text.detail.as_deref() != Some(*why)) {
+        let widest = titles.iter().chain(&details).map(|t| t.width).fold(0.0, f32::max);
         let said = Rect::new(cxm - f32::midpoint(widest, 0.0), block_top, cxm + f32::midpoint(widest, 0.0), y.max(block_top + line));
         out.hit_note(Arc::from(why), said.centred(said.width().max(f.hit_target), said.height().max(f.hit_target)));
     }

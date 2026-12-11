@@ -198,7 +198,7 @@ impl Family for HeatLanes {
     }
 }
 
-fn value_at(model: &LanesModel, runs: &[&Run], hour: i32, label: &str) -> TipValue {
+fn value_at(model: &LanesModel, series: &widget_core::series::Dealt<Arc<str>>, runs: &[&Run], hour: i32, label: &str) -> TipValue {
     if let Some(g) = facts::gap_at(model, hour) {
         return if g.kind.gives_reason() { TipValue::Text(format!("{}. {}", g.kind.label(), g.reason.as_str())) } else { TipValue::NotRecorded(g.reason.clone()) };
     }
@@ -207,7 +207,7 @@ fn value_at(model: &LanesModel, runs: &[&Run], hour: i32, label: &str) -> TipVal
             let t = facts::tile(model, &run.tile);
             match &t.said {
                 facts::Said::Figure(f) if facts::idle(f.value()) => TipValue::Text(facts::IDLE.to_owned()),
-                _ => t.tips(label).into_iter().next().map_or(TipValue::Text(t.printed()), |row| row.value),
+                _ => t.tips(label, series).into_iter().next().map_or(TipValue::Text(t.printed()), |row| row.value),
             }
         }
         None => TipValue::Text(facts::IDLE.to_owned()),
@@ -243,7 +243,7 @@ fn crosshair(model: &LanesModel, layout: &LanesLayout, pointed: Option<&RowKey>,
         .map(|p| {
             let (i, key) = (p.index, &p.key);
             let runs: Vec<&Run> = layout.index.runs(model, key).collect();
-            let value = value_at(model, &runs, hour, label);
+            let value = value_at(model, &layout.series, &runs, hour, label);
             let active = !matches!(&value, TipValue::Text(t) if t == facts::IDLE) && facts::gap_at(model, hour).is_none();
             let value = scored(value, layout.scores.score_at(model, key, hour).filter(|_| active));
             let row = TipRow::new(facts::lane_name(model, i).drawn, value);
@@ -277,7 +277,7 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
     let mut rows = match target {
         LaneTarget::Run(_, start) => {
             let run = runs.iter().find(|r| r.start == *start)?;
-            let mut rows = facts::tile(model, &run.tile).tips(label);
+            let mut rows = facts::tile(model, &run.tile).tips(label, &layout.series);
             rows.push(facts::when(run.start, run.last(model.hour)));
             rows
         }
@@ -288,7 +288,7 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
                 None => vec![TipRow::new(label, TipValue::Text(facts::IDLE.to_owned())), facts::when(a, b)],
             }
         }
-        LaneTarget::Lane(_) | LaneTarget::Readout(_) => vec![TipRow::new(label, value_at(model, &runs, model.hour, label))],
+        LaneTarget::Lane(_) | LaneTarget::Readout(_) => vec![TipRow::new(label, value_at(model, &layout.series, &runs, model.hour, label))],
         LaneTarget::Remove(_) | LaneTarget::Add | LaneTarget::Legend(_) => return None,
     };
     if let Some(TextValue::Pending(reason)) = model.lanes.column(col::NAME).and_then(|c| model.lanes.get(i, c)).and_then(Cell::text) {

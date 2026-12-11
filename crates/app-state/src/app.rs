@@ -330,7 +330,7 @@ impl App {
             game_keys: crate::keys::GameKeys::default(),
             keys_from: crate::keys::Overrides::new(),
             details: Details::default(),
-            width: crate::layout::BREAKPOINTS[0].0,
+            width: 1280,
             room: [0, 0],
             timeline_span: None,
             headers: BTreeMap::new(),
@@ -690,11 +690,14 @@ impl App {
     }
 
     pub fn arrangement(&self) -> crate::layout::Arrangement {
-        crate::layout::arranged(self.pages.placements(), self.width, self.grid)
+        self.arranged(self.pages.placements())
     }
 
-    pub fn narrow(&self) -> bool {
-        crate::layout::narrow(self.width)
+    pub fn arranged(&self, placements: &[crate::layout::Placement]) -> crate::layout::Arrangement {
+        match self.pages.edit(self.pages.shown()) {
+            crate::pages::Edit::Editing { .. } => crate::layout::drawn(placements, self.width, self.grid),
+            crate::pages::Edit::Viewing => crate::layout::arranged(placements, self.width, self.grid),
+        }
     }
 
     pub fn room(&self) -> [u32; 2] {
@@ -1190,7 +1193,6 @@ impl App {
             }
             AppEvent::Details(event) => self.detailed(event),
             AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::CommitAll) => Outcome::Ignored(Ignored::NotNow),
-            AppEvent::Pages(PagesEvent::Edit | PagesEvent::Move(..) | PagesEvent::Resize(..)) if self.narrow() => Outcome::refuse(crate::layout::WIDEN_TO_EDIT),
             AppEvent::Pages(event) => {
                 let restores = matches!(event, PagesEvent::Edit | PagesEvent::Picker | PagesEvent::Add(_) | PagesEvent::AddPreset(_) | PagesEvent::AddRooted { .. });
                 let page = self.pages.shown().clone();

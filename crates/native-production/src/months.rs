@@ -1059,8 +1059,8 @@ impl Stream for Months {
         self.out.import(handover::SERIES, records)
     }
 
-    fn joined(&mut self, missed: bool) {
-        self.counting.joined(missed);
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.counting.joined(seam.missed());
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

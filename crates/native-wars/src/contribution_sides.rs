@@ -15,6 +15,7 @@ use crate::contributions::{
 };
 use crate::war_choice::{self, MemberRow, NO_SHARE, UNREAD, WAR_OPTION, as_of_text, data_paint, partial_reason, select_war, share_value};
 
+const NOT_SUMMED: &str = "Not Summed";
 pub const PARTICIPATION_IS_A_SHARE: &str = "Participation is already each country's share of its side";
 
 struct SideMeasure {
@@ -73,7 +74,7 @@ fn title_of(war_label: Option<&TextValue>, as_of: Option<&str>) -> Option<String
 pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let war = match select_war(options, state, beside, hour)? {
         views::Followed::Row(war) => war,
-        views::Followed::Absent(why) => return Err(views::choices::not_here(&crate::war_choice::WAR_OPTION, &why)),
+        views::Followed::Absent(why) => return Err(views::choices::not_here(&crate::war_choice::WAR_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
     };
     let specs = measure_specs();
     let mut computed: Vec<([MeasureSide<usize>; 2], Option<String>)> = Vec::with_capacity(specs.len());
@@ -113,8 +114,8 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
     let country_col = b.who("country", "Country").pinned().priority(0).id();
     let mut cols: Vec<widget_models::table::Col<kind::Figure>> = Vec::with_capacity(specs.len());
     for (at, spec) in specs.iter().enumerate() {
-        let col = b.figure_as(spec.key, spec.label, Format::Share, widget_models::table::Kind::Share).hint(spec.hint).priority((at + 1) as u16).id();
-        cols.push(col);
+        let col = b.figure_as(spec.key, spec.label, Format::Share, widget_models::table::Kind::Share).hint(spec.hint).priority((at + 1) as u16);
+        cols.push(if spec.column == PARTICIPATION { col.inapplicable(NOT_SUMMED).id() } else { col.id() });
     }
     b.sort(cols[0], Direction::Descending);
 
@@ -156,6 +157,9 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
             let mut row = b.row(&format!("{pos}:{}", member.key.as_str())).pane(pane).detail(crate::contribution_measure::DETAIL, member.key.as_str()).who(country_col, table_who(member)).tips(tips);
             if let Some(title) = member.name.text() {
                 row = row.tip_title(title.as_str());
+            }
+            if let Some(tag) = &member.tag {
+                row = row.country(tag);
             }
             for (m_idx, spec) in specs.iter().enumerate() {
                 let figure = match by_measure[m_idx].get(&idx) {

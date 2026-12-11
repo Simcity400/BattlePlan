@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use scene_style::BreakdownStyle;
 use widget_core::model::{Cell, Paint, RowKey, Table};
+use widget_core::series::{Dealt, SeriesColours};
 use widget_core::value::Reason;
 use widget_core::{Fixed, TextValue, Value};
 
@@ -9,7 +10,7 @@ use crate::breakdown::model::{BreakdownModel, Kind, col};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rules {
-    pub palette: u8,
+    pub colours: usize,
     pub opens: f32,
     pub closes: f32,
     pub small: usize,
@@ -18,9 +19,9 @@ pub struct Rules {
 }
 
 impl Rules {
-    pub fn of(st: &BreakdownStyle) -> Self {
+    pub fn of(st: &BreakdownStyle, tokens: &scene_style::Tokens) -> Self {
         Rules {
-            palette: u8::try_from(st.palette_count).unwrap_or(u8::MAX),
+            colours: SeriesColours::room(tokens),
             opens: st.opens_ratio,
             closes: st.closes_ratio,
             small: st.small_level_count as usize,
@@ -30,7 +31,7 @@ impl Rules {
     }
 
     fn top(self) -> usize {
-        usize::from(self.palette)
+        self.colours
     }
 }
 
@@ -237,41 +238,16 @@ pub struct Memory<'a> {
     pub opened: &'a [RowKey],
 }
 
-pub struct Room {
+pub struct Room<'a> {
     pub sub_rows: usize,
     pub small: bool,
     pub rules: Rules,
+    pub tokens: &'a scene_style::Tokens,
 }
 
-struct Palette {
-    used: Vec<bool>,
-    size: u8,
-}
-
-impl Palette {
-    fn new(size: u8) -> Self {
-        Palette { used: vec![false; usize::from(size)], size }
-    }
-
-    fn take(&mut self, slot: u8) -> u8 {
-        let s = slot % self.size;
-        self.used[usize::from(s)] = true;
-        s
-    }
-
-    fn free(&self, slot: u8) -> bool {
-        !self.used[usize::from(slot % self.size)]
-    }
-
-    fn first(&mut self) -> Option<u8> {
-        let at = self.used.iter().position(|u| !*u)?;
-        let slot = u8::try_from(at).ok()?;
-        Some(self.take(slot))
-    }
-
-    fn left(&self) -> usize {
-        self.used.iter().filter(|u| !**u).count()
-    }
+struct Held {
+    series: Dealt<RowKey>,
+    dealt: Vec<(RowKey, u8)>,
 }
 
 pub struct Resolved {
@@ -346,46 +322,50 @@ fn dealt(t: &Table, i: usize) -> bool {
     !matches!(paint_of(t, i), Some(Paint::Recorded(_) | Paint::Series(_)))
 }
 
-fn colour_of(t: &Table, i: usize, held: &[(RowKey, u8)], palette: u8) -> Colour {
+fn colour_of(t: &Table, i: usize, held: &Held) -> Colour {
     match paint_of(t, i) {
         Some(Paint::Recorded(c)) => Colour::Recorded(c),
-        Some(Paint::Series(n)) => Colour::Slot(n % palette),
-        _ => held.iter().find(|(k, _)| *k == t.rows()[i].key).map_or(Colour::Other, |(_, s)| Colour::Slot(*s)),
+        Some(Paint::Series(_)) => held.series.get(&t.rows()[i].key).flatten().map_or(Colour::Other, Colour::Slot),
+        _ => held.dealt.iter().find(|(k, _)| *k == t.rows()[i].key).map_or(Colour::Other, |(_, s)| Colour::Slot(*s)),
     }
 }
 
-fn reserve(t: &Table, rows: &[usize], palette: &mut Palette) {
-    for &i in rows {
-        if let Some(Paint::Series(n)) = paint_of(t, i) {
-            palette.take(n);
-        }
-    }
+fn reserve(t: &Table, rows: &[usize], book: &mut SeriesColours<'_>, held: &mut Held) {
+    let wanted: Vec<(RowKey, Paint)> = rows
+        .iter()
+        .filter_map(|&i| match paint_of(t, i) {
+            Some(p @ (Paint::Series(_) | Paint::Recorded(_))) if held.series.get(&t.rows()[i].key).is_none() => Some((t.rows()[i].key.clone(), p)),
+            _ => None,
+        })
+        .collect();
+    held.series.extend(book.deal(wanted));
 }
 
-fn remembered(t: &Table, rows: &[usize], memory: &Memory<'_>, palette: &mut Palette, held: &mut Vec<(RowKey, u8)>) {
+fn remembered(t: &Table, rows: &[usize], memory: &Memory<'_>, book: &mut SeriesColours<'_>, held: &mut Held) {
     for &i in rows.iter().filter(|&&i| dealt(t, i)) {
         let key = &t.rows()[i].key;
         if let Some((_, slot)) = memory.colours.iter().find(|(k, _)| k == key)
-            && palette.free(*slot)
+            && let Some(slot) = book.hold(*slot)
         {
-            held.push((key.clone(), palette.take(*slot)));
+            held.dealt.push((key.clone(), slot));
         }
     }
 }
 
-fn fresh(t: &Table, rows: &[usize], palette: &mut Palette, held: &mut Vec<(RowKey, u8)>) {
+fn fresh(t: &Table, rows: &[usize], book: &mut SeriesColours<'_>, held: &mut Held) {
     for &i in rows.iter().filter(|&&i| dealt(t, i)) {
         let key = &t.rows()[i].key;
-        if held.iter().any(|(k, _)| k == key) {
+        if held.dealt.iter().any(|(k, _)| k == key) {
             continue;
         }
-        let slot = palette.first().unwrap_or_else(|| u8::try_from(held.len() % usize::from(palette.size)).unwrap_or(0));
-        held.push((key.clone(), slot));
+        if let Some(slot) = book.first() {
+            held.dealt.push((key.clone(), slot));
+        }
     }
 }
 
-fn unheld(t: &Table, rows: &[usize], held: &[(RowKey, u8)]) -> usize {
-    rows.iter().filter(|&&i| dealt(t, i) && !held.iter().any(|(k, _)| *k == t.rows()[i].key)).count()
+fn unheld(t: &Table, rows: &[usize], held: &Held) -> usize {
+    rows.iter().filter(|&&i| dealt(t, i) && !held.dealt.iter().any(|(k, _)| *k == t.rows()[i].key)).count()
 }
 
 fn row_shown(m: &BreakdownModel, tree: &Tree, i: usize, base: Option<f64>, colour: Colour) -> Shown {
@@ -467,7 +447,7 @@ fn unaccounted(whole: &Value, parts: &[Value], base: Option<f64>, parent: Option
     })
 }
 
-fn own_parts(m: &BreakdownModel, tree: &Tree, of: &Shown, level_base: Option<f64>, cut: &Split, held: Option<&[(RowKey, u8)]>, rules: Rules) -> Vec<Shown> {
+fn own_parts(m: &BreakdownModel, tree: &Tree, of: &Shown, level_base: Option<f64>, cut: &Split, held: Option<&Held>, rules: Rules) -> Vec<Shown> {
     let t = &m.rows;
     let Some(i) = of.row else { return Vec::new() };
     if tree.kids[i].is_empty() {
@@ -477,7 +457,7 @@ fn own_parts(m: &BreakdownModel, tree: &Tree, of: &Shown, level_base: Option<f64
     let base = level_base.or(parent);
     let mut out = Vec::with_capacity(cut.shown.len() + usize::from(!cut.other.is_empty()) + cut.rest.len());
     for (n, &k) in cut.shown.iter().enumerate() {
-        let colour = held.map_or(of.colour, |held| colour_of(t, k, held, rules.palette));
+        let colour = held.map_or(of.colour, |held| colour_of(t, k, held));
         let mut s = row_shown(m, tree, k, base, colour);
         s.within = share(amount(&s.value), parent);
         if held.is_none() {
@@ -499,7 +479,7 @@ fn own_parts(m: &BreakdownModel, tree: &Tree, of: &Shown, level_base: Option<f64
     out
 }
 
-pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>, room: &Room) -> Level {
+pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>, room: &Room<'_>) -> Level {
     let t = &m.rows;
     let resolved = resolve(m, tree, path);
     let (parent, skipped) = if resolved.other.is_some() { (resolved.parent, Vec::new()) } else { skip(m, tree, resolved.parent) };
@@ -517,16 +497,17 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let whole = if resolved.other.is_some() { sum(&values) } else { whole };
     let base = base_of(&whole, &values);
     let rules = room.rules;
-    let cut = split(t, &rows, rules.top(), crowded(t, &rows, rules), by_size(t, &rows, rules));
+    let unlisted = rows.len() > room.sub_rows;
+    let cut = split(t, &rows, rules.top(), crowded(t, &rows, rules), unlisted || by_size(t, &rows, rules));
     let parent_key = parent.map(|p| t.rows()[p].key.clone());
     let missing = if resolved.other.is_none() { unaccounted(&whole, &values, base, parent_key.clone()) } else { None };
     let level_parts = cut.shown.len() + usize::from(!cut.other.is_empty()) + cut.rest.len() + usize::from(missing.is_some());
 
-    let mut palette = Palette::new(rules.palette);
-    reserve(t, &cut.shown, &mut palette);
-    let mut held = Vec::new();
-    remembered(t, &cut.shown, memory, &mut palette, &mut held);
-    let spare = palette.left().saturating_sub(unheld(t, &cut.shown, &held));
+    let mut book = SeriesColours::new(room.tokens);
+    let mut held = Held { series: Dealt::default(), dealt: Vec::new() };
+    reserve(t, &cut.shown, &mut book, &mut held);
+    remembered(t, &cut.shown, memory, &mut book, &mut held);
+    let spare = book.left().saturating_sub(unheld(t, &cut.shown, &held));
     let dominant = cut.shown.iter().chain(&cut.rest).copied().find(|&i| {
         let s = share(amount(&value_of(t, i)), base);
         let was = memory.opened.contains(&t.rows()[i].key);
@@ -538,16 +519,17 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
         split(t, kids, room.sub_rows.saturating_sub(level_parts).max(rules.open_parts).min(spare), true, by_size(t, kids, rules))
     });
     if let Some(c) = &open_cut {
-        remembered(t, &c.shown, memory, &mut palette, &mut held);
+        reserve(t, &c.shown, &mut book, &mut held);
+        remembered(t, &c.shown, memory, &mut book, &mut held);
     }
-    fresh(t, &cut.shown, &mut palette, &mut held);
+    fresh(t, &cut.shown, &mut book, &mut held);
     if let Some(c) = &open_cut {
-        fresh(t, &c.shown, &mut palette, &mut held);
+        fresh(t, &c.shown, &mut book, &mut held);
     }
 
     let mut parts: Vec<Shown> = Vec::with_capacity(level_parts);
     for &i in &cut.shown {
-        parts.push(row_shown(m, tree, i, base, colour_of(t, i, &held, rules.palette)));
+        parts.push(row_shown(m, tree, i, base, colour_of(t, i, &held)));
     }
     if !cut.other.is_empty() {
         parts.push(other_shown(t, &cut.other, base, parent_key, from + cut.shown.len()));
@@ -574,7 +556,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
             }
         }
     }
-    let assigned = held;
+    let assigned = held.dealt.clone();
     distinguish(t, &mut parts);
     for p in &mut parts {
         distinguish(t, &mut p.own);

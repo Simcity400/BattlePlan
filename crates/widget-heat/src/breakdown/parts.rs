@@ -87,8 +87,13 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     let details = layout::details_of(c);
     let mut top = content.y0;
     let has_bar = !c.level.parts.is_empty();
+    let cols = layout::columns(c.size, c.model.spec.0.form);
+    let (list_nat_w, list_nat_h) = if has_bar { layout::list_natural(c, &cols) } else { (0.0, 0.0) };
+    let group_w = if has_bar { content.width().min(list_nat_w.max(layout::wide_floor(cx))) } else { content.width() };
+    let group_x0 = (content.x0 + f32::midpoint(content.width() - group_w, 0.0)).round();
+    let group = Rect::new(group_x0, content.y0, group_x0 + group_w, content.y1);
     if has_bar {
-        let bar_rect = Rect::new(content.x0, top, content.x1, top + st.bar_height);
+        let bar_rect = Rect::new(group.x0, top, group.x1, top + st.bar_height);
         bar(c, bar_rect, &mut marks, &mut anchors);
         top = bar_rect.y1 + st.bar_gap;
         if c.level.parts.iter().any(|p| p.open) {
@@ -96,12 +101,10 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         }
     }
     let detail_h = crate::breakdown::detail::heights(c, &details, content.width(), (content.y1 - top).max(0.0), !has_bar);
-    let cols = layout::columns(c.size, c.model.spec.0.form);
-    let (list_nat_w, list_nat_h) = if has_bar { layout::list_natural(c, &cols) } else { (0.0, 0.0) };
     if has_bar {
         l.natural = widget_core::natural::Natural::size(list_nat_w.max(layout::wide_floor(cx)), top - body.y0 + list_nat_h + detail_h + body.height() - content.height());
     }
-    let list_rect = Rect::new(content.x0, top, content.x1.min(content.x0 + list_nat_w), (content.y1 - detail_h).max(top));
+    let list_rect = Rect::new(group.x0, top, group.x1, (content.y1 - detail_h).max(top));
     if !details.is_empty() {
         let r = Rect::new(content.x0, list_rect.y1, content.x1, content.y1);
         crate::breakdown::detail::draw(c, &details, r, &mut marks);

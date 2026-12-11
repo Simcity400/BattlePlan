@@ -561,6 +561,7 @@ impl Chrome {
                             scroll = offset;
                             crate::access::join(ui, editing);
                             if let Some(tile) = shown.map_tile {
+                                ui.scope_builder(egui::UiBuilder::new().max_rect(tile.intersect(rect)).id_salt("tile map access"), |ui| crate::access::graft(ui, shown.map_access.as_ref(), &mut acts));
                                 kit_ui::status_over(ui.ctx(), &kit, egui::Id::new("tile map loading"), tile.intersect(rect), map_loading(shown.map_loading.as_deref()).as_ref());
                             }
                         }
@@ -783,6 +784,11 @@ impl Chrome {
                 }
                 Some(_) => {
                     crate::access::graft(ui, shown.access.as_ref(), &mut acts);
+                    if let Some(control) = shown.ring
+                        && kit_ui::keyboard_led(ui.ctx())
+                    {
+                        crate::frame::input::map_ring(ui.ctx(), &kit, control, ui.max_rect());
+                    }
                     kit_ui::status_over(ui.ctx(), &kit, egui::Id::new("pop-out map loading"), ui.max_rect(), map_loading(shown.loading.as_deref()).as_ref());
                 }
             }));
@@ -1674,7 +1680,7 @@ fn page_actions(app: &app_state::app::App) -> crate::frame::PageActions {
     use crate::frame::PageActions;
     match (app.page() == Location::Analytics && app.campaigns().shown().is_some(), crate::arrange::editing(app)) {
         (false, _) => PageActions::None,
-        (true, None) => PageActions::View { narrow: app.narrow() },
+        (true, None) => PageActions::View,
         (true, Some((draft, _))) => PageActions::Arranging { reset: draft != app.pages().catalogue().defaults(app.pages().shown()).as_slice(), dirty: draft != app.pages().placements() },
     }
 }
@@ -2041,8 +2047,11 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &Detai
         }
         let unheld = reader.map(|reader| reader.unheld.as_slice()).unwrap_or_default();
         if !unheld.is_empty() {
-            m.wrapped(&format!("{} · {}", crate::missing::NOT_RECORDED, unheld.len()), TypeRole::BodyStrong, c.row_ink);
-            for group in unheld {
+            m.wrapped(&format!("{} · {}", widget_core::body::STATE_NOT_RECORDED, unheld.len()), TypeRole::BodyStrong, c.row_ink);
+            let all_id = egui::Id::new(("recording details", "all"));
+            let all = m.ctx().data(|data| data.get_temp::<bool>(all_id)).unwrap_or(false);
+            let shown = if all { unheld.len() } else { unheld.len().min(limit) };
+            for group in &unheld[..shown] {
                 m.wrapped(&unheld_title(group), TypeRole::Body, c.quiet_ink);
                 let names: Vec<String> = group.data.iter().map(|(data, hour)| match hour {
                     Some(hour) => format!("{data} · {}", widget_core::date::format_date_time(*hour)),
@@ -2052,9 +2061,14 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &Detai
                     m.wrapped(&format!("  {name}"), TypeRole::Body, c.quiet_ink);
                 }
             }
+            if shown < unheld.len() && m.link(all_id, &format!("{SHOW_ALL} · {}", unheld.len())).clicked() {
+                m.ctx().data_mut(|data| data.insert_temp(all_id, true));
+            }
         }
     });
 }
+
+pub const SHOW_ALL: &str = "Show All";
 
 pub(crate) struct NoticeLine {
     pub title: String,
@@ -2400,7 +2414,7 @@ mod tests {
             session: app_state::settings::Folders::default(),
             set_aside: app_state::settings::Folders::default(),
             paths: app_state::settings::PathSyntax::Unix,
-            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0 },
+            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0, least: 300.0 },
         })
         .0
     }
@@ -2434,6 +2448,7 @@ mod tests {
             pointer: None,
             announcement: None,
             map_access: None,
+            map_ring: None,
             details: &[],
             aircraft: None,
             recording: None,
@@ -2465,7 +2480,7 @@ mod tests {
             session: app_state::settings::Folders::default(),
             set_aside: app_state::settings::Folders::default(),
             paths: app_state::settings::PathSyntax::Unix,
-            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0 },
+            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0, least: 300.0 },
         });
         let token = effects.iter().find_map(|effect| match effect {
             app_state::app::AppEffect::Library(LibraryEffect::List { token, .. }) => Some(*token),

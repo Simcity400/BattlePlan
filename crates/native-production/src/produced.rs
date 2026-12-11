@@ -733,9 +733,9 @@ impl Stream for Produced {
         Ok(())
     }
 
-    fn joined(&mut self, missed: bool) {
+    fn joined(&mut self, seam: dataset::fold::Seam) {
         if self.measure == Measure::Total {
-            self.bank.joined(missed);
+            self.bank.joined(seam.missed());
         }
     }
 

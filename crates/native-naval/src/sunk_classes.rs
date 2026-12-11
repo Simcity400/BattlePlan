@@ -906,9 +906,9 @@ impl Fold for SunkClasses {
 
     }
 
-    fn joined(&mut self, missed: bool) {
-        self.class_bank.joined(missed);
-        self.tracker.joined(missed);
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.class_bank.joined(seam.missed());
+        self.tracker.joined(seam.missed());
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

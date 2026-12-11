@@ -406,3 +406,41 @@ fn a_recorded_colour_resolves_through_the_mark_floor_of_its_scheme() {
     let dark = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
     assert_eq!(Paint::Recorded(pale).resolve(&dark), pale, "a colour already legible on its surface is drawn as recorded");
 }
+
+#[test]
+fn a_widgets_series_keep_their_slots_colour_unless_one_already_shown_looks_like_it() {
+    use crate::series::SeriesColours;
+    use scene_style::{Mode, Scale, Theme, Tokens};
+    for mode in [Mode::Dark, Mode::Light] {
+        let tokens = Tokens::resolve(Theme::built_in(mode), Scale::ONE);
+        let ramp = &tokens.series;
+        let room = SeriesColours::room(&tokens);
+        assert!((7..=ramp.len()).contains(&room), "{mode:?}: {room} colours apart");
+        let mut book = SeriesColours::new(&tokens);
+        let dealt = book.deal((0..40u8).map(|s| (s, Paint::Series(s))));
+        let got: Vec<usize> = (0..40u8).filter_map(|s| dealt.get(&s).flatten()).map(usize::from).collect();
+        assert_eq!(got.len(), room, "{mode:?}: as many series as colours apart, the rest fold into Other");
+        for (n, &a) in got.iter().enumerate() {
+            assert!(got[n + 1..].iter().all(|&b| ramp.apart(a, b)), "{mode:?}: {a} looks like another shown slot");
+        }
+        assert_eq!((dealt.get(&0), dealt.get(&7)), (Some(Some(0)), Some(Some(7))), "{mode:?}: a slot apart from the rest keeps its own colour");
+        let mut two = SeriesColours::new(&tokens);
+        let shared = two.deal([("laws", Paint::Series(0)), ("ideas", Paint::Series(0))]);
+        assert_eq!(shared.get(&"ideas"), Some(Some(0)), "{mode:?}: of two series given one slot, the first by name keeps it");
+        assert!(shared.get(&"laws").flatten().is_some_and(|s| s != 0 && ramp.apart(0, usize::from(s))), "{mode:?}: and the other takes a colour apart from it");
+        assert_eq!(shared.paint(&"ideas", Paint::Series(0)), Some(Paint::Series(0)), "{mode:?}: a series is drawn in the slot it was dealt");
+        assert_eq!(shared.paint(&"unseen", Paint::Series(3)), Some(Paint::Series(3)), "{mode:?}: a series the deal never saw keeps its slot");
+
+        let country = Paint::Series(0).resolve(&tokens);
+        let mut mixed = SeriesColours::new(&tokens);
+        let met = mixed.deal([("GER", Paint::Recorded(country)), ("laws", Paint::Series(0)), ("ideas", Paint::Series(1))]);
+        assert_eq!(met.paint(&"GER", Paint::Recorded(country)), Some(Paint::Recorded(country)), "{mode:?}: a country keeps the game's colour");
+        let laws = met.paint(&"laws", Paint::Series(0)).map(|p| p.resolve(&tokens));
+        assert!(laws.is_some_and(|c| c != country && ramp.colours().iter().position(|r| Color::from(*r) == c).is_some_and(|at| ramp.apart(0, at))), "{mode:?}: a category steps away from a shown country it looks like, as from a category");
+        assert_eq!(met.paint(&"ideas", Paint::Series(1)), Some(Paint::Series(1)), "{mode:?}: a category apart from every shown country keeps its slot");
+
+        let mut full = SeriesColours::new(&tokens);
+        let folded = full.deal((0..40u8).map(|s| (s, Paint::Series(s))));
+        assert!((0..40u8).any(|s| folded.paint(&s, Paint::Series(s)).is_none()), "{mode:?}: a series past the ramp is drawn as Other, not in a colour another holds");
+    }
+}

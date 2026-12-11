@@ -24,17 +24,16 @@ struct Measure {
     key: &'static str,
     label: &'static str,
     zero: &'static str,
-    scored: &'static str,
     rank: &'static str,
 }
 
 const MEASURES: [Measure; 6] = [
-    Measure { key: "total", label: "Total Score", zero: EVERY_COUNTRY, scored: "a total score", rank: "Rank By Total Score" },
-    Measure { key: "army", label: "Army", zero: "Every Army Score Is 0", scored: "an army score", rank: "Rank By Army" },
-    Measure { key: "navy", label: "Navy", zero: "Every Navy Score Is 0", scored: "a navy score", rank: "Rank By Navy" },
-    Measure { key: "air", label: "Air", zero: "Every Air Score Is 0", scored: "an air score", rank: "Rank By Air" },
-    Measure { key: "industry", label: "Industry", zero: "Every Industry Score Is 0", scored: "an industry score", rank: "Rank By Industry" },
-    Measure { key: "land", label: "Land", zero: "Every Land Score Is 0", scored: "a land score", rank: "Rank By Land" },
+    Measure { key: "total", label: "Total Score", zero: EVERY_COUNTRY, rank: "Rank By Total Score" },
+    Measure { key: "army", label: "Army", zero: "Every Army Score Is 0", rank: "Rank By Army" },
+    Measure { key: "navy", label: "Navy", zero: "Every Navy Score Is 0", rank: "Rank By Navy" },
+    Measure { key: "air", label: "Air", zero: "Every Air Score Is 0", rank: "Rank By Air" },
+    Measure { key: "industry", label: "Industry", zero: "Every Industry Score Is 0", rank: "Rank By Industry" },
+    Measure { key: "land", label: "Land", zero: "Every Land Score Is 0", rank: "Rank By Land" },
 ];
 
 fn measure(by: &str) -> &'static Measure {
@@ -51,14 +50,14 @@ fn zeroed(beside: &Beside<'_>, by: &str) -> Option<Zeroed> {
     let zero = |key: &str| score_multipliers::zero(state, key);
     let total_zero = |by_parts: bool| zero("total") || by_parts && BY_PARTS.into_iter().all(zero);
     let cause = match by {
-        "total" if zero("total") => "The total score multiplier is 0".to_owned(),
-        "total" if BY_PARTS.into_iter().all(zero) => "The army, navy and air score multipliers are 0".to_owned(),
+        "total" if zero("total") => "the total score".to_owned(),
+        "total" if BY_PARTS.into_iter().all(zero) => "army, navy and air scores".to_owned(),
         "total" => return None,
-        part if zero(part) => format!("The {part} score multiplier is 0"),
+        part if zero(part) => format!("{part} scores"),
         _ => return None,
     };
     let shown = measure(by);
-    let why = format!("{cause} in this recording, so the game gives every country {} of 0.", shown.scored);
+    let why = format!("This campaign multiplies {cause} by 0");
     let live = MEASURES.iter().find(|m| m.key != by && if m.key == "total" { !total_zero(true) } else { !zero(m.key) });
     let pick = live.map(|m| Pick::new(RANK_BY.name, m.key, m.rank));
     Some(Zeroed { empty: Empty::because(shown.zero, &why).offering(pick), live: live.map(|m| m.key) })

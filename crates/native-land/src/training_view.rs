@@ -23,7 +23,7 @@ const YES: &str = "Yes";
 pub const EQUIPMENT: &str = "Equipment";
 pub const NEEDED: &str = "needed";
 
-pub fn queue(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub fn queue(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = chosen::tag(options)?;
     let t = &state.table;
     let c: Vec<usize> = ["country", "parent", "name", "counter", "divisions", "training", "equipment", "manpower", "needed", "priority", "ordinal", "waves", "closed", "exile", "location", "held", "need"].iter().map(|key| t.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<_, _>>()?;
@@ -48,11 +48,13 @@ pub fn queue(options: &Options, state: &State, population: &Population, hour: i3
     let priority = b.text("priority", "Priority").hidden().id();
     b.sort(training, Direction::Descending);
     b.density(widget_models::table::Density::Comfortable);
-    if let Some(why) = chosen::withheld(population, "training order") {
-        b.warn(&why);
+    let withheld = chosen::withheld(population, "training order");
+    if let Some(why) = &withheld {
+        b.warn(why);
     }
     if rows.is_empty() {
-        b.empty("No Divisions In Training", None);
+        let why = views::series::Labels::of(beside).tag_name(tag).filter(|_| withheld.is_none()).map(|name| format!("{name} trains no division at this hour"));
+        b.empty("No Divisions In Training", why.as_deref());
     }
     let mut first = true;
     let progress_bar = |value: Value| match &value {
@@ -144,8 +146,8 @@ fn division_tips(t: &Table, needs: &[usize], c: &[usize], fill: &Value) -> Vec<T
     tips
 }
 
-fn program(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    queue(options, state, population, hour)
+fn program(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    queue(options, state, population, beside, hour)
 }
 
 pub static TABLE: View = View {
@@ -155,7 +157,7 @@ pub static TABLE: View = View {
     group: "Army",
     label: "Table",
     family: Family::Table,
-    reads: &[Read { dataset: &TRAINING_QUEUE, params: &[] }],
+    reads: &[Read { dataset: &TRAINING_QUEUE, params: &[] }, views::series::HOLDERS],
     options: &[COUNTRY],
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
     program: Program::Stamped(views::Stamped::Table(program)),

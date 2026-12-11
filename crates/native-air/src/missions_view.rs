@@ -9,7 +9,7 @@ use widget_models::table::{Col, TableBuilder, TableModel, Who, kind};
 use crate::missions::{MISSIONS, WINGS};
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
-const READS: &[Read] = &[Read { dataset: &MISSIONS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &MISSIONS, params: &[] }, views::series::HOLDERS];
 const CHOOSE: &str = "Choose a country to see its air missions.";
 const MISSING: &str = "Air missions were not recorded";
 const ABSENT: &str = "Not recorded for this region at this hour";
@@ -33,7 +33,7 @@ fn region_text(t: &Table, row: usize, column: usize) -> TextValue {
     }
 }
 
-pub fn missions_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub fn missions_table(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
     let name_col = t.column(dataset::NAME.key).ok_or_else(|| MISSING.to_owned())?;
@@ -81,7 +81,8 @@ pub fn missions_table(options: &Options, state: &State, _: &Population, _: &Besi
         let wings_val = t.cell(row, wings_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
         r.value(wings_id, wings_val);
     }
-    b.empty("No Active Air Missions", None);
+    let why = views::series::Labels::of(beside).tag_name(tag).map(|name| format!("No air wing of {name} flies a mission at this hour"));
+    b.empty("No Active Air Missions", why.as_deref());
     b.build().map_err(views::not_built)
 }
 

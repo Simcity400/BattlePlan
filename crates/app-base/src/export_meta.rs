@@ -15,7 +15,7 @@ pub const CROP_MAP_ONLY: &str = "Only a map export can be cropped";
 
 pub fn grid() -> GridMetrics {
     let unit = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
-    GridMetrics { row: unit.grid.row, gap: unit.grid.gap }
+    GridMetrics { row: unit.grid.row, gap: unit.grid.gap, least: unit.grid.least }
 }
 
 pub fn refused(job: &Job) -> Option<&'static str> {

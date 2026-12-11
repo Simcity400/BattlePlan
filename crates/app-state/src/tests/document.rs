@@ -12,10 +12,10 @@ pub fn unknown_version_is_refused_by_name<T: crate::document::Document>(value: T
     let text = serde_json::to_string(&Stored(value.clone())).unwrap();
     assert!(text.starts_with(&format!("{{\"version\":{},\"document\":", T::VERSION)), "{text}");
     assert_eq!(serde_json::from_str::<Stored<T>>(&text).unwrap(), Stored(value));
-    for version in [0, 2, 16, 99] {
+    for version in [0, 1, 2, 3, 16, 99].into_iter().filter(|version| *version != T::VERSION && !T::CONVERTS.contains(version)) {
         let other = text.replacen(&format!("\"version\":{}", T::VERSION), &format!("\"version\":{version}"), 1);
         let refused = serde_json::from_str::<Stored<T>>(&other).unwrap_err().to_string();
-        assert!(refused.starts_with(&format!("The {} file is version {version}, which this BattlePlan cannot read", T::NAME)), "an older or newer version is refused by name, never migrated: {refused}");
+        assert!(refused.starts_with(&format!("The {} file is version {version}, which this BattlePlan cannot read", T::NAME)), "a version the document neither writes nor converts is refused by name: {refused}");
         assert_eq!(restored::<T>(Ok(Version { version }), || unreachable!("an unknown version is never parsed")), Restored::Unreadable(Unreadable::UnknownVersion(version)));
     }
     let unversioned = serde_json::from_str::<Stored<T>>("{\"document\":{}}").unwrap_err().to_string();
