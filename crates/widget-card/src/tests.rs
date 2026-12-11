@@ -408,6 +408,37 @@ fn a_missing_figure_is_a_dash_in_the_drawing_and_keeps_its_typed_reason_in_the_t
     assert!(tip.rows.iter().any(|r| r.label == "Change in 30 days" && matches!(r.value, TipValue::NotRecorded(_))), "{:?}", tip.rows);
 }
 
+fn drawn_texts(d: &Drawn) -> Vec<String> {
+    let marks = d.layout.head.heroes.iter().flat_map(|h| h.drawn.marks.iter()).chain(d.layout.visible.iter().flat_map(|p| p.marks.iter()));
+    marks.filter_map(|mk| match mk {
+        crate::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn a_card_that_draws_a_dash_keys_it_in_its_foot_and_one_that_draws_none_does_not() {
+    let kit = Kit::new();
+    let missing = |r: &str| TextValue::NotRecorded(reason(r));
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.flag(flag("ARV"));
+    b.hero("div", "Divisions", Format::Integer, unread()).change(unread());
+    b.section("done", text("Completed")).tally(missing("The tally was not recorded"));
+    b.item("focus", missing("The focus name was not recorded")).state(StateMark::Running, missing("The state was not recorded")).meter(unread(), known(1)).figure("Days left", missing("The days left were not recorded"));
+    b.list("traits", Some(text("Traits")), Vec::new(), missing("Traits were not recorded at this date"));
+    b.meter("xp", Some(text("XP")), Who::named("Experience"), unread(), known(100));
+    let every = b.build().unwrap().into_model();
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.hero("div", "Divisions", Format::Integer, known(12));
+    b.list("traits", Some(text("Traits")), vec![text("Brilliant strategist")], missing("Traits were not recorded at this date"));
+    let listed = b.build().unwrap().into_model();
+    for (model, w) in [(every.clone(), 640.0), (every, 220.0), (plain_glance(), 640.0), (glance([known(412), known(1), known(2)], [unread(), known(1), known(2)]), 640.0), (listed, 640.0)] {
+        let d = draw(&kit, &model, w, 400.0);
+        let dashes: Vec<String> = drawn_texts(&d).into_iter().filter(|t| t.contains('\u{2014}')).collect();
+        assert_eq!(!dashes.is_empty(), Card::not_recorded(&model).is_some(), "{w}: a dash the card draws is keyed in its foot as Not Recorded, and a card that draws none keys none: {dashes:?}");
+    }
+}
+
 #[test]
 fn heroes_wrap_into_fewer_columns_when_narrow_and_every_figure_stays_inside_the_card() {
     let kit = Kit::new();
