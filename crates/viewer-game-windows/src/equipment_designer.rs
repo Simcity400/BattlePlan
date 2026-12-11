@@ -750,7 +750,7 @@ pub fn build_stat_columns(
 }
 
 pub struct RenderContext<'a> {
-    pub frames: &'a viewer_playback::reader_frames::Frames,
+    pub frames: &'a viewer_playback_support::reader_frames::Frames,
     pub content: &'a Arc<ResolvedContent>,
     pub layers: &'a ResolvedLayers,
     pub resolve: &'a ResolveOptions,

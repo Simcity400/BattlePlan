@@ -15,7 +15,7 @@ fn said(refusal: &recording::Refusal) -> String {
     }
 }
 
-pub(crate) fn line_of(reader: &recording::Reader, choices: &recording::Choices, branch: BranchId) -> Result<recording::Line, recording::Refused> {
+pub fn line_of(reader: &recording::Reader, choices: &recording::Choices, branch: BranchId) -> Result<recording::Line, recording::Refused> {
     if !reader.branches().tips(choices).iter().any(|held| held.id == branch) {
         return Err(recording::Refused { name: "no such branch", detail: format!("branch {branch} is not one of this recording's branches").into() });
     }
@@ -102,7 +102,7 @@ struct RosterReading {
 pub struct ReaderRosters(Arc<RosterReading>);
 
 impl ReaderRosters {
-    pub(crate) fn new(reader: recording::Reader, choices: recording::Choices) -> Self {
+    pub fn new(reader: recording::Reader, choices: recording::Choices) -> Self {
         Self(Arc::new(RosterReading { reader, choices, lines: Mutex::default(), generation: recording::Generation::new(0) }))
     }
 

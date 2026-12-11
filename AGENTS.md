@@ -49,7 +49,7 @@ The most common defect here is a change that works on the tested path and is mis
 
 ## Building and verifying
 
-- Build `--release` only for perf runs or non-UI binaries; ship via Actions. Before review run `python tools/cargo.py clippy -p <crate> --all-targets --no-deps`.
+- Build `--release` only for perf runs or non-UI binaries; ship via Actions. Before review run `python tools/cargo.py clippy --changed` (only changed crates).
 - Use Boat only on request or with overflow enabled.
 - CI runs suites. Merge on green `check` only. Just before pushing run `python tools/ci.py check` once. Checks go in `tools/ci.toml`.
 - Test behaviour that can break: format readers and writers, recovery, parsing of game and mod files, and the logic a bug fix changed. Leave out what the types already guarantee and tests that mirror the implementation.

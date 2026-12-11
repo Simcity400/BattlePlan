@@ -16,7 +16,7 @@ use viewer_combat as combat;
 mod combat_integration_tests;
 mod compare;
 mod controls;
-mod corpus;
+use viewer_corpus as corpus;
 #[cfg(test)]
 mod counter_integration_tests;
 use viewer_playback::document;
@@ -25,7 +25,7 @@ pub mod battle;
 pub mod embed;
 #[cfg(test)]
 use viewer_playback::engaged_index;
-pub mod game_windows;
+pub use viewer_game_windows as game_windows;
 pub mod host;
 pub mod keys;
 mod map;

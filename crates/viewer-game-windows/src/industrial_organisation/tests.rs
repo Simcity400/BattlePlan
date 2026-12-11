@@ -148,7 +148,7 @@ fn missing_details_sets_na_and_not_recorded_tooltips() {
     );
     let size_icon = find_direct(root, "top_left_window/size_icon_window/size_icon").unwrap();
     let tip = tooltips.get(&size_icon.path).expect("missing details tooltip");
-    assert_eq!((tip.title.as_str(), tip.body.as_deref()), (crate::game_windows::DASH, None));
+    assert_eq!((tip.title.as_str(), tip.body.as_deref()), (crate::DASH, None));
     assert!(tip.missing.iter().any(|why| why.contains("table omitted in older format")));
 }
 

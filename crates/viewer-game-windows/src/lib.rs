@@ -6,7 +6,7 @@ use content_reader_layers::ResolvedLayers;
 use content_reader_localisation::localisation::{self, Localisation, Piece, pieces};
 use replay_data::rows::TableId;
 use replay_frame::frame::DecodedFrame;
-use viewer_playback::reader_frames::{Framed, Frames};
+use viewer_playback_support::reader_frames::{Framed, Frames};
 use eframe::wgpu;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -1541,7 +1541,7 @@ pub fn render_layout_offscreen(
     )
 }
 
-pub(crate) fn render_batch_pixels(
+pub fn render_batch_pixels(
     gpu: &GpuContext,
     pass: &mut SpritePass,
     batch: &Batch,
@@ -1591,7 +1591,7 @@ pub(crate) fn render_batch_pixels(
     Ok((rgba, pixel_size))
 }
 
-pub(crate) fn refused_draws(pass: &SpritePass) -> Result<(), GameWindowError> {
+pub fn refused_draws(pass: &SpritePass) -> Result<(), GameWindowError> {
     if pass.native_refusals.is_empty() {
         return Ok(());
     }
@@ -1606,7 +1606,7 @@ pub(crate) fn refused_draws(pass: &SpritePass) -> Result<(), GameWindowError> {
     )))
 }
 
-pub(crate) fn render_batch_offscreen(
+pub fn render_batch_offscreen(
     gpu: &GpuContext,
     pass: &mut SpritePass,
     batch: &Batch,

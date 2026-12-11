@@ -125,6 +125,19 @@ class Slots(unittest.TestCase):
         with cargo.admission(self.root, lambda: True) as released:
             self.assertIsNotNone(released)
 
+    def test_heavy_builds_leave_local_slots_open_for_light_builds(self):
+        self.configure(4, True)
+        with (
+            cargo.admission(self.root, lambda: True, heavy=True) as first_heavy,
+            cargo.admission(self.root, lambda: True, heavy=True) as second_heavy,
+        ):
+            self.assertIsNotNone(first_heavy)
+            self.assertIsNotNone(second_heavy)
+            with cargo.admission(self.root, lambda: True, heavy=True) as third_heavy:
+                self.assertIsNone(third_heavy)
+            with cargo.admission(self.root, lambda: True, heavy=False) as light:
+                self.assertIsNotNone(light)
+
 
 class Routing(unittest.TestCase):
     @mock.patch.dict(os.environ, {}, clear=True)
@@ -166,6 +179,21 @@ class Routing(unittest.TestCase):
             with self.subTest(normal=args):
                 self.assertIsNone(cargo.local_env(args, {"PATH": "x"}))
         self.assertIsNone(cargo.local_env(["build", "--release"], {"MBX_SCHED_PRIORITY": "normal"}))
+
+    def test_clippy_changed_expands_only_touched_crates(self):
+        with mock.patch.object(cargo, "changed_crates", return_value=["viewer", "widget-bars"]) as changed:
+            expanded = cargo.expand_changed_clippy(["clippy", "--changed", "--base", "origin/main", "--", "-D", "warnings"], ROOT)
+            changed.assert_called_once_with(ROOT, base="origin/main")
+            self.assertEqual(
+                expanded,
+                ["clippy", "-p", "viewer", "-p", "widget-bars", "--all-targets", "--no-deps", "--", "-D", "warnings"],
+            )
+        with mock.patch.object(cargo, "changed_crates", return_value=[]):
+            self.assertIsNone(cargo.expand_changed_clippy(["clippy", "--changed"], ROOT))
+        self.assertEqual(
+            cargo.expand_changed_clippy(["clippy", "-p", "viewer", "--no-deps"], ROOT),
+            ["clippy", "-p", "viewer", "--no-deps"],
+        )
 
 
 if __name__ == "__main__":
