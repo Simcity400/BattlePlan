@@ -842,6 +842,7 @@ pub struct Viewer {
     full_rendered: Option<FullRenderedKey>,
     overlay_painted_at: Option<viewer_gpu::icon_tracks::Head>,
     pub(crate) chrome_hidden: bool,
+    pub(crate) exported: Option<(f64, video_export::schedule::frame_plan::MotionIntent)>,
     overlay_lookups: Option<(usize, u64, u64)>,
     overlay_installed: u64,
     overlay_checked: u64,
@@ -1524,6 +1525,7 @@ impl Viewer {
             full_rendered: None,
             overlay_painted_at: None,
             chrome_hidden: false,
+            exported: None,
             overlay_lookups: None,
 
             overlay_installed: 0,
@@ -1707,10 +1709,21 @@ impl Viewer {
 
     fn frame_day_night(&self, hour: i32, speeds: &Result<GameSpeeds, String>) -> DayNight {
         let playing = self.playing || self.capture.as_ref().is_some_and(|c| c.video.is_some());
-        let shown = speeds.as_ref().map_or(!playing, |speeds| {
-            speeds.shows_cycle(playing, self.speed)
-        });
-        DayNight::at_hour(hour).with_cycle(self.graphics.day_night && shown)
+        self.lit(DayNight::at_hour(hour), playing, self.speed, speeds)
+    }
+
+    fn lit(&self, light: DayNight, playing: bool, speed: f64, speeds: &Result<GameSpeeds, String>) -> DayNight {
+        let shown = speeds.as_ref().map_or(!playing, |speeds| speeds.shows_cycle(playing, speed));
+        light.with_cycle(self.graphics.day_night && shown)
+    }
+
+    fn frame_light(&mut self, hour: i32, time: f64, speeds: &Result<GameSpeeds, String>) -> (DayNight, DayNight) {
+        if let Some((fraction, motion)) = self.exported {
+            let light = self.lit(DayNight::at_position(hour, fraction), motion.playing, motion.hours_per_second, speeds);
+            return (light, light);
+        }
+        let target = self.frame_day_night(hour, speeds);
+        (target, self.day_night.update(hour, target, time, 1.0 / self.speed))
     }
 
     pub(crate) fn configure_video_export(
@@ -6978,13 +6991,7 @@ impl Viewer {
                 .then(|| Arc::clone(&hit.members))
         });
         let (_, shown_hour) = self.hour_on_screen(document);
-        let target_light = self.frame_day_night(shown_hour, &document.game_speeds);
-        let day_night = self.day_night.update(
-            shown_hour,
-            target_light,
-            f64::from(animation_time),
-            1.0 / self.speed,
-        );
+        let (target_light, day_night) = self.frame_light(shown_hour, f64::from(animation_time), &document.game_speeds);
         if day_night.blending_to(target_light) && self.capture.is_none() {
             request_animation_frame(ui.ctx(), map_timer.elapsed());
         }
