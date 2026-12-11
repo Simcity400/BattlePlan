@@ -1164,12 +1164,18 @@ fn tip_value(c: &ChromeStyle, value: &TipValue, tone: Tone) -> (String, TypeRole
 }
 
 fn causes(reason: &str) -> Vec<&str> {
-    const JOIN: &str = "; ";
+    const JOINS: &[&str] = &["; ", ". "];
+    let kept = |join: &str| join.strip_prefix('.').map_or(usize::default(), |_| '.'.len_utf8());
     let mut out = Vec::new();
     let mut rest = reason;
-    while let Some(at) = rest.match_indices(JOIN).map(|(at, _)| at).find(|&at| rest[at + JOIN.len()..].chars().next().is_some_and(char::is_uppercase)) {
-        out.push(&rest[..at]);
-        rest = &rest[at + JOIN.len()..];
+    loop {
+        let next = JOINS
+            .iter()
+            .filter_map(|join| rest.match_indices(join).map(|(at, _)| at).find(|&at| rest[at + join.len()..].chars().next().is_some_and(char::is_uppercase)).map(|at| (at, at + kept(join), at + join.len())))
+            .min();
+        let Some((_, end, resume)) = next else { break };
+        out.push(&rest[..end]);
+        rest = &rest[resume..];
     }
     out.push(rest);
     out
@@ -1540,6 +1546,8 @@ mod tests {
         let line_of = |words: &str| sheet.laid.items.iter().find(|placed| matches!(&placed.kind, crate::menu::Kind::Text { text, .. } if text == words)).map(|placed| placed.rect);
         let (first, second) = (line_of(paused).expect("the first cause is its own line"), line_of(partial).expect("the second cause is its own line"));
         assert!(second.y0 >= first.y1, "each cause of a coverage reason starts its own line: {first:?} {second:?}");
+        assert_eq!(super::causes("Hours were not recorded. An hour was read in part."), ["Hours were not recorded.", "An hour was read in part."], "causes joined as sentences part the same way");
+        assert_eq!(super::causes("Part of this period was not recorded; its orders are left out."), ["Part of this period was not recorded; its orders are left out."], "one sentence stays whole");
     }
 
     #[test]
