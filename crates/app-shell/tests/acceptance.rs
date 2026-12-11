@@ -4296,8 +4296,8 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     assert!(shows(&chosen, ports) && !shows(&chosen, roads), "the chosen faction's goals, not the header's faction's: {:?}", rows(&chosen));
     assert_eq!(written_pages(&run)["pages"][0]["layouts"][0]["placements"][0]["options"]["faction"], json!({ "Row": "faction#2" }), "the saved choice is the faction's key");
 
-    assert_eq!(widget(&gone, 1)["body"], "not-recorded", "a faction dissolved by the hour is a named state: {:#}", widget(&gone, 1));
-    assert_eq!(widget(&gone, 1)["reason"], "Faction faction#2 is not in this recording at this hour, so this view draws nothing", "naming its key, and never another faction");
+    assert_eq!(widget(&gone, 1)["body"], "gone", "a faction dissolved by the hour is a named state: {:#}", widget(&gone, 1));
+    assert_eq!(widget(&gone, 1)["reason"], "The chosen faction is not in this recording at this hour.", "saying the chosen faction is gone, never drawing another");
     assert!(!shows(&gone, roads), "no other faction's goals stand in");
 
     let restarted = run.play(script([opened(&recording), at(10)]), &[]);
