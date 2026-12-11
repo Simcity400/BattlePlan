@@ -474,7 +474,7 @@ fn hover_reads_exact_recorded_values_and_names_a_missing_reading_by_its_reason()
     let d = draw(&kit, &m, None, &state, 600.0, 240.0);
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 30)).unwrap();
     assert_eq!(tip.rows[0].value, TipValue::Figure("80".into()), "rows sort by value, largest first; a held reading is the recorded one, never an interpolation towards 90");
-    assert_eq!(tip.rows[1].value, TipValue::Partial { figure: "30".into(), reason: "2 days not recorded".into() });
+    assert_eq!(tip.rows[1].value, TipValue::Partial { figure: "At least 30".into(), reason: "2 days not recorded".into() }, "a lower bound's hover says what is known in words (ADR 1397)");
     assert_eq!((tip.title.as_str(), tip.hour), ("Manpower", Some(H1936 + 30)), "the heading names the measure and the pointed hour");
     assert_eq!(tip.rows.iter().map(|r| tip.row_hour(r)).collect::<Vec<_>>(), [Some(H1936), Some(H1936 + 20)], "each row read at its own hour says it");
     assert!(d.layout.hover.as_ref().is_some_and(|h| h.dots.is_empty()), "without parts the crosshair marks no line");

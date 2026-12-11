@@ -466,7 +466,7 @@ fn a_production_lines_output_carries_across_a_load() {
         "the recorder counts a line's output again from zero after a load, and the line's units so far are carried on"
     );
     assert!(
-        matches!(cell(&by_hour[&5], &row_b, lines::PRODUCED.key), Cell::Value(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::from(85) && reason.as_str().starts_with("Counted since") && reason.as_str().contains("-11;")),
+        matches!(cell(&by_hour[&5], &row_b, lines::PRODUCED.key), Cell::Value(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::from(85) && reason.as_str() == "Counted since 11 Jan 0; earlier output was not recorded"),
         "a line first seen before the recording keeps its first count date across the load: {:?}",
         cell(&by_hour[&5], &row_b, lines::PRODUCED.key)
     );
