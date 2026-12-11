@@ -242,6 +242,7 @@ pub fn frame(kind: TimelineKind, playing: bool) -> FrameContent {
         expand_note: None,
         counted: None,
         campaign: None,
+        pane: false,
     }
 }
 

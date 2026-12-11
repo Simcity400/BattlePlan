@@ -573,18 +573,6 @@ pub(crate) enum MapHit {
     Blocked,
 }
 
-fn scaled_tooltip(position: viewer_native_gui::tooltip_state::TooltipPosition, combat::TextScale(scale): combat::TextScale) -> viewer_native_gui::tooltip_state::TooltipPosition {
-    use viewer_native_gui::tooltip_state::{Explicit, TooltipPosition};
-    let at = |point: [f32; 2]| point.map(|value| value / scale);
-    TooltipPosition {
-        point: at(position.point),
-        anchor: position.anchor.map(|anchor| match anchor {
-            Explicit::NavalWindow(rect) => Explicit::NavalWindow(rect.map(|value| value / scale)),
-            Explicit::At { at: point, below } => Explicit::At { at: at(point), below },
-        }),
-    }
-}
-
 fn prepared_naval_tooltip(
     report: &CounterReport,
     target: Option<MapHit>,
@@ -4226,7 +4214,7 @@ impl Viewer {
                             let vision = self.shown_vision().ok()?;
                             let inputs = self.hover_inputs(document, &vision, ctx);
                             let key = inputs.key(hover_rows::What::Occupation { state: *state, token: token.clone() }, [0, 0]);
-                            self.hover_rows.ask(hover_rows::Family::Occupation, head, key, |_| inputs.occupation(*state, definition.clone()))?
+                            self.hover_rows.ask_progressive(hover_rows::Family::Occupation, head, viewer_counter_products::map::occupation_modifier_tooltips::TABLES, key, |_| inputs.occupation(*state, definition.clone()))?
                         }
                         Err(why) => {
                             let mut text = Tooltip::default();
@@ -4254,7 +4242,8 @@ impl Viewer {
                     let inputs = self.hover_inputs(document, &vision, ctx);
                     let (mode, selected, rosters) = (viewer_counter_products::map::province_tooltips::ModeHover::OccupationMarker, self.unit_selection.ordered_units(), document.playback.roster_sampler());
                     let key = inputs.key(hover_rows::What::Province { province, mode: mode.clone(), routes: Vec::new() }, [hover_rows::id(selected), hover_rows::id(&rosters)]);
-                    self.hover_rows.ask(hover_rows::Family::Province, head, key, |caches| inputs.province(caches, province, mode, None, Vec::new(), Arc::clone(selected), rosters))?
+                    let tables = viewer_counter_products::map::province_tooltips::tables_for(&mode);
+                    self.hover_rows.ask_progressive(hover_rows::Family::Province, head, tables, key, |caches| inputs.province(caches, province, mode, None, Vec::new(), Arc::clone(selected), rosters))?
                 }
             };
             return Some((text, rect, None));
@@ -4315,7 +4304,12 @@ impl Viewer {
                     let vision = self.shown_vision().ok()?;
                     let inputs = self.hover_inputs(document, &vision, ctx);
                     let key = inputs.key(if mines { hover_rows::What::Mines(region) } else { hover_rows::What::Accidents(region) }, [0, 0]);
-                    self.hover_rows.ask(hover_rows::Family::Naval, head, key, |_| inputs.naval(region, mines))?
+                    let tables = if mines {
+                        viewer_counter_products::map::province_tooltips::naval_mines::TABLES
+                    } else {
+                        viewer_counter_products::map::province_tooltips::naval_accidents::TABLES
+                    };
+                    self.hover_rows.ask_progressive(hover_rows::Family::Naval, head, tables, key, |_| inputs.naval(region, mines))?
                 }
                 _ => {
                     let mut text = Tooltip::default();
@@ -4498,8 +4492,9 @@ impl Viewer {
                 self.combat_rows.terrain(head, document, province, &vision, repaint())?
             } else {
                 let inputs = self.hover_inputs(document, &vision, ctx);
+                let tables = viewer_counter_products::map::province_tooltips::tables_for(&mode_hover);
                 let key = inputs.key(hover_rows::What::Province { province, mode: mode_hover, routes: route_lines.clone() }, [0, 0]);
-                self.hover_rows.ask(hover_rows::Family::Province, head, key, |_| inputs.terrain(Arc::clone(&document.combat), province, region, route_lines))?
+                self.hover_rows.ask_progressive(hover_rows::Family::Province, head, tables, key, |_| inputs.terrain(Arc::clone(&document.combat), province, region, route_lines))?
             };
             return Some((text, [0.0, 0.0, extent[0], extent[1]], Some(province)));
         }
@@ -4523,7 +4518,13 @@ impl Viewer {
         let inputs = self.hover_inputs(document, &vision, ctx);
         let (selected, rosters) = (self.unit_selection.ordered_units(), document.playback.roster_sampler());
         let key = inputs.key(hover_rows::What::Province { province, mode: mode_hover.clone(), routes: route_lines.clone() }, [hover_rows::id(selected), hover_rows::id(&rosters)]);
-        let text = self.hover_rows.ask(hover_rows::Family::Province, head, key, |caches| inputs.province(caches, province, mode_hover, dominance_on_demand, route_lines, Arc::clone(selected), rosters))?;
+        let progressive = !matches!(mode_hover, viewer_counter_products::map::province_tooltips::ModeHover::Nothing);
+        let text = if progressive {
+            let tables = viewer_counter_products::map::province_tooltips::tables_for(&mode_hover);
+            self.hover_rows.ask_progressive(hover_rows::Family::Province, head, tables, key, |caches| inputs.province(caches, province, mode_hover, dominance_on_demand, route_lines, Arc::clone(selected), rosters))?
+        } else {
+            self.hover_rows.ask(hover_rows::Family::Province, head, key, |caches| inputs.province(caches, province, mode_hover, dominance_on_demand, route_lines, Arc::clone(selected), rosters))?
+        };
         Some((text, [0.0, 0.0, extent[0], extent[1]], Some(province)))
     }
 
@@ -4773,6 +4774,21 @@ impl Viewer {
             side.views().show_through(taken);
         }
         self.hover_rows.playing = self.playing && !self.saves_a_frame();
+        if !self.hover_rows.playing
+            && let Some(head) = self.rows_head()
+        {
+            let mode = self.shown_mode().clone();
+            let prepare = matches!(
+                mode,
+                viewer_map_modes::map_mode::MapMode::Stock(
+                    viewer_map_modes::map_mode::Stock::Default
+                        | viewer_map_modes::map_mode::Stock::States
+                )
+            )
+            .then(|| Arc::clone(&*document.counter_content.province_hover) as Arc<dyn hover_rows::Prepare>);
+            self.hover_rows.prepare(hover_rows::Family::Province, &head, picker::mode_hover_tables(&mode), prepare);
+            self.combat_rows.prepare(&head, &mode);
+        }
         let mut full_map_upload_busy = false;
         if self.playhead_map.is_some() {
             let drawing = self.last_view.is_some() && self.picture_ready();
@@ -6896,12 +6912,12 @@ impl Viewer {
                         ),
                 );
                 let first = additions.quads.len();
+                let view = self.text_scale.tooltip(anchor, extent);
                 let refused = match self.prepared_overlay.as_ref() {
-                    Some(prepared) => prepared.draw_tooltip(&now, &mut additions, text, scaled_tooltip(anchor, self.text_scale), extent.map(|side| side / self.text_scale.0), animation_time).map_err(|error| error.to_string())?,
+                    Some(prepared) => prepared.draw_tooltip(&now, &mut additions, text, view.position, view.extent, animation_time).map_err(|error| error.to_string())?,
                     None => [("the overlay is not laid out yet".to_owned(), 1)].into_iter().collect(),
                 };
-                if self.text_scale != combat::TextScale::default() {
-                    let zoom = viewer_native_gui::sprites::Zoom { pivot: [0.0; 2], scale: self.text_scale.0, shift: [0.0; 2] };
+                if let Some(zoom) = view.zoom {
                     additions.quads[first..].iter_mut().for_each(|quad| quad.zoom = Some(zoom));
                 }
                 self.shown_tooltip = (refused.is_empty()

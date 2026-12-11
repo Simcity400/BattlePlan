@@ -1292,17 +1292,21 @@ fn a_table_in_a_page_keeps_its_columns_at_their_content_and_a_top_n_shows_the_ro
     let l = tile.layout().unwrap();
     assert!(tile.fit() < rules.stop && (l.fit.content - l.body.width()).abs() < 2.0, "a tile still spreads its spare room over its figures: {} of {} at {}", l.fit.content, l.body.width(), tile.fit());
 
-    let top = |n: u32| {
+    let noted = |n: u32, note: Option<&str>| {
         let mut t = TableBuilder::new(1);
         let who = t.who("c", "Country").pinned().id();
         let s = t.figure("s", "Score", Format::Integer).id();
         t.sort(s, Direction::Descending).ranked().top(n);
+        if let Some(note) = note {
+            t.end_note(note);
+        }
         for i in 0..40usize {
             let k = format!("r{i:02}");
             t.row(&k).who(who, Who::named(&format!("Country {i}")).art(Art::new(format!("flag:{k}"), &*k))).value(s, known((40 - i) as i64)).country(&k);
         }
         t.build().unwrap().into_model()
     };
+    let top = |n: u32| noted(n, None);
     let shown = |p: &widget_core::Panel<TableFamily>| p.layout().unwrap().placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).count();
     let said = |p: &widget_core::Panel<TableFamily>| TableFamily::in_view(p.model().unwrap(), p.state(), p.layout().unwrap()).and_then(|f| f.scope).map(|s| s.text);
     let tile = laid(top(3), (560.0, 280.0));
@@ -1316,6 +1320,89 @@ fn a_table_in_a_page_keeps_its_columns_at_their_content_and_a_top_n_shows_the_ro
     assert_eq!(said(&page).as_deref(), Some(format!("Top {n} Of 40 Countries").as_str()), "the foot says how many the page shows");
     let taller = laid(top(3), (1600.0, 1200.0));
     assert!(shown(&taller) > n, "a taller page shows more: {} after {n}", shown(&taller));
+    let ranked = laid(noted(3, Some("Ranked By Score")), (1600.0, 860.0));
+    assert_eq!(said(&ranked).as_deref(), Some(format!("Top {n} Of 40 Countries \u{b7} Ranked By Score").as_str()), "a foot that is a note says how many the page shows before it");
+    let tile = laid(noted(3, Some("Ranked By Score")), (560.0, 280.0));
+    assert_eq!(said(&tile).as_deref(), Some("Ranked By Score"), "and in a tile it is the note alone, as before");
+    let scale = Scale::new(rules.stop).unwrap();
+    let held = Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), scale).type_capped(Scale::ONE, rules.title, rules.type_title), styles: FamilyStyles::at(scale), text: MonoMeasure { em: 0.55 } };
+    assert!(widget_core::natural::held(&held.cx()), "a body at the stop has its type held");
+    let mut t = TableBuilder::new(1);
+    let stat = t.who("stat", "Stat").pinned().id();
+    let subject = || crate::model::Subject { art: None, flag: Some(Art::new("flag:AAA", "AAA")), sub: Some("Invented Republic of Elsewhere".into()), short: Some("AAA".into()), mark: None };
+    let designs: Vec<_> = ["Invented Carbine Mk2", "Invented Carbine Mk1"].iter().enumerate().map(|(k, name)| t.figure(&format!("d{k}"), name, Format::Integer).subject(subject()).id()).collect();
+    for k in 0..3 {
+        let mut row = t.row(&format!("s{k}")).who(stat, Who::named(&format!("Stat {k}")));
+        for &d in &designs {
+            row = row.value(d, known(1));
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    let d = draw(&held, &m, None, &TableState::default(), body(1600.0, 860.0));
+    for &c in &designs {
+        let col = d.layout.fit.cols.iter().find(|col| col.column == c.index()).expect("each design shows");
+        let want = crate::fit::subject_want(&m, c.index(), &held.cx());
+        assert!(col.width + 0.5 >= want, "a held table still makes room for a heading's name and country whole: {} < {want}", col.width);
+    }
+    assert!(d.layout.fit.content < 0.8 * 1600.0, "and keeps the rest after its columns: {}", d.layout.fit.content);
+
+}
+
+#[test]
+fn a_table_whose_rows_leave_its_page_empty_lends_the_room_below_and_its_rows_stay_where_they_were() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let laid = |m: TableModel| {
+        let mut p = table_panel();
+        p.resize((1600.0, 860.0));
+        p.set_model(widget_core::model::Valid::new(m).unwrap(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.patch();
+        p
+    };
+    let mut p = laid(scoreboard(1, &[("AAA", "Arvenia", known(3), known(4))]));
+    let gap = kit.styles.frame.body_pad_top;
+    let Some(room @ widget_core::natural::Reserve::Below(h)) = p.companion_room(gap) else { panic!("one row in a page lends the room under it: {:?}", p.companion_room(gap)) };
+    assert!(h > 400.0, "most of the page: {h}");
+    let before = p.layout().unwrap().placed.iter().map(|q| (q.key.clone(), q.top)).collect::<Vec<_>>();
+    let fit = p.fit();
+    p.set_reserve(Some(room));
+    p.rebuild(&cx, Fades::NONE);
+    let band = p.band().expect("the reserved room is a band");
+    let l = p.layout().unwrap();
+    assert!(l.body.y1 <= band.y0 + 0.5 && band.height() >= h - 0.5, "the table keeps the top and the band holds the rest: {:?} {band:?}", l.body);
+    assert_eq!(p.fit(), fit, "lending the room does not rescale the table");
+    assert_eq!(l.placed.iter().map(|q| (q.key.clone(), q.top)).collect::<Vec<_>>(), before, "its rows stay where they were");
+
+    let full = laid(big(40, 1, None));
+    assert!(!matches!(full.companion_room(gap), Some(widget_core::natural::Reserve::Below(_))), "a table its rows fill lends no room under them, only the width its few columns leave: {:?}", full.companion_room(gap));
+}
+
+#[test]
+fn a_band_of_stats_not_recorded_names_whole_stats_and_counts_the_rest() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let stat = t.who("stat", "Stat").pinned().id();
+    let a = t.figure("a", "Invented Carbine Mk2", Format::Integer).id();
+    let b = t.figure("b", "Invented Carbine Mk1", Format::Integer).id();
+    let names = ["HP", "Supply Use", "Max Speed", "Max Range", "Organization", "Soft Attack", "Hard Attack", "Piercing"];
+    t.row("seen").who(stat, Who::named("Reliability")).value(a, known(90)).value(b, known(90));
+    t.row("rest").who(stat, Who::named("8 Stats")).band(&names.join(" \u{b7} ")).value(a, Value::NotRecorded(reason("Not recorded here"))).value(b, Value::NotRecorded(reason("Not recorded here")));
+    let m = t.build().unwrap().into_model();
+    for width in [360.0, 520.0, 2000.0] {
+        let d = draw(&kit, &m, None, &TableState::default(), body(width, 200.0));
+        let row = d.layout.placed.iter().find(|p| p.key.as_str() == "rest").expect("the band row shows");
+        let said = row.scrolled.iter().find_map(|(_, mark)| if let Mark::Text { text, .. } = mark { Some(glyphs(text)) } else { None }).expect("the band says something");
+        let shown: Vec<&str> = said.split(" \u{b7} ").collect();
+        assert_eq!(shown[0], "Not recorded", "{width}: {said}");
+        let listed = &shown[1..];
+        let (named, more) = match listed.last() {
+            Some(last) if last.ends_with(" More") => (&listed[..listed.len() - 1], Some(*last)),
+            _ => (listed, None),
+        };
+        assert!(named.iter().all(|n| names.contains(n)), "{width}: every stat it names is whole: {said}");
+        assert_eq!(more.map(String::from), (named.len() < names.len()).then(|| format!("{} More", names.len() - named.len())), "{width}: the stats it leaves out are counted: {said}");
+    }
 }
 
 #[test]
@@ -3143,11 +3230,15 @@ fn shown_truly(m: &TableModel, s: &TableState, l: &TableLayout) -> Result<(), St
     {
         return Err(format!("the followed row {:?} is not kept under top {n}", o.lines[f].id));
     }
+    let laid = l.top.unwrap_or(n);
+    if laid < n || (laid > n && l.extent > l.viewport + 0.5) {
+        return Err(format!("top {n} is laid as top {laid}, which a page may only grow to the rows it holds whole: {} in {}", l.extent, l.viewport));
+    }
     for pane in &l.panes {
         let roots = l.nav.iter().filter(|&&(p, x)| p == pane.index && o.lines[x].is_row() && o.lines[x].level == 1 && !m.rows.info(o.lines[x].row as usize).total).count();
         let extra = usize::from(followed.is_some_and(|f| pane.lines.contains(&f)));
-        if roots > n as usize + extra {
-            return Err(format!("pane {} keeps {roots} rows under top {n}", pane.index));
+        if roots > laid as usize + extra {
+            return Err(format!("pane {} keeps {roots} rows under top {laid}", pane.index));
         }
     }
     Ok(())
@@ -3331,6 +3422,13 @@ fn a_free_wheel_on_a_log_lands_exactly_where_it_was_sent() {
     };
     let changes = vec![(KStep::Flip, vec![]), (KStep::Repane(0), vec![KPoke::Wheel(0.0, 3.325_694_8)])];
     kept_case(spec, &changes, false, (280.0, 120.0), 0).unwrap();
+}
+
+#[test]
+fn a_top_one_table_grown_in_a_wide_frame_keeps_only_the_rows_it_lays_whole() {
+    let spec = KSpec { rows: vec![], hour: 1000, gaps: vec![], sorted: None, grouped: false, ranks: 0, top: Some(1), shape: 0, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't'] };
+    let changes = vec![(KStep::Reverse, vec![]), (KStep::Grow, vec![])];
+    kept_case(spec, &changes, false, (849.62366, 366.13016), 1).unwrap();
 }
 
 #[test]

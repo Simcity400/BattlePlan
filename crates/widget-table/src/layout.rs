@@ -484,6 +484,10 @@ pub fn foot_in_view(model: &TableModel, state: &TableState, top: Option<u32>, vi
         .count();
     let sorted = order::effective_sort(spec, order::wanted(model, &state.sort)).map(|(c, _)| usize::from(c));
     let (words, unit) = foot_words(model, rows, sorted, top);
+    let words = match &spec.end_note {
+        Some(_) if top != state.top.or(spec.top) => format!("{} \u{b7} {words}", counted_words(model, rows, top)),
+        _ => words,
+    };
     let words = match view {
         Some((first, last)) => format!("{words} \u{b7} {}", InView { first, last }.words()),
         None => words,
@@ -526,6 +530,11 @@ pub fn foot_words(model: &TableModel, rows: usize, sorted: Option<usize>, top: O
     if let Some(note) = &spec.end_note {
         return (note.to_string(), unit);
     }
+    (counted_words(model, rows, top), unit)
+}
+
+fn counted_words(model: &TableModel, rows: usize, top: Option<u32>) -> String {
+    let spec = model.spec();
     let country = crate::choices::country_column(model).is_some();
     let (one, many) = match &spec.noun {
         Some((one, many)) => (one.to_string(), many.to_string()),
@@ -533,12 +542,11 @@ pub fn foot_words(model: &TableModel, rows: usize, sorted: Option<usize>, top: O
         None => ("Row".to_owned(), "Rows".to_owned()),
     };
     let count = widget_core::frame::count_words;
-    let words = match top.map(|t| t as usize).filter(|&t| t < rows) {
+    match top.map(|t| t as usize).filter(|&t| t < rows) {
         Some(t) => format!("Top {} Of {} {many}", count(t), count(rows)),
         None if rows == 1 => format!("1 {one}"),
         None => format!("{} {many}", count(rows)),
-    };
-    (words, unit)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1474,8 +1482,16 @@ fn band_marks(g: &Step<'_, '_>, x0: f32, height: f32, names: &str, p: &mut Place
     let inset = cx.hairline() + cx.hairline();
     let band = Rect::new(x0 + first.x + st.cell_pad_x - g.scroll_x, inset, x0 + last.x + last.width - st.cell_pad_x - g.scroll_x, height - inset);
     p.scrolled.push((ROW, Mark::Hatch { rect: band }));
-    let words = if names.is_empty() { widget_core::missing::NOT_RECORDED.to_owned() } else { format!("{} \u{b7} {names}", widget_core::missing::NOT_RECORDED) };
-    let text = cx.fit_label(&words, st.missing_font, (band.width() - st.cell_pad_x - st.cell_pad_x).max(0.0));
+    let room = (band.width() - st.cell_pad_x - st.cell_pad_x).max(0.0);
+    let listed: Vec<&str> = names.split(" \u{b7} ").filter(|n| !n.is_empty()).collect();
+    let said = |k: usize| {
+        let more = (k < listed.len()).then(|| format!("{} More", widget_core::frame::count_words(listed.len() - k)));
+        std::iter::once(widget_core::missing::NOT_RECORDED).chain(listed[..k].iter().copied()).chain(more.as_deref()).collect::<Vec<_>>().join(" \u{b7} ")
+    };
+    let style = cx.ty(st.missing_font);
+    let fits = |k: usize| cx.text.width(&said(k), &style) <= room;
+    let k = if fits(listed.len()) { listed.len() } else { (0..listed.len()).collect::<Vec<_>>().partition_point(|&k| fits(k)).saturating_sub(1) };
+    let text = cx.fit_entire(&said(k), st.missing_font, room).unwrap_or_else(|| cx.fit_whole(widget_core::missing::NOT_RECORDED, st.missing_font, room));
     p.scrolled.push((ROW, Mark::Text { origin: Point::new((band.x0 + st.cell_pad_x).round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.missing_ink) }));
 }
 

@@ -41,6 +41,16 @@ pub fn release_encoder() {
     });
 }
 
+pub fn release_thread_scratch() {
+    release_encoder();
+    let _ = ZSTD.try_with(|held| {
+        if let Ok(mut held) = held.try_borrow_mut() {
+            held.take();
+        }
+    });
+    engine_allocation::collect();
+}
+
 fn undecompressed(error: impl std::fmt::Display) -> Refused {
     Refused::damaged("a section", format!("does not decompress: {error}"))
 }

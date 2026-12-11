@@ -166,6 +166,17 @@ fn least_name(model: &TableModel, column: usize, placed: &[usize], word: fn(&str
     (lead + widest + st.cell_pad_x + st.cell_pad_x).ceil()
 }
 
+pub(crate) fn subject_want(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.table;
+    let Some(subject) = &model.look(column).subject else { return 0.0 };
+    let name = cx.text.width(&model.columns()[column].label, &cx.ty(st.subject_name_font));
+    let mark = subject.mark.as_ref().map_or(0.0, |m| cx.text.width(m, &cx.ty(st.subject_mark_font)) + st.flag_gap);
+    let flag = subject.flag.as_ref().map_or(0.0, |_| st.flag_w);
+    let sub = subject.sub.as_ref().map_or(0.0, |s| cx.text.width(s, &cx.ty(st.subject_sub_font)));
+    let line = mark + flag + f32::midpoint(st.flag_gap, 0.0) + sub;
+    (name.max(line).max(st.subject_art_w) + st.cell_pad_x + st.cell_pad_x).ceil()
+}
+
 fn whole_head(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     if !model.spec().head {
@@ -704,6 +715,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
     let grows = |c: usize| model.look(c).grow && set(c).is_none() && !flags_only.contains(&c);
     let raw = total(&sized);
     let mut spare = (width - raw).max(0.0);
+    let held = widget_core::natural::held(cx);
     if spare > 0.0 && !sized.is_empty() {
         let pad2 = st.cell_pad_x + st.cell_pad_x;
         let unmet: Vec<f32> = sized
@@ -716,6 +728,8 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
                 } else if l.kind == Kind::Flags && named(c) && set(c).is_none() {
                     let want = flag_names_width(model, c, cx);
                     if want > 0.0 { ((want + pad2).ceil() - w).max(0.0) } else { 0.0 }
+                } else if held && l.subject.is_some() {
+                    (subject_want(model, c, cx) - w).max(0.0)
                 } else {
                     0.0
                 }
@@ -740,7 +754,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
             spare -= give;
         }
     }
-    if spare > 0.0 && !sized.is_empty() && !widget_core::natural::held(cx) {
+    if spare > 0.0 && !sized.is_empty() && !held {
         let weight = |c: usize, w: f32| if grows(c) && !model.look(c).kind.text_like() { w } else { 0.0 };
         let sum: f32 = sized.iter().map(|&(c, w)| weight(c, w)).sum();
         if sum > 0.0 {

@@ -706,10 +706,16 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
 
 fn children(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, found: &mut [(u64, RunId, u64, Occurrence)]) -> Result<(), Refusal> {
     let Some(oldest) = found.iter().map(|(.., occurrence)| occurrence.born).min() else { return Ok(()) };
+    let newest = found
+        .iter()
+        .map(|(.., occurrence)| occurrence.born.max(occurrence.amended.unwrap_or(occurrence.born)))
+        .max()
+        .unwrap_or(hour)
+        .min(hour);
     let table = TableId::Form(form.children);
     let births = {
         let mut batch = reader.batch(generation);
-        let slot = batch.born(line, table, oldest..=hour);
+        let slot = batch.born(line, table, oldest..=newest);
         batch.run(None).take(slot)?
     };
     let wanted: Vec<(Stretch, Range<u64>)> = births.stretches.into_iter().filter(|(_, rows)| rows.start < rows.end).collect();
@@ -721,28 +727,33 @@ fn children(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
 
 fn apply_children(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, wanted: &[(Stretch, Range<u64>)], found: &mut [(u64, RunId, u64, Occurrence)]) -> Result<(), Refusal> {
     let table = TableId::Form(form.children);
-    let read: Vec<LogAt> = {
-        let mut batch = reader.batch(generation);
-        let slots: Vec<_> = wanted.iter().map(|(stretch, rows)| batch.log(&at_of(reader, line, seen_through(line, stretch.run, hour)), table, rows.clone())).collect();
-        let mut answers = batch.run(None);
-        slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?
-    };
     let at: HashMap<(RunId, u64), usize> = found.iter().enumerate().map(|(at, (_, run, row, _))| ((*run, *row), at)).collect();
-    for held in &read {
-        for index in 0..held.rows.len() {
-            let (row, cells) = held.row(index).ok_or_else(|| damaged(form.name, "a child row with no cells"))?;
-            let parent = cells.get(usize::from(CHILD_PARENT)).and_then(number).ok_or_else(|| damaged(form.name, "a child row with no parent"))?;
-            let origin = match (row.key >> 64) as u64 {
-                0 => held.run,
-                inherited => RunId(u32::try_from(inherited - 1).map_err(|_| damaged(form.name, "a child row naming no session"))?),
+    for (stretch, rows) in wanted {
+        let at_hour = at_of(reader, line, seen_through(line, stretch.run, hour));
+        let mut start = rows.start;
+        while start < rows.end {
+            let end = (start + SCANNED).min(rows.end);
+            let held: LogAt = {
+                let mut batch = reader.batch(generation);
+                let slot = batch.log(&at_hour, table, start..end);
+                batch.run(None).take(slot)?
             };
-            let Some(&owner) = at.get(&(origin, parent as u64)) else { continue };
-            let child_hour = cells.get(usize::from(CHILD_HOUR)).and_then(number).and_then(|hour| i32::try_from(hour).ok()).ok_or_else(|| damaged(form.name, "a child row with no hour"))?;
-            let key = found[owner].3.id.to_string();
-            let mut child_cells = if form.key_at.is_some() { form.whole_cells(cells, CHILD_FIRST_CELL)? } else { form.cells(cells, CHILD_FIRST_CELL, &key, hour, None, true)? };
-            let named = form.name_child(&mut child_cells, cells)?;
-            let child = Child { hour: child_hour, cells: child_cells, named };
-            found[owner].3.children.push(child);
+            for index in 0..held.rows.len() {
+                let (row, cells) = held.row(index).ok_or_else(|| damaged(form.name, "a child row with no cells"))?;
+                let parent = cells.get(usize::from(CHILD_PARENT)).and_then(number).ok_or_else(|| damaged(form.name, "a child row with no parent"))?;
+                let origin = match (row.key >> 64) as u64 {
+                    0 => held.run,
+                    inherited => RunId(u32::try_from(inherited - 1).map_err(|_| damaged(form.name, "a child row naming no session"))?),
+                };
+                let Some(&owner) = at.get(&(origin, parent as u64)) else { continue };
+                let child_hour = cells.get(usize::from(CHILD_HOUR)).and_then(number).and_then(|hour| i32::try_from(hour).ok()).ok_or_else(|| damaged(form.name, "a child row with no hour"))?;
+                let key = found[owner].3.id.to_string();
+                let mut child_cells = if form.key_at.is_some() { form.whole_cells(cells, CHILD_FIRST_CELL)? } else { form.cells(cells, CHILD_FIRST_CELL, &key, hour, None, true)? };
+                let named = form.name_child(&mut child_cells, cells)?;
+                let child = Child { hour: child_hour, cells: child_cells, named };
+                found[owner].3.children.push(child);
+            }
+            start = end;
         }
     }
     Ok(())

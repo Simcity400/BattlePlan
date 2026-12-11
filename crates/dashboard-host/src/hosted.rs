@@ -365,6 +365,7 @@ pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presenta
         expand_note: presentation.expand_note.clone(),
         counted: presentation.counted.clone(),
         campaign: presentation.campaign.clone(),
+        pane: presentation.pane,
     }
 }
 
@@ -1011,6 +1012,18 @@ where
         }
     }
 
+    fn companion_room(&self, gap: f32) -> Option<widget_core::natural::Reserve> {
+        self.panel.companion_room(gap)
+    }
+
+    fn set_reserve(&mut self, reserve: Option<widget_core::natural::Reserve>) {
+        self.panel.set_reserve(reserve);
+    }
+
+    fn band(&self) -> Option<Rect> {
+        self.panel.band()
+    }
+
     fn set_presentation(&mut self, presentation: Presentation) {
         if self.presentation != presentation {
             self.controls.present(&mut self.panel, &self.presentation, &presentation);
@@ -1350,6 +1363,10 @@ where
             Input::Wheel { at, delta, step } => self.panel.wheel(cx, local(at), delta, step),
             Input::Key { nav, mods, time_ms } => self.panel.key(cx, nav, mods, time_ms),
             Input::Focus(on) => self.panel.focus(cx, on),
+            Input::Opened(control) => {
+                self.panel.set_opened(control);
+                Vec::new()
+            }
             Input::Tab { .. } => Vec::new(),
         };
         let drilled = self.options.clone();

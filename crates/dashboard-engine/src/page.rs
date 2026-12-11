@@ -24,6 +24,7 @@ pub enum Input {
     Key { nav: Nav, mods: Mods, time_ms: u64 },
     Tab { back: bool },
     Focus(bool),
+    Opened(Option<widget_core::FrameControl>),
 }
 
 pub struct Placement {
@@ -552,6 +553,10 @@ impl Page {
 
     pub fn hosted(&self, widget: usize) -> &dyn Hosted {
         &*self.widgets[widget]
+    }
+
+    pub fn hosted_mut(&mut self, widget: usize) -> &mut dyn Hosted {
+        &mut *self.widgets[widget]
     }
 
     pub fn quiet(&mut self, widget: usize, quiet: bool) {

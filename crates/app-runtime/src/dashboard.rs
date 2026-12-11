@@ -408,6 +408,12 @@ pub fn is_preview(placement: PlacementId) -> bool {
     placement.0 > u32::MAX - PREVIEWS
 }
 
+pub const COMPANION: PlacementId = PlacementId(u32::MAX - PREVIEWS);
+
+pub fn is_companion(placement: PlacementId) -> bool {
+    placement == COMPANION
+}
+
 impl Dashboard {
     pub fn detached(spawn: dashboard_engine::Spawn, text: Arc<dyn scene_marks::TextMeasure + Send + Sync>) -> Self {
         Self { spawn: Some(spawn), text: Some(text), ..Self::default() }
@@ -709,7 +715,7 @@ impl Dashboard {
     fn apply_solo(&mut self, renderer: &mut Renderer) {
         for widget in &mut self.widgets {
             let solo = match self.solo {
-                Some((expanded, others)) if widget.placement != expanded && !is_preview(widget.placement) => others,
+                Some((expanded, others)) if widget.placement != expanded && !is_preview(widget.placement) && !is_companion(widget.placement) => others,
                 _ => 1.0,
             };
             widget.excluded = solo <= 0.0;
@@ -1341,6 +1347,35 @@ impl Dashboard {
         self.offset
     }
 
+    fn hosted_of_mut(&mut self, placement: PlacementId) -> Option<&mut dyn dashboard_engine::Hosted> {
+        let drawn = match &self.widgets.iter().find(|widget| widget.placement == placement)?.drawn {
+            Drawn::Engine(index) => (None, *index),
+            Drawn::Part(part, index) => (Some(*part), *index),
+            Drawn::Alone(_) => return None,
+        };
+        match drawn {
+            (None, index) => self.page.as_mut().map(|page| page.hosted_mut(index)),
+            (Some(part), index) => self.parts.get_mut(part).map(|part| part.page.hosted_mut(index)),
+        }
+    }
+
+    pub fn companion_room(&self, placement: PlacementId, gap: f32) -> Option<widget_core::natural::Reserve> {
+        let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
+        self.hosted(at)?.companion_room(gap)
+    }
+
+    pub fn set_reserve(&mut self, placement: PlacementId, reserve: Option<widget_core::natural::Reserve>) {
+        if let Some(hosted) = self.hosted_of_mut(placement) {
+            hosted.set_reserve(reserve);
+        }
+    }
+
+    pub fn band(&self, placement: PlacementId) -> Option<Rect> {
+        let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
+        let rect = self.widgets[at].rect;
+        self.hosted(at)?.band().map(|band| Rect::new(rect.x0 + band.x0, rect.y0 + band.y0, rect.x0 + band.x1, rect.y0 + band.y1))
+    }
+
     pub fn raise(&self, placement: PlacementId, renderer: &mut Renderer) {
         if let Some(widget) = self.widgets.iter().find(|widget| widget.placement == placement) {
             let _ = renderer.raise(widget.id);
@@ -1363,13 +1398,12 @@ impl Dashboard {
     }
 
     pub fn widget_at(&self, at: [f32; 2]) -> Option<usize> {
-        self.widgets().iter().position(|widget| {
+        let under = |widget: &Widget| {
             let rect = self.shown_rect(widget);
-            if widget.excluded {
-                return false;
-            }
-            at[0] >= rect.x0 && at[0] < rect.x1 && at[1] >= rect.y0 && at[1] < rect.y1
-        })
+            !widget.excluded && at[0] >= rect.x0 && at[0] < rect.x1 && at[1] >= rect.y0 && at[1] < rect.y1
+        };
+        let widgets = self.widgets();
+        widgets.iter().position(|widget| is_companion(widget.placement) && under(widget)).or_else(|| widgets.iter().position(under))
     }
 
     pub fn page_point(&self, at: [f32; 2]) -> scene_marks::Point {
@@ -1400,6 +1434,10 @@ impl Dashboard {
                     Input::Wheel { at: p, delta, step } => panel.wheel(cx, local(p), delta, step),
                     Input::Key { nav, mods, time_ms } => panel.key(cx, nav, mods, time_ms),
                     Input::Focus(on) => panel.focus(cx, on),
+                    Input::Opened(control) => {
+                        panel.set_opened(control);
+                        Vec::new()
+                    }
                     Input::Tab { .. } => Vec::new(),
                 };
                 let used = !intents.is_empty();

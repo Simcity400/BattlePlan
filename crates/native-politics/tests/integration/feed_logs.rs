@@ -127,6 +127,13 @@ impl DefinitionSource for Content {
                 option_keys: vec![Ok(Some("synth_event_flood.a".to_owned())), Ok(Some("synth_event_flood.b".to_owned()))],
                 hidden: false,
             })),
+            "synth_event_agent" | "synth_event_double" => Ok(Some(definitions::Event {
+                title_key: Ok(Some(format!("{token}.t"))),
+                description_key: Ok(None),
+                picture: Ok(None),
+                option_keys: vec![Ok(None)],
+                hidden: false,
+            })),
             "synth_event_envoy" => Ok(Some(definitions::Event {
                 title_key: Ok(Some("synth_event_envoy.t".to_owned())),
                 description_key: Ok(Some("synth_event_envoy.d".to_owned())),
@@ -550,6 +557,7 @@ impl Scripted {
     fn text(key: &str) -> Option<&'static str> {
         match key {
             "synth_event_envoy.t" => Some(ENVOY_TITLE),
+            "synth_event_agent.t" | "synth_event_double.t" => Some("[This.GetName] Reports"),
             "synth_event_envoy.d" => Some(ENVOY_DESCRIPTION),
             "synth_event_envoy.a" => Some(ENVOY_OPTION),
             "synth_dec_demand" => Some(DEMAND),
@@ -609,6 +617,7 @@ impl ScriptedSource for InScopes {
                 (Holds::Country(_), Some(names)) => Ok(names[which].to_string()),
                 (Holds::Country(slot), None) => Ok(format!("slot {slot} at hour {hour}")),
                 (Holds::State(state), _) => Ok(format!("state {state} at hour {hour}")),
+                (Holds::Character(character), _) => Ok(format!("character {character} at hour {hour}")),
                 (other, _) => Err(format!("{key}: {other:?}")),
             }
         };
@@ -619,7 +628,8 @@ impl ScriptedSource for InScopes {
             .replace("[From.GetAdjective]", &name(this.from, 2)?)
             .replace("[ROOT.GetAdjective]", &name(this.root, 2)?)
             .replace("[ROOT.GetNameDef]", &name(this.root, 1)?)
-            .replace("[From.GetName]", &name(this.from, 0)?))
+            .replace("[From.GetName]", &name(this.from, 0)?)
+            .replace("[This.GetName]", &name(0, 0)?))
     }
 }
 
@@ -634,6 +644,11 @@ fn recorded_scope(id: u32, bindings: [u32; 3], names: Option<[&str; 3]>) -> Even
     }
 }
 
+fn carried(country: u32) -> EventFeedScope {
+    let held = (country != 0).then(|| recorded_scope(country, [0, 0, 0], None));
+    EventFeedScope { references: [(7_u64 << 32) | 73, 0, 0, 0, 0, 0, 0, 0, 0], bindings: [0, 0, 0], ..held.unwrap_or_default() }
+}
+
 fn envoys(hour: u32) -> Vec<FeedEventRow> {
     let h = i32::try_from(hour).unwrap();
     let graph = vec![
@@ -646,6 +661,8 @@ fn envoys(hour: u32) -> Vec<FeedEventRow> {
             FeedEventRow { instance: Some(81), ..edge(2, h, feed_logs::SCRIPT_EVENT, MNN, KRR, "synth_event_envoy") },
             FeedEventRow { country_target: Some(MNN), ..edge(3, h, feed_logs::SELECTED, KRR, 0, "synth_dec_demand") },
             FeedEventRow { numeric_target: Some(7), ..edge(5, h, feed_logs::SELECTED, KRR, 0, "synth_dec_sweep") },
+            FeedEventRow { scopes: Recorded::Value(vec![carried(0)]), instance: Some(82), ..edge(8, h, feed_logs::SCRIPT_EVENT, KRR, KRR, "synth_event_agent") },
+            FeedEventRow { scopes: Recorded::Value(vec![carried(KRR)]), instance: Some(83), ..edge(9, h, feed_logs::SCRIPT_EVENT, KRR, KRR, "synth_event_double") },
             FeedEventRow { country_target: Some(MNN), ..edge(6, h, feed_logs::SELECTED, KRR, 0, "synth_dec_invite") },
             FeedEventRow { numeric_target: Some(-1), ..edge(7, h, feed_logs::SELECTED, KRR, 0, "synth_dec_rally") },
         ],
@@ -695,9 +712,12 @@ fn event_and_decision_text_is_named_in_the_scopes_its_occurrence_recorded() {
     assert_eq!(why(&scoped.cells[choice::NAME]), None);
     assert_eq!(words(&scoped.cells[choice::DESCRIPTION]).as_deref(), Some("The Korran court receives them."), "ROOT is the receiver");
     assert_eq!(words(&scoped.cells[choice::OPTION]).as_deref(), Some("Welcome the Mennish envoy"), "the chosen option is named in the scopes its event fired with");
-    let unscoped = &chosen.rows.iter().find(|row| row.occurrence.cells[choice::RESOLVED] != Cell::Int(2)).unwrap().occurrence;
+    let unscoped = &chosen.rows.iter().find(|row| row.occurrence.cells[choice::RESOLVED] != Cell::Int(2) && words(&row.occurrence.cells[choice::TOKEN]).as_deref() == Some("synth_event_envoy")).unwrap().occurrence;
     assert_eq!(partial(&unscoped.cells[choice::NAME]).as_deref(), Some("\u{2039}name\u{203a} Sends an Envoy"), "an event whose scopes were not recorded keeps its expressions elided");
     assert!(matches!(&unscoped.cells[choice::OPTION], Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == feed_logs::UNSEEN), "an event the recording never saw the game hold for a choice says so");
+    let titled = |token: &str| chosen.rows.iter().find(|row| words(&row.occurrence.cells[choice::TOKEN]).as_deref() == Some(token)).unwrap().occurrence.cells[choice::NAME].clone();
+    assert_eq!(words(&titled("synth_event_agent")).as_deref(), Some("character 7 at hour 1 Reports"), "a scope that holds only a character is that character");
+    assert_eq!(partial(&titled("synth_event_double")).as_deref(), Some("\u{2039}name\u{203a} Reports"), "a scope that holds a country and a character stays a part not recorded");
 
     let mut decisions = dataset_fixtures::log(&campaign, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
     let taken = decisions.page(1, all());

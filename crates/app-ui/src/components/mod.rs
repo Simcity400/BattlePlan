@@ -360,7 +360,7 @@ pub fn floating_plate(kit: &Kit) -> egui::Frame {
     let c = &kit.c;
     egui::Frame::new()
         .fill(chrome_controls::menu::plate(c, &kit.tokens))
-        .stroke(Stroke::new(c.control_stroke, kit.ink(c.overlay_line)))
+        .stroke(Stroke::new(c.control_stroke, kit.ink(c.overlay_edge)))
         .corner_radius(kit.radius(c.overlay_radius))
         .shadow(shadow_of(&kit.tokens.material(scene_style::GlassSurface::Overlay).shadow[0]))
 }

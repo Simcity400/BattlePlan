@@ -1,4 +1,4 @@
-use super::{Context, ModeHover, line};
+use super::{Context, ModeHover, line, refuse_or_reading};
 use content_reader_localisation::localisation::Argument as Arg;
 use replay_data::{rows::Recorded, rows::tables};
 use viewer_native_gui::native_text::FLAG;
@@ -225,7 +225,7 @@ impl Context<'_> {
                 };
                 line(out, "occupied state", 0, text);
                 for (key, why) in refused {
-                    out.refuse("state resistance", format!("{key}: {why}"));
+                    refuse_or_reading(out, "state resistance", 0, format!("{key}: {why}"));
                 }
             }
             Ok(None) => line(

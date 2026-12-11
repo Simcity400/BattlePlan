@@ -1067,6 +1067,33 @@ fn every_legible_role_holds_the_text_ratio_on_every_glass_level_over_any_backdro
     assert!(held > 0, "no level needed its luminance held, so the test proves nothing about the window");
 }
 
+const GLOW_SHOWS_THROUGH: f64 = 3.0;
+
+#[test]
+fn text_on_a_widget_panel_over_every_corner_of_each_built_in_theme_s_backdrop_clears_the_gate_and_the_lights_show_through() {
+    use crate::library::BuiltInTheme;
+    for built_in in BuiltInTheme::all() {
+        for mode in [Mode::Dark, Mode::Light] {
+            let theme = Theme::overridden(built_in.half(mode).inputs, &built_in.overrides(mode)).expect("a built-in theme derives");
+            let tokens = Tokens::resolve(&theme.with_appearance(&Appearance::of(&built_in.style, ChartMotion::Smooth)), Scale::ONE);
+            let backdrop = tokens.backdrop();
+            let material = tokens.material(GlassSurface::Panel);
+            let bare = Panel { canvas: backdrop.canvas, lights: backdrop.lights.to_vec(), tint: backdrop.canvas.with_alpha(0.0), flat_tint: backdrop.canvas.with_alpha(0.0), saturation: 1.0 };
+            let corners: Vec<[f64; 3]> = (0..1usize << backdrop.lights.len()).map(|lit| material.composite(bare.drawn(|i| (lit >> i & 1) as f64)[0])).collect();
+            for (lit, panel) in corners.iter().enumerate() {
+                for role in crate::generated::GLASS_LEGIBLE {
+                    let ratio = crate::colour::ratio_encoded(tokens.colour(role).srgb.encoded(), *panel);
+                    assert!(ratio >= GATE.text, "{} {mode:?}: {} is {ratio:.3}:1 on a panel over lights {lit:b}", built_in.id, role.name());
+                }
+            }
+            if mode == Mode::Dark && built_in.style.backdrop == BackdropStyle::Ambient && built_in.style.panels == PanelStyle::Glass {
+                let apart = corners.iter().map(|c| (0..3).map(|k| (c[k] - corners[0][k]).abs()).fold(0.0, f64::max)).fold(0.0, f64::max);
+                assert!(apart * 255.0 >= GLOW_SHOWS_THROUGH, "{} {mode:?}: a panel over the lights differs from one over the bare canvas by {:.2} levels", built_in.id, apart * 255.0);
+            }
+        }
+    }
+}
+
 #[test]
 fn the_window_follows_the_palette_and_is_open_when_the_tint_is_opaque() {
     let t = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
@@ -1290,7 +1317,7 @@ fn a_passing_joint_glass_request_is_preserved() {
     use crate::appearance::glaze;
     let base = Theme::dark();
     let mut colour = *base.colour();
-    colour.surface_canvas = Colour::opaque(hex("#a0a0a0"));
+    colour.surface_canvas = Colour::opaque(hex("#b0b0b0"));
     let bands: &'static [(ColourRole, f32)] = &[(ColourRole::FillControlHover, 1.0), (ColourRole::Warning, 0.3)];
     let on: &'static [(Ground, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(Ground::Glass(GlassSurface::Chrome), bands)]));
     let pairings: &'static [Pairing] = Box::leak(Box::new([Pairing { name: "fixture.mark", ink: PairingInk::Role(ColourRole::TextTertiary), text: false, on, opacity: 1.0 }]));

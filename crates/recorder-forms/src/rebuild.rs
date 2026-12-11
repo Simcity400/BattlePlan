@@ -4,15 +4,14 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use dataset::{Facts, Identities, Names, Registration};
-use rayon::prelude::*;
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::{
-    Cell as FCell, Codec, ColumnKind, Epoch, EpochEntry, Field, FileSink, FileWriter, FormShard, Hour, Lexicon, LexiconWriter, LogBlockEntry, LogRows,
-    RecordingFile, RunDir, RunId, ShardWriter, SharedShardSink, Sink, Standing, TableDir, TableId, Value as FValue,
+    Cell as FCell, Codec, Epoch, EpochEntry, Field, FileSink, FileWriter, FormShard, Hour, Lexicon, LexiconWriter, LogBlockEntry, LogRows, RecordingFile, RunDir,
+    RunId, ShardWriter, SharedShardSink, Sink, Standing, TableDir, TableId, Value as FValue,
 };
 use recording_writer::{FormTables, HourIn, RunBegin};
 use replay_columnar::manifest::Status;
@@ -29,17 +28,22 @@ use crate::engaged::EngagedForm;
 use crate::logs;
 use crate::{Recorded, RecordedForms, Writer, form_name, instances, registration};
 
-pub const DEFAULT_CHUNK_HOURS: usize = 4320;
+pub const DEFAULT_CHUNK_HOURS: usize = 720;
 
-const CELL_VALUE: u8 = 0;
-const CELL_MISSING: u8 = 1;
-const CELL_UNRECORDED: u8 = 2;
-const CELL_ABSENT: u8 = 3;
+const MEMORY_BUDGET_MB: usize = 360;
+const MAX_LIGHT_BUCKET_MEM: usize = 28;
+const MAX_LIGHT_BUCKET_CPU: usize = 16;
+const ENGAGED_MEM_MB: usize = 260;
+const PROGRESS_STEP_HOURS: usize = 256;
 
 const UNPLACED: u32 = u32::MAX;
 
-fn is_dedicated_instance(dataset: &Recorded) -> bool {
-    match dataset.decl.name {
+fn rebuild_threads() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(2, 8)
+}
+
+fn is_dedicated_instance(decl: &decl::Decl, instance: &dataset::Instance) -> bool {
+    match decl.name {
         "production.losses"
         | "land.equipment-losses-months"
         | "land.losses-month-totals"
@@ -49,8 +53,8 @@ fn is_dedicated_instance(dataset: &Recorded) -> bool {
         | "production.spending-month-totals"
         | "land.leader-career"
         | "wars.casualty-breakdown" => true,
-        "production.spending" => matches!(dataset.instance.params.get("scope"), None | Some("military" | "land")),
-        "politics.power-spending" => dataset.instance.params.get("currency") != Some("command"),
+        "production.spending" => matches!(instance.params.get("scope"), None | Some("military" | "land")),
+        "politics.power-spending" => instance.params.get("currency") != Some("command"),
         _ => false,
     }
 }
@@ -79,6 +83,21 @@ fn dataset_weight(name: &str) -> usize {
         "production.spending-months" | "economy.lend-lease-totals" | "research.tech" => 4,
         "wars.casualty-pairs" | "wars.casualty-totals" | "wars.contributions" => 2,
         _ => 1,
+    }
+}
+
+fn memory_cost_mb(name: &str) -> usize {
+    match name {
+        "land.equipment-losses-months" => 165,
+        "land.losses-month-totals" => 115,
+        "production.losses" => 85,
+        "production.spending-month-totals" => 80,
+        "land.battle-details" | "land.leader-career" | "politics.power-spending" => 70,
+        "production.spending" => 60,
+        "production.produced-models" | "production.lines" => 50,
+        "wars.casualty-breakdown" => 40,
+        "production.produced" => 25,
+        _ => 4,
     }
 }
 
@@ -172,7 +191,8 @@ fn check_cancelled(cancel: Option<&AtomicBool>) -> io::Result<()> {
 struct ProgressTracker {
     forms_total: usize,
     hours_total: usize,
-    hours_done: AtomicUsize,
+    work_total: usize,
+    work_done: AtomicUsize,
     started: Instant,
     stale_names: Vec<String>,
     sink: Option<ProgressSink>,
@@ -193,9 +213,14 @@ impl ProgressTracker {
         }
     }
 
-    fn advance_hours(&self, delta: usize) {
-        let done = self.hours_done.fetch_add(delta, Ordering::AcqRel) + delta;
-        self.emit(0, done);
+    fn advance_work(&self, delta: usize) {
+        let done = self.work_done.fetch_add(delta, Ordering::AcqRel) + delta;
+        let scaled = if self.work_total == 0 {
+            self.hours_total
+        } else {
+            ((done as u128).saturating_mul(self.hours_total as u128) / (self.work_total as u128)) as usize
+        };
+        self.emit(0, scaled.min(self.hours_total));
     }
 
     fn cancel_flag(&self) -> Option<&AtomicBool> {
@@ -422,10 +447,14 @@ fn rebuild_into_writer<S: Sink + Send>(
         runs: src.runs().len(),
         total_hours,
     };
+    let threads = rebuild_threads();
+    let buckets = plan_buckets(&stale);
+    let work_total = total_hours.saturating_mul(buckets.len().max(1));
     let tracker = ProgressTracker {
         forms_total: stale.groups.len(),
         hours_total: total_hours,
-        hours_done: AtomicUsize::new(0),
+        work_total,
+        work_done: AtomicUsize::new(0),
         started: Instant::now(),
         stale_names: stale.groups.iter().cloned().collect(),
         sink: options.progress.clone(),
@@ -459,68 +488,91 @@ fn rebuild_into_writer<S: Sink + Send>(
         writer.commit()?;
         return Ok(report);
     }
-    let chunk_hours = options.chunk_hours.max(1);
-    let codec = options.codec;
-    let facts = Facts { names: Arc::new(Names::default()), identities: Arc::new(Identities::default()), ..facts.clone() };
-
-    let parallel_runs = !stale.any_branch_carried && !stale.groups.is_empty() && ordered_runs.len() > 1 && stale.groups.len() <= 8;
-    let cfg = RunRebuildConfig { facts: &facts, stale: &stale, chunk_hours, codec, tracker: &tracker };
-    if parallel_runs {
-        let empty_capture = BTreeMap::new();
-        let built: Vec<(RunDir, Vec<FormShard>, Option<Vec<u8>>)> = ordered_runs
-            .into_par_iter()
-            .map(|dir| {
-                check_cancelled(tracker.cancel_flag())?;
-                let (shards, extra_lexicon, _) = rebuild_run(src, &dir, None, false, &empty_capture, &cfg, None)?;
-                Ok((dir, shards, extra_lexicon))
-            })
-            .collect::<io::Result<Vec<_>>>()?;
-        for (dir, shards, extra_lexicon) in built {
-            check_cancelled(tracker.cancel_flag())?;
-            writer.append_rebuilt_run(src, &dir, |decl| stale.keep_form(decl), shards, extra_lexicon)?;
-        }
-        check_cancelled(tracker.cancel_flag())?;
-        writer.finish_rebuilt()?;
-    } else {
-        let mut plan = if stale.any_branch_carried && !stale.groups.is_empty() {
-            plan_handoffs(src, &ordered_runs)
-        } else {
-            HandoffPlan { capture_hours: HashMap::new(), child_plans: HashMap::new(), remaining_children: HashMap::new() }
-        };
-        let empty_capture = BTreeMap::new();
-        let mut handoffs: HashMap<RunId, RunHandoff> = HashMap::new();
+    if buckets.is_empty() {
         for dir in ordered_runs {
             check_cancelled(tracker.cancel_flag())?;
-            let child_plan = plan.child_plans.get(&dir.run);
-            let drop_parent_after_seed = child_plan.is_some_and(|cp| plan.remaining_children.get(&cp.parent).copied().unwrap_or(0) <= 1);
-            let parent_seed = child_plan.and_then(|cp| handoffs.get_mut(&cp.parent).map(|h| (cp, h)));
-            let capture_at = plan.capture_hours.get(&dir.run).unwrap_or(&empty_capture);
-            let (shards, extra_lexicon, handoff) = if stale.groups.is_empty() {
-                let run_hours = (dir.through - dir.start.first + 1).max(0) as usize;
-                tracker.advance_hours(run_hours);
-                (Vec::new(), None, None)
-            } else {
-                writer.with_shared_sink(|shared_sink| {
-                    rebuild_run(src, &dir, parent_seed, drop_parent_after_seed, capture_at, &cfg, Some(shared_sink))
-                })?
-            };
-            if let Some(cp) = child_plan
-                && let Some(left) = plan.remaining_children.get_mut(&cp.parent)
-            {
-                *left = left.saturating_sub(1);
-                if *left == 0 {
-                    handoffs.remove(&cp.parent);
-                }
-            }
-            if let Some(handoff) = handoff {
-                handoffs.insert(dir.run, handoff);
-            }
-            check_cancelled(tracker.cancel_flag())?;
-            writer.append_rebuilt_run(src, &dir, |decl| stale.keep_form(decl), shards, extra_lexicon)?;
+            let run_hours = (dir.through - dir.start.first + 1).max(0) as usize;
+            tracker.advance_work(run_hours);
+            writer.append_rebuilt_run(src, &dir, |decl| stale.keep_form(decl), Vec::new(), None)?;
         }
         check_cancelled(tracker.cancel_flag())?;
         writer.finish_rebuilt()?;
+        tracker.emit(stale.groups.len(), total_hours);
+        return Ok(report);
     }
+
+    let codec = options.codec;
+    let facts = Facts { names: Arc::new(Names::default()), identities: Arc::new(Identities::default()), ..facts.clone() };
+    let cfg = RunRebuildConfig { facts: &facts, codec, tracker: &tracker };
+    let handoff_template = if stale.any_branch_carried {
+        plan_handoffs(src, &ordered_runs)
+    } else {
+        HandoffPlan { capture_hours: HashMap::new(), child_plans: HashMap::new(), remaining_children: HashMap::new() }
+    };
+    let bucket_count = buckets.len();
+    let run_lexicons: Vec<(Lexicon, Arc<Mutex<LexiconWriter>>)> = ordered_runs
+        .iter()
+        .map(|dir| -> io::Result<_> {
+            let source_lexicon = src.lexicon(dir).map_err(io::Error::from)?;
+            let shared = Arc::new(Mutex::new(LexiconWriter::resumed(&source_lexicon)));
+            Ok((source_lexicon, shared))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let run_shards: Vec<Mutex<Vec<Option<FormShard>>>> = ordered_runs.iter().map(|_| Mutex::new((0..bucket_count).map(|_| None).collect())).collect();
+    let queue = BudgetQueue::new(buckets, MEMORY_BUDGET_MB);
+    let cancel = tracker.cancel_flag();
+    let n_threads = threads.min(bucket_count).max(1);
+
+    writer.with_shared_sink(|shared_sink| -> io::Result<()> {
+        if n_threads == 1 {
+            while let Some(task) = queue.take_next(cancel) {
+                let cost = task.mem_mb;
+                let res = run_bucket_all_runs(src, &ordered_runs, &run_lexicons, &task, &handoff_template, &cfg, shared_sink, &run_shards);
+                recording_format::codec::release_thread_scratch();
+                queue.release(cost, res.err());
+            }
+        } else {
+            std::thread::scope(|scope| {
+                for idx in 0..n_threads {
+                    let queue = &queue;
+                    let ordered_runs = &ordered_runs;
+                    let run_lexicons = &run_lexicons;
+                    let handoff_template = &handoff_template;
+                    let cfg = &cfg;
+                    let run_shards = &run_shards;
+                    let spawned = std::thread::Builder::new().name(format!("bp-rebuild-{idx}")).spawn_scoped(scope, move || {
+                        while let Some(task) = queue.take_next(cancel) {
+                            let cost = task.mem_mb;
+                            let res = run_bucket_all_runs(src, ordered_runs, run_lexicons, &task, handoff_template, cfg, shared_sink, run_shards);
+                            recording_format::codec::release_thread_scratch();
+                            queue.release(cost, res.err());
+                        }
+                    });
+                    if spawned.is_err() {
+                        while let Some(task) = queue.take_next(cancel) {
+                            let cost = task.mem_mb;
+                            let res = run_bucket_all_runs(src, ordered_runs, run_lexicons, &task, handoff_template, cfg, shared_sink, run_shards);
+                            recording_format::codec::release_thread_scratch();
+                            queue.release(cost, res.err());
+                        }
+                    }
+                }
+            });
+        }
+        queue.take_error()?;
+        check_cancelled(cancel)?;
+        Ok(())
+    })?;
+    recording_format::codec::release_thread_scratch();
+
+    for ((dir, shards_lock), (_, shared_lex)) in ordered_runs.into_iter().zip(run_shards).zip(run_lexicons) {
+        check_cancelled(cancel)?;
+        let shards: Vec<FormShard> = shards_lock.into_inner().unwrap_or_else(PoisonError::into_inner).into_iter().flatten().collect();
+        let extra_lexicon = shared_lex.lock().unwrap_or_else(PoisonError::into_inner).take_block();
+        writer.append_rebuilt_run(src, &dir, |decl| stale.keep_form(decl), shards, extra_lexicon)?;
+    }
+    check_cancelled(cancel)?;
+    writer.finish_rebuilt()?;
     tracker.emit(stale.groups.len(), total_hours);
 
     Ok(report)
@@ -556,18 +608,17 @@ fn order_runs(src: &RecordingFile) -> io::Result<Vec<RunDir>> {
 }
 
 struct ColStream {
-    kind: ColumnKind,
     entries: Vec<EpochEntry>,
     next_entry: usize,
     epoch: Option<Epoch>,
     pos: usize,
     prev_last: Option<Hour>,
+    pending_snap: bool,
 }
 
 impl ColStream {
     fn open(file: &RecordingFile, tdir: &TableDir, col_idx: usize) -> io::Result<Self> {
         let col = &tdir.columns[col_idx];
-        let kind = tdir.spec.columns[col_idx].kind;
         let mut entries = Vec::new();
         for yr in col.years.iter().flatten() {
             entries.extend(file.year_page(yr).map_err(io::Error::from)?.epochs);
@@ -575,91 +626,74 @@ impl ColStream {
         entries.extend(col.recent.iter().cloned());
         entries.sort_by_key(|e| e.first);
         entries.dedup_by_key(|e| e.first);
-        Ok(Self { kind, entries, next_entry: 0, epoch: None, pos: 0, prev_last: None })
+        Ok(Self { entries, next_entry: 0, epoch: None, pos: 0, prev_last: None, pending_snap: false })
     }
 
-    fn ensure_epoch(&mut self, file: &RecordingFile, hour: Hour) -> io::Result<(bool, bool)> {
-        let need_new = match &self.epoch {
-            None => true,
-            Some(ep) => hour > ep.last,
-        };
-        let mut non_overlapping_snap = false;
-        if need_new {
-            if let Some(ep) = self.epoch.take() {
-                self.prev_last = Some(ep.last);
-            }
+    fn needs_load(&self, hour: Hour) -> bool {
+        if self.epoch.as_ref().is_some_and(|ep| hour <= ep.last) {
+            return false;
+        }
+        let mut idx = self.next_entry;
+        while idx < self.entries.len() && self.entries[idx].last < hour {
+            idx += 1;
+        }
+        idx < self.entries.len() && self.entries[idx].first <= hour
+    }
+
+    fn prepare(&mut self, file: &RecordingFile, hour: Hour) -> io::Result<()> {
+        if let Some(ep) = &self.epoch
+            && hour > ep.last
+        {
+            self.prev_last = Some(ep.last);
+            self.epoch = None;
+            self.pending_snap = false;
+        }
+        if self.epoch.is_none() {
             while self.next_entry < self.entries.len() && self.entries[self.next_entry].last < hour {
                 self.next_entry += 1;
             }
             if self.next_entry < self.entries.len() && self.entries[self.next_entry].first <= hour {
                 let entry = &self.entries[self.next_entry];
                 let ep = file.epoch(entry, entry.chunks()).map_err(io::Error::from)?;
-                if let Some(prev) = self.prev_last
-                    && prev < ep.first
-                    && ep.first == hour
-                {
-                    non_overlapping_snap = true;
-                }
+                self.pending_snap = self.prev_last.is_some_and(|prev| prev < ep.first && ep.first == hour);
                 self.pos = ep.through(hour - 1);
                 self.epoch = Some(ep);
                 self.next_entry += 1;
             }
         }
-        Ok((self.epoch.is_some(), non_overlapping_snap))
+        Ok(())
     }
 
-    fn drain_range(&mut self, file: &RecordingFile, chunk_first: Hour, range_first: Hour, chunk_last: Hour, mut f: impl FnMut(u16, u32, FCell<'_>)) -> io::Result<()> {
-        if range_first > chunk_last {
-            return Ok(());
+    fn finish_first(&mut self, hour: Hour) {
+        if self.epoch.as_ref().is_some_and(|ep| ep.last == hour)
+            && let Some(ep) = self.epoch.take()
+        {
+            self.prev_last = Some(ep.last);
         }
-        let mut cursor = range_first;
-        while cursor <= chunk_last {
-            if let Some(ep) = &self.epoch
-                && cursor > ep.last
-            {
-                self.prev_last = Some(ep.last);
-                self.epoch = None;
+    }
+
+    fn drain_hour(&mut self, hour: Hour, mut f: impl FnMut(u32, FCell<'_>) -> io::Result<()>) -> io::Result<()> {
+        let drop_after = if let Some(ep) = &self.epoch {
+            if self.pending_snap {
+                self.pending_snap = false;
+                for ord in 0..ep.keys() as u32 {
+                    f(ord, ep.snapshot_cell(ord))?;
+                }
             }
-            if self.epoch.is_none() {
-                while self.next_entry < self.entries.len() && self.entries[self.next_entry].last < cursor {
-                    self.next_entry += 1;
-                }
-                if self.next_entry >= self.entries.len() || self.entries[self.next_entry].first > chunk_last {
-                    break;
-                }
-                let entry = &self.entries[self.next_entry];
-                let ep = file.epoch(entry, entry.chunks()).map_err(io::Error::from)?;
-                if let Some(prev) = self.prev_last
-                    && prev < ep.first
-                    && ep.first >= cursor
-                    && ep.first <= chunk_last
-                {
-                    let off = (ep.first - chunk_first) as u16;
-                    for ord in 0..ep.keys() as u32 {
-                        f(off, ord, ep.snapshot_cell(ord));
-                    }
-                }
-                self.pos = ep.through(cursor - 1);
-                self.epoch = Some(ep);
-                self.next_entry += 1;
-            }
-            let ep = self.epoch.as_ref().expect("epoch present");
-            while self.pos < ep.changes.len() && ep.changes.hours[self.pos] < cursor {
+            while self.pos < ep.changes.len() && ep.changes.hours[self.pos] < hour {
                 self.pos += 1;
             }
-            while self.pos < ep.changes.len() {
-                let h = ep.changes.hours[self.pos];
-                if h > chunk_last {
-                    break;
-                }
+            while self.pos < ep.changes.len() && ep.changes.hours[self.pos] == hour {
                 let (_, ord, cell) = ep.change(self.pos);
                 self.pos += 1;
-                f((h - chunk_first) as u16, ord, cell);
+                f(ord, cell)?;
             }
-            if ep.last >= chunk_last {
-                break;
-            }
-            cursor = ep.last + 1;
+            ep.last == hour
+        } else {
+            false
+        };
+        if drop_after && let Some(ep) = self.epoch.take() {
+            self.prev_last = Some(ep.last);
         }
         Ok(())
     }
@@ -676,296 +710,70 @@ impl LogStream {
     fn new(tdir: &TableDir) -> Self {
         Self { blocks: tdir.log_blocks.clone(), next_block: 0, cur: None, pos: 0 }
     }
+
+    fn needs_load(&self, hour: Hour) -> bool {
+        if self.cur.is_some() {
+            return false;
+        }
+        let mut idx = self.next_block;
+        while idx < self.blocks.len() && self.blocks[idx].last < hour {
+            idx += 1;
+        }
+        idx < self.blocks.len() && self.blocks[idx].first <= hour
+    }
+
+    fn prepare(&mut self, file: &RecordingFile, hour: Hour) -> io::Result<()> {
+        if self.cur.is_some() {
+            return Ok(());
+        }
+        while self.next_block < self.blocks.len() && self.blocks[self.next_block].last < hour {
+            self.next_block += 1;
+        }
+        if self.next_block < self.blocks.len() && self.blocks[self.next_block].first <= hour {
+            let rows = file.log_rows(&self.blocks[self.next_block]).map_err(io::Error::from)?;
+            self.pos = rows.born.partition_point(|&b| b < hour);
+            self.cur = Some(rows);
+            self.next_block += 1;
+        }
+        Ok(())
+    }
 }
 
 struct StateStream {
+    table: RecordedTable,
     tdir_idx: usize,
-    keys: Arc<Vec<u128>>,
+    keys: Vec<u128>,
+    needed_cols: Vec<usize>,
+    missing_cols: Vec<usize>,
     alive: ColStream,
     slot_col: Option<ColStream>,
     read_col: Option<ColStream>,
     val_cols: Vec<(usize, ColStream)>,
+    ord_to_slot: Vec<u32>,
+    read_flags: Vec<bool>,
+    standing_pos: usize,
     last_standing: Option<Standing>,
+    current_status: Status,
+    born_scratch: Vec<u32>,
+    slot_scratch: Vec<(u32, u32)>,
+}
+
+struct LogTableStream {
+    table: RecordedTable,
+    tdir_idx: usize,
+    cols: Vec<usize>,
+    log: LogStream,
+    standing_pos: usize,
+    last_standing: Option<Standing>,
+    current_status: Status,
+    log_forgotten: u64,
+    log_appended: u64,
 }
 
 enum TableStream {
     State(Box<StateStream>),
-    Log { tdir_idx: usize, cols: Vec<usize>, kinds: Vec<ColumnKind>, log: Box<LogStream>, last_standing: Option<Standing> },
-    Missing,
-}
-
-enum ValChunkData {
-    Numbers(Vec<(u16, u32, u8, i64)>),
-    Bytes { entries: Vec<(u16, u32, u8, u32, u32)>, arena: Vec<u8> },
-}
-
-struct ValColChunk {
-    col: usize,
-    data: ValChunkData,
-}
-
-struct StateChunk {
-    keys: Arc<Vec<u128>>,
-    standings: Vec<(u16, Standing)>,
-    alive_events: Vec<(u16, u32, bool)>,
-    slot_events: Vec<(u16, u32, u32)>,
-    read_events: Vec<(u16, u32, bool)>,
-    has_slot: bool,
-    has_read: bool,
-    val_cols: Vec<ValColChunk>,
-}
-
-enum LogColData {
-    Numbers(Vec<(u8, i64)>),
-    Bytes { entries: Vec<(u8, u32, u32)>, arena: Vec<u8> },
-}
-
-struct LogChunk {
-    standings: Vec<(u16, Standing)>,
-    cols: Vec<usize>,
-    rows_per_hour: Vec<u32>,
-    keys: Vec<u128>,
-    cells: Vec<LogColData>,
-}
-
-enum TableChunk {
-    State(StateChunk),
-    Log(LogChunk),
-    Missing,
-}
-
-fn push_val_cell(data: &mut ValChunkData, offset: u16, ord: u32, cell: FCell<'_>) {
-    match data {
-        ValChunkData::Numbers(entries) => match cell {
-            FCell::Value(FValue::Number(v)) => entries.push((offset, ord, CELL_VALUE, v)),
-            FCell::Missing(id) => entries.push((offset, ord, CELL_MISSING, i64::from(id.0))),
-            FCell::Unrecorded => entries.push((offset, ord, CELL_UNRECORDED, 0)),
-            FCell::Absent => entries.push((offset, ord, CELL_ABSENT, 0)),
-            FCell::Value(FValue::Bytes(_)) => entries.push((offset, ord, CELL_UNRECORDED, 0)),
-        },
-        ValChunkData::Bytes { entries, arena } => match cell {
-            FCell::Value(FValue::Bytes(b)) => {
-                let start = arena.len() as u32;
-                arena.extend_from_slice(b);
-                entries.push((offset, ord, CELL_VALUE, start, b.len() as u32));
-            }
-            FCell::Missing(id) => entries.push((offset, ord, CELL_MISSING, id.0, 0)),
-            FCell::Unrecorded => entries.push((offset, ord, CELL_UNRECORDED, 0, 0)),
-            FCell::Absent => entries.push((offset, ord, CELL_ABSENT, 0, 0)),
-            FCell::Value(FValue::Number(_)) => entries.push((offset, ord, CELL_UNRECORDED, 0, 0)),
-        },
-    }
-}
-
-fn push_log_cell(data: &mut LogColData, cell: FCell<'_>) {
-    match data {
-        LogColData::Numbers(entries) => match cell {
-            FCell::Value(FValue::Number(v)) => entries.push((CELL_VALUE, v)),
-            FCell::Missing(id) => entries.push((CELL_MISSING, i64::from(id.0))),
-            FCell::Unrecorded => entries.push((CELL_UNRECORDED, 0)),
-            FCell::Absent => entries.push((CELL_ABSENT, 0)),
-            FCell::Value(FValue::Bytes(_)) => entries.push((CELL_UNRECORDED, 0)),
-        },
-        LogColData::Bytes { entries, arena } => match cell {
-            FCell::Value(FValue::Bytes(b)) => {
-                let start = arena.len() as u32;
-                arena.extend_from_slice(b);
-                entries.push((CELL_VALUE, start, b.len() as u32));
-            }
-            FCell::Missing(id) => entries.push((CELL_MISSING, id.0, 0)),
-            FCell::Unrecorded => entries.push((CELL_UNRECORDED, 0, 0)),
-            FCell::Absent => entries.push((CELL_ABSENT, 0, 0)),
-            FCell::Value(FValue::Number(_)) => entries.push((CELL_UNRECORDED, 0, 0)),
-        },
-    }
-}
-
-fn extract_standings(tdir: &TableDir, last_standing: &mut Option<Standing>, run_first: Hour, chunk_first: Hour, chunk_last: Hour) -> Vec<(u16, Standing)> {
-    let mut standings = Vec::new();
-    let range_first = if chunk_first == run_first {
-        let st = tdir.standings.at(run_first).unwrap_or(Standing::NotRecorded(recording_format::StringId(0)));
-        standings.push((0, st));
-        *last_standing = Some(st);
-        chunk_first + 1
-    } else {
-        chunk_first
-    };
-    if range_first <= chunk_last {
-        let runs = tdir.standings.runs();
-        let mut idx = runs.partition_point(|&(h, _)| h < range_first);
-        while idx < runs.len() {
-            let (h, st) = runs[idx];
-            if h > chunk_last {
-                break;
-            }
-            if *last_standing != Some(st) {
-                standings.push(((h - chunk_first) as u16, st));
-                *last_standing = Some(st);
-            }
-            idx += 1;
-        }
-    }
-    standings
-}
-
-impl TableStream {
-    fn extract_chunk(&mut self, file: &RecordingFile, dir: &RunDir, run_first: Hour, chunk_first: Hour, chunk_last: Hour) -> io::Result<TableChunk> {
-        let len = (chunk_last - chunk_first + 1).max(0) as usize;
-        match self {
-            TableStream::Missing => Ok(TableChunk::Missing),
-            TableStream::State(st) => {
-                let tdir = &dir.tables[st.tdir_idx];
-                let standings = extract_standings(tdir, &mut st.last_standing, run_first, chunk_first, chunk_last);
-                let mut alive_events = Vec::new();
-                let mut slot_events = Vec::new();
-                let mut read_events = Vec::new();
-                let mut val_cols: Vec<ValColChunk> = st
-                    .val_cols
-                    .iter()
-                    .map(|(col, cs)| ValColChunk {
-                        col: *col,
-                        data: match cs.kind {
-                            ColumnKind::Number => ValChunkData::Numbers(Vec::new()),
-                            ColumnKind::Bytes => ValChunkData::Bytes { entries: Vec::new(), arena: Vec::new() },
-                        },
-                    })
-                    .collect();
-
-                let range_first = if chunk_first == run_first {
-                    let hour = run_first;
-                    let (has_alive, _) = st.alive.ensure_epoch(file, hour)?;
-                    let has_slot = match st.slot_col.as_mut() {
-                        Some(sc) => sc.ensure_epoch(file, hour)?.0,
-                        None => false,
-                    };
-                    let has_read = match st.read_col.as_mut() {
-                        Some(rc) => rc.ensure_epoch(file, hour)?.0,
-                        None => false,
-                    };
-                    let mut born_ords = Vec::new();
-                    if has_alive {
-                        let ep = st.alive.epoch.as_ref().expect("alive epoch");
-                        let slot_ep = has_slot.then(|| st.slot_col.as_ref().expect("slot col").epoch.as_ref().expect("slot epoch"));
-                        let read_ep = has_read.then(|| st.read_col.as_ref().expect("read col").epoch.as_ref().expect("read epoch"));
-                        for ord in 0..ep.keys() as u32 {
-                            if matches!(ep.snapshot_cell(ord), FCell::Value(FValue::Number(_))) {
-                                alive_events.push((0, ord, true));
-                                if let Some(sep) = slot_ep
-                                    && let FCell::Value(FValue::Number(v)) = sep.snapshot_cell(ord)
-                                    && let Ok(slot) = u32::try_from(v)
-                                {
-                                    slot_events.push((0, ord, slot));
-                                }
-                                if let Some(rep) = read_ep
-                                    && matches!(rep.snapshot_cell(ord), FCell::Value(FValue::Number(1)))
-                                {
-                                    read_events.push((0, ord, true));
-                                }
-                                born_ords.push(ord);
-                            }
-                        }
-                    }
-                    for ((_, cs), out) in st.val_cols.iter_mut().zip(&mut val_cols) {
-                        if cs.ensure_epoch(file, hour)?.0 {
-                            let ep = cs.epoch.as_ref().expect("val epoch");
-                            for &ord in &born_ords {
-                                push_val_cell(&mut out.data, 0, ord, ep.snapshot_cell(ord));
-                            }
-                        }
-                    }
-                    chunk_first + 1
-                } else {
-                    chunk_first
-                };
-
-                if range_first <= chunk_last {
-                    st.alive.drain_range(file, chunk_first, range_first, chunk_last, |off, ord, cell| {
-                        alive_events.push((off, ord, matches!(cell, FCell::Value(FValue::Number(_)))));
-                    })?;
-                    if let Some(sc) = st.slot_col.as_mut() {
-                        sc.drain_range(file, chunk_first, range_first, chunk_last, |off, ord, cell| {
-                            if let FCell::Value(FValue::Number(v)) = cell
-                                && let Ok(slot) = u32::try_from(v)
-                            {
-                                slot_events.push((off, ord, slot));
-                            }
-                        })?;
-                    }
-                    if let Some(rc) = st.read_col.as_mut() {
-                        rc.drain_range(file, chunk_first, range_first, chunk_last, |off, ord, cell| {
-                            read_events.push((off, ord, matches!(cell, FCell::Value(FValue::Number(1)))));
-                        })?;
-                    }
-                    for ((_, cs), out) in st.val_cols.iter_mut().zip(&mut val_cols) {
-                        cs.drain_range(file, chunk_first, range_first, chunk_last, |off, ord, cell| {
-                            push_val_cell(&mut out.data, off, ord, cell);
-                        })?;
-                    }
-                }
-                Ok(TableChunk::State(StateChunk {
-                    keys: Arc::clone(&st.keys),
-                    standings,
-                    alive_events,
-                    slot_events,
-                    read_events,
-                    has_slot: st.slot_col.is_some(),
-                    has_read: st.read_col.is_some(),
-                    val_cols,
-                }))
-            }
-            TableStream::Log { tdir_idx, cols, kinds, log, last_standing, .. } => {
-                let tdir = &dir.tables[*tdir_idx];
-                let standings = extract_standings(tdir, last_standing, run_first, chunk_first, chunk_last);
-                let mut rows_per_hour = Vec::with_capacity(len + 1);
-                let mut keys = Vec::new();
-                let mut cells: Vec<LogColData> = kinds
-                    .iter()
-                    .map(|kind| match kind {
-                        ColumnKind::Number => LogColData::Numbers(Vec::new()),
-                        ColumnKind::Bytes => LogColData::Bytes { entries: Vec::new(), arena: Vec::new() },
-                    })
-                    .collect();
-                rows_per_hour.push(0);
-
-                for offset in 0..len {
-                    let hour = chunk_first + offset as i32;
-                    loop {
-                        if log.cur.is_none() {
-                            while log.next_block < log.blocks.len() && log.blocks[log.next_block].last < hour {
-                                log.next_block += 1;
-                            }
-                            if log.next_block < log.blocks.len() && log.blocks[log.next_block].first <= hour {
-                                let rows = file.log_rows(&log.blocks[log.next_block]).map_err(io::Error::from)?;
-                                log.pos = rows.born.partition_point(|&b| b < hour);
-                                log.cur = Some(rows);
-                                log.next_block += 1;
-                            } else {
-                                break;
-                            }
-                        }
-                        let Some(rows) = log.cur.as_ref() else { break };
-                        while log.pos < rows.rows() && rows.born[log.pos] == hour {
-                            let row_idx = log.pos;
-                            log.pos += 1;
-                            keys.push(rows.keys[row_idx]);
-                            for (&c, out) in cols.iter().zip(&mut cells) {
-                                let cell = if c < rows.fields.len() { rows.cell(row_idx, c) } else { FCell::Unrecorded };
-                                push_log_cell(out, cell);
-                            }
-                        }
-                        if log.pos >= rows.rows() {
-                            log.cur = None;
-                        } else {
-                            break;
-                        }
-                    }
-                    rows_per_hour.push(keys.len() as u32);
-                }
-
-                Ok(TableChunk::Log(LogChunk { standings, cols: cols.clone(), rows_per_hour, keys, cells }))
-            }
-        }
-    }
+    Log(Box<LogTableStream>),
+    Missing(RecordedTable),
 }
 
 fn standing_to_status(store: &mut Store, lexicon: &Lexicon, st: Standing) -> io::Result<Status> {
@@ -977,32 +785,24 @@ fn standing_to_status(store: &mut Store, lexicon: &Lexicon, st: Standing) -> io:
     })
 }
 
-fn num_to_store(kind: Stored, state: u8, num: i64) -> Option<SValue<'static>> {
+fn fcell_to_store<'a>(store: &mut Store, kind: Stored, cell: FCell<'a>) -> io::Result<Option<SValue<'a>>> {
     let is_opt = matches!(kind, Stored::OptionalI32 | Stored::OptionalU32 | Stored::OptionalI64 | Stored::OptionalU64);
-    match state {
-        CELL_ABSENT => None,
-        CELL_UNRECORDED => Some(SValue::Unrecorded),
-        CELL_MISSING => Some(if is_opt { SValue::Missing } else { SValue::Unrecorded }),
-        CELL_VALUE => {
+    Ok(match cell {
+        FCell::Absent => None,
+        FCell::Unrecorded => Some(SValue::Unrecorded),
+        FCell::Missing(_) => Some(if is_opt { SValue::Missing } else { SValue::Unrecorded }),
+        FCell::Value(FValue::Number(num)) => {
             if matches!(kind, Stored::OptionalI32 | Stored::OptionalU32) && num == OPTIONAL_NONE {
                 Some(SValue::Missing)
             } else if matches!(kind, Stored::OptionalI32 | Stored::OptionalU32) {
                 Some(SValue::Number(u64::from(num as u32)))
+            } else if matches!(kind, Stored::Bytes | Stored::U32List | Stored::U64List | Stored::Opaque) {
+                Some(SValue::Unrecorded)
             } else {
                 Some(SValue::Number(num as u64))
             }
         }
-        _ => None,
-    }
-}
-
-fn bytes_to_store<'a>(store: &mut Store, kind: Stored, state: u8, bytes: &'a [u8]) -> io::Result<Option<SValue<'a>>> {
-    let is_opt = matches!(kind, Stored::OptionalI32 | Stored::OptionalU32 | Stored::OptionalI64 | Stored::OptionalU64);
-    Ok(match state {
-        CELL_ABSENT => None,
-        CELL_UNRECORDED => Some(SValue::Unrecorded),
-        CELL_MISSING => Some(if is_opt { SValue::Missing } else { SValue::Unrecorded }),
-        CELL_VALUE => match kind {
+        FCell::Value(FValue::Bytes(bytes)) => match kind {
             Stored::Bytes => Some(SValue::Text(store.intern(bytes)?)),
             Stored::U32List | Stored::U64List | Stored::Opaque => Some(SValue::List(bytes)),
             Stored::OptionalI64 | Stored::OptionalU64 => match bytes.len() {
@@ -1010,10 +810,388 @@ fn bytes_to_store<'a>(store: &mut Store, kind: Stored, state: u8, bytes: &'a [u8
                 8 => Some(SValue::Number(u64::from_le_bytes(bytes.try_into().expect("eight bytes")))),
                 _ => Some(SValue::Unrecorded),
             },
-            _ => None,
+            _ => Some(SValue::Unrecorded),
         },
-        _ => None,
     })
+}
+
+fn apply_standing(
+    store: &mut Store,
+    lex: &Lexicon,
+    tdir: &TableDir,
+    tidx: usize,
+    is_first: bool,
+    hour: Hour,
+    standing_pos: &mut usize,
+    last_standing: &mut Option<Standing>,
+    current_status: &mut Status,
+) -> io::Result<()> {
+    let runs = tdir.standings.runs();
+    if is_first {
+        let st = tdir.standings.at(hour).unwrap_or(Standing::NotRecorded(recording_format::StringId(0)));
+        let status = standing_to_status(store, lex, st)?;
+        store.status(tidx, status, true, None, false)?;
+        *last_standing = Some(st);
+        *current_status = status;
+        *standing_pos = runs.partition_point(|&(h, _)| h <= hour);
+        return Ok(());
+    }
+    while *standing_pos < runs.len() && runs[*standing_pos].0 < hour {
+        *standing_pos += 1;
+    }
+    while *standing_pos < runs.len() && runs[*standing_pos].0 == hour {
+        let st = runs[*standing_pos].1;
+        *standing_pos += 1;
+        if *last_standing != Some(st) {
+            let status = standing_to_status(store, lex, st)?;
+            store.status(tidx, status, true, None, false)?;
+            *last_standing = Some(st);
+            *current_status = status;
+        }
+    }
+    Ok(())
+}
+
+fn birth_state_row(store: &mut Store, tidx: usize, ord_to_slot: &mut [u32], missing_cols: &[usize], ord: u32, key: u128, target: Option<u32>) -> io::Result<u32> {
+    let placed = match target {
+        Some(s) => {
+            store.table(tidx)?.insert_given_at(s, key)?;
+            s
+        }
+        None => store.table(tidx)?.insert(key)?,
+    };
+    ord_to_slot[ord as usize] = placed;
+    for &c in missing_cols {
+        store.table(tidx)?.put_value(placed, c, SValue::Unrecorded)?;
+    }
+    Ok(placed)
+}
+
+impl TableStream {
+    fn needs_load(&self, hour: Hour) -> bool {
+        match self {
+            TableStream::Missing(_) => false,
+            TableStream::State(st) => {
+                st.alive.needs_load(hour)
+                    || st.slot_col.as_ref().is_some_and(|c| c.needs_load(hour))
+                    || st.read_col.as_ref().is_some_and(|c| c.needs_load(hour))
+                    || st.val_cols.iter().any(|(_, c)| c.needs_load(hour))
+            }
+            TableStream::Log(lt) => lt.log.needs_load(hour),
+        }
+    }
+
+    fn prepare(&mut self, file: &RecordingFile, hour: Hour) -> io::Result<()> {
+        match self {
+            TableStream::Missing(_) => Ok(()),
+            TableStream::State(st) => {
+                st.alive.prepare(file, hour)?;
+                if let Some(sc) = st.slot_col.as_mut() {
+                    sc.prepare(file, hour)?;
+                }
+                if let Some(rc) = st.read_col.as_mut() {
+                    rc.prepare(file, hour)?;
+                }
+                for (_, cs) in &mut st.val_cols {
+                    cs.prepare(file, hour)?;
+                }
+                Ok(())
+            }
+            TableStream::Log(lt) => lt.log.prepare(file, hour),
+        }
+    }
+
+    fn apply_hour(&mut self, file: &RecordingFile, dir: &RunDir, lex: &Lexicon, store: &mut Store, is_first: bool, hour: Hour) -> io::Result<()> {
+        match self {
+            TableStream::Missing(table) => {
+                if is_first {
+                    store.status(table.index(), Status::NotRecorded, true, None, false)?;
+                }
+                Ok(())
+            }
+            TableStream::State(st) => {
+                let tidx = st.table.index();
+                let tdir = &dir.tables[st.tdir_idx];
+                apply_standing(store, lex, tdir, tidx, is_first, hour, &mut st.standing_pos, &mut st.last_standing, &mut st.current_status)?;
+                if is_first {
+                    st.born_scratch.clear();
+                    if let Some(ep) = &st.alive.epoch {
+                        let slot_ep = st.slot_col.as_ref().and_then(|sc| sc.epoch.as_ref());
+                        let read_ep = st.read_col.as_ref().and_then(|rc| rc.epoch.as_ref());
+                        for ord in 0..ep.keys() as u32 {
+                            if matches!(ep.snapshot_cell(ord), FCell::Value(FValue::Number(_))) {
+                                let target = slot_ep.and_then(|sep| match sep.snapshot_cell(ord) {
+                                    FCell::Value(FValue::Number(v)) => u32::try_from(v).ok(),
+                                    _ => None,
+                                });
+                                birth_state_row(store, tidx, &mut st.ord_to_slot, &st.missing_cols, ord, st.keys[ord as usize], target)?;
+                                if let Some(rep) = read_ep
+                                    && matches!(rep.snapshot_cell(ord), FCell::Value(FValue::Number(1)))
+                                {
+                                    st.read_flags[ord as usize] = true;
+                                }
+                                st.born_scratch.push(ord);
+                            }
+                        }
+                    }
+                    for (col, cs) in &mut st.val_cols {
+                        if let Some(ep) = &cs.epoch {
+                            let kind = store.kinds(tidx)[*col];
+                            for &ord in &st.born_scratch {
+                                let slot = st.ord_to_slot[ord as usize];
+                                if slot != UNPLACED
+                                    && let Some(val) = fcell_to_store(store, kind, ep.snapshot_cell(ord))?
+                                {
+                                    store.table(tidx)?.put_value(slot, *col, val)?;
+                                }
+                            }
+                        }
+                        cs.finish_first(hour);
+                    }
+                    st.alive.finish_first(hour);
+                    if let Some(sc) = st.slot_col.as_mut() {
+                        sc.finish_first(hour);
+                    }
+                    if let Some(rc) = st.read_col.as_mut() {
+                        rc.finish_first(hour);
+                    }
+                    if st.read_col.is_some() && matches!(st.current_status, Status::Truncated { .. }) {
+                        let mut read_slots: Vec<u32> = st
+                            .ord_to_slot
+                            .iter()
+                            .zip(&st.read_flags)
+                            .filter_map(|(&slot, &flag)| (flag && slot != UNPLACED).then_some(slot))
+                            .collect();
+                        read_slots.sort_unstable();
+                        store.table(tidx)?.read_rows(&read_slots)?;
+                    }
+                    return Ok(());
+                }
+
+                st.born_scratch.clear();
+                let has_read = st.read_col.is_some();
+                let ord_to_slot = &mut st.ord_to_slot;
+                let read_flags = &mut st.read_flags;
+                let born = &mut st.born_scratch;
+                st.alive.drain_hour(hour, |ord, cell| {
+                    let is_alive = matches!(cell, FCell::Value(FValue::Number(_)));
+                    let prev = ord_to_slot[ord as usize];
+                    if prev != UNPLACED && !is_alive {
+                        store.table(tidx)?.delete(prev)?;
+                        ord_to_slot[ord as usize] = UNPLACED;
+                        if has_read {
+                            read_flags[ord as usize] = false;
+                        }
+                    } else if prev == UNPLACED && is_alive {
+                        born.push(ord);
+                    }
+                    Ok(())
+                })?;
+
+                st.slot_scratch.clear();
+                if let Some(sc) = st.slot_col.as_mut() {
+                    let slot_updates = &mut st.slot_scratch;
+                    sc.drain_hour(hour, |ord, cell| {
+                        if let FCell::Value(FValue::Number(v)) = cell
+                            && let Ok(slot) = u32::try_from(v)
+                        {
+                            slot_updates.push((ord, slot));
+                        }
+                        Ok(())
+                    })?;
+                }
+
+                if !st.born_scratch.is_empty() {
+                    let slot_map: Option<HashMap<u32, u32>> = (st.slot_scratch.len() > 16).then(|| {
+                        let mut map = HashMap::with_capacity(st.slot_scratch.len());
+                        for &(o, s) in &st.slot_scratch {
+                            map.insert(o, s);
+                        }
+                        map
+                    });
+                    for &ord in &st.born_scratch {
+                        let target = match &slot_map {
+                            Some(map) => map.get(&ord).copied(),
+                            None => st.slot_scratch.iter().rev().find(|&&(o, _)| o == ord).map(|&(_, s)| s),
+                        };
+                        birth_state_row(store, tidx, &mut st.ord_to_slot, &st.missing_cols, ord, st.keys[ord as usize], target)?;
+                    }
+                }
+
+                if st.slot_col.is_some() && !st.slot_scratch.is_empty() {
+                    for &(ord, new_slot) in &st.slot_scratch {
+                        let cur_slot = st.ord_to_slot[ord as usize];
+                        if cur_slot != UNPLACED && cur_slot != new_slot {
+                            let saved: Vec<(usize, SavedVal)> = {
+                                let view = store.view(tidx);
+                                st.needed_cols.iter().map(|&c| (c, SavedVal::from_store(view.value(c, cur_slot)))).collect()
+                            };
+                            let key = st.keys[ord as usize];
+                            let mut table = store.table(tidx)?;
+                            table.delete(cur_slot)?;
+                            table.insert_given_at(new_slot, key)?;
+                            for (c, val) in &saved {
+                                table.put_value(new_slot, *c, val.as_store())?;
+                            }
+                            st.ord_to_slot[ord as usize] = new_slot;
+                        }
+                    }
+                }
+
+                let mut read_dirty = false;
+                if let Some(rc) = st.read_col.as_mut() {
+                    let read_flags = &mut st.read_flags;
+                    rc.drain_hour(hour, |ord, cell| {
+                        read_flags[ord as usize] = matches!(cell, FCell::Value(FValue::Number(1)));
+                        read_dirty = true;
+                        Ok(())
+                    })?;
+                }
+
+                for (col, cs) in &mut st.val_cols {
+                    let col = *col;
+                    let kind = store.kinds(tidx)[col];
+                    let ord_to_slot = &st.ord_to_slot;
+                    cs.drain_hour(hour, |ord, cell| {
+                        let slot = ord_to_slot[ord as usize];
+                        if slot != UNPLACED
+                            && let Some(val) = fcell_to_store(store, kind, cell)?
+                        {
+                            store.table(tidx)?.put_value(slot, col, val)?;
+                        }
+                        Ok(())
+                    })?;
+                }
+
+                if has_read && matches!(st.current_status, Status::Truncated { .. }) && read_dirty {
+                    let mut read_slots: Vec<u32> = st
+                        .ord_to_slot
+                        .iter()
+                        .zip(&st.read_flags)
+                        .filter_map(|(&slot, &flag)| (flag && slot != UNPLACED).then_some(slot))
+                        .collect();
+                    read_slots.sort_unstable();
+                    store.table(tidx)?.read_rows(&read_slots)?;
+                }
+                Ok(())
+            }
+            TableStream::Log(lt) => {
+                let tidx = lt.table.index();
+                let tdir = &dir.tables[lt.tdir_idx];
+                apply_standing(store, lex, tdir, tidx, is_first, hour, &mut lt.standing_pos, &mut lt.last_standing, &mut lt.current_status)?;
+                if matches!(lt.current_status, Status::Complete | Status::Truncated { .. }) && lt.log_appended > lt.log_forgotten {
+                    let count = lt.log_appended - lt.log_forgotten;
+                    store.table(tidx)?.forget_run(lt.log_forgotten, count)?;
+                    lt.log_forgotten = lt.log_appended;
+                }
+                let kinds = store.kinds(tidx).to_vec();
+                loop {
+                    if lt.log.cur.is_none() {
+                        lt.log.prepare(file, hour)?;
+                        if lt.log.cur.is_none() {
+                            break;
+                        }
+                    }
+                    let exhausted = {
+                        let rows = lt.log.cur.as_ref().expect("log block loaded");
+                        let mut u32s: Vec<Option<Vec<u32>>> = Vec::new();
+                        let mut u64s: Vec<Option<Vec<u64>>> = Vec::new();
+                        let mut simple: Vec<Option<StoredCell<'_>>> = Vec::new();
+                        while lt.log.pos < rows.rows() && rows.born[lt.log.pos] == hour {
+                            if simple.is_empty() {
+                                u32s.resize_with(kinds.len(), || None);
+                                u64s.resize_with(kinds.len(), || None);
+                                simple.resize(kinds.len(), None);
+                            } else {
+                                for slot in &mut u32s {
+                                    *slot = None;
+                                }
+                                for slot in &mut u64s {
+                                    *slot = None;
+                                }
+                                for slot in &mut simple {
+                                    *slot = None;
+                                }
+                            }
+                            let row_idx = lt.log.pos;
+                            lt.log.pos += 1;
+                            for &c in &lt.cols {
+                                let kind = kinds[c];
+                                let cell = if c < rows.fields.len() { rows.cell(row_idx, c) } else { FCell::Unrecorded };
+                                match cell {
+                                    FCell::Missing(_) => {
+                                        simple[c] = match kind {
+                                            Stored::OptionalI32 => Some(StoredCell::OptionalI32(None)),
+                                            Stored::OptionalU32 => Some(StoredCell::OptionalU32(None)),
+                                            Stored::OptionalI64 => Some(StoredCell::OptionalI64(None)),
+                                            Stored::OptionalU64 => Some(StoredCell::OptionalU64(None)),
+                                            _ => None,
+                                        };
+                                    }
+                                    FCell::Value(FValue::Number(v)) => {
+                                        simple[c] = match kind {
+                                            Stored::U8 => Some(StoredCell::U8(v as u8)),
+                                            Stored::I8 => Some(StoredCell::I8(v as i8)),
+                                            Stored::U16 => Some(StoredCell::U16(v as u16)),
+                                            Stored::I16 => Some(StoredCell::I16(v as i16)),
+                                            Stored::U32 => Some(StoredCell::U32(v as u32)),
+                                            Stored::I32 => Some(StoredCell::I32(v as i32)),
+                                            Stored::U64 => Some(StoredCell::U64(v as u64)),
+                                            Stored::I64 => Some(StoredCell::I64(v)),
+                                            Stored::Bool => Some(StoredCell::Bool(v != 0)),
+                                            Stored::OptionalI32 => Some(StoredCell::OptionalI32((v != OPTIONAL_NONE).then_some(v as i32))),
+                                            Stored::OptionalU32 => Some(StoredCell::OptionalU32((v != OPTIONAL_NONE).then_some(v as u32))),
+                                            Stored::OptionalI64 => Some(StoredCell::OptionalI64(Some(v))),
+                                            Stored::OptionalU64 => Some(StoredCell::OptionalU64(Some(v as u64))),
+                                            _ => None,
+                                        };
+                                    }
+                                    FCell::Value(FValue::Bytes(b)) => match kind {
+                                        Stored::Bytes => simple[c] = Some(StoredCell::Bytes(store.intern(b)?)),
+                                        Stored::Opaque => simple[c] = Some(StoredCell::Opaque(b)),
+                                        Stored::U32List => {
+                                            u32s[c] = Some(b.chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().expect("four bytes"))).collect());
+                                        }
+                                        Stored::U64List => {
+                                            u64s[c] = Some(b.chunks_exact(8).map(|w| u64::from_le_bytes(w.try_into().expect("eight bytes"))).collect());
+                                        }
+                                        Stored::OptionalI64 => {
+                                            simple[c] = Some(StoredCell::OptionalI64(if b.len() == 8 { Some(i64::from_le_bytes(b.try_into().expect("eight bytes"))) } else { None }));
+                                        }
+                                        Stored::OptionalU64 => {
+                                            simple[c] = Some(StoredCell::OptionalU64(if b.len() == 8 { Some(u64::from_le_bytes(b.try_into().expect("eight bytes"))) } else { None }));
+                                        }
+                                        _ => {}
+                                    },
+                                    FCell::Unrecorded | FCell::Absent => {}
+                                }
+                            }
+                            let cells: Vec<Option<StoredCell<'_>>> = (0..kinds.len())
+                                .map(|c| {
+                                    if let Some(ref v) = u32s[c] {
+                                        Some(StoredCell::U32List(v))
+                                    } else if let Some(ref v) = u64s[c] {
+                                        Some(StoredCell::U64List(v))
+                                    } else {
+                                        simple[c]
+                                    }
+                                })
+                                .collect();
+                            store.table(tidx)?.append(rows.keys[row_idx], &cells)?;
+                            lt.log_appended += 1;
+                        }
+                        lt.log.pos >= rows.rows()
+                    };
+                    if exhausted {
+                        lt.log.cur = None;
+                    } else {
+                        break;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 enum SavedVal {
@@ -1046,25 +1224,6 @@ impl SavedVal {
     }
 }
 
-struct WorkerTable {
-    stream_idx: usize,
-    table: RecordedTable,
-    needed_cols: Vec<usize>,
-    ord_to_slot: Vec<u32>,
-    read_flags: Vec<bool>,
-    current_status: Status,
-    log_forgotten: u64,
-    log_appended: u64,
-}
-
-struct ChunkCursors {
-    standing_pos: usize,
-    alive_pos: usize,
-    slot_pos: usize,
-    read_pos: usize,
-    val_pos: Vec<usize>,
-}
-
 enum WorkerKind {
     Datasets { datasets: Vec<Recorded>, driver: Box<Driver> },
     Engaged(Box<EngagedForm>),
@@ -1074,8 +1233,6 @@ struct ShardWorker<'a> {
     kind: WorkerKind,
     run_id: RunId,
     branch: u64,
-    store: Store,
-    tables: Vec<WorkerTable>,
     writer: ShardWriter<'a>,
     capture_at: BTreeMap<Hour, CaptureNeed>,
     captured: HashMap<Hour, HashMap<String, DatasetCheckpoint>>,
@@ -1083,7 +1240,7 @@ struct ShardWorker<'a> {
 }
 
 impl<'a> ShardWorker<'a> {
-    fn capture_hour(&mut self, hour: Hour, need: CaptureNeed, facts: &Facts, drop_live: bool) -> io::Result<()> {
+    fn capture_hour(&mut self, store: &Store, hour: Hour, need: CaptureNeed, facts: &Facts, drop_live: bool) -> io::Result<()> {
         let WorkerKind::Datasets { datasets, .. } = &mut self.kind else { return Ok(()) };
         let entry = self.captured.entry(hour).or_default();
         let mut replay_names: Vec<String> = Vec::new();
@@ -1161,7 +1318,7 @@ impl<'a> ShardWorker<'a> {
         if !replay_folds.is_empty() {
             let mut replay_driver = Driver::new_serial(&replay_regs, facts);
             let mut refs: Vec<&mut Folding> = replay_folds.iter_mut().collect();
-            replay_driver.hour(hour, false, &self.store, &mut refs)?;
+            replay_driver.hour(hour, false, store, &mut refs)?;
             let mut scratch = Vec::new();
             for fold in &mut replay_folds {
                 back::settle_replayed(fold, &mut scratch);
@@ -1177,353 +1334,47 @@ impl<'a> ShardWorker<'a> {
         Ok(())
     }
 
-    fn apply_chunk(&mut self, chunks: &[TableChunk], lex: &Lexicon, facts: &Facts, run_first: Hour, run_through: Hour, chunk_first: Hour, chunk_len: usize, cancel: Option<&AtomicBool>) -> io::Result<()> {
-        let mut cursors: Vec<ChunkCursors> = self
-            .tables
-            .iter()
-            .map(|wt| {
-                let n_vals = match &chunks[wt.stream_idx] {
-                    TableChunk::State(sc) => sc.val_cols.len(),
-                    _ => 0,
-                };
-                ChunkCursors { standing_pos: 0, alive_pos: 0, slot_pos: 0, read_pos: 0, val_pos: vec![0; n_vals] }
-            })
-            .collect();
-
-        let needed_val_cols: Vec<Vec<usize>> = self
-            .tables
-            .iter()
-            .map(|wt| match &chunks[wt.stream_idx] {
-                TableChunk::State(sc) => sc
-                    .val_cols
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, vc)| wt.needed_cols.contains(&vc.col).then_some(idx))
-                    .collect(),
-                _ => Vec::new(),
-            })
-            .collect();
-
-        for offset in 0..chunk_len {
-            if offset & 255 == 0 {
-                check_cancelled(cancel)?;
-            }
-            let hour = chunk_first + offset as i32;
-            let off_u16 = offset as u16;
-            let is_first = hour == run_first;
-            self.store.begin_hour(hour, &[])?;
-
-            for ((wt, cur), needed_vc) in self.tables.iter_mut().zip(&mut cursors).zip(&needed_val_cols) {
-                let tidx = wt.table.index();
-                match &chunks[wt.stream_idx] {
-                    TableChunk::Missing => {
-                        if is_first {
-                            self.store.status(tidx, Status::NotRecorded, true, None, false)?;
-                            wt.current_status = Status::NotRecorded;
-                        }
-                    }
-                    TableChunk::State(sc) => {
-                        if wt.ord_to_slot.len() < sc.keys.len() {
-                            wt.ord_to_slot.resize(sc.keys.len(), UNPLACED);
-                        }
-                        if sc.has_read && wt.read_flags.len() < sc.keys.len() {
-                            wt.read_flags.resize(sc.keys.len(), false);
-                        }
-                        while cur.standing_pos < sc.standings.len() && sc.standings[cur.standing_pos].0 == off_u16 {
-                            let st = sc.standings[cur.standing_pos].1;
-                            cur.standing_pos += 1;
-                            let status = standing_to_status(&mut self.store, lex, st)?;
-                            self.store.status(tidx, status, true, None, false)?;
-                            wt.current_status = status;
-                        }
-                        let mut born: Vec<u32> = Vec::new();
-                        while cur.alive_pos < sc.alive_events.len() && sc.alive_events[cur.alive_pos].0 == off_u16 {
-                            let (_, ord, is_alive) = sc.alive_events[cur.alive_pos];
-                            cur.alive_pos += 1;
-                            let prev = wt.ord_to_slot[ord as usize];
-                            if prev != UNPLACED && !is_alive {
-                                self.store.table(tidx)?.delete(prev)?;
-                                wt.ord_to_slot[ord as usize] = UNPLACED;
-                                if sc.has_read {
-                                    wt.read_flags[ord as usize] = false;
-                                }
-                            } else if prev == UNPLACED && is_alive {
-                                born.push(ord);
-                            }
-                        }
-                        let mut slot_updates: Vec<(u32, u32)> = Vec::new();
-                        while cur.slot_pos < sc.slot_events.len() && sc.slot_events[cur.slot_pos].0 == off_u16 {
-                            let (_, ord, slot) = sc.slot_events[cur.slot_pos];
-                            cur.slot_pos += 1;
-                            slot_updates.push((ord, slot));
-                        }
-                        if !born.is_empty() {
-                            let slot_map: Option<HashMap<u32, u32>> = (slot_updates.len() > 16).then(|| {
-                                let mut map = HashMap::with_capacity(slot_updates.len());
-                                for &(o, s) in &slot_updates {
-                                    map.insert(o, s);
-                                }
-                                map
-                            });
-                            for ord in born {
-                                let key = sc.keys[ord as usize];
-                                let target = match &slot_map {
-                                    Some(map) => map.get(&ord).copied(),
-                                    None => slot_updates.iter().rev().find(|&&(o, _)| o == ord).map(|&(_, s)| s),
-                                };
-                                let placed = match target {
-                                    Some(s) => {
-                                        self.store.table(tidx)?.insert_given_at(s, key)?;
-                                        s
-                                    }
-                                    None => self.store.table(tidx)?.insert(key)?,
-                                };
-                                wt.ord_to_slot[ord as usize] = placed;
-                                for &c in &wt.needed_cols {
-                                    if !sc.val_cols.iter().any(|vc| vc.col == c) {
-                                        self.store.table(tidx)?.put_value(placed, c, SValue::Unrecorded)?;
-                                    }
-                                }
-                            }
-                        }
-                        if sc.has_slot && !slot_updates.is_empty() {
-                            for &(ord, new_slot) in &slot_updates {
-                                let cur_slot = wt.ord_to_slot[ord as usize];
-                                if cur_slot != UNPLACED && cur_slot != new_slot {
-                                    let saved: Vec<(usize, SavedVal)> = {
-                                        let view = self.store.view(tidx);
-                                        wt.needed_cols.iter().map(|&c| (c, SavedVal::from_store(view.value(c, cur_slot)))).collect()
-                                    };
-                                    let key = sc.keys[ord as usize];
-                                    let mut table = self.store.table(tidx)?;
-                                    table.delete(cur_slot)?;
-                                    table.insert_given_at(new_slot, key)?;
-                                    for (c, val) in &saved {
-                                        table.put_value(new_slot, *c, val.as_store())?;
-                                    }
-                                    wt.ord_to_slot[ord as usize] = new_slot;
-                                }
-                            }
-                        }
-                        let mut read_dirty = false;
-                        while cur.read_pos < sc.read_events.len() && sc.read_events[cur.read_pos].0 == off_u16 {
-                            let (_, ord, flag) = sc.read_events[cur.read_pos];
-                            cur.read_pos += 1;
-                            if sc.has_read {
-                                wt.read_flags[ord as usize] = flag;
-                                read_dirty = true;
-                            }
-                        }
-                        for &vc_idx in needed_vc {
-                            let vc = &sc.val_cols[vc_idx];
-                            let kind = self.store.kinds(tidx)[vc.col];
-                            let pos = &mut cur.val_pos[vc_idx];
-                            match &vc.data {
-                                ValChunkData::Numbers(entries) => {
-                                    while *pos < entries.len() && entries[*pos].0 == off_u16 {
-                                        let (_, ord, state, num) = entries[*pos];
-                                        *pos += 1;
-                                        let slot = wt.ord_to_slot[ord as usize];
-                                        if slot != UNPLACED
-                                            && let Some(val) = num_to_store(kind, state, num)
-                                        {
-                                            self.store.table(tidx)?.put_value(slot, vc.col, val)?;
-                                        }
-                                    }
-                                }
-                                ValChunkData::Bytes { entries, arena } => {
-                                    while *pos < entries.len() && entries[*pos].0 == off_u16 {
-                                        let (_, ord, state, start, len) = entries[*pos];
-                                        *pos += 1;
-                                        let slot = wt.ord_to_slot[ord as usize];
-                                        if slot != UNPLACED {
-                                            let slice = if state == CELL_VALUE {
-                                                &arena[start as usize..(start + len) as usize]
-                                            } else {
-                                                &[]
-                                            };
-                                            if let Some(val) = bytes_to_store(&mut self.store, kind, state, slice)? {
-                                                self.store.table(tidx)?.put_value(slot, vc.col, val)?;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if sc.has_read && matches!(wt.current_status, Status::Truncated { .. }) && (read_dirty || is_first) {
-                            let mut read_slots: Vec<u32> = wt
-                                .ord_to_slot
-                                .iter()
-                                .zip(&wt.read_flags)
-                                .filter_map(|(&slot, &flag)| (flag && slot != UNPLACED).then_some(slot))
-                                .collect();
-                            read_slots.sort_unstable();
-                            self.store.table(tidx)?.read_rows(&read_slots)?;
-                        }
-                    }
-                    TableChunk::Log(lc) => {
-                        while cur.standing_pos < lc.standings.len() && lc.standings[cur.standing_pos].0 == off_u16 {
-                            let st = lc.standings[cur.standing_pos].1;
-                            cur.standing_pos += 1;
-                            let status = standing_to_status(&mut self.store, lex, st)?;
-                            self.store.status(tidx, status, true, None, false)?;
-                            wt.current_status = status;
-                        }
-                        if matches!(wt.current_status, Status::Complete | Status::Truncated { .. })
-                            && wt.log_appended > wt.log_forgotten
-                        {
-                            let count = wt.log_appended - wt.log_forgotten;
-                            self.store.table(tidx)?.forget_run(wt.log_forgotten, count)?;
-                            wt.log_forgotten = wt.log_appended;
-                        }
-                        let start = lc.rows_per_hour[offset] as usize;
-                        let end = lc.rows_per_hour[offset + 1] as usize;
-                        if start < end {
-                            let kinds = self.store.kinds(tidx).to_vec();
-                            let mut u32s: Vec<Option<Vec<u32>>> = vec![None; kinds.len()];
-                            let mut u64s: Vec<Option<Vec<u64>>> = vec![None; kinds.len()];
-                            let mut simple: Vec<Option<StoredCell<'_>>> = vec![None; kinds.len()];
-                            for row_idx in start..end {
-                                for slot in &mut u32s {
-                                    *slot = None;
-                                }
-                                for slot in &mut u64s {
-                                    *slot = None;
-                                }
-                                for slot in &mut simple {
-                                    *slot = None;
-                                }
-                                for (&c, col_data) in lc.cols.iter().zip(&lc.cells) {
-                                    if !wt.needed_cols.contains(&c) {
-                                        continue;
-                                    }
-                                    let kind = kinds[c];
-                                    match col_data {
-                                        LogColData::Numbers(entries) => {
-                                            let (state, v) = entries[row_idx];
-                                            simple[c] = match state {
-                                                CELL_MISSING => match kind {
-                                                    Stored::OptionalI32 => Some(StoredCell::OptionalI32(None)),
-                                                    Stored::OptionalU32 => Some(StoredCell::OptionalU32(None)),
-                                                    Stored::OptionalI64 => Some(StoredCell::OptionalI64(None)),
-                                                    Stored::OptionalU64 => Some(StoredCell::OptionalU64(None)),
-                                                    _ => None,
-                                                },
-                                                CELL_VALUE => match kind {
-                                                    Stored::U8 => Some(StoredCell::U8(v as u8)),
-                                                    Stored::I8 => Some(StoredCell::I8(v as i8)),
-                                                    Stored::U16 => Some(StoredCell::U16(v as u16)),
-                                                    Stored::I16 => Some(StoredCell::I16(v as i16)),
-                                                    Stored::U32 => Some(StoredCell::U32(v as u32)),
-                                                    Stored::I32 => Some(StoredCell::I32(v as i32)),
-                                                    Stored::U64 => Some(StoredCell::U64(v as u64)),
-                                                    Stored::I64 => Some(StoredCell::I64(v)),
-                                                    Stored::Bool => Some(StoredCell::Bool(v != 0)),
-                                                    Stored::OptionalI32 => Some(StoredCell::OptionalI32((v != OPTIONAL_NONE).then_some(v as i32))),
-                                                    Stored::OptionalU32 => Some(StoredCell::OptionalU32((v != OPTIONAL_NONE).then_some(v as u32))),
-                                                    Stored::OptionalI64 => Some(StoredCell::OptionalI64(Some(v))),
-                                                    Stored::OptionalU64 => Some(StoredCell::OptionalU64(Some(v as u64))),
-                                                    _ => None,
-                                                },
-                                                _ => None,
-                                            };
-                                        }
-                                        LogColData::Bytes { entries, arena } => {
-                                            let (state, s, l) = entries[row_idx];
-                                            match state {
-                                                CELL_MISSING => {
-                                                    simple[c] = match kind {
-                                                        Stored::OptionalI64 => Some(StoredCell::OptionalI64(None)),
-                                                        Stored::OptionalU64 => Some(StoredCell::OptionalU64(None)),
-                                                        _ => None,
-                                                    };
-                                                }
-                                                CELL_VALUE => {
-                                                    let b = &arena[s as usize..(s + l) as usize];
-                                                    match kind {
-                                                        Stored::Bytes => simple[c] = Some(StoredCell::Bytes(self.store.intern(b)?)),
-                                                        Stored::Opaque => simple[c] = Some(StoredCell::Opaque(b)),
-                                                        Stored::U32List => {
-                                                            u32s[c] = Some(b.chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().expect("four bytes"))).collect());
-                                                        }
-                                                        Stored::U64List => {
-                                                            u64s[c] = Some(b.chunks_exact(8).map(|w| u64::from_le_bytes(w.try_into().expect("eight bytes"))).collect());
-                                                        }
-                                                        Stored::OptionalI64 => {
-                                                            simple[c] = Some(StoredCell::OptionalI64(if b.len() == 8 { Some(i64::from_le_bytes(b.try_into().expect("eight bytes"))) } else { None }));
-                                                        }
-                                                        Stored::OptionalU64 => {
-                                                            simple[c] = Some(StoredCell::OptionalU64(if b.len() == 8 { Some(u64::from_le_bytes(b.try_into().expect("eight bytes"))) } else { None }));
-                                                        }
-                                                        _ => {}
-                                                    }
-                                                }
-                                                _ => {}
-                                            }
-                                        }
-                                    }
-                                }
-                                let cells: Vec<Option<StoredCell<'_>>> = (0..kinds.len())
-                                    .map(|c| {
-                                        if let Some(ref v) = u32s[c] {
-                                            Some(StoredCell::U32List(v))
-                                        } else if let Some(ref v) = u64s[c] {
-                                            Some(StoredCell::U64List(v))
-                                        } else {
-                                            simple[c]
-                                        }
-                                    })
-                                    .collect();
-                                self.store.table(tidx)?.append(lc.keys[row_idx], &cells)?;
-                                wt.log_appended += 1;
-                            }
-                        }
-                    }
+    fn step_hour(&mut self, store: &Store, hour: Hour, is_first: bool, run_through: Hour, facts: &Facts) -> io::Result<()> {
+        let (reg, rw) = self.writer.run_with_forms();
+        let mut ft = FormTables::new(reg, rw);
+        match &mut self.kind {
+            WorkerKind::Datasets { datasets, driver } => {
+                {
+                    let mut folds: Vec<&mut Folding> = datasets.iter_mut().map(|dataset| &mut dataset.fold).collect();
+                    driver.hour(hour, is_first, store, &mut folds)?;
                 }
-            }
-
-            self.store.settle();
-            let (reg, rw) = self.writer.run_with_forms();
-            let mut ft = FormTables::new(reg, rw);
-            match &mut self.kind {
-                WorkerKind::Datasets { datasets, driver } => {
+                for dataset in datasets.iter_mut() {
+                    RecordedForms::write(dataset, &mut ft, hour, is_first)?;
+                    if let Some(carry) = &mut dataset.carry
+                        && !matches!(dataset.fold, Folding::Off)
                     {
-                        let mut folds: Vec<&mut Folding> = datasets.iter_mut().map(|dataset| &mut dataset.fold).collect();
-                        driver.hour(hour, is_first, &self.store, &mut folds)?;
-                    }
-                    for dataset in datasets.iter_mut() {
-                        RecordedForms::write(dataset, &mut ft, hour, is_first)?;
-                        if let Some(carry) = &mut dataset.carry
-                            && !matches!(dataset.fold, Folding::Off)
-                        {
-                            let kept = carry.kept();
-                            let applied = !is_first && carry.apply_changed(&mut ft, |put| if kept { dataset.fold.changed_kept_with(put) } else { dataset.fold.changed_with(put) });
-                            if !applied {
-                                if is_first {
-                                    let _ = if kept { dataset.fold.changed_kept_with(&mut |_, _| {}) } else { dataset.fold.changed_with(&mut |_, _| {}) };
-                                }
-                                carry.hour(&mut ft, if kept { dataset.fold.kept() } else { dataset.fold.records() });
+                        let kept = carry.kept();
+                        let applied = !is_first && carry.apply_changed(&mut ft, |put| if kept { dataset.fold.changed_kept_with(put) } else { dataset.fold.changed_with(put) });
+                        if !applied {
+                            if is_first {
+                                let _ = if kept { dataset.fold.changed_kept_with(&mut |_, _| {}) } else { dataset.fold.changed_with(&mut |_, _| {}) };
                             }
+                            carry.hour(&mut ft, if kept { dataset.fold.kept() } else { dataset.fold.records() });
                         }
                     }
                 }
-                WorkerKind::Engaged(engaged) => {
-                    let hour_in = HourIn { run: self.run_id, branch: self.branch, hour, first: is_first, store: &self.store };
-                    let rows = engaged.compute(&hour_in);
-                    engaged.apply(is_first, rows, &mut ft);
-                }
             }
-            self.writer.end_hour(hour)?;
-            if hour < run_through
-                && let Some(&uses) = self.capture_at.get(&hour)
-            {
-                self.capture_hour(hour, uses, facts, false)?;
+            WorkerKind::Engaged(engaged) => {
+                let hour_in = HourIn { run: self.run_id, branch: self.branch, hour, first: is_first, store };
+                let rows = engaged.compute(&hour_in);
+                engaged.apply(is_first, rows, &mut ft);
             }
+        }
+        self.writer.end_hour(hour)?;
+        if hour < run_through
+            && let Some(&uses) = self.capture_at.get(&hour)
+        {
+            self.capture_hour(store, hour, uses, facts, false)?;
         }
         Ok(())
     }
 
-    fn finish(mut self, through: Hour, facts: &Facts) -> io::Result<(FormShard, HashMap<String, bool>, HashMap<Hour, HashMap<String, DatasetCheckpoint>>)> {
+    fn finish(mut self, store: &Store, through: Hour, facts: &Facts) -> io::Result<(FormShard, HashMap<String, bool>, HashMap<Hour, HashMap<String, DatasetCheckpoint>>)> {
         if let WorkerKind::Datasets { datasets, .. } = &mut self.kind {
             let (reg, rw) = self.writer.run_with_forms();
             let mut ft = FormTables::new(reg, rw);
@@ -1535,7 +1386,7 @@ impl<'a> ShardWorker<'a> {
             }
         }
         if let Some(&uses) = self.capture_at.get(&through) {
-            self.capture_hour(through, uses, facts, true)?;
+            self.capture_hour(store, through, uses, facts, true)?;
         }
         let shard = self.writer.finish(through)?;
         Ok((shard, self.seeded_ok, self.captured))
@@ -1565,336 +1416,263 @@ fn engaged_raw_tables() -> Vec<(RecordedTable, Vec<usize>, bool)> {
         .collect()
 }
 
-fn partition_datasets(datasets: Vec<Recorded>) -> Vec<Vec<Recorded>> {
-    let target = (rayon::current_num_threads().max(4) * 7 / 2).clamp(24, 56);
-    if datasets.len() <= target {
-        return datasets.into_iter().map(|d| vec![d]).collect();
-    }
-    let mut singletons: Vec<(usize, Vec<Recorded>)> = Vec::new();
-    let mut rest: Vec<Recorded> = Vec::new();
-    for dataset in datasets {
-        if is_dedicated_instance(&dataset) {
-            singletons.push((1000 + dedicated_priority(dataset.decl.name), vec![dataset]));
-        } else {
-            rest.push(dataset);
+struct FormSpec {
+    decl: &'static decl::Decl,
+    registration: Registration,
+    name: String,
+    instance: dataset::Instance,
+}
+
+impl FormSpec {
+    fn open(&self) -> Recorded {
+        Recorded {
+            decl: self.decl,
+            registration: self.registration,
+            name: self.name.clone(),
+            instance: self.instance.clone(),
+            fold: Folding::Off,
+            writer: Writer::Withheld,
+            tables: Vec::new(),
+            withheld: self.decl.not_live.map(str::to_owned),
+            bytes: Vec::new(),
+            carry: None,
+            reseed: false,
+            at_load: None,
         }
     }
-    if !rest.is_empty() {
-        fn affinity_key(d: &Recorded) -> (usize, usize, &str, &str) {
-            let specific = d
-                .registration
-                .inputs()
-                .iter()
-                .map(|i| i.table)
-                .find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames | RecordedTable::CountryLinks | RecordedTable::Countries));
-            let primary = specific
-                .or_else(|| d.registration.inputs().iter().map(|i| i.table).find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames)))
-                .map_or(usize::MAX, RecordedTable::index);
-            (primary, d.registration.inputs().len(), d.decl.name, d.name.as_str())
+}
+
+struct BucketTask {
+    id: usize,
+    mem_mb: usize,
+    cpu: usize,
+    engaged: bool,
+    forms: Vec<FormSpec>,
+}
+
+struct BudgetState {
+    pending: Vec<BucketTask>,
+    used: usize,
+    active: usize,
+    error: Option<io::Error>,
+}
+
+struct BudgetQueue {
+    limit: usize,
+    state: Mutex<BudgetState>,
+    cv: Condvar,
+    aborted: AtomicBool,
+}
+
+impl BudgetQueue {
+    fn new(pending: Vec<BucketTask>, limit: usize) -> Self {
+        Self {
+            limit,
+            state: Mutex::new(BudgetState { pending, used: 0, active: 0, error: None }),
+            cv: Condvar::new(),
+            aborted: AtomicBool::new(false),
         }
-        rest.sort_by(|a, b| affinity_key(a).cmp(&affinity_key(b)));
-        let rem_buckets = target.saturating_sub(singletons.len()).max(8).min(rest.len());
-        let total_weight: usize = rest.iter().map(|d| dataset_weight(d.decl.name)).sum();
-        let goal = total_weight.div_ceil(rem_buckets).max(1);
-        let mut grouped: Vec<(usize, Vec<Recorded>)> = Vec::with_capacity(rem_buckets);
-        let mut cur: Vec<Recorded> = Vec::new();
-        let mut cur_w = 0usize;
-        let mut left_items = rest.len();
-        for dataset in rest {
-            let w = dataset_weight(dataset.decl.name);
-            let buckets_left = rem_buckets.saturating_sub(grouped.len() + 1);
-            if !cur.is_empty() && buckets_left > 0 && (cur_w >= goal || (cur_w + w > goal && cur_w * 2 >= goal) || left_items <= buckets_left) {
-                grouped.push((cur_w, std::mem::take(&mut cur)));
-                cur_w = 0;
+    }
+
+    fn take_next(&self, cancel: Option<&AtomicBool>) -> Option<BucketTask> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if self.aborted.load(Ordering::Acquire) || cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return None;
             }
-            cur.push(dataset);
-            cur_w += w;
-            left_items -= 1;
+            if state.pending.is_empty() {
+                return None;
+            }
+            if let Some(idx) = state.pending.iter().position(|task| state.active == 0 || state.used + task.mem_mb <= self.limit) {
+                let task = state.pending.remove(idx);
+                state.used += task.mem_mb;
+                state.active += 1;
+                return Some(task);
+            }
+            let (next, _) = self.cv.wait_timeout(state, Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner);
+            state = next;
         }
-        if !cur.is_empty() {
-            grouped.push((cur_w, cur));
-        }
-        singletons.extend(grouped);
     }
-    singletons.sort_by(|a, b| b.0.cmp(&a.0));
-    singletons.into_iter().map(|(_, group)| group).collect()
+
+    fn release(&self, mem_mb: usize, error: Option<io::Error>) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.used = state.used.saturating_sub(mem_mb);
+        state.active = state.active.saturating_sub(1);
+        if let Some(err) = error {
+            if state.error.is_none() {
+                state.error = Some(err);
+            }
+            self.aborted.store(true, Ordering::Release);
+        }
+        self.cv.notify_all();
+    }
+
+    fn take_error(&self) -> io::Result<()> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(err) = state.error.take() {
+            return Err(err);
+        }
+        Ok(())
+    }
 }
 
-struct RunRebuildConfig<'a> {
-    facts: &'a Facts,
-    stale: &'a StaleForms,
-    chunk_hours: usize,
-    codec: Option<Codec>,
-    tracker: &'a ProgressTracker,
+fn affinity_key(spec: &FormSpec) -> (usize, usize, &'static str, &str) {
+    let specific = spec
+        .registration
+        .inputs()
+        .iter()
+        .map(|i| i.table)
+        .find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames | RecordedTable::CountryLinks | RecordedTable::Countries));
+    let primary = specific
+        .or_else(|| spec.registration.inputs().iter().map(|i| i.table).find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames)))
+        .map_or(usize::MAX, RecordedTable::index);
+    (primary, spec.registration.inputs().len(), spec.decl.name, spec.name.as_str())
 }
 
-fn rebuild_run<'a>(
-    src: &RecordingFile,
-    dir: &RunDir,
-    parent_seed: Option<(&ChildSeedPlan, &mut RunHandoff)>,
-    drop_parent_after_seed: bool,
-    capture_at: &BTreeMap<Hour, CaptureNeed>,
-    cfg: &RunRebuildConfig<'_>,
-    shared_sink: Option<&'a (dyn SharedShardSink + 'a)>,
-) -> io::Result<(Vec<FormShard>, Option<Vec<u8>>, Option<RunHandoff>)> {
-    let RunRebuildConfig { facts, stale, chunk_hours, codec, tracker } = *cfg;
-    let source_lexicon = src.lexicon(dir).map_err(io::Error::from)?;
-    let shared_lexicon = Arc::new(Mutex::new(LexiconWriter::resumed(&source_lexicon)));
-    let branch = dir.start.branch.unwrap_or(u64::from(dir.run.0));
-    let first = dir.start.first;
-    let through = dir.through;
-
-    let mut stale_datasets: Vec<Recorded> = Vec::new();
+fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
+    let mut tasks: Vec<BucketTask> = Vec::new();
+    let mut rest: Vec<FormSpec> = Vec::new();
+    if stale.groups.contains(engagement_fold::form::NAME) {
+        tasks.push(BucketTask { id: 0, mem_mb: ENGAGED_MEM_MB, cpu: 90, engaged: true, forms: Vec::new() });
+    }
     for decl in decl::written() {
         let Some(reg) = registration(decl.name) else { continue };
         for instance in instances(reg.descriptor()) {
             let name = form_name(&instance);
-            if stale.groups.contains(&name) {
-                stale_datasets.push(Recorded {
-                    decl,
-                    registration: reg,
-                    name,
-                    instance,
-                    fold: Folding::Off,
-                    writer: Writer::Withheld,
-                    tables: Vec::new(),
-                    withheld: decl.not_live.map(str::to_owned),
-                    bytes: Vec::new(),
-                    carry: None,
-                    reseed: false,
-                    at_load: None,
-                });
-            }
-        }
-    }
-    let rebuild_engaged = stale.groups.contains(engagement_fold::form::NAME);
-
-    let mut buckets = partition_datasets(stale_datasets);
-    let make_shard_writer = || -> ShardWriter<'a> {
-        let sw = match shared_sink {
-            Some(sink) => ShardWriter::streaming(dir.run, dir.start.clone(), Arc::clone(&shared_lexicon), sink),
-            None => ShardWriter::new(dir.run, dir.start.clone(), Arc::clone(&shared_lexicon)),
-        };
-        match codec {
-            Some(c) => sw.with_codec(c),
-            None => sw,
-        }
-    };
-    let mut shard_writers: Vec<ShardWriter<'a>> = (0..buckets.len()).map(|_| make_shard_writer()).collect();
-
-    let mut carried_locs: Vec<(usize, usize)> = Vec::new();
-    for (b_idx, (group, sw)) in buckets.iter_mut().zip(&mut shard_writers).enumerate() {
-        let (reg, rw) = sw.run_with_forms();
-        let mut ft = FormTables::new(reg, rw);
-        for (d_idx, dataset) in group.iter_mut().enumerate() {
-            RecordedForms::declare(dataset, &mut ft);
-            if let Some(why) = dataset.decl.not_live {
-                RecordedForms::withhold(dataset, &mut ft, why);
+            if !stale.groups.contains(&name) {
                 continue;
             }
-            dataset.withheld = None;
-            dataset.reseed = false;
-            dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
-            if let Some(carry_writer) = dataset.carry.as_mut() {
-                carry_writer.reaches(dataset.fold.reach());
-                carried_locs.push((b_idx, d_idx));
+            let spec = FormSpec { decl, registration: reg, name, instance };
+            if is_dedicated_instance(spec.decl, &spec.instance) {
+                tasks.push(BucketTask {
+                    id: 0,
+                    mem_mb: memory_cost_mb(spec.decl.name),
+                    cpu: dedicated_priority(spec.decl.name),
+                    engaged: false,
+                    forms: vec![spec],
+                });
+            } else {
+                rest.push(spec);
             }
         }
     }
+    rest.sort_by(|a, b| affinity_key(a).cmp(&affinity_key(b)));
 
-    let mut bucket_seeded_ok: Vec<HashMap<String, bool>> = vec![HashMap::new(); buckets.len()];
-    match (&dir.start.join, parent_seed) {
-        (None, _) => {
-            for &(b_idx, d_idx) in &carried_locs {
-                let (reg, rw) = shard_writers[b_idx].run_with_forms();
-                let mut ft = FormTables::new(reg, rw);
-                if let Some(carry_writer) = &buckets[b_idx][d_idx].carry {
-                    carry_writer.seeded(&mut ft, Ok(()));
-                }
-                bucket_seeded_ok[b_idx].insert(buckets[b_idx][d_idx].name.clone(), true);
-            }
+    let mut cur: Vec<FormSpec> = Vec::new();
+    let mut cur_mem = 0usize;
+    let mut cur_cpu = 0usize;
+    for spec in rest {
+        let mem = memory_cost_mb(spec.decl.name);
+        let cpu = dataset_weight(spec.decl.name);
+        if !cur.is_empty() && (cur_mem + mem > MAX_LIGHT_BUCKET_MEM || cur_cpu + cpu > MAX_LIGHT_BUCKET_CPU) {
+            tasks.push(BucketTask { id: 0, mem_mb: cur_mem.max(12), cpu: cur_cpu, engaged: false, forms: std::mem::take(&mut cur) });
+            cur_mem = 0;
+            cur_cpu = 0;
         }
-        (Some(join), Some((plan, parent))) if join.carried && !carried_locs.is_empty() => {
-            let read = plan.read;
-            for &(b, d) in &carried_locs {
-                let dataset = &mut buckets[b][d];
-                let name = dataset.name.clone();
-                let outcome: Result<(), String> = if !parent.seeded_ok.get(&name).copied().unwrap_or(false) {
-                    Err(format!("the earlier session's {name} was not the branch's own at the join, so it cannot be carried on"))
-                } else if read < parent.parent_first {
-                    Err(format!("the earlier session began after hour {read}"))
-                } else if parent.checkpoints.get(&read).and_then(|map| map.get(&name)).is_some() {
-                    let loaded_at_first = if plan.load_hour_follows && dataset.fold.takes_up_load_hour() {
-                        match parent.checkpoints.get_mut(&first).and_then(|map| map.get_mut(&name)).map(|c| &mut c.fold) {
-                            Some(FoldSnapshot::Ready(folds)) => {
-                                if let Some(mut at_fold) = folds.pop() {
-                                    at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
-                                    dataset.fold = at_fold;
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                            Some(FoldSnapshot::Whole(load_records)) => {
-                                let mut at_fold = Folding::open(dataset.registration, &dataset.instance, facts);
-                                if at_fold.import(load_records).is_ok() {
-                                    at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
-                                    dataset.fold = at_fold;
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                            _ => false,
-                        }
-                    } else {
-                        false
-                    };
-                    let cp = parent.checkpoints.get_mut(&read).and_then(|map| map.get_mut(&name)).expect("checked present");
-                    let imported = if loaded_at_first {
-                        if let FoldSnapshot::Ready(folds) = &mut cp.fold {
-                            let _ = folds.pop();
-                        }
-                        Ok(())
-                    } else {
-                        match &mut cp.fold {
-                            FoldSnapshot::Ready(folds) => match folds.pop() {
-                                Some(mut ready) => {
-                                    ready.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: read });
-                                    for hour in carry::gaps(read, first) {
-                                        ready.gap(hour);
-                                    }
-                                    dataset.fold = ready;
-                                    Ok(())
-                                }
-                                None => Err(format!("the earlier session holds no carried state of {name}")),
-                            },
-                            FoldSnapshot::Whole(records) => dataset.fold.import(records).map(|()| {
-                                dataset.fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: read });
-                                for hour in carry::gaps(read, first) {
-                                    dataset.fold.gap(hour);
-                                }
-                            }),
-                            FoldSnapshot::None => Err(format!("the earlier session holds no carried state of {name}")),
-                        }
-                    };
-                    if imported.is_ok() {
-                        let (reg, rw) = shard_writers[b].run_with_forms();
-                        let mut ft = FormTables::new(reg, rw);
-                        match &cp.writer {
-                            WriterSnapshot::Series(lines, dark) => {
-                                if let Some(series_name) = RecordedForms::series_name(dataset) {
-                                    RecordedForms::inherit_series(dataset, &mut ft, &series_name, read, first, (lines.clone(), dark.clone()));
-                                }
-                            }
-                            WriterSnapshot::History(spans) => {
-                                RecordedForms::inherit_history_in_memory(dataset, read, first, spans.clone());
-                            }
-                            WriterSnapshot::Log(known) => {
-                                RecordedForms::inherit_log_in_memory(dataset, &mut ft, join.parent, read, known.clone());
-                            }
-                            WriterSnapshot::None => {}
-                        }
-                    }
-                    imported
-                } else {
-                    Err(format!("the earlier session holds no carried state of {name}"))
-                };
-                let ok = outcome.is_ok();
-                if !ok {
-                    dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
-                    dataset.at_load = None;
-                }
-                let (reg, rw) = shard_writers[b].run_with_forms();
-                let mut ft = FormTables::new(reg, rw);
-                if let Some(carry_writer) = &dataset.carry {
-                    carry_writer.seeded(&mut ft, outcome);
-                }
-                bucket_seeded_ok[b].insert(name, ok);
-            }
-            if drop_parent_after_seed {
-                parent.checkpoints.clear();
-                parent.seeded_ok.clear();
-            }
-        }
-        (Some(_), _) => {
-            for &(b_idx, d_idx) in &carried_locs {
-                let (reg, rw) = shard_writers[b_idx].run_with_forms();
-                let mut ft = FormTables::new(reg, rw);
-                if let Some(carry_writer) = &buckets[b_idx][d_idx].carry {
-                    carry_writer.seeded(&mut ft, Err(carry::NOT_CARRIED.to_owned()));
-                }
-                bucket_seeded_ok[b_idx].insert(buckets[b_idx][d_idx].name.clone(), false);
-            }
-        }
+        cur.push(spec);
+        cur_mem += mem;
+        cur_cpu += cpu;
+    }
+    if !cur.is_empty() {
+        tasks.push(BucketTask { id: 0, mem_mb: cur_mem.max(12), cpu: cur_cpu, engaged: false, forms: cur });
     }
 
-    let mut union_tables: Vec<(RecordedTable, Vec<usize>, bool)> = Vec::new();
-    let mut merge_table = |table: RecordedTable, cols: &[usize], keyed: bool| match union_tables.iter_mut().find(|(t, ..)| *t == table) {
-        Some((_, held, k)) => {
-            held.extend_from_slice(cols);
-            *k |= keyed;
-        }
-        None => union_tables.push((table, cols.to_vec(), keyed)),
-    };
+    tasks.sort_by(|a, b| {
+        b.mem_mb
+            .cmp(&a.mem_mb)
+            .then_with(|| b.cpu.cmp(&a.cpu))
+            .then_with(|| b.engaged.cmp(&a.engaged))
+            .then_with(|| a.forms.first().map(|s| s.name.as_str()).cmp(&b.forms.first().map(|s| s.name.as_str())))
+    });
+    for (id, task) in tasks.iter_mut().enumerate() {
+        task.id = id;
+    }
+    tasks
+}
 
-    let mut drivers: Vec<Driver> = Vec::with_capacity(buckets.len());
-    for group in &buckets {
-        let regs: Vec<Registration> = group.iter().map(|d| d.registration).collect();
-        let driver = Driver::new_serial(&regs, facts);
-        for (t, cols, keyed) in driver.tables() {
-            merge_table(*t, cols, *keyed);
+struct RunRebuildConfig<'a> {
+    facts: &'a Facts,
+    codec: Option<Codec>,
+    tracker: &'a ProgressTracker,
+}
+
+#[expect(clippy::too_many_arguments, reason = "running one bucket across all runs takes the source, run dirs, run lexicons, task, handoff template, config, shared sink, and shard slots")]
+fn run_bucket_all_runs<'a>(
+    src: &RecordingFile,
+    ordered_runs: &[RunDir],
+    run_lexicons: &[(Lexicon, Arc<Mutex<LexiconWriter>>)],
+    task: &BucketTask,
+    handoff_template: &HandoffPlan,
+    cfg: &RunRebuildConfig<'_>,
+    shared_sink: &'a (dyn SharedShardSink + 'a),
+    run_shards: &[Mutex<Vec<Option<FormShard>>>],
+) -> io::Result<()> {
+    let empty_capture = BTreeMap::new();
+    let mut remaining_children = if task.engaged { HashMap::new() } else { handoff_template.remaining_children.clone() };
+    let mut handoffs: HashMap<RunId, RunHandoff> = HashMap::new();
+    for (run_idx, dir) in ordered_runs.iter().enumerate() {
+        check_cancelled(cfg.tracker.cancel_flag())?;
+        let child_plan = if task.engaged { None } else { handoff_template.child_plans.get(&dir.run) };
+        let drop_parent_after_seed = child_plan.is_some_and(|cp| remaining_children.get(&cp.parent).copied().unwrap_or(0) <= 1);
+        let parent_seed = child_plan.and_then(|cp| handoffs.get_mut(&cp.parent).map(|h| (cp, h)));
+        let capture_at = if task.engaged {
+            &empty_capture
+        } else {
+            handoff_template.capture_hours.get(&dir.run).unwrap_or(&empty_capture)
+        };
+        let (source_lexicon, shared_lexicon) = &run_lexicons[run_idx];
+        let (shard, handoff) = rebuild_bucket_run(
+            src,
+            dir,
+            source_lexicon,
+            Arc::clone(shared_lexicon),
+            task,
+            parent_seed,
+            drop_parent_after_seed,
+            capture_at,
+            cfg,
+            shared_sink,
+        )?;
+        run_shards[run_idx].lock().unwrap_or_else(PoisonError::into_inner)[task.id] = Some(shard);
+        if let Some(cp) = child_plan
+            && let Some(left) = remaining_children.get_mut(&cp.parent)
+        {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                handoffs.remove(&cp.parent);
+            }
         }
-        drivers.push(driver);
+        if let Some(handoff) = handoff {
+            handoffs.insert(dir.run, handoff);
+        }
+    }
+    Ok(())
+}
+
+#[expect(clippy::too_many_arguments, reason = "rebuilding one bucket for one run takes the source, run dir, lexicons, bucket task, handoff inputs, config, and shared sink")]
+fn rebuild_bucket_run<'a>(
+    src: &RecordingFile,
+    dir: &RunDir,
+    source_lexicon: &Lexicon,
+    shared_lexicon: Arc<Mutex<LexiconWriter>>,
+    task: &BucketTask,
+    parent_seed: Option<(&ChildSeedPlan, &mut RunHandoff)>,
+    drop_parent_after_seed: bool,
+    capture_at: &BTreeMap<Hour, CaptureNeed>,
+    cfg: &RunRebuildConfig<'_>,
+    shared_sink: &'a (dyn SharedShardSink + 'a),
+) -> io::Result<(FormShard, Option<RunHandoff>)> {
+    let RunRebuildConfig { facts, codec, tracker } = *cfg;
+    let branch = dir.start.branch.unwrap_or(u64::from(dir.run.0));
+    let first = dir.start.first;
+    let through = dir.through;
+
+    let mut sw = ShardWriter::streaming(dir.run, dir.start.clone(), shared_lexicon, shared_sink);
+    if let Some(c) = codec {
+        sw = sw.with_codec(c);
     }
 
-    let engaged_tables = if rebuild_engaged {
-        let list = engaged_raw_tables();
-        for (t, cols, keyed) in &list {
-            merge_table(*t, cols, *keyed);
-        }
-        list
-    } else {
-        Vec::new()
-    };
-
-    for (_, cols, _) in &mut union_tables {
-        cols.sort_unstable();
-        cols.dedup();
-    }
-    let table_to_stream: HashMap<RecordedTable, usize> = union_tables.iter().enumerate().map(|(i, (t, ..))| (*t, i)).collect();
-
-    let mut workers: Vec<ShardWorker<'a>> = Vec::with_capacity(buckets.len() + usize::from(rebuild_engaged));
-    for (((group, driver), sw), seeded_ok) in buckets.into_iter().zip(drivers).zip(shard_writers).zip(bucket_seeded_ok) {
-        let store = make_store(driver.tables(), first);
-        let tables = driver
-            .tables()
-            .iter()
-            .map(|(t, cols, _)| WorkerTable {
-                stream_idx: table_to_stream[t],
-                table: *t,
-                needed_cols: cols.clone(),
-                ord_to_slot: Vec::new(),
-                read_flags: Vec::new(),
-                current_status: Status::NotRecorded,
-                log_forgotten: 0,
-                log_appended: 0,
-            })
-            .collect();
-        workers.push(ShardWorker {
-            kind: WorkerKind::Datasets { datasets: group, driver: Box::new(driver) },
-            run_id: dir.run,
-            branch,
-            store,
-            tables,
-            writer: sw,
-            capture_at: capture_at.clone(),
-            captured: HashMap::new(),
-            seeded_ok,
-        });
-    }
-    if rebuild_engaged {
-        let mut sw = make_shard_writer();
+    let (mut worker, needed_tables) = if task.engaged {
         let mut engaged = EngagedForm::default();
         {
             let (reg, rw) = sw.run_with_forms();
@@ -1902,163 +1680,350 @@ fn rebuild_run<'a>(
             let begin = RunBegin { run: dir.run, branch, start: &dir.start, committed: None };
             engaged.begin_run(&begin, &mut ft);
         }
-        let store = make_store(&engaged_tables, first);
-        let tables = engaged_tables
-            .iter()
-            .map(|(t, cols, _)| WorkerTable {
-                stream_idx: table_to_stream[t],
-                table: *t,
-                needed_cols: cols.clone(),
-                ord_to_slot: Vec::new(),
-                read_flags: Vec::new(),
-                current_status: Status::NotRecorded,
-                log_forgotten: 0,
-                log_appended: 0,
-            })
-            .collect();
-        workers.insert(
-            0,
+        let tables = engaged_raw_tables();
+        (
             ShardWorker {
                 kind: WorkerKind::Engaged(Box::new(engaged)),
                 run_id: dir.run,
                 branch,
-                store,
-                tables,
                 writer: sw,
                 capture_at: BTreeMap::new(),
                 captured: HashMap::new(),
                 seeded_ok: HashMap::new(),
             },
-        );
-    }
+            tables,
+        )
+    } else {
+        let mut group: Vec<Recorded> = task.forms.iter().map(FormSpec::open).collect();
+        let mut carried_locs: Vec<usize> = Vec::new();
+        {
+            let (reg, rw) = sw.run_with_forms();
+            let mut ft = FormTables::new(reg, rw);
+            for (d_idx, dataset) in group.iter_mut().enumerate() {
+                RecordedForms::declare(dataset, &mut ft);
+                if let Some(why) = dataset.decl.not_live {
+                    RecordedForms::withhold(dataset, &mut ft, why);
+                    continue;
+                }
+                dataset.withheld = None;
+                dataset.reseed = false;
+                dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
+                if let Some(carry_writer) = dataset.carry.as_mut() {
+                    carry_writer.reaches(dataset.fold.reach());
+                    carried_locs.push(d_idx);
+                }
+            }
+        }
 
-    let mut streams: Vec<TableStream> = union_tables
-        .par_iter()
+        let mut seeded_ok: HashMap<String, bool> = HashMap::new();
+        match (&dir.start.join, parent_seed) {
+            (None, _) => {
+                let (reg, rw) = sw.run_with_forms();
+                let mut ft = FormTables::new(reg, rw);
+                for &d_idx in &carried_locs {
+                    if let Some(carry_writer) = &group[d_idx].carry {
+                        carry_writer.seeded(&mut ft, Ok(()));
+                    }
+                    seeded_ok.insert(group[d_idx].name.clone(), true);
+                }
+            }
+            (Some(join), Some((plan, parent))) if join.carried && !carried_locs.is_empty() => {
+                let read = plan.read;
+                for &d in &carried_locs {
+                    let dataset = &mut group[d];
+                    let name = dataset.name.clone();
+                    let outcome: Result<(), String> = if !parent.seeded_ok.get(&name).copied().unwrap_or(false) {
+                        Err(format!("the earlier session's {name} was not the branch's own at the join, so it cannot be carried on"))
+                    } else if read < parent.parent_first {
+                        Err(format!("the earlier session began after hour {read}"))
+                    } else if parent.checkpoints.get(&read).and_then(|map| map.get(&name)).is_some() {
+                        let loaded_at_first = if plan.load_hour_follows && dataset.fold.takes_up_load_hour() {
+                            match parent.checkpoints.get_mut(&first).and_then(|map| map.get_mut(&name)).map(|c| &mut c.fold) {
+                                Some(FoldSnapshot::Ready(folds)) => {
+                                    if let Some(mut at_fold) = folds.pop() {
+                                        at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
+                                        dataset.fold = at_fold;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                Some(FoldSnapshot::Whole(load_records)) => {
+                                    let mut at_fold = Folding::open(dataset.registration, &dataset.instance, facts);
+                                    if at_fold.import(load_records).is_ok() {
+                                        at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
+                                        dataset.fold = at_fold;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                _ => false,
+                            }
+                        } else {
+                            false
+                        };
+                        let cp = parent.checkpoints.get_mut(&read).and_then(|map| map.get_mut(&name)).expect("checked present");
+                        let imported = if loaded_at_first {
+                            if let FoldSnapshot::Ready(folds) = &mut cp.fold {
+                                let _ = folds.pop();
+                            }
+                            Ok(())
+                        } else {
+                            match &mut cp.fold {
+                                FoldSnapshot::Ready(folds) => match folds.pop() {
+                                    Some(mut ready) => {
+                                        ready.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: read });
+                                        for hour in carry::gaps(read, first) {
+                                            ready.gap(hour);
+                                        }
+                                        dataset.fold = ready;
+                                        Ok(())
+                                    }
+                                    None => Err(format!("the earlier session holds no carried state of {name}")),
+                                },
+                                FoldSnapshot::Whole(records) => dataset.fold.import(records).map(|()| {
+                                    dataset.fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: read });
+                                    for hour in carry::gaps(read, first) {
+                                        dataset.fold.gap(hour);
+                                    }
+                                }),
+                                FoldSnapshot::None => Err(format!("the earlier session holds no carried state of {name}")),
+                            }
+                        };
+                        if imported.is_ok() {
+                            let (reg, rw) = sw.run_with_forms();
+                            let mut ft = FormTables::new(reg, rw);
+                            match &cp.writer {
+                                WriterSnapshot::Series(lines, dark) => {
+                                    if let Some(series_name) = RecordedForms::series_name(dataset) {
+                                        RecordedForms::inherit_series(dataset, &mut ft, &series_name, read, first, (lines.clone(), dark.clone()));
+                                    }
+                                }
+                                WriterSnapshot::History(spans) => {
+                                    RecordedForms::inherit_history_in_memory(dataset, read, first, spans.clone());
+                                }
+                                WriterSnapshot::Log(known) => {
+                                    RecordedForms::inherit_log_in_memory(dataset, &mut ft, join.parent, read, known.clone());
+                                }
+                                WriterSnapshot::None => {}
+                            }
+                        }
+                        imported
+                    } else {
+                        Err(format!("the earlier session holds no carried state of {name}"))
+                    };
+                    let ok = outcome.is_ok();
+                    if !ok {
+                        dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
+                        dataset.at_load = None;
+                    }
+                    let (reg, rw) = sw.run_with_forms();
+                    let mut ft = FormTables::new(reg, rw);
+                    if let Some(carry_writer) = &dataset.carry {
+                        carry_writer.seeded(&mut ft, outcome);
+                    }
+                    seeded_ok.insert(name, ok);
+                }
+                if drop_parent_after_seed {
+                    parent.checkpoints.clear();
+                    parent.seeded_ok.clear();
+                }
+            }
+            (Some(_), _) => {
+                let (reg, rw) = sw.run_with_forms();
+                let mut ft = FormTables::new(reg, rw);
+                for &d_idx in &carried_locs {
+                    if let Some(carry_writer) = &group[d_idx].carry {
+                        carry_writer.seeded(&mut ft, Err(carry::NOT_CARRIED.to_owned()));
+                    }
+                    seeded_ok.insert(group[d_idx].name.clone(), false);
+                }
+            }
+        }
+
+        let regs: Vec<Registration> = group.iter().map(|d| d.registration).collect();
+        let driver = Driver::new_serial(&regs, facts);
+        let tables = driver.tables().to_vec();
+        (
+            ShardWorker {
+                kind: WorkerKind::Datasets { datasets: group, driver: Box::new(driver) },
+                run_id: dir.run,
+                branch,
+                writer: sw,
+                capture_at: capture_at.clone(),
+                captured: HashMap::new(),
+                seeded_ok,
+            },
+            tables,
+        )
+    };
+
+    let mut store = make_store(&needed_tables, first);
+    let mut streams: Vec<TableStream> = needed_tables
+        .iter()
         .map(|(table, cols, _)| -> io::Result<TableStream> {
             let tid = TableId::from(*table);
             let Some(tdir_idx) = dir.tables.iter().position(|t| t.spec.table == tid) else {
-                return Ok(TableStream::Missing);
+                return Ok(TableStream::Missing(*table));
             };
             let tdir = &dir.tables[tdir_idx];
             if LOGS.contains(table) {
-                let kinds: Vec<ColumnKind> = cols
-                    .iter()
-                    .map(|&c| {
-                        tdir.spec
-                            .column(Field::Value(c as u16))
-                            .map_or_else(|| ColumnKind::of(table.schema()[c]), |ci| tdir.spec.columns[ci].kind)
-                    })
-                    .collect();
-                Ok(TableStream::Log { tdir_idx, cols: cols.clone(), kinds, log: Box::new(LogStream::new(tdir)), last_standing: None })
+                Ok(TableStream::Log(Box::new(LogTableStream {
+                    table: *table,
+                    tdir_idx,
+                    cols: cols.clone(),
+                    log: LogStream::new(tdir),
+                    standing_pos: 0,
+                    last_standing: None,
+                    current_status: Status::NotRecorded,
+                    log_forgotten: 0,
+                    log_appended: 0,
+                })))
             } else {
-                let keys = Arc::new(src.keys(tdir).map_err(io::Error::from)?.keys().to_vec());
+                let keys = src.keys(tdir).map_err(io::Error::from)?.keys().to_vec();
+                let key_len = keys.len();
                 let alive_idx = tdir.spec.column(Field::Alive).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{table:?} has no alive column")))?;
                 let alive = ColStream::open(src, tdir, alive_idx)?;
                 let slot_col = tdir.spec.column(Field::Slot).map(|ci| ColStream::open(src, tdir, ci)).transpose()?;
                 let read_col = tdir.spec.column(Field::Read).map(|ci| ColStream::open(src, tdir, ci)).transpose()?;
                 let mut val_cols = Vec::with_capacity(cols.len());
+                let mut missing_cols = Vec::new();
                 for &c in cols {
                     if let Some(ci) = tdir.spec.column(Field::Value(c as u16)) {
                         val_cols.push((c, ColStream::open(src, tdir, ci)?));
+                    } else {
+                        missing_cols.push(c);
                     }
                 }
+                let read_flags = if read_col.is_some() { vec![false; key_len] } else { Vec::new() };
                 Ok(TableStream::State(Box::new(StateStream {
+                    table: *table,
                     tdir_idx,
                     keys,
+                    needed_cols: cols.clone(),
+                    missing_cols,
                     alive,
                     slot_col,
                     read_col,
                     val_cols,
+                    ord_to_slot: vec![UNPLACED; key_len],
+                    read_flags,
+                    standing_pos: 0,
                     last_standing: None,
+                    current_status: Status::NotRecorded,
+                    born_scratch: Vec::new(),
+                    slot_scratch: Vec::new(),
                 })))
             }
         })
         .collect::<io::Result<Vec<_>>>()?;
 
     let cancel = tracker.cancel_flag();
-    let mut chunk_first = first;
-    while chunk_first <= through {
-        check_cancelled(cancel)?;
-        let chunk_last = (chunk_first + chunk_hours as i32 - 1).min(through);
-        let chunk_len = (chunk_last - chunk_first + 1) as usize;
-        let chunks: Vec<TableChunk> = streams
-            .par_iter_mut()
-            .map(|stream| {
-                check_cancelled(cancel)?;
-                stream.extract_chunk(src, dir, first, chunk_first, chunk_last)
-            })
-            .collect::<io::Result<Vec<_>>>()?;
-        check_cancelled(cancel)?;
-        workers
-            .par_iter_mut()
-            .try_for_each(|worker| worker.apply_chunk(&chunks, &source_lexicon, facts, first, through, chunk_first, chunk_len, cancel))?;
-        tracker.advance_hours(chunk_len);
-        chunk_first = chunk_last + 1;
+    let mut progress_acc = 0usize;
+    for hour in first..=through {
+        if progress_acc == 0 {
+            check_cancelled(cancel)?;
+        }
+        let is_first = hour == first;
+        for stream in &mut streams {
+            if stream.needs_load(hour) {
+                stream.prepare(src, hour)?;
+            }
+        }
+        store.begin_hour(hour, &[])?;
+        for stream in &mut streams {
+            stream.apply_hour(src, dir, source_lexicon, &mut store, is_first, hour)?;
+        }
+        store.settle();
+        worker.step_hour(&store, hour, is_first, through, facts)?;
+        progress_acc += 1;
+        if progress_acc >= PROGRESS_STEP_HOURS {
+            tracker.advance_work(progress_acc);
+            progress_acc = 0;
+        }
+    }
+    if progress_acc > 0 {
+        tracker.advance_work(progress_acc);
     }
 
     drop(streams);
     check_cancelled(cancel)?;
-    let finished: Vec<(FormShard, HashMap<String, bool>, HashMap<Hour, HashMap<String, DatasetCheckpoint>>)> = workers
-        .into_par_iter()
-        .map(|worker| {
-            check_cancelled(cancel)?;
-            worker.finish(through, facts)
-        })
-        .collect::<io::Result<Vec<_>>>()?;
-    let need_handoff = !capture_at.is_empty();
-    let mut shards = Vec::with_capacity(finished.len());
-    let mut all_seeded: HashMap<String, bool> = HashMap::new();
-    let mut all_checkpoints: HashMap<Hour, HashMap<String, DatasetCheckpoint>> = HashMap::new();
-    for (shard, seeded, captured) in finished {
-        shards.push(shard);
-        if need_handoff {
-            all_seeded.extend(seeded);
-            for (hour, map) in captured {
-                all_checkpoints.entry(hour).or_default().extend(map);
-            }
-        }
-    }
-    let handoff = need_handoff.then_some(RunHandoff { parent_first: first, seeded_ok: all_seeded, checkpoints: all_checkpoints });
-    let extra_lexicon = shared_lexicon.lock().unwrap_or_else(PoisonError::into_inner).take_block();
-    Ok((shards, extra_lexicon, handoff))
+    let (shard, seeded, captured) = worker.finish(&store, through, facts)?;
+    drop(store);
+    let handoff = (!capture_at.is_empty()).then_some(RunHandoff { parent_first: first, seeded_ok: seeded, checkpoints: captured });
+    Ok((shard, handoff))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use recording_format::{RunStart, StartReason};
 
     #[test]
     fn a_row_born_in_a_rebuild_reads_a_column_the_file_does_not_hold_as_not_recorded() {
         let table = RecordedTable::CountryFactories;
         let columns: Vec<usize> = (0..recording_writer::spec::store_kinds()[table.index()].len()).collect();
         let (&trailing, held) = columns.split_last().expect("the table has value columns");
-        let start = RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(1), loaded: None };
-        let mut worker = ShardWorker {
-            kind: WorkerKind::Datasets { datasets: Vec::new(), driver: Box::new(Driver::new_serial(&[], &Facts::default())) },
-            run_id: RunId(1),
-            branch: 1,
-            store: make_store(&[(table, columns.clone(), false)], 0),
-            tables: vec![WorkerTable { stream_idx: 0, table, needed_cols: columns.clone(), ord_to_slot: Vec::new(), read_flags: Vec::new(), current_status: Status::NotRecorded, log_forgotten: 0, log_appended: 0 }],
-            writer: ShardWriter::new(RunId(1), start, Arc::new(Mutex::new(LexiconWriter::new()))),
-            capture_at: BTreeMap::new(),
-            captured: HashMap::new(),
-            seeded_ok: HashMap::new(),
-        };
-        let chunk = TableChunk::State(StateChunk {
-            keys: Arc::new(vec![7]),
-            standings: Vec::new(),
-            alive_events: vec![(0, 0, true)],
-            slot_events: vec![(0, 0, 3)],
-            read_events: Vec::new(),
-            has_slot: true,
-            has_read: false,
-            val_cols: held.iter().map(|&col| ValColChunk { col, data: ValChunkData::Numbers(Vec::new()) }).collect(),
-        });
-        worker.apply_chunk(&[chunk], &Lexicon::default(), &Facts::default(), 0, 0, 0, 1, None).expect("the chunk applies");
-        let slot = worker.tables[0].ord_to_slot[0];
-        let view = worker.store.view(table.index());
+        let mut store = make_store(&[(table, columns.clone(), false)], 0);
+        store.begin_hour(0, &[]).expect("hour begins");
+        let mut ord_to_slot = vec![UNPLACED];
+        let slot = birth_state_row(&mut store, table.index(), &mut ord_to_slot, &[trailing], 0, 7, Some(3)).expect("row born");
+        store.settle();
+        let view = store.view(table.index());
+        assert_eq!(slot, 3);
         assert_eq!(view.value(trailing, slot), SValue::Unrecorded, "a column the file does not hold reads as not recorded");
         assert!(held.iter().all(|&col| view.value(col, slot) != SValue::Unrecorded), "a column the file holds reads as it holds it");
+    }
+
+    #[test]
+    fn plan_buckets_covers_every_stale_form_once_and_budget_bounds_active_memory() {
+        let all: BTreeSet<String> = crate::cache::expected_groups().into_iter().map(|group| group.name).collect();
+        let stale = StaleForms {
+            total_groups: all.len(),
+            groups: all.clone(),
+            orphans: BTreeSet::new(),
+            fresh_forms: BTreeSet::new(),
+            any_branch_carried: true,
+        };
+        let buckets = plan_buckets(&stale);
+        assert!(buckets.len() > 8, "full rebuild splits into bounded buckets");
+        let mut seen = BTreeSet::new();
+        for bucket in &buckets {
+            if bucket.engaged {
+                assert!(bucket.forms.is_empty(), "engaged runs in its own bucket");
+                assert!(seen.insert(engagement_fold::form::NAME.to_owned()));
+            } else {
+                assert!(!bucket.forms.is_empty());
+                for spec in &bucket.forms {
+                    assert!(seen.insert(spec.name.clone()), "duplicate form {}", spec.name);
+                }
+            }
+        }
+        assert_eq!(seen, all, "every expected stale form appears in exactly one bucket");
+
+        let queue = BudgetQueue::new(buckets, MEMORY_BUDGET_MB);
+        let active_used = AtomicUsize::new(0);
+        let peak_used = AtomicUsize::new(0);
+        let completed = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let queue = &queue;
+                let active_used = &active_used;
+                let peak_used = &peak_used;
+                let completed = &completed;
+                scope.spawn(move || {
+                    while let Some(task) = queue.take_next(None) {
+                        let now = active_used.fetch_add(task.mem_mb, Ordering::SeqCst) + task.mem_mb;
+                        peak_used.fetch_max(now, Ordering::SeqCst);
+                        std::thread::yield_now();
+                        active_used.fetch_sub(task.mem_mb, Ordering::SeqCst);
+                        completed.fetch_add(1, Ordering::SeqCst);
+                        queue.release(task.mem_mb, None);
+                    }
+                });
+            }
+        });
+        assert!(peak_used.load(Ordering::SeqCst) <= MEMORY_BUDGET_MB, "peak active memory exceeded budget");
+        assert!(completed.load(Ordering::SeqCst) > 8);
     }
 }

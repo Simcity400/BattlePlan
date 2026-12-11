@@ -1500,7 +1500,7 @@ fn draw_card(pen: &mut Pen<'_, '_>, card: &Card, pane: Rect) {
         let k = Key::of(("battle card line", at as u16));
         match l {
             Line::Rule => {
-                let colour = pen.ink(c.overlay_line);
+                let colour = pen.ink(c.overlay_edge);
                 pen.b.rect(k, Rect::new(pen.x0, top + half(c.battle_dot_size), pen.x1, top + half(c.battle_dot_size) + c.control_stroke), &RectStyle::fill(colour));
                 top += c.battle_dot_size;
             }

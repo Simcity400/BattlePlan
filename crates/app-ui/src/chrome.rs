@@ -13,6 +13,11 @@ use crate::missing::RECORDING_GAP;
 use widget_core::date::{format_date_time, game_date};
 
 pub const SEARCH: &str = "Find A Campaign";
+pub const SEARCH_SHORT: &str = "Find";
+
+pub fn search_hint(room: f32, width_of: impl Fn(&str) -> f32) -> &'static str {
+    if width_of(SEARCH) <= room { SEARCH } else { SEARCH_SHORT }
+}
 pub const TIMELINE: &str = "Campaign Timeline";
 pub const NO_CAMPAIGN: &str = "No Campaign Open";
 pub const NO_LIBRARY_FOLDER: &str = "No Recordings Folder";
@@ -141,9 +146,19 @@ pub fn header_country_popover_id(role: Role) -> egui::Id {
 
 pub use app_base::ui_types::A11y;
 
-pub fn sidebar_widths() -> (f32, f32) {
+pub fn sidebar_widths(factor: f32) -> (f32, f32) {
     let widths = app_state::settings::SIDEBAR_WIDTHS;
-    (f32::from(*widths.start()), f32::from(*widths.end()))
+    let grown = sidebar_growth(factor);
+    (f32::from(*widths.start()) * grown, f32::from(*widths.end()) * grown)
+}
+
+pub fn sidebar_growth(factor: f32) -> f32 {
+    factor.max(1.0)
+}
+
+pub fn sidebar_width(setting: u16, dragged: Option<f32>, factor: f32, room: f32) -> f32 {
+    let (least, most) = sidebar_widths(factor);
+    dragged.unwrap_or(f32::from(setting) * sidebar_growth(factor)).clamp(least, most).min(room.max(0.0))
 }
 
 pub use app_base::ui_types::Out;
@@ -531,8 +546,10 @@ impl Chrome {
         let scroll_by = std::mem::take(&mut self.scroll_by);
         let scroll_to = self.scroll_to.take();
         let mut scroll = 0.0;
-        let sidebar_setting = shown.app.settings().value().sidebar;
-        let model = self.model.take().unwrap_or_else(|| frame_model(&self.ctx, shown, &FrameInputs { float: crate::frame::Float::Docked, width: f32::from(sidebar_setting.width), search: "", narrow: false, motion: &self.frame.motion }));
+        let settings = shown.app.settings().value();
+        let factor = settings.typography.factor();
+        let width = sidebar_width(settings.sidebar.width, None, factor, screen.width());
+        let model = self.model.take().unwrap_or_else(|| frame_model(&self.ctx, shown, &FrameInputs { float: crate::frame::Float::Docked, width, range: sidebar_widths(factor), search: "", narrow: false, motion: &self.frame.motion }));
         let main = self.frame.laid.as_ref().map_or(screen, |laid| crate::frame::input::egui_rect(laid.main));
         let shell_frame = &mut self.frame;
         let overlay = &mut self.overlay;
@@ -1240,10 +1257,9 @@ fn peek_id() -> egui::Id {
     egui::Id::new("sidebar peek")
 }
 
-fn peeking(ctx: &egui::Context, kit: &Kit, screen: egui::Rect, preferred: f32) -> bool {
+fn peeking(ctx: &egui::Context, kit: &Kit, screen: egui::Rect, width: f32) -> bool {
     let c = &kit.c;
-    let (least, most) = sidebar_widths();
-    let panel = egui::Rect::from_min_size(screen.min, egui::vec2(preferred.clamp(least, most).min(screen.width()), screen.height()));
+    let panel = egui::Rect::from_min_size(screen.min, egui::vec2(width, screen.height()));
     let edge = egui::Rect::from_min_size(screen.min, egui::vec2(c.peek_edge, screen.height()));
     let now = ctx.input(|input| input.time);
     let pointer = ctx.pointer_hover_pos();
@@ -1316,13 +1332,14 @@ pub(crate) fn search_field(ui: &mut egui::Ui, kit: &Kit, rect: egui::Rect, searc
     }
     let holds_query = !search.is_empty();
     let field_rect = egui::Rect::from_min_max(rect.min, egui::pos2(kbd.left() - kit.space(SpaceRole::Xs), rect.bottom()));
+    let hint = search_hint(field_rect.width(), |text| ui.ctx().fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), kit.font(c.nav_font), egui::Color32::PLACEHOLDER).size().x));
     let field = ui.put(
         field_rect,
         egui::TextEdit::singleline(search)
             .id(id)
             .event_filter(egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: holds_query, ..egui::EventFilter::default() })
             .frame(egui::Frame::NONE)
-            .hint_text(kit.text(SEARCH, c.nav_font, c.quiet_ink))
+            .hint_text(kit.text(hint, c.nav_font, c.quiet_ink))
             .font(kit.font(c.nav_font))
             .text_color(kit.ink(c.row_ink))
             .vertical_align(Align::Center)
@@ -1641,6 +1658,7 @@ fn aircraft_chip(shown: &Shown<'_>) -> Option<crate::frame::AircraftChip> {
 pub(crate) struct FrameInputs<'a> {
     pub float: crate::frame::Float,
     pub width: f32,
+    pub range: (f32, f32),
     pub search: &'a str,
     pub narrow: bool,
     pub motion: &'a crate::frame::motion::Motion,
@@ -1668,12 +1686,12 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
     let app = shown.app;
     let sidebar = app.settings().value().sidebar;
     let narrow = screen.width() < c.shell_narrow_below;
-    let preferred = crate::frame::input::dragged_width(ctx).unwrap_or(f32::from(sidebar.width));
-    let (least, most) = sidebar_widths();
+    let dragged = crate::frame::input::dragged_width(ctx);
+    let factor = app.settings().value().typography.factor();
     let room = if narrow { screen.width() } else { screen.width() - c.min_content_width };
-    let width = preferred.clamp(least, most).min(room.max(0.0));
+    let width = sidebar_width(sidebar.width, dragged, factor, room);
     let over = narrow && crate::frame::input::sidebar_over(ctx);
-    let peek = !narrow && !sidebar.shown && peeking(ctx, kit, screen, preferred);
+    let peek = !narrow && !sidebar.shown && peeking(ctx, kit, screen, sidebar_width(sidebar.width, dragged, factor, screen.width()));
     let sample = app.sample();
     let goals = crate::frame::motion::Goals {
         side: if !narrow && sidebar.shown { 1.0 } else { 0.0 },
@@ -1698,7 +1716,7 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
     } else {
         Float::Docked
     };
-    frame_model(ctx, shown, &FrameInputs { float, width, search, narrow, motion: &frame.motion })
+    frame_model(ctx, shown, &FrameInputs { float, width, range: sidebar_widths(factor), search, narrow, motion: &frame.motion })
 }
 
 fn page_actions(app: &app_state::app::App) -> crate::frame::PageActions {
@@ -1749,6 +1767,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
     };
     let side = (shown_by > 0.0).then(|| Side {
         width: inputs.width,
+        range: inputs.range,
         shown: shown_by,
         float: inputs.float,
         campaign,
@@ -1963,22 +1982,31 @@ pub fn detail_groups(notices: &[Notice]) -> Vec<(&'static str, Vec<String>)> {
     groups
 }
 
-pub fn unheld_title(group: &unheld::Group) -> String {
-    let values = group.data.len();
-    let only = group.data.first().filter(|_| values == 1).map(|(data, _)| data.as_str());
-    let title = match &group.cause {
-        Some(unheld::Cause::Mod { name }) => match only {
-            Some(data) => format!("{name} changes how {data} is stored"),
-            None => format!("{name} changes how {values} values are stored"),
-        },
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnheldRow {
+    pub names: Vec<String>,
+    pub reason: String,
+}
+
+pub fn unheld_row(group: &unheld::Group, limit: usize) -> UnheldRow {
+    let names: Vec<String> = group.data.iter().map(|(data, hour)| match hour {
+        Some(hour) => format!("{data} · {}", widget_core::date::format_date_time(*hour)),
+        None => data.clone(),
+    }).collect();
+    UnheldRow { names: shown_names(&names, limit), reason: unheld_reason(group) }
+}
+
+fn unheld_reason(group: &unheld::Group) -> String {
+    let one = group.data.len() == 1;
+    match &group.cause {
+        Some(unheld::Cause::Mod { name }) => format!("{name} changes how {} stored", if one { "this is" } else { "these are" }),
         Some(unheld::Cause::Dlc { name }) => format!("Requires {name}"),
         Some(unheld::Cause::GameBuild { version }) => format!("{GAME_VERSION_UNVERIFIED} · {version}"),
         Some(unheld::Cause::Damage) => RECORDING_DAMAGE.to_owned(),
         Some(unheld::Cause::CaptureMode) => MAP_AND_BATTLES_ONLY.to_owned(),
         Some(unheld::Cause::OlderFormat | unheld::Cause::FormatChanged) => OLDER_RECORDING.to_owned(),
         None => group.reason.trim_end_matches('.').to_owned(),
-    };
-    format!("{title} · {values} {}", if values == 1 { "value" } else { "values" })
+    }
 }
 
 pub fn shown_names(names: &[String], limit: usize) -> Vec<String> {
@@ -2079,14 +2107,11 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &Detai
             let all = m.ctx().data(|data| data.get_temp::<bool>(all_id)).unwrap_or(false);
             let shown = if all { unheld.len() } else { unheld.len().min(limit) };
             for group in &unheld[..shown] {
-                m.wrapped(&unheld_title(group), TypeRole::Body, c.quiet_ink);
-                let names: Vec<String> = group.data.iter().map(|(data, hour)| match hour {
-                    Some(hour) => format!("{data} · {}", widget_core::date::format_date_time(*hour)),
-                    None => data.clone(),
-                }).collect();
-                for name in shown_names(&names, limit) {
-                    m.wrapped(&format!("  {name}"), TypeRole::Body, c.quiet_ink);
+                let row = unheld_row(group, limit);
+                for name in &row.names {
+                    m.wrapped(name, TypeRole::Body, c.row_ink);
                 }
+                m.wrapped(&row.reason, TypeRole::Label, c.quiet_ink);
             }
             if shown < unheld.len() && m.link(all_id, &format!("{SHOW_ALL} · {}", unheld.len())).clicked() {
                 m.ctx().data_mut(|data| data.insert_temp(all_id, true));
@@ -2568,13 +2593,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn met_reasons_read_as_their_cause_with_a_count_and_long_lists_collapse() {
+    fn an_unheld_value_leads_with_its_name_and_its_cause_follows_and_long_lists_collapse() {
         let group = |cause, data: &[&str]| unheld::Group { cause, reason: "the stored layout is unread".into(), data: data.iter().map(|data| ((*data).to_owned(), None)).collect() };
         let overhaul = || Some(unheld::Cause::Mod { name: "Overhaul".into() });
-        assert_eq!(unheld_title(&group(overhaul(), &["Fuel"])), "Overhaul changes how Fuel is stored · 1 value");
-        assert_eq!(unheld_title(&group(overhaul(), &["Fuel", "Oil"])), "Overhaul changes how 2 values are stored · 2 values");
-        assert_eq!(unheld_title(&group(Some(unheld::Cause::Dlc { name: "Naval pack".into() }), &["Ships"])), "Requires Naval pack · 1 value");
-        assert_eq!(unheld_title(&group(None, &["Men", "Casualties"])), "the stored layout is unread · 2 values");
+        let unheld = |names: &[&str], reason: &str| UnheldRow { names: names.iter().map(|name| (*name).to_owned()).collect(), reason: reason.to_owned() };
+        assert_eq!(unheld_row(&group(overhaul(), &["Fuel"]), 5), unheld(&["Fuel"], "Overhaul changes how this is stored"));
+        assert_eq!(unheld_row(&group(overhaul(), &["Fuel", "Oil"]), 5), unheld(&["Fuel", "Oil"], "Overhaul changes how these are stored"));
+        assert_eq!(unheld_row(&group(Some(unheld::Cause::Dlc { name: "Naval pack".into() }), &["Ships"]), 5), unheld(&["Ships"], "Requires Naval pack"));
+        assert_eq!(unheld_row(&group(None, &["Men", "Casualties"]), 1), unheld(&["Men", "+1"], "the stored layout is unread"));
+        let dated = unheld::Group { data: vec![("Men".into(), Some(0))], ..group(None, &[]) };
+        assert_eq!(unheld_row(&dated, 5).names, [format!("Men · {}", widget_core::date::format_date_time(0))], "a value read at one hour names it after the value");
         let names: Vec<String> = (0..8).map(|at| format!("Data {at}")).collect();
         assert_eq!(shown_names(&names, 5), ["Data 0", "Data 1", "Data 2", "Data 3", "Data 4", "+3"]);
         let with = crate::io::RecordedWith { game_version: "v1".into(), format: Some(42), recorder: Some("1.4.2".into()), mods: vec!["Overhaul".into()], dlc: Vec::new(), histories: 3 };
@@ -2587,7 +2615,7 @@ pub(crate) mod tests {
         let with = crate::io::RecordedWith { dlc: (0..24).map(|at| format!("dlc{at:03}_pack")).collect(), ..with };
         assert_eq!(shown(&with), [row(GAME, "v1"), row(FORMAT, "42"), row(RECORDER, "1.4.2"), row(MODS, "Overhaul"), row(DLC, "24"), row(HISTORIES, "3")], "DLC folder identifiers are for the log; the panel counts them");
         let sentence = unheld::Group { cause: None, reason: "This recording holds no localisation.".into(), data: vec![("Name".into(), None), ("Commander".into(), None)] };
-        assert_eq!(unheld_title(&sentence), "This recording holds no localisation · 2 values");
+        assert_eq!(unheld_row(&sentence, 5), unheld(&["Name", "Commander"], "This recording holds no localisation"));
     }
 
     #[test]

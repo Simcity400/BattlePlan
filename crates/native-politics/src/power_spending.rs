@@ -8,7 +8,10 @@ use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::parts::{self, Row};
 use dataset::rows::{Population, reason};
 use dataset::uncounted::{Hole, Uncounted};
-use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
+use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Scripted, Shape, Shown, State, TextScope};
+
+use crate::feed_logs;
+use crate::occurrence::{self, Aim, DecisionScope};
 use replay_data::rows::{PowerCause, PowerCurrency, PowerDailyCostKind, PowerItemRow, PowerObjectKind, PowerSpendCoverageRow, TableId};
 use widget_data::model::{Cell, Codec, CodecError, Column, Paint, Reader, Writer};
 use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
@@ -62,7 +65,7 @@ const COLUMNS: [ColumnSpec; 11] = {
 
 pub static POWER_SPENDING: Descriptor = Descriptor {
     name: "politics.power-spending",
-    version: 6,
+    version: 8,
     title: "Power spending",
     shape: Shape::Table,
     key: "A parts table keyed by owner (TAG#slot), category (TAG#slot/category), the kind a category splits into where the recording's content definitions give one (TAG#slot/category/kind: a decision's category, an advisor's idea category) and item (TAG#slot/category/item, or TAG#slot/kind/item under a kind) for cumulative spending since the country's first covered hour in the branch",
@@ -158,7 +161,7 @@ pub static DATASET: Dataset = Dataset {
             Some("command") => PowerCurrency::Command as u8,
             _ => PowerCurrency::Political as u8,
         };
-        fold::lent(PowerSpending::new(currency, Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs)
+        fold::lent(PowerSpending::new(currency, Arc::clone(&facts.names), Arc::clone(&facts.scripted), Arc::clone(&facts.definitions)), facts, DATASET.inputs)
     },
 };
 
@@ -751,6 +754,7 @@ const SAID_LOOKED_WITH: u8 = 3;
 const SAID_GOT_OR: u8 = 4;
 const SAID_COUNTRY: u8 = 5;
 const SAID_APPENDED: u8 = 6;
+const SAID_SCOPED: u8 = 7;
 const CATEGORY_KEY: u8 = 16;
 const NO_PAINT: u8 = 17;
 const NO_TARGET: u8 = 18;
@@ -790,6 +794,10 @@ impl Said {
 
     fn looked_with(names: &Names, key: &str, arg: &str) -> Said {
         Said { text: names.text_with(key, &[("ARG", Arg::Text(arg))]), key: NameKey::List(vec![NameKey::Code(SAID_LOOKED_WITH), spelled(key), recorded(arg)]) }
+    }
+
+    fn scoped(names: &Names, scripted: &Scripted, key: &str, scope: &TextScope, hour: i32) -> Said {
+        Said { text: names.text_in(key, scripted, scope.scope(), hour), key: NameKey::List(vec![NameKey::Code(SAID_SCOPED), scope.key(key, hour)]) }
     }
 
     fn got_or(names: &Names, key: &str, fallback: &str) -> Said {
@@ -858,6 +866,7 @@ fn said_text(facts: &Facts, key: &NameKey) -> Option<TextValue> {
         [NameKey::Code(SAID_LOOKED), NameKey::Spelling(key)] => facts.names.text(key),
         [NameKey::Code(SAID_LOOKED_WITH), NameKey::Spelling(key), NameKey::Recorded(arg)] => facts.names.text_with(key, &[("ARG", Arg::Text(arg))]),
         [NameKey::Code(SAID_GOT_OR), NameKey::Spelling(key), NameKey::Recorded(fallback)] => got_or(&facts.names, key, retitled(fallback)),
+        [NameKey::Code(SAID_SCOPED), scoped] => facts.names.text_scoped(scoped, &facts.scripted)?,
         [NameKey::Code(SAID_COUNTRY), NameKey::Recorded(tag), NameKey::Hour(hour)] => {
             let [name, ..] = facts.identities.at(tag, *hour).cells();
             country_text(&name)
@@ -896,6 +905,7 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Na
 pub struct PowerSpending {
     currency: u8,
     names: Arc<Names>,
+    scripted: Arc<Scripted>,
     definitions: Arc<Definitions>,
     fields: Fields,
     shown: Shown<RowId>,
@@ -921,10 +931,11 @@ pub struct PowerSpending {
 }
 
 impl PowerSpending {
-    pub fn new(currency: u8, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    pub fn new(currency: u8, names: Arc<Names>, scripted: Arc<Scripted>, definitions: Arc<Definitions>) -> Self {
         Self {
             currency,
             names,
+            scripted,
             definitions,
             fields: Fields::new(),
             shown: Shown::new(state_columns()),
@@ -1112,6 +1123,17 @@ impl PowerSpending {
         }
     }
 
+    fn aim(&self, links: &In<'_>, holders: &Holders, cause: Option<PowerCause>, target: Option<u32>) -> Aim {
+        match (cause, target) {
+            (Some(PowerCause::Decision), _) => Aim::Untargeted,
+            (Some(PowerCause::TargetedDecision), Some(raw)) if links.complete() => {
+                let slot = links.find(u128::from(raw)).and_then(|row| links.number(self.fields.link, row)).map(|slot| slot as u32);
+                Aim::Country(slot.filter(|&slot| holders.country(slot).is_some()))
+            }
+            _ => Aim::Unkept,
+        }
+    }
+
     fn character_name(&self, characters: &In<'_>, tokens: &In<'_>, char_id: u32) -> Said {
         if !characters.complete() {
             return Said::missing(&characters.refusal());
@@ -1193,12 +1215,13 @@ impl PowerSpending {
         Some((format!("{}{category}", game_model::power_spending::IDEA_CATEGORY), Said::looked(&self.names, &category)))
     }
 
-    fn kind(&self, cause: Option<PowerCause>, category_id: &str, token: Option<&str>, seat: Option<&str>) -> Result<Option<(String, Said)>, String> {
+    fn kind(&self, cause: Option<PowerCause>, category_id: &str, token: Option<&str>, seat: Option<&str>, payer: (u32, i32)) -> Result<Option<(String, Said)>, String> {
         match (cause, category_id) {
             (Some(PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout), "decisions") => {
                 let token = token.ok_or("The decision was not recorded")?;
                 let decision = self.definitions.decision(token)?.ok_or_else(|| "This decision is not in the recording's game content, so it is not grouped by category".to_owned())?;
-                Ok(Some((format!("decision:{}", decision.category), Said::looked(&self.names, &decision.category))))
+                let (holder, hour) = payer;
+                Ok(Some((format!("decision:{}", decision.category), Said::scoped(&self.names, &self.scripted, &decision.category, &TextScope::Occurrence(occurrence::country(Some(holder))), hour))))
             }
             (Some(PowerCause::Advisor | PowerCause::AdvisorRemoval), "advisors") => {
                 let seat = match seat {
@@ -1215,15 +1238,19 @@ impl PowerSpending {
         }
     }
 
-    fn defined_name(&self, at: &Hour<'_>, holder: u32, cause: Option<PowerCause>, token: &str) -> Option<Said> {
+    fn defined_name(&self, at: &Hour<'_>, holder: u32, cause: Option<PowerCause>, token: &str, aim: Aim) -> Option<Said> {
         let unnamed = |why: String| Said::missing(&why);
         let looked = |key: &str| Said::looked(&self.names, key);
         let holders = at.holders();
+        let in_country = |key: &str, tag: &str| Said::scoped(&self.names, &self.scripted, key, &TextScope::Tag(Arc::from(tag)), at.hour);
         let appearance = at.input(APPEARANCE);
         let parties = at.input(PARTIES);
         match cause? {
             PowerCause::Focus => Some(match self.definitions.focus(token) {
-                Ok(Some(focus)) => looked(&focus.name_key),
+                Ok(Some(focus)) => match self.country_tag(holders, holder) {
+                    Some(tag) => in_country(&focus.name_key, tag),
+                    None => looked(&focus.name_key),
+                },
                 Ok(None) => unnamed("This focus is not in the recording's game content".to_owned()),
                 Err(why) => unnamed(why),
             }),
@@ -1255,7 +1282,7 @@ impl PowerSpending {
                     civil_war: None,
                 };
                 Some(match self.definitions.idea_name(query) {
-                    Ok(Some(IdeaName::Key(key))) => looked(&key),
+                    Ok(Some(IdeaName::Key(key))) => in_country(&key, tag),
                     Ok(Some(IdeaName::Generated(text))) => Said::known(&text),
                     Ok(None) => unnamed("This idea is not in the recording's game content".to_owned()),
                     Err(why) => unnamed(why),
@@ -1266,7 +1293,7 @@ impl PowerSpending {
                     return Some(unnamed("This trait's name depends on its country, which is not known at that hour".to_owned()));
                 };
                 Some(match self.definitions.leader_trait_name_key(token, tag) {
-                    Ok(Some(key)) => looked(&key),
+                    Ok(Some(key)) => in_country(&key, tag),
                     Ok(None) => unnamed("This trait is not in the recording's game content".to_owned()),
                     Err(why) => unnamed(why),
                 })
@@ -1284,7 +1311,10 @@ impl PowerSpending {
                 let (cosmetic_tag, _, _) = self.country_appearance(holders, &appearance, holder, tag);
                 let ruling_group = self.ruling_group(holders, holder);
                 Some(match self.definitions.decision_name_key(token, tag, &cosmetic_tag, ruling_group) {
-                    Ok(Some(key)) => looked(&key),
+                    Ok(Some(key)) => {
+                        let title = occurrence::decision_title(DecisionScope { actor: Some(holder), aim, highlights: feed_logs::highlights(&self.definitions, Some(token)) });
+                        Said::scoped(&self.names, &self.scripted, &key, &TextScope::Occurrence(title), at.hour)
+                    }
                     Ok(None) => unnamed("This decision is not in the recording's game content".to_owned()),
                     Err(why) => unnamed(why),
                 })
@@ -1427,7 +1457,7 @@ impl PowerSpending {
         let token = token_res.as_ref().ok().and_then(Option::as_deref);
         let (category_id, category_name) = self.refined_category(cause, token).unwrap_or((category_id, category_name));
         let seat = utf8_nonempty(items.text(self.fields.item[8], slot)).ok().flatten();
-        let (grouped, kind_note) = match self.kind(cause, &category_id, token, seat) {
+        let (grouped, kind_note) = match self.kind(cause, &category_id, token, seat, (holder, at.hour)) {
             Ok(grouped) => (grouped, None),
             Err(why) => (None, Some(why)),
         };
@@ -1479,7 +1509,7 @@ impl PowerSpending {
                 Said::missing("This diplomatic action is not one the recording names")
             };
             base.appended(target)
-        } else if let Some(name) = token.and_then(|tok| self.defined_name(at, holder, cause, tok)) {
+        } else if let Some(name) = token.and_then(|tok| self.defined_name(at, holder, cause, tok, self.aim(&links, holders, cause, target_country))) {
             if matches!(cause, Some(PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout)) {
                 name.appended(target)
             } else {

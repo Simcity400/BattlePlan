@@ -312,6 +312,18 @@ impl Builder<'_> {
         self.inked_ghost(ctl, size, round, (icon, Ink::Quiet), glyph)
     }
 
+    fn action(&self, ctl: Ctl, icon: Icon, word: Option<&str>) -> El {
+        let c = self.c;
+        match word {
+            Some(word) => el(
+                Style { size: tall(c.bar_ghost_size), padding: pad(c.bar_chip_pad_left, c.bar_chip_pad_right, 0.0, 0.0), flex_shrink: 0.0, ..row(c.bar_chip_gap) },
+                Kind::Control(ctl, Skin::plain(Hover::Fill, c.bar_ghost_radius)),
+                vec![self.icon(icon, c.bar_icon_size, Ink::Quiet), self.text(word, c.bar_chip_font, Ink::Quiet)],
+            ),
+            None => self.ghost(ctl, c.bar_ghost_size, false, icon, c.bar_icon_size),
+        }
+    }
+
     fn inked_ghost(&self, ctl: Ctl, size: f32, round: bool, (icon, ink): (Icon, Ink), glyph: f32) -> El {
         let skin = Skin::plain(Hover::Fill, if round { self.round(size) } else { self.c.bar_ghost_radius });
         el(centred(size, size), Kind::Control(ctl, skin), vec![self.icon(icon, glyph, ink)])
@@ -597,7 +609,7 @@ impl Builder<'_> {
                 Tool::Mute if bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true)) => Icon::VolumeOff,
                 _ => super::tool_icon(tool),
             };
-            right.push(self.ghost(Ctl::Tool(tool), c.bar_ghost_size, false, icon, c.bar_icon_size));
+            right.push(self.action(Ctl::Tool(tool), icon, (!fold.bare).then(|| super::action_word(bar, Ctl::Tool(tool)))));
         }
         if fold.tools > 0 || fold.aircraft {
             right.push(self.ghost(Ctl::More, c.bar_ghost_size, false, Icon::More, c.bar_icon_size));
@@ -616,12 +628,14 @@ impl Builder<'_> {
         match bar.page_actions {
             super::PageActions::None => {}
             super::PageActions::View => {
-                actions.push(self.ghost(Ctl::Edit, c.bar_ghost_size, false, Icon::Edit, c.bar_icon_size));
-                actions.push(self.ghost(Ctl::ExportPage, c.bar_ghost_size, false, Icon::Upload, c.bar_icon_size));
+                for (ctl, icon) in [(Ctl::Edit, Icon::Edit), (Ctl::ExportPage, Icon::Upload)] {
+                    actions.push(self.action(ctl, icon, (!fold.bare).then(|| super::action_word(bar, ctl))));
+                }
             }
             super::PageActions::Arranging { dirty, .. } => {
-                actions.push(self.ghost(Ctl::AddWidget, c.bar_ghost_size, false, Icon::Plus, c.bar_icon_size));
-                actions.push(self.ghost(Ctl::ResetLayout, c.bar_ghost_size, false, Icon::Undo, c.bar_icon_size));
+                for (ctl, icon) in [(Ctl::AddWidget, Icon::Plus), (Ctl::ResetLayout, Icon::Undo)] {
+                    actions.push(self.action(ctl, icon, (!fold.bare).then(|| super::action_word(bar, ctl))));
+                }
                 actions.push(el(Style { size: sq(self.hairline(), c.bar_sep_height), margin: edge(c.bar_sep_margin_left, c.bar_sep_margin_left, 0.0, 0.0), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]));
                 actions.push(el(
                     Style { size: tall(c.bar_chip_height), padding: pad(c.bar_chip_pad_left, c.bar_chip_pad_right, 0.0, 0.0), ..row(c.bar_chip_gap) },
@@ -761,6 +775,7 @@ fn docked_width(side: &super::Side) -> f32 {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Fold {
+    pub bare: bool,
     pub tools: usize,
     pub aircraft: bool,
 }
@@ -796,6 +811,18 @@ fn deficit(items: &[Placed], c: &ChromeStyle) -> f32 {
     content_width(items, left) + joined + content_width(items, right) + clear.max(0.0) + c.bar_left_gap - items[row].rect.width()
 }
 
+fn play_at(items: &[Placed]) -> Option<Rect> {
+    let mut items = items.to_vec();
+    centre_joined(&mut items);
+    items.iter().find(|p| matches!(p.kind, Kind::Control(Ctl::Play, _))).map(|p| p.rect)
+}
+
+fn words_move_play(b: &Builder<'_>, model: &Model, size: (f32, f32), items: &[Placed]) -> bool {
+    let mut alone = model.clone();
+    (alone.bar.page_actions, alone.bar.tools) = (super::PageActions::None, None);
+    play_at(items) != play_at(&shell(b, &alone, size, Fold::default()).0)
+}
+
 pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle, text: &dyn TextMeasure, scroll: &Scroll, analytics_rule: bool) -> Laid {
     if model.full_screen {
         let whole = Rect::new(0.0, 0.0, size.0, size.1);
@@ -812,8 +839,12 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
     let mut aircraft_folded = false;
     let mut fold = Fold::default();
     let list = model.bar.tools.as_ref().map(super::Tools::list).unwrap_or_default();
+    if deficit(&items, c) >= 1.0 || words_move_play(&b, model, size, &items) {
+        fold.bare = true;
+        (items, contents) = shell(&b, model, size, fold);
+    }
     if deficit(&items, c) >= 1.0 && (list.len() > 1 || model.bar.aircraft.is_some()) {
-        fold = Fold { tools: list.len().saturating_sub(1), aircraft: false };
+        fold.tools = list.len().saturating_sub(1);
         (items, contents) = shell(&b, model, size, fold);
         if deficit(&items, c) >= 1.0 && model.bar.aircraft.is_some() {
             fold.aircraft = true;
@@ -877,7 +908,7 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
         let mut old = model.clone();
         old.bar.page_actions = was;
         old.bar.actions_was = None;
-        let (old_items, _) = shell(&b, &old, size, fold);
+        let old_items = lay_out(&old, size, tokens, c, text, scroll, analytics_rule).items;
         laid.leaving = region(&old_items, 0, Region::Actions).map(|root| subtree(&old_items, root)).unwrap_or_default();
     }
     laid.items = items;
@@ -1038,6 +1069,7 @@ mod tests {
     fn side(width: f32, float: Float, pages: usize, library: usize, location: Location) -> Side {
         Side {
             width,
+            range: (200.0, 400.0),
             shown: 1.0,
             float,
             campaign: Some(CampaignChip { title: SPAIN.into(), mods: Some("1 Mod".into()), flag: Some(Art::missing("SPR", "a test flag")) }),
@@ -1428,6 +1460,64 @@ mod tests {
         }
         assert_eq!(narrow.folded.as_slice(), &all[1..], "at 800 px only Map Settings stays; every other tool folds into More Map Tools");
         assert!(narrow.find(Ctl::Tool(Tool::Settings)).is_some());
+    }
+
+    #[test]
+    fn at_every_font_size_the_sidebar_holds_find_a_campaign_whole_and_a_cramped_one_says_find() {
+        let c = chrome();
+        let size_range = app_state::settings::TEXT_SIZE;
+        for size in (size_range.start().round() as u8)..=(size_range.end().round() as u8) {
+            let factor = f32::from(size) / f32::from(app_state::settings::Typography::default().size);
+            let typography = scene_style::Typography { interface: factor, display: factor, diagnostics: factor, ..scene_style::Typography::default() };
+            let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE).typed(typography);
+            let width_of = |text: &str| Mono.width(text, &tokens.type_scale.get(c.nav_font));
+            let keycap = c.keycap_menu_min_width + tokens.space.xs;
+            let mut m = model(Location::Analytics, 3, 3, false);
+            let setting = app_state::settings::Settings::default().sidebar.width;
+            m.side.as_mut().expect("a sidebar").width = crate::chrome::sidebar_width(setting, None, factor, 1920.0 - c.min_content_width);
+            let l = lay_out(&m, (1920.0, 1080.0), &tokens, &c, &Mono, &Scroll::default(), true);
+            let field = l.slot(Slot::Search).expect("the search field").width() - keycap;
+            assert!(field >= width_of(crate::chrome::SEARCH), "{size} px: the field holds {} px of the {} px Find A Campaign needs", field, width_of(crate::chrome::SEARCH));
+            assert_eq!(crate::chrome::search_hint(field, width_of), crate::chrome::SEARCH, "{size} px");
+            let cramped = width_of(crate::chrome::SEARCH) - 1.0;
+            assert_eq!(crate::chrome::search_hint(cramped, width_of), crate::chrome::SEARCH_SHORT, "{size} px: a field too narrow for the whole placeholder says Find, never a cut word");
+            assert!(crate::chrome::sidebar_width(setting, None, factor, 150.0) <= 150.0, "the sidebar never takes more than the window's room");
+        }
+    }
+
+    #[test]
+    fn the_bar_s_actions_say_their_words_together_when_they_all_fit_and_fold_to_icons_together_when_not() {
+        let worded = |l: &Laid, ctls: &[Ctl]| ctls.iter().map(|ctl| label_of(l, *ctl).map(|(text, _)| text)).collect::<Vec<_>>();
+        let page = [Ctl::Edit, Ctl::ExportPage];
+        let wide = laid(&model(Location::Analytics, 3, 3, false), (1920.0, 1080.0), &Scroll::default());
+        assert_eq!(worded(&wide, &page), [Some(crate::arrange::EDIT.to_owned()), Some(super::super::input::EXPORT_PAGE.to_owned())], "at 1920 px Edit Layout and Export Page say their words");
+        let edit = wide.rect_of(Ctl::Edit).expect("edit");
+        let (_, word) = label_of(&wide, Ctl::Edit).expect("a word");
+        assert!(word.x0 >= edit.x0 && word.x1 <= edit.x1, "the word lies inside its control, so it takes the click: {word:?} {edit:?}");
+        let map = model(Location::Map, 3, 3, false);
+        let tools: Vec<Ctl> = map.bar.tools.as_ref().expect("map tools").list().into_iter().map(Ctl::Tool).collect();
+        let roomy = laid(&map, (3200.0, 1080.0), &Scroll::default());
+        assert!(worded(&roomy, &tools).iter().all(Option::is_some), "with room the map's tools say their words too");
+        for (model, ctls) in [(model(Location::Analytics, 3, 3, false), page.to_vec()), (map, tools)] {
+            for width in (700..=3200).step_by(40) {
+                let l = laid(&model, (width as f32, 1080.0), &Scroll::default());
+                let shown: Vec<Ctl> = ctls.iter().copied().filter(|ctl| l.find(*ctl).is_some()).collect();
+                let words = worded(&l, &shown);
+                assert!(words.iter().all(Option::is_some) || words.iter().all(Option::is_none), "{width}: the set is worded together or not at all: {words:?}");
+                assert!(words.iter().all(Option::is_none) || (l.folded.is_empty() && l.find(Ctl::More).is_none()), "{width}: words are dropped before any tool folds into More");
+                if words.iter().all(Option::is_some) {
+                    let mut bare = model.clone();
+                    (bare.bar.page_actions, bare.bar.tools) = (crate::frame::PageActions::None, None);
+                    let alone = laid(&bare, (width as f32, 1080.0), &Scroll::default());
+                    assert_eq!(l.rect_of(Ctl::Play), alone.rect_of(Ctl::Play), "{width}: words never move play from where it lies with no actions beside it");
+                }
+                if let (Some(first), Some(speed)) = (shown.first().and_then(|ctl| l.rect_of(*ctl)), l.rect_of(Ctl::Speed)) {
+                    assert!(first.x0 >= speed.x1, "{width}: the actions never slide under play and speed");
+                }
+            }
+        }
+        let narrow = laid(&model(Location::Analytics, 3, 3, false), (800.0, 900.0), &Scroll::default());
+        assert_eq!(worded(&narrow, &page), [None, None], "at 800 px both are icons");
     }
 
     #[test]

@@ -264,14 +264,19 @@ fn when_of(request: &Request, key: &str) -> Result<Option<i32>, Failure> {
     request.str(key).map(data::when).transpose()
 }
 
-fn data_command(request: &Request, ctx: &Ctx<'_>) -> Reply {
-    match data_run(request, ctx) {
-        Ok(reply) => reply,
-        Err(failure) => Reply::failed(failure),
-    }
+type ReaderKey = (PathBuf, Option<std::time::SystemTime>, Option<u64>, BTreeMap<u64, u64>, bool);
+
+struct PreparedData {
+    path: PathBuf,
+    instance: dataset::Instance,
+    ask: data::Ask,
+    head: data::Header,
+    key: ReaderKey,
+    opened: data::reader::Opened,
+    out: Option<PathBuf>,
 }
 
-fn data_run(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
+fn prepare_data(request: &Request) -> Result<PreparedData, Failure> {
     let path = recording_of(request)?;
     let params = request.pairs("param");
     let instance = data::instance(request.str("dataset").unwrap_or_default(), &params)?;
@@ -291,39 +296,198 @@ fn data_run(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
         let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
         readers.held.iter().position(|(held, opened)| *held == key && !opened.needs_refresh(&instance)).map(|at| readers.held.remove(at).1)
     };
-    let mut opened = match held {
+    let opened = match held {
         Some(opened) => opened,
         None => data::reader::open_for(&path, branch, &joins, show_hidden, Some(&instance)).map_err(|why| if why.contains(data::reader::NO_SUCH_BRANCH) { Failure::usage("branch.unknown", why).hint("`recording branches` lists the history numbers.") } else if why.contains(data::reader::NO_JOIN) { Failure::usage("join.invalid", why) } else { data::open_failure(&path, &why) })?,
     };
     let key = (path.clone(), std::fs::metadata(&path).ok().and_then(|meta| meta.modified().ok()), branch, joins, show_hidden);
-    let checked = [from, to].into_iter().find(|hour| !(opened.span.first()..=opened.span.last()).contains(hour)).map(|hour| data::outside(hour, opened.branch, opened.span));
+    if let Some(outside) = [from, to].into_iter().find(|hour| !(opened.span.first()..=opened.span.last()).contains(hour)).map(|hour| data::outside(hour, opened.branch, opened.span)) {
+        return_reader(key, opened);
+        return Err(outside);
+    }
     let ask = data::Ask { from, to, every: request.int("every").map(|every| u32::try_from(every.max(1)).unwrap_or(1)), columns: request.list("columns"), keys: request.list("keys"), sort: request.str("sort").map(str::to_owned), desc: request.flag("desc") };
     let head = data::Header { recording: path.display().to_string(), branch: opened.branch };
+    Ok(PreparedData { path, instance, ask, head, key, opened, out })
+}
+
+fn return_reader(key: ReaderKey, opened: data::reader::Opened) {
+    let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
+    readers.held.insert(0, (key, opened));
+    readers.held.truncate(KEPT_READERS);
+}
+
+fn data_command(request: &Request, ctx: &Ctx<'_>) -> Reply {
+    match data_run(request, ctx) {
+        Ok(reply) => reply,
+        Err(failure) => Reply::failed(failure),
+    }
+}
+
+fn data_run(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
+    let mut prepared = prepare_data(request)?;
     let progress = |done: usize, of: usize| (ctx.progress)(json!({ "done": done, "of": of, "what": "hours" }));
-    let read = match checked {
-        Some(outside) => Err(outside),
-        None => data::read(&mut opened.reading, &instance, &ask, &head, &progress),
-    };
-    {
-        let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
-        readers.held.insert(0, (key, opened));
-        readers.held.truncate(KEPT_READERS);
-    }
-    let mut value = read?;
-    if let Some(out) = out {
+    if let Some(out) = prepared.out.take() {
         let csv = out.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("csv"));
-        let rows = data::rows(&value);
-        let readings = value["readings"].as_array().map_or(0, Vec::len);
-        let bytes = publish_file(&out, Some(&path), |file| if csv { data::csv(&value, file) } else { serde_json::to_writer(&mut *file, &value).map_err(std::io::Error::other) })?;
-        return Ok(Reply::ok(json!({ "path": out, "bytes": bytes, "readings": readings, "rows": rows, "format": if csv { "csv" } else { "json" } })));
+        let mut summary = data::StreamSummary::default();
+        let mut stream_err: Option<Failure> = None;
+        let published = publish_file(&out, Some(&prepared.path), |file| {
+            let res = if csv {
+                data::stream_csv(&mut prepared.opened.reading, &prepared.instance, &prepared.ask, data::PageAsk::default(), file, &progress)
+            } else {
+                data::stream_json(&mut prepared.opened.reading, &prepared.instance, &prepared.ask, &prepared.head, data::PageAsk::default(), None, false, file, &progress)
+            };
+            match res {
+                Ok(done) => {
+                    summary = done;
+                    Ok(())
+                }
+                Err(error) => {
+                    let failure = error.into_failure();
+                    let msg = failure.message.clone();
+                    stream_err = Some(failure);
+                    Err(std::io::Error::other(msg))
+                }
+            }
+        });
+        return_reader(prepared.key, prepared.opened);
+        if let Some(failure) = stream_err {
+            return Err(failure);
+        }
+        let bytes = published?;
+        return Ok(Reply::ok(json!({ "path": out, "bytes": bytes, "readings": summary.readings, "rows": summary.rows, "format": if csv { "csv" } else { "json" } })));
     }
-    if request.str("format") == Some("csv") {
+    let after = data::cursor(request.str("after"))?;
+    let is_csv = request.str("format") == Some("csv");
+    let page_ask = data::PageAsk {
+        limit: if is_csv { request.int("limit").map_or(0, |l| usize::try_from(l.max(0)).unwrap_or(0)) } else { limit(request, 200) },
+        after,
+    };
+    let read = data::read_paged(&mut prepared.opened.reading, &prepared.instance, &prepared.ask, &prepared.head, page_ask, &progress);
+    return_reader(prepared.key, prepared.opened);
+    let value = read?;
+    if is_csv {
         let mut text = Vec::new();
         data::csv(&value, &mut text).map_err(|error| Failure::failed("write.failed", error.to_string()))?;
         return Ok(Reply::ok(json!({ "format": "csv", "csv": String::from_utf8_lossy(&text) })));
     }
-    data::page(&mut value, limit(request, 200), data::cursor(request.str("after"))?);
     Ok(Reply::ok(value))
+}
+
+struct JsonStringEscape<'a, W: Write> {
+    out: &'a mut W,
+    prefix: Option<&'a [u8]>,
+}
+
+impl<W: Write> Write for JsonStringEscape<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if let Some(prefix) = self.prefix.take() {
+            self.out.write_all(prefix)?;
+        }
+        let mut start = 0;
+        for (at, &byte) in buf.iter().enumerate() {
+            let escaped: Option<&[u8]> = match byte {
+                b'"' => Some(b"\\\""),
+                b'\\' => Some(b"\\\\"),
+                b'\n' => Some(b"\\n"),
+                b'\r' => Some(b"\\r"),
+                b'\t' => Some(b"\\t"),
+                0x00..=0x1f => None,
+                _ => continue,
+            };
+            if start < at {
+                self.out.write_all(&buf[start..at])?;
+            }
+            if let Some(escaped) = escaped {
+                self.out.write_all(escaped)?;
+            } else {
+                write!(self.out, "\\u{byte:04x}")?;
+            }
+            start = at + 1;
+        }
+        if start < buf.len() {
+            self.out.write_all(&buf[start..])?;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+fn stream_cli_data_read(request: &Request, ctx: &Ctx<'_>) -> Option<u8> {
+    if request.command.name != "data read" {
+        return None;
+    }
+    let is_csv = request.str("format") == Some("csv");
+    let page_limit = if is_csv { request.int("limit").map_or(0, |l| usize::try_from(l.max(0)).unwrap_or(0)) } else { limit(request, 200) };
+    if request.session().is_some() && page_limit != 0 {
+        return None;
+    }
+    let mut prepared = match prepare_data(request) {
+        Ok(prepared) => prepared,
+        Err(failure) => {
+            let reply = Reply::failed(failure);
+            let exit = reply.exit();
+            print_reply(reply, request.command.name, request.pretty);
+            return Some(exit);
+        }
+    };
+    let after = match data::cursor(request.str("after")) {
+        Ok(after) => after,
+        Err(failure) => {
+            return_reader(prepared.key, prepared.opened);
+            let reply = Reply::failed(failure);
+            let exit = reply.exit();
+            print_reply(reply, request.command.name, request.pretty);
+            return Some(exit);
+        }
+    };
+    let page_ask = data::PageAsk { limit: page_limit, after };
+    let progress = |done: usize, of: usize| (ctx.progress)(json!({ "done": done, "of": of, "what": "hours" }));
+    let result = if is_csv {
+        let mut out = std::io::BufWriter::with_capacity(64 << 10, std::io::stdout().lock());
+        let prefix = format!("{{\"schemaVersion\":{},\"ok\":true,\"command\":\"data read\",\"result\":{{\"format\":\"csv\",\"csv\":\"", app_agent::SCHEMA_VERSION);
+        let (res, wrote_prefix) = {
+            let mut esc = JsonStringEscape { out: &mut out, prefix: Some(prefix.as_bytes()) };
+            let res = data::stream_csv(&mut prepared.opened.reading, &prepared.instance, &prepared.ask, page_ask, &mut esc, &progress);
+            (res, esc.prefix.is_none())
+        };
+        match res {
+            Ok(_) => {
+                if let Err(error) = out.write_all(b"\"}}\n").and_then(|()| out.flush()) {
+                    Err(data::StreamError::MidStream(Failure::failed("write.failed", error.to_string())))
+                } else {
+                    Ok(())
+                }
+            }
+            Err(err) => {
+                if wrote_prefix {
+                    let _ = out.flush();
+                    Err(data::StreamError::MidStream(err.into_failure()))
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    } else {
+        let mut stdout = std::io::stdout().lock();
+        data::stream_json(&mut prepared.opened.reading, &prepared.instance, &prepared.ask, &prepared.head, page_ask, Some(request.command.name), request.pretty, &mut stdout, &progress).map(|_| ())
+    };
+    return_reader(prepared.key, prepared.opened);
+    Some(match result {
+        Ok(()) => 0,
+        Err(data::StreamError::BeforeOutput(failure)) => {
+            let reply = Reply::failed(failure);
+            let exit = reply.exit();
+            print_reply(reply, request.command.name, request.pretty);
+            exit
+        }
+        Err(data::StreamError::MidStream(failure)) => {
+            eprintln!("{CLI_NAME} {}: {}", request.command.name, failure.message);
+            failure.class.exit()
+        }
+    })
 }
 
 fn protected_roots(data: Option<&Path>) -> (crate::publish::Protection, Vec<PathBuf>) {
@@ -942,10 +1106,14 @@ impl app_agent::mcp::Executor for Executor {
 }
 
 fn print(value: &Value, pretty: bool) {
-    let text = if pretty { serde_json::to_string_pretty(value) } else { serde_json::to_string(value) }.unwrap_or_default();
-    let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{text}");
+    let mut out = std::io::BufWriter::with_capacity(64 << 10, std::io::stdout().lock());
+    let _ = if pretty { serde_json::to_writer_pretty(&mut out, value) } else { serde_json::to_writer(&mut out, value) };
+    let _ = out.write_all(b"\n");
     let _ = out.flush();
+}
+
+fn print_reply(reply: Reply, command: &str, pretty: bool) {
+    print(&reply.into_envelope(command), pretty);
 }
 
 pub fn cli(argv: Vec<OsString>) -> u8 {
@@ -1012,10 +1180,14 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
     };
     let cancel = AtomicBool::new(false);
     let mut ctx = Ctx { progress: &progress, cancel: &cancel, local: None, started: None };
+    if let Some(exit) = stream_cli_data_read(&request, &ctx) {
+        return exit;
+    }
     let reply = execute(&request, &mut ctx);
     let _ = cancel.load(Ordering::Relaxed);
-    print(&reply.envelope(request.command.name), request.pretty);
-    reply.exit()
+    let exit = reply.exit();
+    print_reply(reply, request.command.name, request.pretty);
+    exit
 }
 
 fn print_text(text: &str) {

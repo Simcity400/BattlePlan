@@ -267,6 +267,7 @@ pub fn frame(kind: MeterKind, playing: bool) -> FrameContent {
         expand_note: None,
         counted: None,
         campaign: None,
+        pane: false,
     }
 }
 

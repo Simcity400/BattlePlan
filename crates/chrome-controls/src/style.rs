@@ -1,5 +1,5 @@
 use egui::{Margin, Stroke, TextStyle};
-use scene_style::{ChromeStyle, ColourRole, FamilyStyles, Mode, Scale, SpaceRole, Tokens, TypeRole};
+use scene_style::{ChromeStyle, ColourRole, FamilyStyles, Mode, Scale, SpaceRole, Theme, Tokens, TypeRole};
 
 use crate::text::{colour, font_id, font_of, radius};
 
@@ -107,4 +107,70 @@ pub fn chrome_fill(tokens: &Tokens) -> egui::Color32 {
     let surface = scene_style::GlassSurface::Chrome;
     let tier = if tokens.material(surface).solid { scene_style::GlassTier::Solid } else { scene_style::GlassTier::Flat };
     paint(tokens.glass(tier, surface).tint)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Overlay {
+    pub plate: egui::Color32,
+    pub border: egui::Color32,
+    pub divider: egui::Color32,
+    pub ink: egui::Color32,
+    pub quiet_ink: egui::Color32,
+    pub key_fill: egui::Color32,
+    pub key_border: egui::Color32,
+    pub warning_mark: egui::Color32,
+    pub warning_ink: egui::Color32,
+    pub error_ink: egui::Color32,
+    pub title_size: f32,
+    pub body_size: f32,
+    pub label_size: f32,
+    pub pill_pad_x: f32,
+    pub pill_pad_y: f32,
+    pub pill_radius: f32,
+    pub pill_height: f32,
+    pub fade_in: f64,
+    pub fade_out: f64,
+    pub reduced: bool,
+}
+
+pub fn standalone_look() -> (Tokens, FamilyStyles) {
+    let scale = Scale::new(1.0).expect("unit scale");
+    (Tokens::resolve(Theme::dark(), scale), FamilyStyles::at(scale))
+}
+
+impl Overlay {
+    pub fn from_theme(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> Self {
+        let c = &styles.chrome;
+        let plate = colour(tokens, c.overlay_plate);
+        let ink = colour(tokens, c.overlay_ink);
+        Self {
+            plate,
+            border: colour(tokens, c.overlay_edge),
+            divider: colour(tokens, c.divider_line),
+            ink,
+            quiet_ink: colour(tokens, c.overlay_quiet_ink),
+            key_fill: colour(tokens, c.button_band),
+            key_border: colour(tokens, c.control_line),
+            warning_mark: colour(tokens, c.warning_mark),
+            warning_ink: colour(tokens, c.warning_ink),
+            error_ink: colour(tokens, c.negative_ink),
+            title_size: tokens.type_scale.get(TypeRole::BodyStrong).size,
+            body_size: tokens.type_scale.get(TypeRole::Body).size,
+            label_size: tokens.type_scale.get(TypeRole::Label).size,
+            pill_pad_x: c.notice_pad_x,
+            pill_pad_y: c.popover_compact_pad,
+            pill_radius: tokens.radius.get(c.overlay_radius),
+            pill_height: c.button_small_height,
+            fade_in: f64::from(tokens.motion.overlay_in.seconds()),
+            fade_out: f64::from(tokens.motion.overlay_out.seconds()),
+            reduced,
+        }
+    }
+}
+
+impl Default for Overlay {
+    fn default() -> Self {
+        let (tokens, styles) = standalone_look();
+        Self::from_theme(&tokens, &styles, false)
+    }
 }

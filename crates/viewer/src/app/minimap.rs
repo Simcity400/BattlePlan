@@ -27,7 +27,7 @@ pub struct MinimapState {
     pub(super) now: f32,
     dlc: Option<u32>,
     footprint: Option<([i32; 2], [i32; 2])>,
-    rested_for: Option<([i32; 2], bool)>,
+    rested_for: Option<([i32; 2], [i32; 2], bool)>,
     chosen: bool,
     pub refused: BTreeMap<String, usize>,
 }
@@ -238,12 +238,12 @@ impl Viewer {
                 Some((at, footprint)) if at == viewport => Ok(footprint),
                 _ => minimap::footprint(&document.combat, extent).inspect(|&footprint| state.footprint = Some((viewport, footprint))),
             };
-            match footprint {
+            match footprint.map(|footprint| minimap::beside(footprint, out.beside)) {
                 Ok(footprint) => {
                     let met = self.combat_painted.any(|rect| minimap::meets(rect, footprint, viewport));
-                    if state.rested_for != Some((viewport, met)) {
+                    if state.rested_for != Some((viewport, footprint, met)) {
                         state.slide.rest(!minimap::crowds(footprint, viewport) && !met);
-                        state.rested_for = Some((viewport, met));
+                        state.rested_for = Some((viewport, footprint, met));
                     }
                 }
                 Err(why) => {

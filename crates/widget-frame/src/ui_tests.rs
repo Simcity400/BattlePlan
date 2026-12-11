@@ -47,6 +47,7 @@ fn content() -> FrameContent {
         expand: None,
         counted: None,
         campaign: None,
+        pane: false,
     }
 }
 
@@ -93,6 +94,31 @@ fn the_header_collapses_in_its_four_stages_as_it_narrows() {
     let long = FrameContent { title: "Military Factory Spending".into(), ..content() };
     let squeezed = frame::layout(&long, 200.0, 300.0, true, &cx);
     assert!(squeezed.icon.is_none(), "the icon gives way only so that the title is not cut");
+}
+
+#[test]
+fn a_pane_is_headed_by_its_title_alone_and_sits_on_its_widgets_plate() {
+    crate::install();
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let draw = |c: &FrameContent| {
+        let l = frame::layout(c, 900.0, 300.0, true, &cx);
+        let mut out: Out<()> = Out::new();
+        frame::marks(c, &l, None, true, false, &cx, &mut out);
+        let (build, _) = out.finish();
+        let mut scene = Scene::new();
+        scene.reconcile(build, Fades::NONE);
+        (l, scene)
+    };
+    let widget = FrameContent { expand: Some(widget_core::Expand::Expand), ..content() };
+    let (l, scene) = draw(&widget);
+    assert!(!l.controls.is_empty() && scene.painted_bounds(scene_marks::Key::of(("frame", "glass"))).is_some(), "a widget has its controls and its plate");
+    let pane = FrameContent { pane: true, ..widget };
+    let (l, scene) = draw(&pane);
+    assert!(l.title.is_some(), "a pane is headed by its title");
+    assert!(l.controls.is_empty() && l.grip.is_none(), "and carries no control of its own: {:?}", l.controls.iter().map(|p| p.control).collect::<Vec<_>>());
+    assert!(scene.semantics().iter().all(|n| n.role != Role::Button), "nothing in it is a button");
+    assert_eq!(scene.painted_bounds(scene_marks::Key::of(("frame", "glass"))), None, "it draws no plate of its own, so it sits on its widget's");
 }
 
 #[test]
@@ -3040,6 +3066,36 @@ fn pointer_keyboard_and_screen_reader_open_the_same_detail_from_the_same_mark() 
     assert_eq!(source(&pointer), Some(row.bounds), "the source is the mark that was activated");
     assert_eq!(source(&keyboard), source(&pointer));
     assert_eq!(source(&reader), source(&pointer));
+}
+
+#[test]
+fn a_header_chip_rests_without_its_plate_and_takes_it_while_hovered_or_while_its_menu_is_open() {
+    crate::install();
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let c = content();
+    let plate = scene_marks::Key::of(("frame", FrameControl::ViewMenu));
+    let l = frame::layout(&c, 900.0, 300.0, true, &cx);
+    let drawn = |hover: Option<FrameControl>| {
+        let mut out: Out<()> = Out::new();
+        frame::marks(&c, &l, hover, true, false, &cx, &mut out);
+        let mut scene = Scene::new();
+        scene.reconcile(out.finish().0, Fades::NONE);
+        scene.painted_bounds(plate).map(|(rect, _)| rect)
+    };
+    assert_eq!(drawn(None), None, "a resting header chip is its value and chevron, with no plate");
+    assert!(drawn(Some(FrameControl::ViewMenu)).is_some(), "a hovered chip takes its plate");
+    let mut p: Panel<Opener> = Panel::new(c.clone(), subject(), (900.0, 300.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let before = p.scene().painted_bounds(plate).map(|(rect, _)| rect);
+    p.set_opened(Some(FrameControl::ViewMenu));
+    p.rebuild(&cx, Fades::NONE);
+    let open = p.scene().painted_bounds(plate).map(|(rect, _)| rect);
+    p.set_opened(None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!((before.is_some(), open.is_some(), p.scene().painted_bounds(plate).map(|(rect, _)| rect).is_some()), (false, true, false), "the chip keeps its plate while its menu is open, with the pointer elsewhere");
 }
 
 #[test]

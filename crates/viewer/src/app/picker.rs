@@ -449,6 +449,17 @@ pub fn mode_hover(
     }
 }
 
+pub fn mode_hover_tables(mode: &MapMode) -> &'static [replay_data::rows::TableId] {
+    if matches!(
+        mode,
+        MapMode::Stock(Stock::Factions | Stock::Players | Stock::Raids | Stock::Terrain)
+    ) {
+        return &[];
+    }
+    let sample = mode_hover(mode, false, [0, 0], || Ok(0));
+    viewer_counter_products::map::province_tooltips::tables_for(&sample)
+}
+
 pub fn picks_region(kind: Option<content_reader_map::map::ProvinceKind>, region: Option<u32>) -> bool {
     kind == Some(content_reader_map::map::ProvinceKind::Sea) && region.is_some()
 }

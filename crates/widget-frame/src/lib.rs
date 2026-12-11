@@ -228,7 +228,7 @@ struct Stage {
 }
 
 pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx: &Ctx<'_>) -> FrameLayout {
-    if let Some(shown) = content.exported {
+    if let Some(shown) = content.exported.or(content.pane.then_some(Exported { title: true, country: false })) {
         return exported_layout(content, shown, width, height, cx);
     }
     let f = &cx.styles.frame;
@@ -540,7 +540,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
     let full = cx.tokens.glass(GlassTier::Full, GlassSurface::Panel);
     let flat = cx.tokens.glass(GlassTier::Flat, GlassSurface::Panel);
     let radius = cx.radius(f.panel_radius);
-    for (i, layer) in full.shadow.iter().enumerate() {
+    for (i, layer) in full.shadow.iter().enumerate().filter(|_| !content.pane) {
         out.b.shadow(
             Key::of(("frame", "shadow", i)),
             panel,
@@ -548,24 +548,26 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             &Shadow { dx: layer.x, dy: layer.y, blur: layer.blur, spread: layer.spread, color: layer.colour.into() },
         );
     }
-    out.b.glass(
-        Key::of(("frame", "glass")),
-        panel,
-        radius,
-        &Glass {
-            tint: cx.tokens.colour(f.panel_tint).into(),
-            flat_tint: flat.tint.into(),
-            highlight: cx.ink(f.panel_highlight),
-            edge: cx.ink(f.panel_edge),
-            edge_width: full.edge_width,
-            blur: cx.styles.frame.panel_blur,
-            source: GlassSource::Backdrop,
-        },
-    );
+    if !content.pane {
+        out.b.glass(
+            Key::of(("frame", "glass")),
+            panel,
+            radius,
+            &Glass {
+                tint: cx.tokens.colour(f.panel_tint).into(),
+                flat_tint: flat.tint.into(),
+                highlight: cx.ink(f.panel_highlight),
+                edge: cx.ink(f.panel_edge),
+                edge_width: full.edge_width,
+                blur: cx.styles.frame.panel_blur,
+                source: GlassSource::Backdrop,
+            },
+        );
+    }
     let root = Key::of(("frame", "region"));
     out.b.node(Node::new(root, Role::Region, panel).name(content.title.clone()));
     out.set_root(root);
-    let bare = content.exported.is_some();
+    let bare = content.exported.is_some() || content.pane;
     if f.show_header_rule && content.exported.is_none_or(|e| e.title || e.country) {
         out.b.rect(Key::of(("frame", "header", "rule")), Rect::new(0.0, f.header_height - cx.hairline(), l.width, f.header_height), &RectStyle::fill(cx.ink(f.header_rule)));
     }
@@ -649,9 +651,10 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             Look::Chip { text, flag, chevron, mark, glyph, date } => {
                 let is_static_time = p.control == FrameControl::Time && content.time.is_some_and(TimeChip::is_static);
                 let held = p.control == FrameControl::Time && content.time.is_some_and(|t| matches!(t.unwrapped(), TimeChip::Held { .. }));
-                if !is_static_time && !bare {
+                let lifted = hovered || held;
+                if !is_static_time && !bare && scene_controls::chip::plated(&chip_slot, lifted) {
                     let pill_radius = chip_slot.radius.min(f32::midpoint(p.rect.height(), 0.0));
-                    chip(out, key, p.rect, pill_radius, hovered || held, cx);
+                    chip(out, key, p.rect, pill_radius, lifted, cx);
                 }
                 let (pad_left, part_gap, chevron_gap) = match p.control {
                     FrameControl::Country if bare => (0.0, f.country_gap, 0.0),
@@ -679,7 +682,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                     x = r.x1 + if text.is_some() { part_gap } else { chevron_gap };
                 }
                 if let Some((r, icon)) = glyph {
-                    let ink = if p.control == FrameControl::ViewMenu { f.view_menu_ink } else { f.time_mark };
+                    let ink = if p.control == FrameControl::ViewMenu { scene_controls::chip::label_ink(&chip_slot, lifted, held) } else { f.time_mark };
                     icons::draw(out, key.child("glyph"), *r, *icon, cx.ink(ink));
                     x = r.x1 + if text.is_some() { part_gap } else { chevron_gap };
                 }
@@ -728,9 +731,8 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 }
                 if let Some(t) = text {
                     let ink = match p.control {
-                        FrameControl::ViewMenu => f.view_menu_ink,
                         FrameControl::Time if is_static_time => f.summary_ink,
-                        _ => scene_controls::chip::label_ink(&chip_slot, held),
+                        _ => scene_controls::chip::label_ink(&chip_slot, lifted, held),
                     };
                     out.b.text(key.child("text"), Point::new(x.round(), baseline(p.rect.y0, p.rect.height(), t)), t, cx.ink(ink));
                     x += t.width;

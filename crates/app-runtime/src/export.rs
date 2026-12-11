@@ -325,6 +325,7 @@ pub fn presented<'f, 'g>(
                 root: placement.root.clone(),
                 folded: placement.folded.clone(),
                 drill: Vec::new(),
+                pane: false,
             },
         );
     }

@@ -240,6 +240,10 @@ pub fn footprint(content: &super::content::Content, extent: [f32; 2]) -> io::Res
     Ok([viewport[0] - frame.at[0], viewport[1] - frame.at[1]])
 }
 
+pub fn beside([width, height]: [i32; 2], shift: f32) -> [i32; 2] {
+    [width - shift.round() as i32, height]
+}
+
 pub fn crowds([width, height]: [i32; 2], [across, down]: [i32; 2]) -> bool {
     width * 2 > across || height * 3 > down
 }
@@ -602,6 +606,17 @@ mod tests {
         ] {
             assert_eq!(crowds(footprint, viewport), crowded, "{viewport:?}");
         }
+    }
+
+    #[test]
+    fn the_minimap_beside_a_grown_cluster_is_measured_where_it_is_drawn() {
+        let anchored = [343, 98];
+        let moved = beside(anchored, -18.75);
+        assert_eq!(moved, [362, 98], "the cluster grew by 19 points, so the open minimap reaches 19 points further left");
+        assert_eq!(beside(anchored, 0.0), anchored, "at the default size it is where the game puts it");
+        assert!(!crowds(anchored, [700, 515]) && crowds(moved, [700, 515]), "a view the anchored minimap fits in can be crowded by the moved one");
+        let window = [0.0, 0.0, 340.0, 515.0];
+        assert!(!meets(window, anchored, [700, 515]) && meets(window, moved, [700, 515]), "and a window clear of the old corner meets the minimap where it is drawn");
     }
 
     #[test]

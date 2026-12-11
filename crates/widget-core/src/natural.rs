@@ -104,6 +104,32 @@ impl Rules {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reserve {
+    Below(f32),
+    Beside(f32),
+}
+
+impl Reserve {
+    pub fn for_companion(whole: scene_marks::Rect, natural: Natural, fit: f32, gap: f32) -> Option<Self> {
+        let spare = |room: f32, need: Option<f32>| need.map(|need| room - need * fit).filter(|&spare| spare > f32::midpoint(room, 0.0)).map(|spare| (spare - gap).floor());
+        spare(whole.height(), natural.height).map(Reserve::Below).or_else(|| spare(whole.width(), natural.width).map(Reserve::Beside))
+    }
+
+    pub fn split(self, whole: scene_marks::Rect) -> (scene_marks::Rect, scene_marks::Rect) {
+        match self {
+            Reserve::Below(h) => {
+                let y = (whole.y1 - h).max(whole.y0);
+                (scene_marks::Rect::new(whole.x0, whole.y0, whole.x1, y), scene_marks::Rect::new(whole.x0, y, whole.x1, whole.y1))
+            }
+            Reserve::Beside(w) => {
+                let x = (whole.x1 - w).max(whole.x0);
+                (scene_marks::Rect::new(whole.x0, whole.y0, x, whole.y1), scene_marks::Rect::new(x, whole.y0, whole.x1, whole.y1))
+            }
+        }
+    }
+}
+
 pub fn held(cx: &crate::Ctx<'_>) -> bool {
     let rules = Rules::of(&cx.styles.frame);
     let body = cx.tokens.type_scale.get(scene_style::TypeRole::Body).size;
@@ -200,6 +226,21 @@ mod tests {
         assert_eq!(RULES.ideal(Natural::size(400.0, 600.0).typed(), (1600.0, 900.0)), 1.5, "a table its height holds back keeps the height's factor");
         assert_eq!(RULES.ideal(sparse.typed(), (500.0, 300.0)), 1.25, "below the stop a tile scales as it did");
         assert!((RULES.ideal(Natural::size(400.0, 4000.0).typed(), (1600.0, 900.0)) - (1600.0f32 / 500.0).powf(0.5).min(1.5)).abs() < 1e-5, "a typed list that scrolls keeps the chart curve");
+    }
+
+    #[test]
+    fn a_body_its_content_leaves_mostly_empty_lends_the_room_to_a_companion_below_or_beside() {
+        let whole = scene_marks::Rect::new(0.0, 0.0, 1600.0, 800.0);
+        let at = |natural: Natural, fit: f32| Reserve::for_companion(whole, natural, fit, 12.0);
+        assert_eq!(at(Natural::size(900.0, 100.0), 2.0), Some(Reserve::Below(588.0)), "two rows at the top lend the room under them, less a gap");
+        assert_eq!(at(Natural::tall(300.0), 1.0), Some(Reserve::Below(488.0)), "a race of few rows lends the room under it");
+        assert_eq!(at(Natural::size(300.0, 700.0), 1.0), Some(Reserve::Beside(1288.0)), "a tall narrow list lends the room beside it");
+        assert_eq!(at(Natural::size(1000.0, 500.0), 1.5), None, "content that fills most of the body keeps it");
+        assert_eq!(at(Natural::FILLS, 1.0), None, "a chart fills its body");
+        let (body, band) = Reserve::Below(588.0).split(whole);
+        assert_eq!((body, band), (scene_marks::Rect::new(0.0, 0.0, 1600.0, 212.0), scene_marks::Rect::new(0.0, 212.0, 1600.0, 800.0)), "the widget keeps the top and the companion takes the band under it");
+        let (body, band) = Reserve::Beside(1288.0).split(whole);
+        assert_eq!((body, band), (scene_marks::Rect::new(0.0, 0.0, 312.0, 800.0), scene_marks::Rect::new(312.0, 0.0, 1600.0, 800.0)));
     }
 
     #[test]

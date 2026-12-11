@@ -56,11 +56,10 @@
   "gripHoverBand": "fill-control",
   "menuHoverBand": "lens-hover-glow",
   "chipInk": {
-   "role": "text-primary",
+   "role": "text-secondary",
    "on": [
     "panel",
-    "chipBand",
-    "chipHoverBand"
+    "chipBand"
    ]
   },
   "chipHeldInk": {
@@ -69,10 +68,9 @@
     "chipHoverBand"
    ]
   },
-  "viewMenuInk": {
+  "chipLiftedInk": {
    "role": "text-primary",
    "on": [
-    "chipBand",
     "chipHoverBand"
    ]
   },
@@ -234,6 +232,7 @@
   "showIcon": true,
   "showHeaderRule": true,
   "showLivePulse": true,
+  "showRestingChipPlate": false,
   "controlsOrder": "country-view-time"
  },
  "dateAxis": {
@@ -260,7 +259,7 @@
   "foldRowCount": 2,
   "foldTipCount": 12,
   "unitMaxRatio": 0.3,
-  "font": "type-label",
+  "font": "type-key",
   "ink": "text-secondary",
   "hiddenInk": "text-tertiary",
   "sideWidth": 132,
@@ -313,12 +312,12 @@
   "selectedBand": "row-selected",
   "selectedEdge": 2,
   "behindBarHeight": {
-   "compact": 2,
-   "normal": 2,
-   "comfortable": 2
+   "compact": 18,
+   "normal": 20,
+   "comfortable": 24
   },
-  "behindBarMaxWidth": 64,
-  "behindBarOpacity": 0.55,
+  "behindBarMaxWidth": 120,
+  "behindBarOpacity": 0.16,
   "behindBarRadius": "radius-mark",
   "partialTabW": 4,
   "partialTabH": 10,
@@ -381,7 +380,7 @@
   "paneGutter": 28,
   "paneTitleHeight": 26,
   "glyphSize": 14,
-  "rankFont": "type-micro",
+  "rankFont": "type-rank",
   "rankInk": {
    "role": "text-tertiary",
    "on": [
@@ -406,7 +405,10 @@
    "on": [
     "panel",
     "hoverBand",
-    "selectedBand"
+    "selectedBand",
+    "behindBarBand",
+    "hoverBand+behindBarBand",
+    "selectedBand+behindBarBand"
    ]
   },
   "secondaryInk": {
@@ -414,7 +416,10 @@
    "on": [
     "panel",
     "hoverBand",
-    "selectedBand"
+    "selectedBand",
+    "behindBarBand",
+    "hoverBand+behindBarBand",
+    "selectedBand+behindBarBand"
    ]
   },
   "tertiaryInk": {
@@ -737,7 +742,7 @@
   "colour": "entity",
   "nameFont": "type-body",
   "valueFont": "type-data",
-  "rankFont": "type-micro",
+  "rankFont": "type-rank",
   "rankInk": {
    "role": "text-tertiary",
    "on": [
@@ -1038,7 +1043,7 @@
   "tilePad": 5,
   "tileLineGap": 1,
   "tileNameFont": "type-label-strong",
-  "tileValueFont": "type-label",
+  "tileValueFont": "type-key",
   "groupFont": "type-label-strong",
   "legendBottom": 6,
   "detailGap": 10,
@@ -1143,7 +1148,7 @@
   "cellFontMinHeight": 20,
   "hoverMarkOpacity": 1,
   "nameFont": "type-ui",
-  "headFont": "type-label",
+  "headFont": "type-key",
   "cellFont": "type-label-strong",
   "cellCompactFont": "type-micro",
   "marginFont": "type-data",
@@ -1590,10 +1595,10 @@
   "ribbonHoverOpacity": 0.9,
   "othersOpacity": 0.45,
   "ribbonCurvature": 0.5,
-  "nameFont": "type-label",
+  "nameFont": "type-key",
   "nameStrongFont": "type-label-strong",
   "tinyTopCount": 5,
-  "figureFont": "type-label",
+  "figureFont": "type-key",
   "headerFont": "type-label",
   "nameInk": {
    "role": "text-primary",
@@ -2379,7 +2384,6 @@
   },
   "overlayPlate": "menu-plate",
   "overlayGround": "surface-canvas",
-  "overlayLine": "glass-edge",
   "overlayEdge": "panel-rim",
   "overlayHighlight": "panel-rim-top",
   "overlayInk": {

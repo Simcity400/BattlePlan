@@ -342,6 +342,7 @@ pub struct Panel<F: Family> {
     laid: Option<Laid<F>>,
     retired: VecDeque<Valid<F::Model>>,
     hover: Option<FrameControl>,
+    opened: Option<FrameControl>,
     pressed: Presses<F::Target>,
     pointer: Option<Point>,
     focused: bool,
@@ -367,6 +368,9 @@ pub struct Panel<F: Family> {
     drawn_view: Option<frame::ViewDrawn>,
     offering: bool,
     scroll_due: Option<f32>,
+    reserve: Option<crate::natural::Reserve>,
+    whole: Option<Rect>,
+    band: Option<Rect>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -406,6 +410,7 @@ impl<F: Family> Panel<F> {
             laid: None,
             retired: VecDeque::new(),
             hover: None,
+            opened: None,
             pressed: Presses::NONE,
             pointer: None,
             focused: false,
@@ -431,6 +436,9 @@ impl<F: Family> Panel<F> {
             drawn_view: None,
             offering: false,
             scroll_due: None,
+            reserve: None,
+            whole: None,
+            band: None,
         }
     }
 
@@ -508,6 +516,24 @@ impl<F: Family> Panel<F> {
 
     pub fn fit(&self) -> f32 {
         self.fit
+    }
+
+    pub fn companion_room(&self, gap: f32) -> Option<crate::natural::Reserve> {
+        let model = self.model.as_deref()?;
+        let layout = self.laid.as_ref().map(|laid| &laid.layout)?;
+        let natural = self.natural.filter(|_| !F::empty(model, layout))?;
+        crate::natural::Reserve::for_companion(self.whole?, natural, self.fit, gap)
+    }
+
+    pub fn set_reserve(&mut self, reserve: Option<crate::natural::Reserve>) {
+        if self.reserve != reserve {
+            self.reserve = reserve;
+            self.dirty = true;
+        }
+    }
+
+    pub fn band(&self) -> Option<Rect> {
+        self.band
     }
 
     pub fn solves(&self) -> u64 {
@@ -743,7 +769,7 @@ impl<F: Family> Panel<F> {
         let column = fit_rules(cx).column(self.size.0, self.natural);
         let (full, measured) = {
             let presented = backed(presented(&self.frame, self.steady, self.playing, held, self.drawn_view.as_ref()), self.drill());
-            let looks = (self.hover, self.keyed, self.lit(), self.reduced);
+            let looks = (self.lifted(), self.keyed, self.lit(), self.reduced);
             let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, shows), looks, cx);
             let full = fl.body;
             self.counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&presented, fl).as_ref());
@@ -757,9 +783,18 @@ impl<F: Family> Panel<F> {
             let content = foot_content(&presented, &self.foot, share.as_deref(), shows, cx);
             (full, frame::foot_height(&content, cx))
         };
-        let foot_h = measured.min(full.height());
+        let foot_h = if self.frame.pane { 0.0 } else { measured.min(full.height()) };
         self.foot_height = foot_h;
-        let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
+        let whole = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
+        let (body, band) = match self.reserve {
+            Some(reserve) => {
+                let (body, band) = reserve.split(whole);
+                (body, Some(band))
+            }
+            None => (whole, None),
+        };
+        self.whole = Some(whole);
+        self.band = band;
         let laid = self.fitted(shows, body, cx);
         let drawn_view = match (&laid, self.model.as_deref()) {
             (Some(layout), Some(model)) => F::drawn_view(model, layout).map(|mut drawn| {
@@ -776,7 +811,7 @@ impl<F: Family> Panel<F> {
         } else {
             self.drawn_view = drawn_view;
             let presented = backed(presented(&self.frame, self.steady, self.playing, held, self.drawn_view.as_ref()), self.drill());
-            let looks = (self.hover, self.keyed, self.lit(), self.reduced);
+            let looks = (self.lifted(), self.keyed, self.lit(), self.reduced);
             let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, shows), looks, cx);
             let counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&presented, fl).as_ref());
             if counted != self.counted {
@@ -786,7 +821,7 @@ impl<F: Family> Panel<F> {
             presented
         };
         let fl = self.frame_layout.as_ref().expect("frame layout");
-        let (hover, keyed, lit, reduced) = (self.hover, self.keyed, self.lit(), self.reduced);
+        let (hover, keyed, lit, reduced) = (self.lifted(), self.keyed, self.lit(), self.reduced);
         self.out.group(Key::of("frame"), self.frame_stamp, |out| {
             frame::marks(&presented, fl, hover, lit, reduced, cx, out);
             if let Some(stop) = keyed {
@@ -853,10 +888,10 @@ impl<F: Family> Panel<F> {
             self.out.forget();
             self.out.begin();
             self.frame_layout = Some(frame::layout(&self.frame, self.size.0, self.size.1, false, cx));
-            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, column: None, shows: false, hover: self.hover, keyed: self.keyed, lit: self.lit(), reduced: self.reduced });
+            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, column: None, shows: false, hover: self.lifted(), keyed: self.keyed, lit: self.lit(), reduced: self.reduced });
             self.frame_stamp = Stamp::fresh();
             let fl = self.frame_layout.as_ref().expect("frame layout");
-            let (content, hover, lit, reduced) = (&self.frame, self.hover, self.lit(), self.reduced);
+            let (content, hover, lit, reduced) = (&self.frame, self.lifted(), self.lit(), self.reduced);
             self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, lit, reduced, cx, out));
             self.out.begin_body(states::opacity(&failed, HeldLook::default(), cx));
             let text = failed.text(&self.subject);
@@ -1264,6 +1299,21 @@ impl<F: Family> Panel<F> {
             self.dirty = true;
         }
         Vec::new()
+    }
+
+    pub fn set_opened(&mut self, opened: Option<FrameControl>) {
+        if self.opened != opened {
+            self.opened = opened;
+            self.dirty = true;
+        }
+    }
+
+    fn lifted(&self) -> Option<FrameControl> {
+        let keyed = match self.keyed {
+            Some(KeyStop::Control(control)) => Some(control),
+            _ => None,
+        };
+        self.hover.or(self.opened).or(keyed)
     }
 
     fn set_hover(&mut self, hover: Option<FrameControl>) {
