@@ -33,7 +33,6 @@ const READS: &[Read] = &[
     Read { table: TableId::CombatLogState, columns: Columns::These(&GATE), watch: Watch::Changed, required: false },
     Read { table: TableId::CombatLogMonths, columns: Columns::These(&MONTH_DATE), watch: Watch::Changed, required: false },
     Read { table: TableId::Players, columns: Columns::These(&PLAYER_COUNTRY), watch: Watch::Changed, required: false },
-    Read { table: TableId::LocalPlayer, columns: Columns::These(&LOCAL_COUNTRIES), watch: Watch::Changed, required: false },
     Read { table: TableId::SimulationFeatures, columns: Columns::These(&FEATURES), watch: Watch::Changed, required: false },
 ];
 
@@ -120,6 +119,7 @@ struct Run {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Gate {
     known: bool,
+    all: bool,
     players: HashSet<u32>,
     unresolved: bool,
     features: Option<bool>,
@@ -831,7 +831,7 @@ impl EquipmentLosses {
     fn land(&mut self, hour: &Hour<'_>, whole: bool, pending: &mut Pending) {
         let moved = |table: TableId, columns: Columns| hour.changes(table).status_changed || hour.wrote(table, columns);
         let mut every = whole;
-        if whole || moved(TableId::CombatLogState, Columns::These(&GATE)) || moved(TableId::Players, Columns::These(&PLAYER_COUNTRY)) || moved(TableId::LocalPlayer, Columns::These(&LOCAL_COUNTRIES)) || moved(TableId::SimulationFeatures, Columns::These(&FEATURES)) {
+        if whole || moved(TableId::CombatLogState, Columns::These(&GATE)) || moved(TableId::Players, Columns::These(&PLAYER_COUNTRY)) || moved(TableId::SimulationFeatures, Columns::These(&FEATURES)) {
             let gate = self.read_gate(hour);
             every |= gate != self.gate;
             self.gate = gate;
@@ -876,16 +876,16 @@ impl EquipmentLosses {
 
     fn read_gate(&self, hour: &Hour<'_>) -> Gate {
         let Some((operand, prune_observed)) = combat_state(hour) else { return Gate::default() };
-        let mut gate = Gate { prune_observed, ..Gate::default() };
-        let viewing = if operand > 0 { Some(u32::try_from(operand).ok()) } else { local_player(hour) };
-        let Some(players) = players(hour) else { return gate };
-        gate.unresolved = viewing.is_none();
-        for raw in viewing.flatten().into_iter().chain(players) {
-            match self.links.get(&raw) {
-                Some(&slot) => {
-                    gate.players.insert(slot);
+        let mut gate = Gate { all: operand < 1, prune_observed, ..Gate::default() };
+        if !gate.all {
+            let Some(players) = players(hour) else { return gate };
+            for raw in players {
+                match self.links.get(&raw) {
+                    Some(&slot) => {
+                        gate.players.insert(slot);
+                    }
+                    None => gate.unresolved = true,
                 }
-                None => gate.unresolved = true,
             }
         }
         gate.known = true;
@@ -897,7 +897,7 @@ impl EquipmentLosses {
         if !resolved || !self.gate.known {
             return (Coverage::UNKNOWN, None);
         }
-        if !self.gate.players.contains(&slot) {
+        if !self.gate.all && !self.gate.players.contains(&slot) {
             return (if self.gate.unresolved { Coverage::UNKNOWN } else { Coverage::NOT_LOGGED }, None);
         }
         match self.gate.features {
@@ -1070,7 +1070,7 @@ impl Writer for EquipmentLosses {
     }
 
     fn version(&self) -> u32 {
-        2
+        1
     }
 
     fn tables(&self) -> &'static [Output] {
