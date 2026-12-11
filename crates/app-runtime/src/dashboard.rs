@@ -1114,7 +1114,7 @@ impl Dashboard {
     }
 
     fn hush(&mut self) -> bool {
-        use widget_core::page_read::{Read, Waiting, awaits};
+        use widget_core::page_read::{Read, Waiting};
         let mut waiting: Vec<(usize, Waiting)> = Vec::new();
         let mut updating_counts: BTreeMap<u32, usize> = BTreeMap::new();
         let mut updating_by_role: BTreeMap<Role, usize> = BTreeMap::new();
@@ -1132,7 +1132,7 @@ impl Dashboard {
                     *updating_by_role.entry(role).or_default() += 1;
                 }
                 updating_tiles.push((at, track));
-            } else if let Some(hour) = awaits(hosted.body(), hosted.frame().time) {
+            } else if let Some(hour) = hosted.awaits() {
                 waiting.push((at, Waiting { read: Read { track, hour }, dataset: hosted.source(), long: hosted.waited_long() }));
             }
         }

@@ -1,4 +1,3 @@
-use crate::body::Body;
 use crate::date::{Chip, format_chip};
 use crate::frame::TimeChip;
 
@@ -15,9 +14,9 @@ pub struct Waiting {
     pub long: bool,
 }
 
-pub fn awaits(body: &Body, chip: Option<TimeChip>) -> Option<i32> {
-    match (body, chip.map(TimeChip::unwrapped)) {
-        (Body::Loading { .. }, Some(TimeChip::Reading { hour, spinner: true })) => Some(hour),
+pub fn awaits(loading: bool, chip: Option<TimeChip>) -> Option<i32> {
+    match chip.map(TimeChip::unwrapped) {
+        Some(TimeChip::Reading { hour, spinner: true }) if loading => Some(hour),
         _ => None,
     }
 }

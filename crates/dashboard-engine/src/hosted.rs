@@ -163,6 +163,8 @@ pub trait Hosted: Send {
 
     fn waited_long(&self) -> bool;
 
+    fn awaits(&self) -> Option<i32>;
+
     fn takes(&self, reading: &Reading) -> bool;
 
     fn apply(&mut self, decision: Decision) -> bool;

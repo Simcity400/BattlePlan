@@ -609,7 +609,7 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    fn loading(&self) -> bool {
+    pub fn loading(&self) -> bool {
         matches!(self.body, Body::Loading { .. } | Body::UpdatingAnalytics { .. }) || self.model.is_none() && self.body.shows_picture()
     }
 
