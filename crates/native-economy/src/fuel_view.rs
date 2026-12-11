@@ -37,14 +37,14 @@ fn parts(options: &Options) -> &'static Parts {
     }
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let model = series::chart_scaled(&look(options), FUEL_SCALE, Axis::FromZero, &Lines::each(options, beside, parts(options)), slice, hour)?;
     let chosen = options.countries(COUNTRIES.name);
     let one = if chosen.len() < 2 { chosen.first().map(|tag| &**tag).or(options.country(COUNTRY.name)) } else { None };
-    widget_models::time_chart::linked(model, DETAIL, one).map_err(|e| e.to_string())
+    widget_models::time_chart::linked(model, DETAIL, one).map_err(views::not_built)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step_scaled(&look(options), FUEL_SCALE, &Lines::each(options, beside, parts(options)), slice, model, gains, hour)
 }
 

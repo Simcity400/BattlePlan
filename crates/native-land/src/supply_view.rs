@@ -23,11 +23,11 @@ fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
     Lines::parts(options, beside, &PARTS).unit(UNIT)
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     series::chart(&LOOK, &lines(options, beside), slice, hour)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step(&LOOK, &lines(options, beside), slice, model, gains, hour)
 }
 

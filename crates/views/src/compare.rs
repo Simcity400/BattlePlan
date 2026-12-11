@@ -206,7 +206,7 @@ fn printed(figure: &Figure, format: &Format) -> String {
     }
 }
 
-pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, String> {
+pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, crate::Blocked> {
     let mut b = TableBuilder::new(sheet.hour);
     b.noun(sheet.noun.0, sheet.noun.1);
     b.picks(sheet.option);
@@ -269,7 +269,7 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, String> {
     }
     if sheet.items.is_empty() {
         b.empty(sheet.choose, None);
-        return b.build().map_err(|e| e.to_string());
+        return b.build().map_err(crate::not_built);
     }
     let groups: Vec<_> = panels.iter().enumerate().map(|(p, (panel, _))| b.group(&format!("panel:{p}"), panel.clone(), p as i64)).collect();
     let mut counted = 0usize;
@@ -302,7 +302,7 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, String> {
         b.empty(NO_STATS, None);
     }
     b.end_note(&foot);
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }
 
 const OTHER_STATS: &str = "Other Stats";

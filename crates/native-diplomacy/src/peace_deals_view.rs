@@ -39,7 +39,7 @@ fn sides(cells: &[Cell]) -> Vec<Who> {
     who(&cells[peace_log::WINNER], &cells[peace_log::WINNER_ART]).into_iter().chain(who(&cells[peace_log::LOSER], &cells[peace_log::LOSER_ART])).collect()
 }
 
-pub fn peace_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn peace_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
     let kind = t.text("kind", "Kind").id();
@@ -84,7 +84,7 @@ pub fn peace_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i3
         };
         t.empty(EMPTY, why.as_deref());
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

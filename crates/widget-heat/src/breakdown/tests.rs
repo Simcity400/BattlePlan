@@ -381,6 +381,25 @@ fn the_list_drops_figures_before_names_as_the_widget_narrows() {
 }
 
 #[test]
+fn a_row_keyed_by_its_swatch_draws_no_category_picture_and_a_country_keeps_its_flag() {
+    let kit = Kit::new();
+    let mut b = BreakdownBuilder::new(10, Form::Parts, "Used", Format::Integer);
+    b.title("Military Factory Spending").unit("IC").whole(known(900)).basis("all");
+    b.part("land", plain("Infantry & Artillery Equipment").art(widget_core::Art::new("equipment:land", "INF")), known(500));
+    b.part("esp", plain("Nationalist Spain").art(widget_core::Art::new("flag:ESP", "SPA")), known(400)).country("SPA");
+    let model = b.build().unwrap();
+    for w in [600.0, 360.0, 260.0, 200.0] {
+        let p = panel(&kit, model.clone(), (w, 300.0));
+        let l = p.layout().unwrap();
+        let art = |k: &str| l.list.as_ref().unwrap().rows.iter().find(|r| r.piece == row(k)).unwrap().marks.iter().any(|m| matches!(m, crate::breakdown::Mark::Art { .. }));
+        assert!(!art("land"), "at {w} the category is keyed by its swatch, so its picture adds nothing");
+        assert!(art("esp"), "at {w} a country keeps its flag");
+        let tip = crate::breakdown::tooltip(&model, l, &row("land"));
+        assert!(tip.is_some_and(|t| t.art.is_some()), "the hover card heads the category with the picture the list dropped");
+    }
+}
+
+#[test]
 fn the_foot_holds_the_total_and_a_lower_bound_is_marked() {
     let kit = Kit::new();
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Lost", Format::Integer);

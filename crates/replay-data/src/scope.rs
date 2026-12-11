@@ -2,6 +2,8 @@
 use crate::rows::TableId;
 pub use replay_identity::CaptureMode;
 
+pub const NOT_IN_SESSION: &str = "is not in this session of the recording";
+
 pub const fn records(mode: CaptureMode, table: TableId) -> bool {
     match mode {
         CaptureMode::Full => !matches!(table, TableId::DivisionModelInputs),

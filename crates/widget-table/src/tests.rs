@@ -874,6 +874,13 @@ fn the_tooltip_and_the_mirror_share_one_date_presenter() {
     let base = 60_759_360;
     let m = event_feed(base + 5, &[("e1", base + 3, "GER", "War", false)]);
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
+    let mut t = TableBuilder::log(base + 5, Some(256));
+    let event = t.text("event", "Event").width(Width::Wide).id();
+    t.row("e1").label(event, "War");
+    t.feed(crate::model::Feed::Day);
+    let feed = t.build().unwrap().into_model();
+    let wide = draw(&kit, &feed, None, &TableState::default(), body(3000.0, 300.0));
+    assert_eq!(wide.layout.natural.width, Some(kit.styles.card.row_max_width), "a feed's width is its reading width, so a frame far wider centres it with its header");
     let p = d.layout.placed(&RowKey::from("e1")).unwrap();
     let printed = p.cells().find(|c| c.column == 1).unwrap().spoken.clone();
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("e1"))).expect("a log row's card gives the hour its date stands for");

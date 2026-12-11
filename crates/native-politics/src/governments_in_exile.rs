@@ -53,7 +53,7 @@ fn last_read(read: &Value, hour: i32) -> Vec<TipLine> {
     Text::new(format_day(at)).map(|day| vec![TipLine::text("Resources last read", TextValue::Known(day))]).unwrap_or_default()
 }
 
-fn exiles_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn exiles_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let (host, host_art, host_tag) = (column("host")?, t.column("host-art"), t.column("host-tag"));
@@ -100,7 +100,7 @@ fn exiles_table(options: &Options, state: &State, population: &Population, _: &B
     if shown == 0 {
         b.empty(EMPTY, None);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

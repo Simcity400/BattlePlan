@@ -327,6 +327,37 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     assert_eq!(choose.title, None, "the body never repeats its own action as a sentence");
     assert_eq!(choose.actions, [Action::ChooseCountry]);
     assert_eq!(choose.actions[0].label(), "Choose Country");
+
+    let toggle = Action::Pick(Pick::toggle("showFactories", true, "Show Factories"));
+    let blocked = [
+        (Blocked::Choose(Ask::titled("No Columns Chosen").offering(toggle.clone())), BodyKind::Choose, Some(toggle)),
+        (Blocked::Gone(Ask::titled("Chosen War Not Found").because("The chosen war is not in this recording at this hour.").offering(Action::Choose("Choose A War"))), BodyKind::Gone, Some(Action::Choose("Choose A War"))),
+        (Blocked::NoMatch(Ask::titled("No Matching Battles").offering(Action::Pick(Pick::every("country", "Clear Filter")))), BodyKind::NoMatch, Some(Action::Pick(Pick::every("country", "Clear Filter")))),
+        (Blocked::NotHere(Ask::titled("No Faction").because("Not in a faction at this date.")), BodyKind::NotHere, None),
+    ];
+    for (refusal, kind, control) in blocked {
+        let (_, ask) = refusal.ask().expect("a refusal the user can act on carries its ask");
+        let ask = ask.clone();
+        let body = refusal.body();
+        assert_eq!(body.kind(), kind);
+        assert!(!matches!(body, Body::NotRecorded { .. }), "a refusal the user can act on is never Not Recorded: {body:?}");
+        let said = body.text(&plain);
+        assert_eq!((said.title.as_deref(), said.why.as_deref()), (ask.title.as_deref(), ask.why.as_deref()), "it says what blocks the view and why");
+        assert_eq!(said.actions, control.into_iter().collect::<Vec<_>>(), "with at most one control");
+        assert_eq!(body.reason(), ask.why.as_deref(), "the reason the agent and the hover give is the quiet line");
+    }
+    let missing = Blocked::from("Factories were not recorded at this hour".to_owned());
+    assert_eq!(missing.recorded_reason(), Some("Factories were not recorded at this hour"), "a string is a reason the recording lacks");
+    assert_eq!(missing.body(), Body::NotRecorded { reason: Some("Factories were not recorded at this hour".to_owned()), span: None });
+
+    for set in [Pick::new("rankBy", "land", "Rank By Land"), Pick::toggle("refits", true, "Count Refits"), Pick::every("country", "Clear Filter")] {
+        let empty = Empty::new("One Ship Type At A Time").offering(Some(set));
+        let mut w = crate::model::Writer::default();
+        empty.encode(&mut w);
+        let mut r = crate::model::Reader::new(&w.bytes);
+        assert_eq!(Empty::decode(&mut r).expect("decodes"), empty, "a control round-trips through the model codec");
+        assert!(r.is_done());
+    }
     for scope in [
         NoMembers::Ever,
         NoMembers::Hour,

@@ -78,15 +78,6 @@ enum Shown {
     Slotted,
 }
 
-impl Shown {
-    const fn choose(self) -> &'static str {
-        match self {
-            Shown::Spirits => SPIRITS_CHOOSE,
-            Shown::Slotted => IDEAS_CHOOSE,
-        }
-    }
-}
-
 pub(crate) struct Names<'a> {
     state: Option<&'a State>,
     why: Option<String>,
@@ -142,25 +133,25 @@ impl<'a> Names<'a> {
     }
 }
 
-fn chosen(options: &Options, beside: &Beside<'_>, shown: Shown) -> Result<(Labels, usize), String> {
+fn chosen(options: &Options, beside: &Beside<'_>) -> Result<(Labels, usize), views::Blocked> {
     let Some(tag) = options.country(COUNTRY.name) else {
-        return Err(shown.choose().to_owned());
+        return Err(views::common::choose_country());
     };
     match beside.of(&dataset::holders::HOLDERS) {
-        None => return Err(NO_HOLDERS.to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
+        None => return Err(NO_HOLDERS.to_owned().into()),
+        Some(Side::Without(why)) => return Err(why.to_string().into()),
         Some(Side::Read(holders)) => {
             if let Some(why) = &holders.missing {
-                return Err(why.to_string());
+                return Err(why.to_string().into());
             }
         }
     }
     let labels = Labels::of(beside);
     let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
     let country = match tenancy.countries(tag) {
-        [] => return Err(format!("world.holders holds no country for {tag} up to this hour.")),
+        [] => return Err(views::common::country_absent()),
         [one] => *one,
-        [first, second, ..] => return Err(format!("More than one country holds {tag} (as {} and {}), so its ideas cannot be followed as one.", tenancy.id(*first), tenancy.id(*second))),
+        [_, _, ..] => return Err(views::common::shared_tag()),
     };
     Ok((labels, country))
 }
@@ -287,11 +278,11 @@ fn merged(mut gaps: Vec<Gap>, first: i32) -> Vec<Gap> {
     out
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, shown: Shown) -> Result<Valid<TimelineModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, shown: Shown) -> Result<Valid<TimelineModel>, views::Blocked> {
     if !matches!(slice.window.base, Base::History { .. }) {
-        return Err(NOT_HISTORY.to_owned());
+        return Err(NOT_HISTORY.to_owned().into());
     }
-    let (labels, country) = chosen(options, beside, shown)?;
+    let (labels, country) = chosen(options, beside)?;
     let tag = options.country(COUNTRY.name).unwrap_or_default();
     let first = slice.window.first;
     let hour = hour.min(slice.through).max(first);
@@ -330,7 +321,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, sho
             }
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 fn add_run(b: &mut TimelineBuilder, lane: &str, h: &Held, label: TextValue, paint: Option<Paint>, icon: Option<Art>) {
@@ -371,6 +362,8 @@ fn spirit_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, held: Vec
         }
         lanes.entry(h.idea).or_default().push(h);
     }
+    let ended = |idea: &u32| lanes[idea].last().is_some_and(|h| h.end.is_some());
+    order.sort_by_key(ended);
     let mut shown = 0;
     for idea in order {
         let runs = &lanes[&idea];
@@ -515,11 +508,11 @@ fn slot_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, (state, cat
     total_lanes
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32, shown: Shown) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32, shown: Shown) -> Result<(), views::Blocked> {
     let first = slice.window.first;
     let target = hour.min(slice.through).max(first);
     let base = model.hour;
-    let (labels, country) = chosen(options, beside, shown)?;
+    let (labels, country) = chosen(options, beside)?;
     let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
     let slots: BTreeSet<u32> = tenancy.stints(country, first, target).into_iter().filter_map(|(slot, ..)| u32::try_from(slot).ok()).collect();
     let open_gap = model.spec.0.gaps.last().is_some_and(|g| g.last.is_none());
@@ -536,25 +529,25 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
         });
     if quiet {
         let delta = TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() };
-        return model.apply(&delta).map_err(|e| e.to_string());
+        return model.apply(&delta).map_err(views::not_built);
     }
     *model = project(options, slice, beside, target, shown)?;
     Ok(())
 }
 
-fn project_spirits(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
+fn project_spirits(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
     project(options, slice, beside, hour, Shown::Spirits)
 }
 
-fn step_spirits(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step_spirits(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     step(options, slice, beside, model, gains, hour, Shown::Spirits)
 }
 
-fn project_ideas(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
+fn project_ideas(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
     project(options, slice, beside, hour, Shown::Slotted)
 }
 
-fn step_ideas(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step_ideas(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     step(options, slice, beside, model, gains, hour, Shown::Slotted)
 }
 

@@ -481,7 +481,7 @@ fn countries(campaign: &Campaign, hour: i32) -> State {
     states(campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES)[&hour].clone()
 }
 
-fn card(campaign: &Campaign, tag: Option<&str>, hour: i32) -> Result<widget_data::model::Valid<widget_models::card::CardModel>, String> {
+fn card(campaign: &Campaign, tag: Option<&str>, hour: i32) -> Result<widget_data::model::Valid<widget_models::card::CardModel>, views::Blocked> {
     let active = states(campaign, Registration::Chain(&ACTIVE_DATASET), &ACTIVE);
     let view = &national_spirits::DEFAULT;
     let options = view.options(tag.map(|tag| ("country".to_owned(), OptionValue::Country(Some(Arc::from(tag)))))).unwrap();
@@ -495,7 +495,7 @@ fn card(campaign: &Campaign, tag: Option<&str>, hour: i32) -> Result<widget_data
 fn national_spirits_card_lists_the_chosen_countrys_spirits_with_since_and_keeps_partial_reasons() {
     assert_eq!(national_spirits::DEFAULT.hosted(), Ok(()));
     let campaign = campaign();
-    assert_eq!(card(&campaign, None, 4).err().as_deref(), Some(national_spirits::CHOOSE));
+    assert_eq!(card(&campaign, None, 4).err(), Some(views::common::choose_country()));
     let model = card(&campaign, Some("KRR"), 4).unwrap();
     let keys: Vec<String> = model.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect();
     let id = |token: &str| format!("KRR#0/{}", idea_of(token));
@@ -519,8 +519,8 @@ fn national_spirits_card_lists_the_chosen_countrys_spirits_with_since_and_keeps_
     assert_eq!(at(&id("synth_mystery"), col::ART), Cell::Art(dataset::art::sprite(dataset::art::IDEA_UNKNOWN, "synth_mystery")), "an idea without a picture draws the game's idea placeholder");
     let none = card(&campaign, Some("MNN"), 4).unwrap();
     assert_eq!(words(&none.rows.cell(none.rows.position(&RowKey::from("none")).unwrap(), none.rows.column(col::NONE).unwrap()).clone()).as_deref(), Some(national_spirits::NONE));
-    assert!(card(&campaign, Some("KRR"), 6).err().is_some_and(|why| why.starts_with("Ideas are")));
-    assert_eq!(card(&campaign, Some("KZZ"), 4).err().as_deref(), Some("No country holds KZZ at this hour."));
+    assert!(card(&campaign, Some("KRR"), 6).err().is_some_and(|why| why.to_string().starts_with("Ideas are")));
+    assert_eq!(card(&campaign, Some("KZZ"), 4).err(), Some(views::common::country_absent()));
 }
 
 fn slot_tokens(hour: i32) -> BTreeMap<(u32, String), i64> {
@@ -621,6 +621,10 @@ fn spirit_history_follows_the_chosen_country_through_its_slot_and_names_ended_sp
     assert_eq!(lane_cell(&bare, &rain, L::Icon), lane_cell(&model, &rain, L::Icon), "and keeps the lane's icon");
     assert_eq!(words(lane_cell(&model, &rain, L::Blank)).as_deref(), Some(native_politics::idea_timelines::NOT_HELD), "an hour with no holding of the spirit answers Not held; an unrecorded one is a recording gap");
     let (resumed, ..) = timeline(&campaign, &SPIRIT_HISTORY, "KRR", [], 11);
+    let order: Vec<&str> = resumed.lanes.rows().iter().map(|r| r.key.as_str()).collect();
+    let in_force = |key: &str| resumed.runs.rows().rfind(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from(key))).is_some_and(|row| row.cells[R::End.at()] == Cell::Empty);
+    let first_ended = order.iter().position(|k| !in_force(k)).unwrap_or(order.len());
+    assert!(first_ended > 0 && order[first_ended..].iter().all(|k| !in_force(k)) && order.contains(&rain.as_str()), "the spirits in force at the hour come first, so a list that cannot show every lane opens on them: {order:?}");
     let mill_sub = words(lane_cell(&resumed, &mill, L::Sub));
     assert!(mill_sub.as_deref().is_some_and(|s| s.starts_with("First seen") && s.ends_with("after a gap")), "a spirit first read after the session gap inside the recording says so, not \"Active since\": {mill_sub:?}");
     assert!(model.spec.0.gaps.iter().any(|g| g.first == 12 && g.reason.as_str().contains("KRR held no slot")), "the hours the country held no slot are a named gap");

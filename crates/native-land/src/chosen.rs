@@ -10,8 +10,8 @@ pub fn absent() -> Reason {
     dataset::rows::reason(ABSENT)
 }
 
-pub fn tag<'o>(options: &'o Options, choose: &str) -> Result<&'o str, String> {
-    options.country(COUNTRY.name).ok_or_else(|| choose.to_owned())
+pub fn tag<'o>(options: &'o Options) -> Result<&'o str, views::Blocked> {
+    options.country(COUNTRY.name).ok_or_else(views::common::choose_country)
 }
 
 fn owner(t: &Table, row: usize, column: usize) -> Option<&str> {
@@ -21,13 +21,13 @@ fn owner(t: &Table, row: usize, column: usize) -> Option<&str> {
     }
 }
 
-pub fn rows(t: &Table, country: usize, tag: &str) -> Result<Vec<usize>, String> {
+pub fn rows(t: &Table, country: usize, tag: &str) -> Result<Vec<usize>, views::Blocked> {
     let rows: Vec<usize> = (0..t.len()).filter(|&row| owner(t, row, country).is_some_and(|o| o.split_once('#').map_or(o, |(tag, _)| tag) == tag)).collect();
     let mut owners: Vec<&str> = rows.iter().filter_map(|&row| owner(t, row, country)).collect();
     owners.sort_unstable();
     owners.dedup();
     match owners.as_slice() {
-        [_, _, ..] => Err(format!("{tag} is held by {} at this hour; choose one of them", owners.join(" and "))),
+        [_, _, ..] => Err(views::common::shared_tag()),
         _ => Ok(rows),
     }
 }

@@ -13,8 +13,8 @@ pub const OVERLAP_REASON: &str = "Overlapping recordings prevent a unique campai
 pub const INCOMPLETE_WARNING: &str = "Some time was not recorded, so totals count only the time recorded.";
 pub const PAUSE_UNKNOWN_REASON: &str = "Whether the game was paused is not known for some of this time, so playing and paused totals are not known.";
 pub const NO_COMMANDS_REASON: &str = "Player commands were not recorded in this recording.";
-pub const SPEED_UNRECORDED_REASON: &str = "Game speed was not recorded in this stretch";
-pub const SPEED_IN_PART_REASON: &str = "Game speed was not recorded in part of this stretch, so speed changes then are not counted";
+pub const SPEED_UNRECORDED_REASON: &str = "This stretch was recorded before the recorder kept game speed";
+pub const SPEED_IN_PART_REASON: &str = "Part of this stretch was recorded before the recorder kept game speed, so speed changes then are not counted";
 pub const NO_CLOCK_YET_REASON: &str = "No campaign time was recorded in this stretch yet.";
 const OVERFLOW_REASON: &str = "The exact campaign clock total exceeds the supported range.";
 

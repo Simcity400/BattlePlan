@@ -14,7 +14,7 @@ use widget_models::heat::{Entry, MatrixModel};
 
 use super::*;
 use crate::trade::{COL_DELIVERED, COL_IC, DATASET, FACTORIES_UNRECORDED, NOT_RECORDED, TRADE};
-use crate::trade_view::{FLOW_VIEW, MATRIX_VIEW, NO_COUNTRY, TABLE_VIEW};
+use crate::trade_view::{FLOW_VIEW, MATRIX_VIEW, TABLE_VIEW};
 
 const FLOWS_GONE: u32 = 10;
 const DEFS_GONE: u32 = 12;
@@ -361,10 +361,10 @@ fn trade_table_view_shows_signed_net_by_partner_and_resource_for_the_chosen_coun
     let beside = Beside::new(TABLE_VIEW.beside(), &sides);
 
     let unbound = TABLE_VIEW.options(Vec::new()).unwrap();
-    assert_eq!(program(&unbound, h0, &h0.population, &beside, 0).unwrap_err(), NO_COUNTRY);
+    assert_eq!(program(&unbound, h0, &h0.population, &beside, 0).unwrap_err(), views::common::choose_country());
 
     let unknown = TABLE_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("ZZZ"))))]).unwrap();
-    assert!(program(&unknown, h0, &h0.population, &beside, 0).unwrap_err().contains("This country was not held"));
+    assert!(program(&unknown, h0, &h0.population, &beside, 0).unwrap_err() == views::common::country_absent());
 
     let krr = TABLE_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
     let model = program(&krr, h0, &h0.population, &beside, 0).unwrap();

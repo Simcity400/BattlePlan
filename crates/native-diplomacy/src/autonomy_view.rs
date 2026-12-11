@@ -90,9 +90,9 @@ struct MeterRow {
     sort_name: String,
 }
 
-pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, String> {
+pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("diplomacy.autonomy-levels is missing column {name}"));
     let subject_col = col(COL_SUBJECT_SLOT)?;
@@ -158,7 +158,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
             meter.fact(BOUNDS_LABEL, bounds);
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static METERS: View = View {
@@ -293,6 +293,6 @@ mod tests {
         assert_eq!(empty_model.rows.len(), 1, "section heading with zero subjects");
 
         let refused = State::with_missing(Table::default(), "Subjects not recorded at this hour");
-        assert!(project(&all_options, &refused, &Population::default(), &beside, 100).unwrap_err().contains("Subjects not recorded"));
+        assert!(project(&all_options, &refused, &Population::default(), &beside, 100).unwrap_err().to_string().contains("Subjects not recorded"));
     }
 }

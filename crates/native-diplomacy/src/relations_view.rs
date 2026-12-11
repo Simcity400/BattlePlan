@@ -40,7 +40,7 @@ pub const LOOK: MatrixLook = MatrixLook {
 
 const OPTIONS: &[views::OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND, views::chart::HIDDEN];
 
-pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
+pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, views::Blocked> {
     matrix(&LOOK, Ranking::Look, options, state, beside, hour)
 }
 
@@ -210,10 +210,10 @@ mod tests {
         let beside = Beside::new(DEFAULT.beside(), &sides);
         let options = DEFAULT.options([("top".to_owned(), OptionValue::Count(Some(5)))]).unwrap();
         let why = project(&options, &state, &Population::default(), &beside, 100).unwrap_err();
-        assert!(why.contains("Top countries cannot be ranked"), "got {why}");
+        assert!(why.to_string().contains("Top countries cannot be ranked"), "got {why}");
 
         let refused_state = State::with_missing(Table::default(), "Diplomatic opinions are not known at this hour");
         let why_rel = project(&options, &refused_state, &Population::default(), &beside, 100).unwrap_err();
-        assert!(why_rel.contains("Diplomatic opinions are"), "got {why_rel}");
+        assert!(why_rel.to_string().contains("Diplomatic opinions are"), "got {why_rel}");
     }
 }

@@ -141,7 +141,7 @@ impl<'a> Battles<'a> {
     }
 }
 
-pub fn commanders(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn commanders(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let t = &state.table;
     let battles = Battles::of(beside);
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
@@ -227,10 +227,10 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
         }
     }
     b.empty("No Commanders", None);
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn generals(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn generals(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     commanders(options, state, population, beside, hour)
 }
 

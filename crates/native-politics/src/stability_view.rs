@@ -55,7 +55,7 @@ const READS: &[Read] = &[
     stability_markers::READS[6],
 ];
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let markers = stability_markers::markers(options, slice, beside, hour);
     let mut model = series::chart_with_marked(&LOOK, axis(options), &Lines::each(options, beside, parts(options)), slice, hour, &markers)?;
     if !options.toggle(STABILITY_LINE.name) && !options.toggle(WAR_SUPPORT_LINE.name) {
@@ -65,10 +65,10 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     }
     let chosen = options.countries(COUNTRIES.name);
     let drawn = if chosen.is_empty() { options.country(COUNTRY.name).map(str::to_owned) } else { Some(chosen.iter().map(|tag| &**tag).collect::<Vec<_>>().join(",")) };
-    widget_models::time_chart::linked(model, DETAIL, drawn.as_deref()).map_err(|e| e.to_string())
+    widget_models::time_chart::linked(model, DETAIL, drawn.as_deref()).map_err(views::not_built)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     stability_markers::quiet(options, slice, beside, model, hour)?;
     series::step(&LOOK, &Lines::each(options, beside, parts(options)), slice, model, gains, hour)
 }

@@ -158,6 +158,8 @@
   "fitKeptCount": 3,
   "fitSpreadRatio": 1.5,
   "fitTypeTitleRatio": 1.5,
+  "plotKeepWidth": 400,
+  "columnMaxWidth": 2400,
   "iconGlyphSize": 15,
   "iconOpacity": 0.8,
   "iconMark": {
@@ -263,9 +265,7 @@
   "hiddenInk": "text-tertiary",
   "sideWidth": 132,
   "wideMin": 460,
-  "missingSwatchMark": "missing",
-  "artWidth": 20,
-  "artHeight": 14
+  "missingSwatchMark": "missing"
  },
  "missing": {
   "stubWidth": 10,
@@ -998,8 +998,6 @@
   "swatchGap": 7,
   "flagW": 20,
   "flagH": 13,
-  "artW": 40,
-  "artH": 20,
   "artGap": 6,
   "valueGap": 14,
   "shareWidth": 34,
@@ -1197,7 +1195,6 @@
  "heatLanes": {
   "nameWidth": 150,
   "nameWidthCompact": 118,
-  "plotKeepWidth": 560,
   "wideMin": 460,
   "mediumMin": 330,
   "compressedMin": 230,
@@ -1426,7 +1423,6 @@
   "outcomeMaxRatio": 0.25,
   "outcomeMinWidth": 540,
   "outcomeGap": 16,
-  "plotKeepWidth": 560,
   "indent": 18,
   "chevronWidth": 10,
   "chevronGap": 6,

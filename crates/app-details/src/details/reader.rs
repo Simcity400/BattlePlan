@@ -6,6 +6,7 @@ use dashboard_live::{Ask, Generation, Live, Refusal, WindowAsk};
 use dataset::log_read::{Page, Row as LogRow};
 use dataset::stream_replay::{HistoryReplay, Run};
 use dataset::{Descriptor, State};
+use native_politics::feed_log_views::{ChoiceState, choice_state};
 use native_politics::feed_logs::{CHOICES, DECISIONS, choice, decision};
 use views::series::Labels;
 use views::{Beside, Side};
@@ -70,6 +71,8 @@ pub const FIRED: &str = "Fired";
 pub const DESCRIPTION: &str = "Description";
 pub const CHOICE: &str = "Choice";
 pub const CHOSEN: &str = "Chosen";
+pub const EXPIRED: &str = "Expired";
+pub const EXPIRES: &str = "Expires";
 pub const OPTIONS_LABEL: &str = "Options";
 pub const OFFERED_LABEL: &str = "Offered Options";
 pub const EFFECTS_LABEL: &str = "Effects";
@@ -492,23 +495,33 @@ fn event(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, Strin
     let row = occurrence(source, &CHOICES, subject, hour)?;
     let labels = countries(source, hour);
     let cells = &row.occurrence.cells;
-    let choice_value = match &cells[choice::OPTION] {
-        Cell::Value(Value::NotApplicable(_)) => TipValue::Text(native_politics::feed_logs::NO_CHOICE.to_owned()),
-        other => log_value(other),
+    let state = choice_state(cells, hour);
+    let choice_value = match &state {
+        ChoiceState::Awaiting { .. } => TipValue::Text(native_politics::feed_logs::AWAITING.to_owned()),
+        ChoiceState::Expired { .. } => TipValue::Text(native_politics::feed_logs::EXPIRED.to_owned()),
+        ChoiceState::Offers(TextValue::NotApplicable(not)) => TipValue::Text(not.as_str().to_owned()),
+        _ => log_value(&cells[choice::OPTION]),
     };
-    let rows = vec![
+    let resolved = match state {
+        ChoiceState::Expired { .. } => EXPIRED,
+        _ => CHOSEN,
+    };
+    let mut rows = vec![
         TipRow::new(COUNTRY, party(&labels, &cells[choice::RECEIVER])),
         TipRow::new(FROM, party(&labels, &cells[choice::SENDER])),
         TipRow::new(KIND, log_value(&cells[choice::KIND])),
         TipRow::new(FIRED, date(&cells[choice::DATE])),
         TipRow::new(DESCRIPTION, log_value(&cells[choice::DESCRIPTION])),
         TipRow::new(CHOICE, choice_value),
-        TipRow::new(CHOSEN, date(&cells[choice::RESOLVED])),
+        TipRow::new(resolved, date(&cells[choice::RESOLVED])),
+    ];
+    rows.extend(cells.get(choice::EXPIRES).map(|due| TipRow::new(EXPIRES, date(due))));
+    rows.extend([
         refused(OPTIONS_LABEL, OPTIONS),
         refused(OFFERED_LABEL, OFFERED),
         refused(EFFECTS_LABEL, EFFECTS),
         refused(KEY_LABEL, EVENT_KEY),
-    ];
+    ]);
     let title = text_of(&cells[choice::NAME]).unwrap_or_else(|| title(EVENT).unwrap_or(EVENT).to_owned());
     Ok(Tooltip::new(title, Some(hour), rows, NOWHERE))
 }
@@ -884,12 +897,31 @@ mod tests {
         assert!(shown.iter().any(|(label, _)| label == NEGATIVE), "a negative amount is listed apart");
         assert_eq!(facts.rows.iter().filter(|row| row.indent).count(), 2, "only this holder's sources");
 
-        let awaiting = page(vec![known(5), text("Spring Floods"), text("Country event"), Cell::Int(7), Cell::Value(Value::NotApplicable(why("awaiting"))), Cell::Value(Value::NotApplicable(why("awaiting"))), Cell::Int(7), Cell::Value(Value::NotApplicable(why("none"))), text("Waters rise."), Cell::Empty], Vec::new());
+        let waiting = || Cell::Text(TextValue::NotApplicable(why(native_politics::feed_logs::AWAITING)));
+        let awaiting = page(
+            vec![
+                known(5),
+                text("Spring Floods"),
+                text("Country event"),
+                Cell::Int(7),
+                waiting(),
+                Cell::Value(Value::NotApplicable(why(native_politics::feed_logs::AWAITING))),
+                Cell::Int(7),
+                Cell::Value(Value::NotApplicable(why("none"))),
+                text("Waters rise."),
+                Cell::Empty,
+                waiting(),
+                text("synth_event_flood"),
+                Cell::Int(40),
+            ],
+            Vec::new(),
+        );
         let awaiting_page = awaiting.clone();
         let facts = read(&Fake { tables: Vec::new(), page: Some(awaiting), runs: Vec::new() }, EVENT, "3-9@0", 20);
         assert_eq!(facts.title, "Spring Floods");
         let shown = values(&facts);
-        assert!(shown.contains(&(CHOICE.to_owned(), native_politics::feed_logs::NO_CHOICE.to_owned())) && shown.contains(&(CHOSEN.to_owned(), dash.clone())));
+        assert!(shown.contains(&(CHOICE.to_owned(), native_politics::feed_logs::AWAITING.to_owned())) && shown.contains(&(CHOSEN.to_owned(), dash.clone())), "{shown:?}");
+        assert!(shown.contains(&(EXPIRES.to_owned(), widget_data::date::format_date_time(40))), "the hour the game lets it expire: {shown:?}");
         assert!(shown.contains(&(DESCRIPTION.to_owned(), "Waters rise.".to_owned())));
         let mut chosen = awaiting_page;
         chosen.ask.filter = Some(dataset::log::Filter::one(choice::COUNTRY as u8, 7));

@@ -7,3 +7,4 @@
 cc 89d3042e7d8fdbe6f7006d6e35389e526f7f258e340fb129827b55792e593b25 # shrinks to (form, format, lines, at) = (0, 0, [[(1, Known(0))]], 0)
 cc 21e6c24dbd48a16e85e062a62f23cd35f936984f9b83f26012e1f47269fcf6d8 # shrinks to (form, format, lines, at) = (0, 2, [[(1, Known(101))]], 0)
 cc 546f630c2b9f1bad06cb48f3abc0e6327a13518275d3cb27b2546191c7e00404 # shrinks to (form, format, lines, at) = (2, 0, [[(1, Known(1))]], 0)
+cc af9ddd605701b192609ffa0c293f46cac5cbdc0b9b6564059881902ecbe9f4d6 # shrinks to (form, format, lines, at) = (0, 1, [[(1, Known(1))], [(1, Partial(90))]], 0)

@@ -388,6 +388,12 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     assert_eq!(spoken, vec![format!("Every Country Scores 0 {why}"), "Rank By Land".to_owned()], "a family's empty state that offers a choice speaks it as its one button");
     assert_eq!(targets, vec![Target::Action(Action::Pick(pick.clone()))], "and the button carries the option it sets");
 
+    let gone = "The chosen war is not in this recording at this hour.";
+    let (spoken, targets, hatched) = state(&widget_core::body::Blocked::Gone(widget_core::body::Ask::titled("Chosen War Not Found").because(gone).offering(Action::Choose("Choose A War"))).body());
+    assert_eq!(spoken, vec![format!("Chosen War Not Found {gone}"), "Choose A War".to_owned()], "a blocked state speaks its label, its reason, then its one control");
+    assert_eq!(targets, vec![Target::Action(Action::Choose("Choose A War"))], "the control is a button; the reason is on its face, so no hover repeats it");
+    assert!(!hatched, "a choice the user can make is never hatched as a gap");
+
     let (spoken, targets, _) = state(&Body::Choose { choice: widget_core::body::Choice::Country { prompt: None } });
     assert_eq!(spoken, vec!["Choose Country".to_owned()], "the body is its one action, never a sentence repeating it");
     assert!(targets.contains(&Target::Action(Action::ChooseCountry)));
@@ -2054,9 +2060,9 @@ fn a_widget_reports_each_dash_and_plain_partial_it_draws_to_the_recording_once_u
     assert_eq!(drawn, vec![widget_core::missing::DASH.to_owned(), "Arvenia".to_owned()], "a missing name is a dash and a partial one is plain");
     let mut met: Vec<(String, Vec<String>)> = recording.groups().into_iter().map(|g| (g.reason, g.data.into_iter().map(|(data, _)| data).collect())).collect();
     met.sort();
-    let both = || vec!["Name".to_owned(), "naval losses".to_owned()];
+    let both = || vec!["Army size".to_owned(), "Name".to_owned()];
     let expected: Vec<(String, Vec<String>)> = ["name read late at hour 1", "name read late at hour 2", "no name at hour 1", "no name at hour 2"].into_iter().map(|r| (r.to_owned(), both())).collect();
-    assert_eq!(met, expected, "each distinct reason once, under the widget's subject and the figure's label, and nothing after the recording is left");
+    assert_eq!(met, expected, "each distinct reason once, under the widget's title and the figure's label, and nothing after the recording is left");
 }
 
 struct Stilled;
@@ -2922,6 +2928,17 @@ fn activating_a_state_prompt_by_keyboard_or_semantic_key_emits_the_same_intent_a
     let details = semantics.iter().find(|n| n.role == Role::Button && n.name == "Details").expect("Details button");
     assert_eq!(panel.activate(&cx, details.key), vec![Intent::State(Action::Details { technical: "missing unit".into() })]);
     assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), vec![Intent::State(Action::Retry(Retry::Stream))]);
+
+    let toggle = Action::Pick(widget_core::body::Pick::toggle("showFactories", true, "Show Factories"));
+    panel.set_body(widget_core::body::Blocked::Choose(widget_core::body::Ask::titled("No Columns Chosen").offering(toggle.clone())).body());
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), vec![Intent::State(toggle.clone())], "a blocked state's one control is reached by keys");
+    let shown = panel.semantics().into_iter().find(|n| n.role == Role::Button && n.name == "Show Factories").expect("the toggle is a button");
+    assert_eq!(panel.activate(&cx, shown.key), vec![Intent::State(toggle)], "and by its semantic key, as a click");
+
+    panel.set_body(widget_core::body::Blocked::Gone(widget_core::body::Ask::titled("Level Not Found").offering(Action::Back("Leave Panther".into()))).body());
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), Vec::<Intent>::new(), "leaving a level is the panel's own step, never sent to the app");
 }
 
 struct Opener;

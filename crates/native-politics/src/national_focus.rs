@@ -48,23 +48,23 @@ fn fixed5_raw(cell: &Cell) -> Option<i64> {
     i64::try_from(fixed.units().checked_mul(scale)?).ok()
 }
 
-fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     if let Some(Side::Read(labels)) = beside.of(LABELS.dataset)
         && labels.missing.is_none()
         && holders(&labels.table, tag).next().is_none()
     {
-        return Err(format!("No country holds {tag} at this hour."));
+        return Err(views::common::country_absent());
     }
     let table = &state.table;
     let rows: Vec<(&str, &[Cell])> = holders(table, tag).filter_map(|key| table.position(key)).map(|at| (table.rows()[at].key.as_str(), table.rows()[at].cells.as_slice())).collect();
     let mut builder = CardBuilder::new(hour, "Done", Format::Number(NumberFormat::new(0).percent(Percent::Fraction)));
     let Some(&(current_key, current)) = rows.iter().find(|(key, _)| key.ends_with("/current")) else {
         builder.list("none", None, Vec::new(), TextValue::NotRecorded(reason(NO_ROW)));
-        return builder.build().map_err(|refusal| refusal.to_string());
+        return builder.build().map_err(views::not_built);
     };
     let name = text(&current[NAME_AT]);
     let paused = whole(&current[PAUSED_AT]);
@@ -119,7 +119,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     if let Some(why) = value(&current[LISTED_AT]).reason().filter(|_| value(&current[LISTED_AT]).exact().is_none()) {
         builder.section(COMPLETED_SECTION, widget_models::card::named("Completed"));
         builder.list("completed-unread", None, Vec::new(), TextValue::NotRecorded(why.clone()));
-        return builder.build().map_err(|refusal| refusal.to_string());
+        return builder.build().map_err(views::not_built);
     }
     let mut done: Vec<(Option<i64>, usize, &str, &[Cell])> = rows
         .iter()
@@ -149,7 +149,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     if done.is_empty() && matches!(text(&current[NAME_AT]), TextValue::NotApplicable(_)) {
         builder.list("none", None, Vec::new(), widget_models::card::named(NONE));
     }
-    builder.build().map_err(|refusal| refusal.to_string())
+    builder.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

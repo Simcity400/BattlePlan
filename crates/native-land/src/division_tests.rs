@@ -125,6 +125,7 @@ const UNREAD: u32 = 10;
 fn templates_campaign() -> Campaign {
     let recording = recording(1, |s, h| {
         holders!(s);
+        s.unavailable_unwritten(&[TableId::SubunitDesigns], format!("SubunitDesigns {}", replay_data::scope::NOT_IN_SESSION).as_bytes()).unwrap();
         snapshot(s, TableId::LexicalTokens, &[literal(7, "zq_inf"), literal(8, "zq_eng"), literal(9, "zq_rec"), literal(11, "zq_odd")]);
         if h != REFUSED {
             let named = |template: u64, owner: u32, name: &str, key: Option<&str>| DivisionTemplateRow { template, owner, name: name.as_bytes().to_vec(), name_key: key.map_or(Recorded::NotRecorded, |k| Recorded::Value(k.as_bytes().to_vec())), ..Default::default() };
@@ -217,7 +218,7 @@ fn the_template_table_lists_the_chosen_countrys_templates_in_roster_order_with_o
     assert_eq!(keys[3..3 + designer.len()], designer[..], "the designer's stats follow the name, led by production cost, soft and hard attack, breakthrough and organisation");
     assert_eq!(keys[3 + designer.len()..], ["fielded", "width", "manpower", "training-time"], "the composition is not a column");
     let stat = model.columns().iter().position(|c| &*c.key == "soft-attack").unwrap();
-    assert!(matches!(model.rows().cell(0, stat).value(), Some(Value::NotRecorded(why)) if why.as_str().contains("Designer stats are")), "a stat whose inputs the recording does not hold is not recorded, naming the missing table");
+    assert!(matches!(model.rows().cell(0, stat).value(), Some(Value::NotRecorded(why)) if why.as_str() == "This recording was made before the recorder kept division designer stats"), "a recording without the designer's inputs says it was made before they were recorded");
     assert!(model.look(model.columns().iter().position(|c| &*c.key == "defense").unwrap()).optional, "every other stat is in the columns menu");
     let detail = model.rows().info(0).detail.as_ref().expect("a template row opens the division designer");
     let shown = crate::template_view::TemplateShown::of(&detail.subject).expect("the row names its template");

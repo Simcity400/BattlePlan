@@ -59,7 +59,7 @@ pub fn item(templates: &State, labels: &Labels, key: &str) -> Item {
     Item { key: Arc::from(key), name, art, flag, tag: tag.map(Arc::from), country: held.or_else(|| tag.map(Arc::from)), present: row.is_some() }
 }
 
-fn comparison(options: &Options, panels: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn comparison(options: &Options, panels: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let templates = read(beside)?;
     let labels = Labels::of(beside);
     let items: Vec<Item> = options.rows(TEMPLATES_OPTION.name).iter().map(|key| item(templates, &labels, key)).collect();

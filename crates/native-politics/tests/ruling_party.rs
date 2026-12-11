@@ -215,13 +215,13 @@ fn politics_parties_emits_popularity_by_token_part_and_localised_labels_with_mis
     assert_eq!(s0.table.cell(mod_row, name_col), &Cell::Text(known("tuv_mod_party")));
     assert_eq!(s0.table.cell(mod_row, paint_col), &Cell::Empty);
 
-    assert!(matches!(series.at(10, key(1, UNNAMED_PART)), Held::Missing(why) if why.contains("token")));
+    assert!(matches!(series.at(10, key(1, UNNAMED_PART)), Held::Missing(why) if &*why == "This party's name was not recorded at this hour"), "an unnamed party is missing with its reason");
     let s10 = &states[&10];
     let unnamed_row = s10.table.position(&RowKey::new(format!("#{UNNAMED_PART}"))).unwrap();
     assert!(matches!(s10.table.cell(unnamed_row, name_col), Cell::Text(TextValue::NotRecorded(_))));
 
-    assert!(matches!(series.dark(16), Some(Dark::Blind(why)) if why.contains("Political parties")));
-    assert!(states[&16].missing.as_deref().is_some_and(|why| why.contains("Political parties")));
+    assert!(matches!(series.dark(16), Some(Dark::Blind(why)) if AsRef::<str>::as_ref(why) == "This was not recorded at this hour"), "an hour the parties were not read is dark: {:?}", series.dark(16));
+    assert_eq!(states[&16].missing.as_deref(), Some("This was not recorded at this hour"));
     assert!(states[&16].table.rows().is_empty());
 
     assert!(matches!(series.dark(18), Some(Dark::Blind(_))));

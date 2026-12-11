@@ -545,7 +545,7 @@ fn counts(beside: &Beside<'_>) -> Option<Counts> {
     Some(counted)
 }
 
-fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut moments = moments(page);
     moments.retain(|m| switch_of(m.kind).is_some_and(|spec| options.toggle(spec.name)));
@@ -602,14 +602,14 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     if moments.is_empty() {
         t.empty(NO_EVENTS, None);
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
-pub fn feed_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn feed_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     table(Feed::Day, options, page, beside, hour)
 }
 
-pub fn feed_cards(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn feed_cards(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     table(Feed::Cards, options, page, beside, hour)
 }
 

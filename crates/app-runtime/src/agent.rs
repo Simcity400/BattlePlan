@@ -184,6 +184,7 @@ fn recording_info(request: &Request) -> Result<Value, Failure> {
         "branches": lines.len(),
         "mainBranch": main,
         "contentVerified": recorded.content_verified(),
+        "analytics": analytics(&recorded.views),
     });
     let fields = request.list("fields");
     if !fields.is_empty()
@@ -192,6 +193,17 @@ fn recording_info(request: &Request) -> Result<Value, Failure> {
         object.retain(|key, _| fields.iter().any(|field| field == key));
     }
     Ok(out)
+}
+
+fn analytics(views: &replay::campaign::recorded::Views) -> Value {
+    use app_details::native::{ANALYTICS_NOT_UPDATED, ANALYTICS_STILL_RECORDING, ANALYTICS_THIS_SESSION};
+    use replay::campaign::recorded::Views;
+    match views {
+        Views::Current => json!({ "state": "current" }),
+        Views::ThisSession => json!({ "state": "thisSessionOnly", "reason": ANALYTICS_THIS_SESSION }),
+        Views::StillRecording => json!({ "state": "stillRecording", "reason": ANALYTICS_STILL_RECORDING }),
+        Views::NotUpdated(error) => json!({ "state": "notUpdated", "reason": ANALYTICS_NOT_UPDATED, "error": error }),
+    }
 }
 
 const LOAD_GAP: &str = "The game wasn't recorded between these hours (a load, a new session or a jump in time).";
@@ -1083,6 +1095,18 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn recording_info_says_how_the_stored_analytics_stand_and_why_they_were_not_brought_up_to_date() {
+        use replay::campaign::recorded::Views;
+        assert_eq!(analytics(&Views::Current), json!({ "state": "current" }));
+        assert_eq!(analytics(&Views::ThisSession), json!({ "state": "thisSessionOnly", "reason": app_details::native::ANALYTICS_THIS_SESSION }));
+        assert_eq!(analytics(&Views::StillRecording), json!({ "state": "stillRecording", "reason": app_details::native::ANALYTICS_STILL_RECORDING }));
+        assert_eq!(
+            analytics(&Views::NotUpdated("the disk is full".to_owned())),
+            json!({ "state": "notUpdated", "reason": app_details::native::ANALYTICS_NOT_UPDATED, "error": "the disk is full" })
+        );
     }
 
     #[test]
