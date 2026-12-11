@@ -803,6 +803,18 @@ fn a_part_opens_at_two_thirds_stays_open_down_to_sixty_two_percent_and_keeps_its
     let m = drawn(50, &held);
     assert_eq!(paint(&m, "Zeqq Gear"), Some(Paint::Series(5)), "a part keeps the colour it was given earlier in the session");
     assert_eq!(paint(&m, "Zeqq Treads"), Some(Paint::Series(0)), "a part new to the level takes the first colour not in use");
+
+    let names = ["Tread A", "Tread B", "Tread C", "Tread D", "Tread E", "Tread F", "Tread G", "Tread H", "Tread I"];
+    let made: Vec<[Line; 1]> = (0..names.len()).map(|at| [(1, 10, Some(100 - i64::try_from(at).unwrap()))]).collect();
+    let gear = [(1, 10, Some(5))];
+    let mut designs: Vec<Design<'_>> = names.iter().zip(&made).enumerate().map(|(at, (name, made))| ("KQA#0", u64::try_from(at).unwrap() + 1, "Zq", *name, "Zeqq Treads", ARMOR, true, &made[..])).collect();
+    designs.push(("KQA#0", 20, "Zq-G", "Zeqq Carbine", "Zeqq Gear", "interface_category_land", false, &gear));
+    let state = models_table(&[("KQA#0", 1)], &designs);
+    let sides = [Side::Read(Arc::new(state)), Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
+    let wide = project(&race.options([]).unwrap().remembering(&none), &empty, &Population::default(), &Beside::new(race.beside(), &sides), BASE_HOUR).unwrap();
+    let mut every: Vec<String> = names.iter().map(|name| format!("Zeqq Treads: {name}")).collect();
+    every.insert(0, "Zeqq Gear".to_owned());
+    assert_eq!(labels(&wide), every, "an open part hands every one of its parts, however many; the bars fold what has no room");
 }
 
 #[test]

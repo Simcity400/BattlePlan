@@ -450,7 +450,6 @@ pub fn step_id(produced: &Produced, node: &Node) -> Arc<str> {
 
 pub const GROWS: f64 = 2.0 / 3.0;
 pub const CLOSES: f64 = 0.62;
-pub const PALETTE: usize = 7;
 
 impl Scope<'_> {
     fn counted(&self, leaf: &Leaf) -> bool {
@@ -559,19 +558,18 @@ impl Scope<'_> {
             Node::Other(members) => members.iter().map(|k| sizes.get(&Node::Kind(*k)).copied().unwrap_or(0)).sum(),
             n => sizes.get(n).copied().unwrap_or(0),
         };
-        let free = PALETTE.saturating_sub(top.len().saturating_sub(1));
         let opened = top.iter().position(|n| {
             let share = if whole > 0 { (size(n) as f64) / (whole as f64) } else { 0.0 };
             let id = || path_id(p, &[nodes, std::slice::from_ref(n)].concat());
             let grown = share >= GROWS || share >= CLOSES && kept.was_open(&id());
-            whole > 0 && grown && free >= 2 && !matches!(n, Node::Purpose(..)) && self.children(n).len() >= 2
+            whole > 0 && grown && !matches!(n, Node::Purpose(..)) && self.children(n).len() >= 2
         });
         let mut parts = Vec::new();
         let mut cells: Vec<Node> = Vec::new();
         for (at, n) in top.iter().enumerate() {
             if Some(at) == opened {
                 let group = shown(&p.name_of(n, factory));
-                for inner in self.folded(n, free) {
+                for (inner, _) in self.children(n) {
                     parts.push(self.part(nodes, Some(n), &inner, factory, Some(Arc::from(group.as_str()))));
                     cells.push(inner);
                 }
