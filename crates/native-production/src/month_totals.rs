@@ -9,7 +9,7 @@ use game_model::calendar::{month_first_hour, month_index, month_last_hour};
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
-use crate::months::{Amount, CLAIMED, COUNTED_LATE, Counting, FIRST_FREE, INPUTS, KEPT_CLAIMED, MONTHS, SCOPE, Scope};
+use crate::months::{Amount, CLAIMED, COUNTED_LATE, Counting, FIRST_FREE, INPUTS, KEPT_CLAIMED, MONTHS, REPAIR, SCOPE, Scope};
 
 pub const SLOT: ColumnSpec = ColumnSpec::new(views::months::SLOT, CellKind::Value, "The holder's slot (the slot of world.countries' TAG#slot rows)").label("Slot");
 pub const MONTH: ColumnSpec = ColumnSpec::new(views::months::MONTH, CellKind::Value, "The calendar month, counted as year × 12 + month − 1 on the game's calendar").label("Month");
@@ -32,7 +32,7 @@ pub const COLUMNS: [ColumnSpec; 4] = [SLOT, MONTH, PART, AMOUNT];
 
 pub static MONTH_TOTALS: Descriptor = Descriptor {
     name: "production.spending-month-totals",
-    version: 4,
+    version: 5,
     title: "Production spending of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month the branch has read and part, and one row per slot and month with an empty part that says whether the whole month is recorded",
@@ -40,7 +40,7 @@ pub static MONTH_TOTALS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[SCOPE],
-    missing: "The hour is refused while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete, and in a gap; the months already read are kept behind the refusal. Every slot held at an hour has a row with an empty part for that hour's month: 0 when the month is counted from its first hour; a stretch and its counting that began at the game's first hour, NGame.START_DATE, miss no hour before them; at least 0, naming the day it was counted from, in the recording's first month when the recording began after the month's first hour and after the game's first hour, whose parts are at least what was spent from then; otherwise not recorded with its reason (a stretch after a gap began after the month began, a carried load that missed no hour continuing it, the recording began or restarted counting during it, spending at the end of the month before was not recorded, or the recording marks spending unknown), and a month whose last hour was not read is not recorded so. A month not recorded keeps no part rows, never a partial sum. A part is not recorded with its reason as production.spending-months names it; a part with no spending has no row and spent nothing in a recorded month. A month is final at its last hour; months the branch never read are not listed",
+    missing: "The hour is refused while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete, and in a gap; the months already read are kept behind the refusal. Every slot held at an hour has a row with an empty part for that hour's month: 0 when the month is counted from its first hour; a stretch and its counting that began at the game's first hour, NGame.START_DATE, miss no hour before them; at least 0, naming the day it was counted from, in the recording's first month when the recording began after the month's first hour and after the game's first hour, whose parts are at least what was spent from then; otherwise not recorded with its reason (a stretch after a gap began after the month began, a carried load that missed no hour continuing it, the recording began or restarted counting during it, spending at the end of the month before was not recorded, or the recording marks spending unknown), and a month whose last hour was not read is not recorded so. A month holding the first hour of a run after a load that was not handed the parent's reading of that hour (the save-counter fallback, or a run that starts the hour after its parent's last) has a whole-month row of at least 0 and parts, repairs excepted, of at least what was counted, naming those hours. A month not recorded keeps no part rows, never a partial sum. A part is not recorded with its reason as production.spending-months names it; a part with no spending has no row and spent nothing in a recorded month. A month is final at its last hour; months the branch never read are not listed",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -83,6 +83,17 @@ impl Standing {
             Standing::From(from) => from_hour(value, *from),
             Standing::Whole | Standing::Unknown(_) => value,
         }
+    }
+}
+
+fn short(value: Value, why: Option<&Arc<str>>) -> Value {
+    let Some(why) = why else { return value };
+    match value {
+        Value::Partial { value, reason: was, bound: Bound::AtLeast } => Value::partial(value, reason(&format!("{was}; {why}")), Bound::AtLeast),
+        value => match value.exact() {
+            Some(exact) => Value::partial(exact, reason(why), Bound::AtLeast),
+            None => value,
+        },
     }
 }
 
@@ -197,7 +208,8 @@ impl MonthTotals {
         let standing = self.standing(month);
         let closing = month_last_hour(month) == hour;
         let unknown = matches!(standing, Standing::Unknown(_));
-        let whole_val = standing.whole_row();
+        let missed = self.counting.short();
+        let whole_val = short(standing.whole_row(), missed.as_ref());
         let mut live_count = 0usize;
         let mut updates: Vec<(Id, Value)> = Vec::new();
         for slot in self.counting.holding().slots() {
@@ -221,7 +233,7 @@ impl MonthTotals {
             for (&(slot, part), amount) in self.counting.cached_tally() {
                 live_count += 1;
                 let id = (slot, month, part);
-                let val = standing.part(ic(amount));
+                let val = short(standing.part(ic(amount)), missed.as_ref().filter(|_| part != REPAIR));
                 let unchanged = self.open.get(&id) == Some(&val);
                 if closing {
                     self.closed_rows.insert(id, val.clone());
