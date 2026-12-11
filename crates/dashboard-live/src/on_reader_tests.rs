@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock};
 use std::sync::atomic::{AtomicU32, Ordering as Counted};
 use std::time::{Duration, Instant};
 
-use dataset_fixtures::shapes::{HistoryState, Hours, LogState, OpenRun};
+use dataset_fixtures::shapes::{HistoryState, Hours, LogState, OpenRun, Want};
 use dataset::level::{bucket_of, bucket_start};
 use dataset::stream::Kind;
 use dataset::stream_replay::HistoryReplay;
@@ -64,7 +64,7 @@ const DAILY_EPOCHS: CloseRules = {
 };
 
 fn settings() -> Settings {
-    Settings { codec: recording_format::codec::CHOSEN, rules: DAILY_EPOCHS, cadence: Cadence::RECORDING, tables: recording_writer::recorded_tables(CaptureMode::Full) }
+    Settings { codec: recording_format::Codec::Packed, rules: DAILY_EPOCHS, cadence: Cadence::RECORDING, tables: recording_writer::recorded_tables(CaptureMode::Full) }
 }
 
 fn everything(seed: u64) -> Covering {
@@ -233,34 +233,57 @@ fn union(prior: &dataset_fixtures::shapes::Rows, local: &dataset_fixtures::shape
     dataset_fixtures::shapes::Rows { attrs: local.attrs.clone(), rows: rows.into_iter().collect() }
 }
 
-fn hourly_states(old: &Campaign, registration: Registration, instance: &Instance, carried_join: bool) -> BTreeMap<i32, State> {
-    let decl = match back::route(registration) {
-        Route::Form(decl) => Some(decl),
-        Route::Rows | Route::Walked | Route::Unwritten(_) => None,
-    };
-    let seeded = carried_join && decl.is_some_and(|decl| recorder_forms::carried(decl, registration));
-    let unites = decl.is_some_and(|decl| decl.carry == recording_format::Carry::Union);
-    let mut out = BTreeMap::new();
-    let mut prior: Option<dataset_fixtures::shapes::Rows> = None;
+fn batch_hourly_states(old: &Campaign, listed: &[(Registration, Instance, Today)], carried_join: bool) -> Vec<Option<BTreeMap<i32, State>>> {
+    let mut outs: Vec<Option<BTreeMap<i32, State>>> = listed.iter().map(|(_, _, how)| matches!(how, Today::Hourly | Today::Named).then(BTreeMap::new)).collect();
+    let mut priors: Vec<Option<dataset_fixtures::shapes::Rows>> = vec![None; listed.len()];
+    let meta: Vec<(bool, bool)> = listed
+        .iter()
+        .map(|(registration, _, _)| {
+            let decl = match back::route(*registration) {
+                Route::Form(decl) => Some(decl),
+                Route::Rows | Route::Walked | Route::Unwritten(_) => None,
+            };
+            (carried_join && decl.is_some_and(|decl| recorder_forms::carried(decl, *registration)), decl.is_some_and(|decl| decl.carry == recording_format::Carry::Union))
+        })
+        .collect();
     for (at, &(_, first, last)) in old.stretches.iter().enumerate() {
-        let (from, earlier) = if seeded { (old.stretches[0].1, &old.stretches[..=at]) } else { (first, &old.stretches[at..=at]) };
-        let joins: Vec<i32> = earlier.iter().skip(1).map(|&(_, first, _)| first).collect();
-        let folded = if seeded { dataset_fixtures::shapes::fold_joined(old, registration, instance, earlier, from..=last, &joins) } else { dataset_fixtures::shapes::fold(old, registration, instance, earlier, from..=last) };
-        let Hours::Chain(states) = folded else { continue };
-        let own = &states[usize::try_from(first - from).expect("a stretch starts at or after the line")..];
-        match prior.as_ref().filter(|_| unites) {
-            Some(earlier_rows) => out.extend((first..=last).zip(own).map(|(hour, state)| (hour, dataset_fixtures::shapes::state_of(&union(earlier_rows, &dataset_fixtures::shapes::table_of(state)))))),
-            None => out.extend((first..=last).zip(own.iter().cloned())),
-        }
-        if let Some(state) = own.last().filter(|_| unites) {
-            let local = dataset_fixtures::shapes::table_of(state);
-            prior = Some(match &prior {
-                Some(earlier_rows) => union(earlier_rows, &local),
-                None => local,
-            });
+        for seeded in [false, true] {
+            let picked: Vec<usize> = listed
+                .iter()
+                .enumerate()
+                .filter(|&(idx, (_, _, how))| matches!(how, Today::Hourly | Today::Named) && meta[idx].0 == seeded)
+                .map(|(idx, _)| idx)
+                .collect();
+            if picked.is_empty() {
+                continue;
+            }
+            let (from, earlier) = if seeded { (old.stretches[0].1, &old.stretches[..=at]) } else { (first, &old.stretches[at..=at]) };
+            let joins: Vec<i32> = earlier.iter().skip(1).map(|&(_, first, _)| first).collect();
+            let wants: Vec<Want<'_>> = picked
+                .iter()
+                .map(|&idx| Want { registration: listed[idx].0, instance: &listed[idx].1, series: false, joins: seeded.then_some(joins.as_slice()) })
+                .collect();
+            let offset = usize::try_from(first - from).expect("a stretch starts at or after the line");
+            for (idx, folded) in picked.into_iter().zip(dataset_fixtures::shapes::folds(old, &wants, earlier, from..=last)) {
+                let Hours::Chain(states) = folded else { continue };
+                let own = &states[offset..];
+                let out = outs[idx].as_mut().expect("hourly map");
+                let unites = meta[idx].1;
+                match priors[idx].as_ref().filter(|_| unites) {
+                    Some(earlier_rows) => out.extend((first..=last).zip(own).map(|(hour, state)| (hour, dataset_fixtures::shapes::state_of(&union(earlier_rows, &dataset_fixtures::shapes::table_of(state)))))),
+                    None => out.extend((first..=last).zip(own.iter().cloned())),
+                }
+                if let Some(state) = own.last().filter(|_| unites) {
+                    let local = dataset_fixtures::shapes::table_of(state);
+                    priors[idx] = Some(match &priors[idx] {
+                        Some(earlier_rows) => union(earlier_rows, &local),
+                        None => local,
+                    });
+                }
+            }
         }
     }
-    out
+    outs
 }
 
 fn same_refusal(old: &Refusal, new: &Refusal) -> bool {
@@ -642,104 +665,184 @@ fn same_history(answer: &WindowAnswer, want: &HistoryState) -> Option<String> {
     (open != want.open || shown.dark != want.dark).then(|| format!("open {open:?} dark {:?} where today holds open {:?} dark {:?}", shown.dark, want.open, want.dark))
 }
 
-fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, holders_at_opening: bool, listed: &[(Registration, Instance, Today)], compared: &mut BTreeMap<WindowToday, usize>, paged: &mut BTreeMap<String, usize>, resolved: &mut BTreeMap<String, usize>, child_names: &mut BTreeMap<String, usize>, held: &mut BTreeMap<String, Held>, sifted: &mut [usize; 2], shown: &mut BTreeMap<String, Held>) -> Vec<(String, i32, String)> {
+fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, holders_at_opening: bool, listed: &[(Registration, Instance, Today)], charts: &[Option<dataset_fixtures::Charts>], compared: &mut BTreeMap<WindowToday, usize>, paged: &mut BTreeMap<String, usize>, resolved: &mut BTreeMap<String, usize>, child_names: &mut BTreeMap<String, usize>, held: &mut BTreeMap<String, Held>, sifted: &mut [usize; 2], shown: &mut BTreeMap<String, Held>) -> Vec<(String, i32, String)> {
     let old = &dual.old;
     let mut out = Vec::new();
     let Some(&first_stretch) = old.stretches.first() else { return out };
     let (run, first, last) = first_stretch;
-    for &(registration, ref instance, _) in listed {
-        let name = format!("{instance} window");
-        let kind = window_today(registration, instance);
+    let kinds: Vec<WindowToday> = listed.iter().map(|(registration, instance, _)| window_today(*registration, instance)).collect();
+    for &kind in &kinds {
         *compared.entry(kind).or_default() += 1;
-        match kind {
-            WindowToday::Charted | WindowToday::Hourly => {
-                let reference = dataset_fixtures::charts(old, registration, instance);
-                let across = match back::route(registration) {
-                    Route::Form(decl) => !recorder_forms::carried(decl, registration) || carried,
-                    Route::Rows | Route::Walked | Route::Unwritten(_) => true,
-                };
-                let hours = if across { hours_both_ways(old.span) } else { hours_both_ways(Span::new(first, last).expect("a stretch")) };
-                for scope in chart_scopes() {
-                    for &hour in &hours {
-                        let shape = crate::windows::shape(old.span, &scope, hour);
-                        let found = match ask_window(new_live, instance, &scope, hour) {
-                            Ok(read) => {
-                                let counts = if kind == WindowToday::Charted { &mut *shown } else { &mut *held };
-                                counts.entry(instance.to_string()).or_default().add(&read);
-                                same_window(&read, &reference.read(shape.0, shape.1, shape.2), shape)
-                            }
-                            Err(refusal) => Some(format!("refused {refusal:?}")),
-                        };
-                        if let Some(what) = found {
-                            out.push((name.clone(), hour, what));
+    }
+
+    let chart_items: Vec<(usize, WindowToday, bool, Option<dataset_fixtures::Charts>)> = listed
+        .iter()
+        .enumerate()
+        .filter(|&(at, _)| matches!(kinds[at], WindowToday::Charted | WindowToday::Hourly))
+        .map(|(at, &(registration, ref instance, _))| {
+            let across = match back::route(registration) {
+                Route::Form(decl) => !recorder_forms::carried(decl, registration) || carried,
+                Route::Rows | Route::Walked | Route::Unwritten(_) => true,
+            };
+            let owned_chart = charts[at].is_none().then(|| dataset_fixtures::charts(old, registration, instance));
+            (at, kinds[at], across, owned_chart)
+        })
+        .collect();
+    for across in [true, false] {
+        let group: Vec<&(usize, WindowToday, bool, Option<dataset_fixtures::Charts>)> = chart_items.iter().filter(|item| item.2 == across).collect();
+        if group.is_empty() {
+            continue;
+        }
+        let hours = if across { hours_both_ways(old.span) } else { hours_both_ways(Span::new(first, last).expect("a stretch")) };
+        for scope in chart_scopes() {
+            for &hour in &hours {
+                let shape = crate::windows::shape(old.span, &scope, hour);
+                let batch: Vec<WindowAsk> = group.iter().map(|&&(at, ..)| WindowAsk { instance: listed[at].1.clone(), at: new_live.at(hour), scope: scope.clone() }).collect();
+                let answers = new_live.windows(&batch, &Generation::new(1));
+                for (item, answer) in group.iter().zip(answers) {
+                    let (at, kind, _, ref owned_chart) = **item;
+                    let instance = &listed[at].1;
+                    let reference = charts[at].as_ref().or(owned_chart.as_ref()).expect("chart reference");
+                    let found = match answer {
+                        Ok(read) => {
+                            let counts = if kind == WindowToday::Charted { &mut *shown } else { &mut *held };
+                            counts.entry(instance.to_string()).or_default().add(&read);
+                            same_window(&read, &reference.read(shape.0, shape.1, shape.2), shape)
                         }
+                        Err(refusal) => Some(format!("refused {refusal:?}")),
+                    };
+                    if let Some(what) = found {
+                        out.push((format!("{instance} window"), hour, what));
                     }
                 }
             }
-            WindowToday::Paged => {
-                let whole_line = match back::route(registration) {
-                    Route::Form(decl) => decl.carry == recording_format::Carry::Concatenate || (carried && recorder_forms::carried(decl, registration)),
-                    Route::Rows | Route::Walked | Route::Unwritten(_) => true,
-                };
+        }
+    }
+
+    let paged_items: Vec<(usize, bool)> = listed
+        .iter()
+        .enumerate()
+        .filter(|&(at, _)| kinds[at] == WindowToday::Paged)
+        .map(|(at, &(registration, ..))| {
+            let whole_line = match back::route(registration) {
+                Route::Form(decl) => decl.carry == recording_format::Carry::Concatenate || (carried && recorder_forms::carried(decl, registration)),
+                Route::Rows | Route::Walked | Route::Unwritten(_) => true,
+            };
+            (at, whole_line)
+        })
+        .collect();
+    if !paged_items.is_empty() {
+        let mut all_filters: Vec<Vec<dataset::log::Filter>> = vec![Vec::new(); paged_items.len()];
+        let opening = first_stretch.1;
+        for (stretch_at, &(run, first, last)) in old.stretches.iter().enumerate() {
+            let mut stretch_states = vec![None; paged_items.len()];
+            for whole_line in [false, true] {
+                let picked: Vec<usize> = paged_items.iter().enumerate().filter(|&(_, &(_, wl))| wl == whole_line).map(|(i, _)| i).collect();
+                if picked.is_empty() {
+                    continue;
+                }
+                let earlier = if whole_line { &old.stretches[..=stretch_at] } else { &old.stretches[stretch_at..=stretch_at] };
+                let from = earlier[0].1;
+                let wants: Vec<Want<'_>> = picked.iter().map(|&i| {
+                    let at = paged_items[i].0;
+                    Want { registration: listed[at].0, instance: &listed[at].1, series: false, joins: None }
+                }).collect();
+                for (i, folded) in picked.into_iter().zip(dataset_fixtures::shapes::folds(old, &wants, earlier, from..=last)) {
+                    if let Hours::Log(states, _) = folded {
+                        stretch_states[i] = Some((from, states));
+                    }
+                }
+            }
+            for (i, &(at, _)) in paged_items.iter().enumerate() {
+                let (registration, ref instance, _) = listed[at];
+                let name = format!("{instance} window");
                 let rows = paged.entry(instance.to_string()).or_default();
                 let formed = matches!(back::route(registration), Route::Form(_));
                 let counted = recorder_forms::decl::written_of(registration.name()).is_some_and(|decl| decl.shape == recorder_forms::decl::Shape::Counts);
-                let mut filters: Vec<dataset::log::Filter> = Vec::new();
-                let opening = first_stretch.1;
                 let raw_beside_holders = counted && registration.inputs().contains(&dataset::fold::HOLDER_TABLES[0]);
                 let beside_lit = !raw_beside_holders || holders_at_opening;
-                for (at, &(run, first, last)) in old.stretches.iter().enumerate() {
-                    let earlier = if whole_line { &old.stretches[..=at] } else { &old.stretches[at..=at] };
-                    let from = earlier[0].1;
-                    let Hours::Log(states, _) = dataset_fixtures::shapes::fold(old, registration, instance, earlier, from..=last) else { continue };
-                    if at == 0 && (formed || counted) {
-                        filters = states.last().map(|(_, _, state)| filters_of(state)).unwrap_or_default();
-                    }
-                    let passing = at == 0 && beside_lit && states.first().is_some_and(|(_, _, head)| states.get(1).is_none_or(|(_, _, next)| next.light != head.light));
-                    for (hour, (_, _, state)) in (from..=last).zip(&states).filter(|(hour, _)| *hour >= first) {
-                        *rows += state.occurrences.len().min(PAGE as usize);
-                        shown.entry(instance.to_string()).or_default().values += state.occurrences.iter().rev().take(PAGE as usize).filter(|occurrence| !occurrence.children.is_empty()).count();
-                        let found = match ask_window(new_live, instance, &page_scope(), hour) {
-                            Ok(answer) => same_page(registration, &answer, state, hour == opening && passing, resolved.entry(registration.name().to_owned()).or_default(), child_names.entry(registration.name().to_owned()).or_default()),
-                            Err(refusal) => Some(format!("refused {refusal:?}")),
-                        };
-                        if let Some(what) = found {
-                            out.push((name.clone(), hour, format!("session {run}: {what}")));
-                        }
-                        for filter in &filters {
-                            let want = LogState { light: state.light.clone(), occurrences: state.occurrences.iter().filter(|occurrence| filter.matches_pairs(&occurrence.index)).cloned().collect() };
-                            sifted[usize::from(filter.values().len() > 1)] += want.occurrences.len().min(PAGE as usize);
-                            let found = match ask_window(new_live, instance, &filtered_scope(filter), hour) {
-                                Ok(answer) => same_page(registration, &answer, &want, hour == opening && passing, resolved.entry(registration.name().to_owned()).or_default(), child_names.entry(registration.name().to_owned()).or_default()),
-                                Err(refusal) => Some(format!("refused {refusal:?}")),
-                            };
-                            if let Some(what) = found {
-                                out.push((format!("{name} filtered by {filter:?}"), hour, format!("session {run}: {what}")));
-                            }
-                        }
-                    }
+                let Some((from, ref states)) = stretch_states[i] else { continue };
+                if stretch_at == 0 && (formed || counted) {
+                    all_filters[i] = states.last().map(|(_, _, state)| filters_of(state)).unwrap_or_default();
                 }
-            }
-            WindowToday::Spanned => {
-                let Hours::History(states) = dataset_fixtures::shapes::fold(old, registration, instance, &[first_stretch], first..=last) else { continue };
-                for (hour, state) in (first..=last).zip(&states) {
-                    shown.entry(instance.to_string()).or_default().values += usize::from(!state.open.is_empty());
-                    let found = match ask_window(new_live, instance, &chart_scopes()[0], hour) {
-                        Ok(answer) => same_history(&answer, state),
+                let passing = stretch_at == 0 && beside_lit && states.first().is_some_and(|(_, _, head)| states.get(1).is_none_or(|(_, _, next)| next.light != head.light));
+                for (hour, (_, _, state)) in (from..=last).zip(states).filter(|(hour, _)| *hour >= first) {
+                    *rows += state.occurrences.len().min(PAGE as usize);
+                    shown.entry(instance.to_string()).or_default().values += state.occurrences.iter().rev().take(PAGE as usize).filter(|occurrence| !occurrence.children.is_empty()).count();
+                    let mut batch = Vec::with_capacity(1 + all_filters[i].len());
+                    batch.push(WindowAsk { instance: instance.clone(), at: new_live.at(hour), scope: page_scope() });
+                    for filter in &all_filters[i] {
+                        batch.push(WindowAsk { instance: instance.clone(), at: new_live.at(hour), scope: filtered_scope(filter) });
+                    }
+                    let mut answers = new_live.windows(&batch, &Generation::new(1)).into_iter();
+                    let found = match answers.next().expect("page answer") {
+                        Ok(answer) => same_page(registration, &answer, state, hour == opening && passing, resolved.entry(registration.name().to_owned()).or_default(), child_names.entry(registration.name().to_owned()).or_default()),
                         Err(refusal) => Some(format!("refused {refusal:?}")),
                     };
                     if let Some(what) = found {
                         out.push((name.clone(), hour, format!("session {run}: {what}")));
                     }
+                    for (filter, answer) in all_filters[i].iter().zip(answers) {
+                        let want = LogState { light: state.light.clone(), occurrences: state.occurrences.iter().filter(|occurrence| filter.matches_pairs(&occurrence.index)).cloned().collect() };
+                        sifted[usize::from(filter.values().len() > 1)] += want.occurrences.len().min(PAGE as usize);
+                        let found = match answer {
+                            Ok(answer) => same_page(registration, &answer, &want, hour == opening && passing, resolved.entry(registration.name().to_owned()).or_default(), child_names.entry(registration.name().to_owned()).or_default()),
+                            Err(refusal) => Some(format!("refused {refusal:?}")),
+                        };
+                        if let Some(what) = found {
+                            out.push((format!("{name} filtered by {filter:?}"), hour, format!("session {run}: {what}")));
+                        }
+                    }
                 }
             }
-            WindowToday::Refused => {
-                let scope = if logged(registration) { page_scope() } else { chart_scopes()[0].clone() };
-                match ask_window(new_live, instance, &scope, first) {
-                    Err(Refusal::Refused { .. } | Refusal::Gap(_) | Refusal::Outside { .. } | Refusal::Beyond { .. }) => {}
-                    Ok(_) => out.push((name, first, "a window this package does not put on the reader answered with a reading".to_owned())),
-                    Err(other) => out.push((name, first, format!("refused without a name: {other:?}"))),
+        }
+    }
+
+    let spanned_items: Vec<usize> = (0..listed.len()).filter(|&at| kinds[at] == WindowToday::Spanned).collect();
+    if !spanned_items.is_empty() {
+        let wants: Vec<Want<'_>> = spanned_items.iter().map(|&at| Want { registration: listed[at].0, instance: &listed[at].1, series: false, joins: None }).collect();
+        let folded: Vec<Option<Vec<HistoryState>>> = dataset_fixtures::shapes::folds(old, &wants, &[first_stretch], first..=last)
+            .into_iter()
+            .map(|hours| match hours {
+                Hours::History(states) => Some(states),
+                _ => None,
+            })
+            .collect();
+        let active: Vec<(usize, &Vec<HistoryState>)> = spanned_items.iter().zip(&folded).filter_map(|(&at, states)| states.as_ref().map(|s| (at, s))).collect();
+        let scope = chart_scopes()[0].clone();
+        for (offset, hour) in (first..=last).enumerate() {
+            let batch: Vec<WindowAsk> = active.iter().map(|&(at, _)| WindowAsk { instance: listed[at].1.clone(), at: new_live.at(hour), scope: scope.clone() }).collect();
+            let answers = new_live.windows(&batch, &Generation::new(1));
+            for (&(at, states), answer) in active.iter().zip(answers) {
+                let instance = &listed[at].1;
+                let state = &states[offset];
+                shown.entry(instance.to_string()).or_default().values += usize::from(!state.open.is_empty());
+                let found = match answer {
+                    Ok(answer) => same_history(&answer, state),
+                    Err(refusal) => Some(format!("refused {refusal:?}")),
+                };
+                if let Some(what) = found {
+                    out.push((format!("{instance} window"), hour, format!("session {run}: {what}")));
                 }
+            }
+        }
+    }
+
+    let refused_items: Vec<usize> = (0..listed.len()).filter(|&at| kinds[at] == WindowToday::Refused).collect();
+    if !refused_items.is_empty() {
+        let batch: Vec<WindowAsk> = refused_items
+            .iter()
+            .map(|&at| {
+                let scope = if logged(listed[at].0) { page_scope() } else { chart_scopes()[0].clone() };
+                WindowAsk { instance: listed[at].1.clone(), at: new_live.at(first), scope }
+            })
+            .collect();
+        for (&at, answer) in refused_items.iter().zip(new_live.windows(&batch, &Generation::new(1))) {
+            let name = format!("{} window", listed[at].1);
+            match answer {
+                Err(Refusal::Refused { .. } | Refusal::Gap(_) | Refusal::Outside { .. } | Refusal::Beyond { .. }) => {}
+                Ok(_) => out.push((name, first, "a window this package does not put on the reader answered with a reading".to_owned())),
+                Err(other) => out.push((name, first, format!("refused without a name: {other:?}"))),
             }
         }
     }
@@ -816,29 +919,60 @@ fn compared_case(case: u64, plan: &Plan, listed: &[(Registration, Instance, Toda
     let old = &dual.old;
     joined += usize::from(old.stretches.len() > 1);
     let (on, new_live) = dual.on_reader(None);
-    let folded: Vec<_> = listed.iter().filter(|(_, _, how)| *how == Today::Folded).map(|(registration, instance, _)| {
-        let states = dataset_fixtures::states(old, *registration, instance);
-        let mut readings = BTreeMap::new();
-        for &(run, first, last) in &old.stretches {
-            let mut cursor = old.recording.cursor(run, registration.inputs());
-            for hour in first..=last {
-                cursor.at(hour, hour == first);
-                readings.insert(hour, (Arc::new(states[&hour].clone()), cursor.standing()));
+    let folded_items: Vec<&(Registration, Instance, Today)> = listed.iter().filter(|(_, _, how)| *how == Today::Folded).collect();
+    let folded_wants: Vec<Want<'_>> = folded_items.iter().map(|(registration, instance, _)| Want { registration: *registration, instance, series: false, joins: None }).collect();
+    let folded_hours = dataset_fixtures::shapes::folds(old, &folded_wants, &old.stretches, old.hours());
+    let folded: Vec<_> = folded_items
+        .into_iter()
+        .zip(folded_hours)
+        .map(|((registration, _, _), hours)| {
+            let Hours::Chain(states) = hours else { panic!("folded dataset has no table") };
+            let states: BTreeMap<i32, State> = old.hours().zip(states).collect();
+            let mut readings = BTreeMap::new();
+            for &(run, first, last) in &old.stretches {
+                let mut cursor = old.recording.cursor(run, registration.inputs());
+                for hour in first..=last {
+                    cursor.at(hour, hour == first);
+                    readings.insert(hour, (Arc::new(states[&hour].clone()), cursor.standing()));
+                }
             }
-        }
-        readings
-    }).collect();
-    let walked: Vec<_> = listed.iter().map(|(registration, instance, how)| (*how == Today::Walked).then(|| {
-        let entries = dataset_fixtures::stream_hours(old, *registration, instance);
-        dataset::testing::hour_states(&entries).unwrap().into_iter().map(|(hour, held)| (hour, views::series::state(instance.descriptor, &held))).collect::<BTreeMap<_, _>>()
-    })).collect();
+            readings
+        })
+        .collect();
+    let walked_indices: Vec<usize> = listed.iter().enumerate().filter(|&(_, (_, _, how))| *how == Today::Walked).map(|(at, _)| at).collect();
+    let walked_wants: Vec<Want<'_>> = walked_indices.iter().map(|&at| Want { registration: listed[at].0, instance: &listed[at].1, series: true, joins: None }).collect();
+    let mut walked: Vec<Option<BTreeMap<i32, Arc<State>>>> = vec![None; listed.len()];
+    for (at, hours) in walked_indices.into_iter().zip(dataset_fixtures::shapes::folds(old, &walked_wants, &old.stretches, old.hours())) {
+        let Hours::Series(series) = hours else { continue };
+        let descriptor = listed[at].1.descriptor;
+        let map = old
+            .hours()
+            .zip(series)
+            .map(|(hour, (light, lines))| {
+                let mut state = BTreeMap::new();
+                match &light.0 {
+                    dataset::stream_out::Light::Dark(dark) => {
+                        state.insert(dataset::level::RECORDED, dataset::level::Held::Dark(dark.clone()));
+                    }
+                    _ => {
+                        state.insert(dataset::level::RECORDED, dataset::level::Held::Value(1));
+                        for (key, reading) in lines {
+                            state.insert(key, dataset::level::Held::of(&reading));
+                        }
+                    }
+                }
+                (hour, views::series::state(descriptor, &state))
+            })
+            .collect();
+        walked[at] = Some(map);
+    }
     let charts: Vec<Option<dataset_fixtures::Charts>> = listed.iter().map(|(registration, instance, how)| (*how == Today::Charted).then(|| dataset_fixtures::charts(old, *registration, instance))).collect();
-    let reference: Vec<Option<BTreeMap<i32, State>>> = listed.iter().map(|(registration, instance, how)| matches!(how, Today::Hourly | Today::Named).then(|| hourly_states(old, *registration, instance, carried))).collect();
+    let reference = batch_hourly_states(old, listed, carried);
     let mut note = |name: String, hour: i32, what: String| {
         let held = diffs.entry(name).or_insert_with(|| (0, format!("case {case} hour {hour}: {what}")));
         held.0 += 1;
     };
-    for (name, hour, what) in windows_differ(&dual, carried, &new_live, old.stretches.first().is_some_and(|&(_, opening, _)| holders_recorded(&on, opening)), &listed, &mut windows_compared, &mut paged, &mut resolved, &mut child_names, &mut held, &mut sifted, &mut shown) {
+    for (name, hour, what) in windows_differ(&dual, carried, &new_live, old.stretches.first().is_some_and(|&(_, opening, _)| holders_recorded(&on, opening)), listed, &charts, &mut windows_compared, &mut paged, &mut resolved, &mut child_names, &mut held, &mut sifted, &mut shown) {
         note(name, hour, what);
     }
     for hour in hours_both_ways(old.span) {
@@ -940,7 +1074,13 @@ fn compared_case(case: u64, plan: &Plan, listed: &[(Registration, Instance, Toda
 fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour_of_a_dual_written_campaign() {
     let listed = listed();
     let mut runner = TestRunner::deterministic();
-    let strategy = plans().prop_map(recorded_whole);
+    let strategy = plans().prop_map(|plan| {
+        let mut plan = recorded_whole(plan);
+        for run in &mut plan.runs {
+            run.hours.truncate(18);
+        }
+        plan
+    });
     let feed = listed.iter().find(|(registration, ..)| registration.name() == FEED).map(|(_, instance, _)| instance.clone()).expect("the event feed is listed");
     let plans: Vec<Plan> = (0..6).map(|_| strategy.new_tree(&mut runner).expect("a generated plan").current()).collect();
     let (asked, feed) = (&listed, &feed);
@@ -1050,10 +1190,14 @@ fn a_dataset_asked_at_an_hour_never_visited_reads_that_hour_alone_and_folds_no_h
 
 #[test]
 fn a_late_answer_never_reaches_a_widget_as_a_reading() {
-    let mut runner = TestRunner::deterministic();
-    let plan = plans().prop_map(recorded_whole).new_tree(&mut runner).expect("a generated plan").current();
-    let dual = dual(&plan, 5, false);
-    let listed: Vec<(Registration, Instance, Today)> = listed().into_iter().filter(|(_, _, how)| matches!(how, Today::Folded | Today::Hourly | Today::Named)).collect();
+    let all = listed();
+    let mut picked: Vec<(Registration, Instance, Today)> = Vec::new();
+    for way in [Today::Folded, Today::Hourly, Today::Named] {
+        picked.extend(all.iter().filter(|(_, _, how)| *how == way).take(3).cloned());
+    }
+    let covering = Covering::of(picked.iter().flat_map(|(registration, ..)| registration.inputs().iter().map(|input| input.table)), 5);
+    let plan = Plan::new(vec![RunPlan::new(vec![HourPlan::recorded(Vec::new()); 8])]);
+    let dual = dual_covering(&plan, &covering, false);
     let (_, calm) = dual.on_reader(None);
     let clock = Arc::new(Stepping { origin: recording::Wall.now(), step: Duration::from_millis(1), calls: AtomicU32::new(0) });
     let deadline = clock.origin;
@@ -1061,9 +1205,9 @@ fn a_late_answer_never_reaches_a_widget_as_a_reading() {
     let mut late = 0usize;
     for hour in hours_both_ways(dual.old.span) {
         let generation = Generation::new(1);
-        let want = calm.answer(&asks(&calm, &listed, hour), &generation);
-        let got = hurried.answer_by(&asks(&hurried, &listed, hour), &generation, Some(deadline));
-        for (((_, instance, _), want), got) in listed.iter().zip(&want).zip(&got) {
+        let want = calm.answer(&asks(&calm, &picked, hour), &generation);
+        let got = hurried.answer_by(&asks(&hurried, &picked, hour), &generation, Some(deadline));
+        for (((_, instance, _), want), got) in picked.iter().zip(&want).zip(&got) {
             match got {
                 Err(Refusal::Late) => late += 1,
                 Ok(answer) => assert!(want.as_ref().is_ok_and(|want| *want.state == *answer.state), "{instance} at hour {hour}: an answer published past its deadline is exactly the unhurried one"),

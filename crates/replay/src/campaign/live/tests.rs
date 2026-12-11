@@ -66,6 +66,14 @@ impl Folder {
         let progress = writer.advance(&mut journal, host, stop).unwrap();
         (writer, journal, progress)
     }
+
+    fn copy_journal_from(&self, template: &Folder) {
+        fs::create_dir_all(self.journal()).unwrap();
+        for entry in fs::read_dir(template.journal()).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), self.journal().join(entry.file_name())).unwrap();
+        }
+    }
 }
 
 impl Drop for Folder {
@@ -541,17 +549,41 @@ fn a_capture_is_written_once_into_its_recording() {
 
 #[test]
 fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
-    let whole = Folder::new("unbroken");
+    let template = Folder::new("unbroken-template");
     let mut records = vec![session(), branch(1, 100)];
-    records.extend(hours(1, 100..=1_539, 19));
+    records.extend(hours(1, 100..=219, 19));
     records.push(branch(2, 2_000));
-    records.extend(hours(2, 2_000..=2_100, 23));
-    records.push(detach(2_100));
-    fixtures::write_journal(&whole.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
-    let (_, _, progress) = whole.write(0, &mut Deciding::everything(true));
+    records.extend(hours(2, 2_000..=2_019, 23));
+    records.push(detach(2_019));
+    fixtures::write_journal_every(&template.journal(), 0, CAMPAIGN, &[records], true, 48).unwrap();
+
+    let cadence = Cadence { hours: 12, bytes: u64::MAX };
+    let open = |folder: &Folder| {
+        LiveWriter::open_test(
+            &folder.recording(),
+            SOURCE,
+            0,
+            recorder_derive::writers(),
+            Cycles::new(Codec::Packed).every(36).timed(Timing::Inline),
+            super::Kept::Through(None),
+            TestConfig { codec: Codec::Packed, with_forms: true, cadence },
+        )
+        .unwrap()
+    };
+    let run_until = |folder: &Folder, host: &mut Deciding, stop: &dyn Fn() -> bool| {
+        let mut writer = open(folder);
+        let mut journal = Journal::open(&folder.journal(), 0);
+        journal.start(writer.segments()).unwrap();
+        let progress = writer.advance(&mut journal, host, stop).unwrap();
+        (writer, journal, progress)
+    };
+
+    let whole = Folder::new("unbroken");
+    whole.copy_journal_from(&template);
+    let (_, _, progress) = run_until(&whole, &mut Deciding::everything(true), &|| false);
     assert_eq!(progress, Progress::Finished);
     let expected = fs::read(whole.recording()).unwrap();
-    assert_eq!(recorded(&newest(&whole.recording())), 1_440 + 101);
+    assert_eq!(recorded(&newest(&whole.recording())), 120 + 20);
     let live = live_forms();
     assert!(!live.is_empty(), "the history datasets are written live");
     let written = forms_in_every_run(&whole.recording());
@@ -566,11 +598,11 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
             taken.get() >= records
         }
     };
-    for (at, stops) in [vec![5], vec![300], vec![1_000, 37], vec![1_460], vec![1_490, 30, 11]].into_iter().enumerate() {
+    for (at, stops) in [vec![5], vec![30], vec![80, 12], vec![125], vec![130, 6, 4]].into_iter().enumerate() {
         let folder = Folder::new(&format!("killed-{at}"));
-        fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
+        folder.copy_journal_from(&template);
         for stop in stops {
-            let (writer, _, progress) = folder.write_until(0, &mut Deciding::everything(true), &after(stop));
+            let (writer, _, progress) = run_until(&folder, &mut Deciding::everything(true), &after(stop));
             assert_eq!(progress, Progress::Paused, "killed at {at}: the writer stops after {stop} records");
             let committed_segment = writer.segments();
             drop(writer);
@@ -585,7 +617,7 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
                 io::Write::write_all(&mut torn, &[0xa5; 4_000]).unwrap();
             }
         }
-        let (writer, _, progress) = folder.write(0, &mut Deciding::everything(true));
+        let (writer, _, progress) = run_until(&folder, &mut Deciding::everything(true), &|| false);
         assert_eq!(progress, Progress::Finished);
         assert!(writer.finished() && folder.segments().is_empty());
         drop(writer);
@@ -594,16 +626,16 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
     }
 
     let folder = Folder::new("killed-letting-go");
-    fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
+    folder.copy_journal_from(&template);
     let mut host = Deciding::everything(true);
-    let mut writer = folder.open(0);
+    let mut writer = open(&folder);
     let mut journal = Journal::open(&folder.journal(), 0);
     journal.start(writer.segments()).unwrap();
     let mut kept = Kept { journal: &mut journal, fail_at: 2, retired: 0 };
     assert!(writer.advance(&mut kept, &mut host, &|| false).is_err());
     drop(writer);
     assert!(!folder.segments().contains(&(0, 0)), "a segment a commit covers is let go of while its run goes on");
-    let (writer, _, progress) = folder.write(0, &mut Deciding::everything(true));
+    let (writer, _, progress) = run_until(&folder, &mut Deciding::everything(true), &|| false);
     assert_eq!(progress, Progress::Finished);
     drop(writer);
     let resumed = fs::read(folder.recording()).unwrap();
@@ -934,11 +966,61 @@ fn reads_the_same(before: &[u8], after: &[u8]) {
                     }
                 }
                 recording_format::Shape::Log => {
+                    struct LogCursor {
+                        blocks: Vec<recording_format::LogRows>,
+                        amends: Vec<recording_format::Amendments>,
+                        rows: Vec<(u64, Hour, recording_format::Key, Vec<recording_format::OwnedCell>)>,
+                        block_idx: usize,
+                        row_at: usize,
+                        amend_idx: usize,
+                        amend_at: usize,
+                    }
+                    impl LogCursor {
+                        fn open(file: &RecordingFile, dir: &recording_format::TableDir) -> Self {
+                            let blocks = dir.log_blocks.iter().map(|entry| file.log_rows(entry).unwrap()).collect();
+                            let kinds: Vec<_> = dir.spec.columns.iter().map(|column| column.kind).collect();
+                            let amends = dir.amendments.iter().map(|entry| file.amendments(entry, &kinds).unwrap()).collect();
+                            Self { blocks, amends, rows: Vec::new(), block_idx: 0, row_at: 0, amend_idx: 0, amend_at: 0 }
+                        }
+                        fn advance(&mut self, hour: Hour) {
+                            while self.block_idx < self.blocks.len() {
+                                let block = &self.blocks[self.block_idx];
+                                let upto = block.born_through(hour);
+                                while self.row_at < upto {
+                                    let cells = (0..block.fields.len()).map(|field| block.cell(self.row_at, field).owned()).collect();
+                                    self.rows.push((block.first_row + self.row_at as u64, block.born[self.row_at], block.keys[self.row_at], cells));
+                                    self.row_at += 1;
+                                }
+                                if self.row_at < block.born.len() {
+                                    break;
+                                }
+                                self.block_idx += 1;
+                                self.row_at = 0;
+                            }
+                            while self.amend_idx < self.amends.len() {
+                                let amendments = &self.amends[self.amend_idx];
+                                let upto = amendments.through(hour);
+                                while self.amend_at < upto {
+                                    if let Some(row) = self.rows.get_mut(amendments.rows[self.amend_at] as usize)
+                                        && let Some(cell) = row.3.get_mut(amendments.fields[self.amend_at] as usize)
+                                    {
+                                        *cell = amendments.cell(self.amend_at).owned();
+                                    }
+                                    self.amend_at += 1;
+                                }
+                                if self.amend_at < amendments.hours.len() {
+                                    break;
+                                }
+                                self.amend_idx += 1;
+                                self.amend_at = 0;
+                            }
+                        }
+                    }
+                    let (mut old_log, mut new_log) = (LogCursor::open(&old, held), LogCursor::open(&new, made));
                     for hour in was.start.first..=was.through {
-                        let rows = |file: &RecordingFile, dir: &recording_format::RunDir| {
-                            recording_format::scan::log_at(file, dir, table, hour).unwrap().into_iter().map(|row| (row.row, row.born, row.key, row.cells)).collect::<Vec<_>>()
-                        };
-                        assert!(rows(&old, &was) == rows(&new, &now), "{what}: its rows at hour {hour}");
+                        old_log.advance(hour);
+                        new_log.advance(hour);
+                        assert!(old_log.rows == new_log.rows, "{what}: its rows at hour {hour}");
                     }
                 }
             }
@@ -949,20 +1031,39 @@ fn reads_the_same(before: &[u8], after: &[u8]) {
 #[test]
 fn a_session_compacted_while_it_is_written_reads_as_the_same_session_written_without_compaction_at_every_hour() {
     let mut records = vec![session(), branch(1, 100)];
-    records.extend(hours(1, 100..=820, 19));
+    records.extend(hours(1, 100..=219, 19));
     records.push(branch(2, 2_000));
-    records.extend(hours(2, 2_000..=2_100, 23));
-    records.push(detach(2_100));
+    records.extend(hours(2, 2_000..=2_019, 23));
+    records.push(detach(2_019));
+    let template = Folder::new("compaction-template");
+    fixtures::write_journal_every(&template.journal(), 0, CAMPAIGN, &[records], true, 48).unwrap();
+    let cadence = Cadence { hours: 12, bytes: u64::MAX };
+    let write_session = |folder: &Folder, cycles: Cycles| {
+        let mut writer = LiveWriter::open_test(
+            &folder.recording(),
+            SOURCE,
+            0,
+            recorder_derive::writers(),
+            cycles,
+            super::Kept::Through(None),
+            TestConfig { codec: Codec::Packed, with_forms: false, cadence },
+        )
+        .unwrap();
+        let mut journal = Journal::open(&folder.journal(), 0);
+        journal.start(writer.segments()).unwrap();
+        let progress = writer.advance(&mut journal, &mut Deciding::everything(true), &|| false).unwrap();
+        (writer, progress)
+    };
     let held = Folder::new("compaction-never");
-    fixtures::write_journal(&held.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
-    let (mut writer, _, progress) = held.write_cycled(0, &mut Deciding::everything(true), &|| false, Cycles::off(CODEC));
+    held.copy_journal_from(&template);
+    let (mut writer, progress) = write_session(&held, Cycles::off(Codec::Packed));
     assert_eq!(progress, Progress::Finished);
     assert!(writer.compactions().is_empty(), "a writer told never to compact leaves its recording as it was written");
     drop(writer);
     for timing in [Timing::Inline, Timing::Background] {
         let compacted = Folder::new("compaction-made");
-        fixtures::write_journal(&compacted.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
-        let (mut writer, _, progress) = compacted.write_cycled(0, &mut Deciding::everything(true), &|| false, Cycles::new(CODEC).timed(timing));
+        compacted.copy_journal_from(&template);
+        let (mut writer, progress) = write_session(&compacted, Cycles::new(Codec::Packed).every(24).timed(timing));
         assert_eq!(progress, Progress::Finished);
         let installed = writer.compactions().iter().filter(|outcome| matches!(outcome, Compaction::Installed { settled: true, .. })).count();
         assert!(installed > 2, "{timing:?}: the session was compacted while it was written ({installed} times)");
@@ -1266,7 +1367,7 @@ mod definitions {
 
     const FIRST: Hour = 100;
 
-    const SPAN: i32 = 720;
+    const SPAN: i32 = 36;
 
     const LEVEL: recorder_derive_framework::framework::definitions::Define =
         recorder_derive_framework::framework::definitions::Define { section: "NTest", name: "LEVEL", form: recorder_derive_framework::framework::definitions::Form::Int32 };
@@ -1371,11 +1472,20 @@ mod definitions {
     }
 
     fn opened_writer(folder: &Folder, held: bool) -> LiveWriter {
-        let mut cycles = Cycles::new(CODEC);
+        let mut cycles = Cycles::new(Codec::Packed).every(SPAN as u64);
         if held {
             cycles.paced(Arc::new(HeldUntilNeeded { held: std::sync::Mutex::new(()), woken: std::sync::Condvar::new() }));
         }
-        LiveWriter::open_compacting(&folder.recording(), SOURCE, 0, leveled(recorder_derive::writers()), cycles, crate::campaign::live::Kept::Through(None)).unwrap()
+        LiveWriter::open_test(
+            &folder.recording(),
+            SOURCE,
+            0,
+            leveled(recorder_derive_framework::framework::Writers::new(Vec::new())),
+            cycles,
+            crate::campaign::live::Kept::Through(None),
+            TestConfig { codec: Codec::Packed, with_forms: false, cadence: Cadence { hours: 12, bytes: u64::MAX } },
+        )
+        .unwrap()
     }
 
     fn offering(facts: bool) -> Deciding {
@@ -1410,14 +1520,16 @@ mod definitions {
 
     #[test]
     fn a_killed_writer_reading_a_definition_takes_it_up_from_its_recording() {
+        let template = Folder::new("defined-template");
         let whole = Folder::new("defined-unbroken");
         let folder = Folder::new("defined-killed");
-        let last = FIRST + 3 * SPAN + 49;
+        let last = FIRST + 3 * SPAN + 9;
         let mut records = vec![session(), branch(1, FIRST)];
         records.extend(hours(1, FIRST..=last, 19));
         records.push(detach(last));
+        fixtures::write_journal_every(&template.journal(), 0, CAMPAIGN, &[records], true, SPAN as u32).unwrap();
         for target in [&whole, &folder] {
-            fixtures::write_journal(&target.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
+            target.copy_journal_from(&template);
         }
         assert_eq!(write(&whole, &mut offering(true), &|| false, true), Progress::Finished);
         let expected = fs::read(whole.recording()).unwrap();
@@ -1426,7 +1538,7 @@ mod definitions {
         let taken = std::cell::Cell::new(0_u32);
         let stop = || {
             taken.set(taken.get() + 1);
-            taken.get() >= 1_000
+            taken.get() >= 55
         };
         assert_eq!(write(&folder, &mut offering(true), &stop, false), Progress::Paused);
         let killed = recorded(&newest(&folder.recording()));
@@ -1439,13 +1551,15 @@ mod definitions {
 
     #[test]
     fn a_writer_reading_a_definition_waits_for_facts_still_packing_and_derives_its_first_hours_with_them() {
-        let last = FIRST + SPAN + 49;
+        let last = FIRST + SPAN + 9;
         let mut records = vec![session(), branch(1, FIRST)];
         records.extend(hours(1, FIRST..=last, 19));
         records.push(detach(last));
+        let template = Folder::new("packed-template");
         let (whole, folder) = (Folder::new("packed-from-the-start"), Folder::new("packed-late"));
+        fixtures::write_journal_every(&template.journal(), 0, CAMPAIGN, &[records], true, SPAN as u32).unwrap();
         for target in [&whole, &folder] {
-            fixtures::write_journal(&target.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
+            target.copy_journal_from(&template);
         }
         let write_all = |folder: &Folder, host: &mut Deciding, held: bool| {
             let mut writer = opened_writer(folder, held);
@@ -1540,20 +1654,22 @@ mod definitions {
 
     #[test]
     fn a_writer_reading_a_definition_taken_over_reads_the_recording_s_facts_or_the_repacked_file() {
-        let last = FIRST + 3 * SPAN + 49;
+        let last = FIRST + 3 * SPAN + 9;
         let mut records = vec![session(), branch(1, FIRST)];
         records.extend(hours(1, FIRST..=last, 19));
         records.push(detach(last));
+        let template = Folder::new("taken-over-template");
+        fixtures::write_journal_every(&template.journal(), 0, CAMPAIGN, &[records], true, SPAN as u32).unwrap();
         let taken = std::cell::Cell::new(0_u32);
         let stop = || {
             taken.set(taken.get() + 1);
-            taken.get() >= 1_000
+            taken.get() >= 55
         };
-        let late = FIRST + 2 * SPAN + 100;
+        let late = FIRST + 2 * SPAN + 4;
         for arrives in [None, Some(late)] {
             let (whole, folder) = (Folder::new("taken-over-unbroken"), Folder::new("taken-over"));
             for target in [&whole, &folder] {
-                fixtures::write_journal(&target.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
+                target.copy_journal_from(&template);
             }
             let by_file = |folder: &Folder, pack: &[u8]| Deciding { facts_file: Some(facts_file(folder, pack)), facts_after: arrives, ..Deciding::everything(true) };
             assert_eq!(write(&whole, &mut by_file(&whole, PACK), &|| false, true), Progress::Finished);

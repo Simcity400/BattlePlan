@@ -38,6 +38,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
@@ -86,13 +87,21 @@ jobs:
     needs: changes
     if: needs.changes.outputs.any == 'true'
     name: ${{ matrix.name }}
-    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","windows":"windows-latest","rust":"windows-latest","rust-linux":"ubuntu-24.04"}')[matrix.group] }}
-    timeout-minutes: ${{ fromJSON('{"linux":30,"windows":60,"rust":90,"rust-linux":90}')[matrix.group] }}
+    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","windows":"windows-latest","rust":"windows-latest","rust-linux":"ubuntu-24.04","rust-linux-build":"ubuntu-24.04"}')[matrix.group] }}
+    timeout-minutes: ${{ fromJSON('{"linux":30,"windows":60,"rust":90,"rust-linux":90,"rust-linux-build":90}')[matrix.group] }}
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.matrix) }}
     steps:
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", $env:RUNNER_TEMP
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -108,9 +117,16 @@ jobs:
           python-version: '3.11'
       - if: matrix.needs_python
         run: 'python -m pip install --only-binary=:all: -r tools/python-requirements.txt'
-      - if: matrix.needs_apt
-        run: tools/linux-setup.sh --packages
-      - if: matrix.needs_rust || matrix.needs_toolchain
+      - if: matrix.needs_apt || matrix.needs_apt_build
+        shell: bash
+        env:
+          SETUP_FLAG: ${{ matrix.needs_apt && '--packages' || '--build' }}
+        run: |
+          rustup toolchain install &
+          pid_rust=$!
+          tools/linux-setup.sh "$SETUP_FLAG"
+          wait "$pid_rust"
+      - if: (matrix.needs_rust || matrix.needs_toolchain) && !(matrix.needs_apt || matrix.needs_apt_build)
         run: rustup toolchain install
       - if: matrix.needs_rust
         uses: actions/cache/restore@v6
@@ -126,7 +142,7 @@ jobs:
             rust-${{ matrix.cache }}-
       - if: matrix.needs_rust
         run: python tools/ci.py times --target target
-      - if: matrix.needs_rust
+      - if: matrix.needs_nextest
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest

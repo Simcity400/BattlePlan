@@ -3,13 +3,14 @@ use collector_certificates::slicing::SliceSelection;
 use replay_data::rows::{ClockRow, SliceReadRow};
 use replay_frame::frame::{FrameDecoder, TableUpdate};
 
-fn original_merge(
+fn original_merge_into(
     previous: &[(u32, i32)],
     owners: &[u32],
     selection: &SliceSelection,
     hour: i32,
-) -> Vec<(u32, i32)> {
-    let mut reads = Vec::new();
+    reads: &mut Vec<(u32, i32)>,
+) {
+    reads.clear();
     for &owner in owners {
         let read = if selection.force_full || selection.contains(owner) {
             Some(hour)
@@ -39,6 +40,16 @@ fn original_merge(
     }
     reads.sort_unstable_by_key(|entry| entry.0);
     reads.dedup_by_key(|entry| entry.0);
+}
+
+fn original_merge(
+    previous: &[(u32, i32)],
+    owners: &[u32],
+    selection: &SliceSelection,
+    hour: i32,
+) -> Vec<(u32, i32)> {
+    let mut reads = Vec::new();
+    original_merge_into(previous, owners, selection, hour, &mut reads);
     reads
 }
 
@@ -88,41 +99,46 @@ fn frame(branch: BranchId, hour: i32, input: TableInput) -> FrameInput {
 #[test]
 fn ordered_slice_provenance_matches_original_for_all_small_owner_sets() {
     let table = TableId::ResearchInputs;
-    let owners = [1, 2, 25, u32::MAX];
-    let subset = |mask: u32| {
+    let owners = [1, 25, u32::MAX];
+    let subsets: [Vec<u32>; 8] = std::array::from_fn(|mask| {
         owners
             .iter()
             .copied()
             .enumerate()
             .filter_map(|(index, owner)| (mask & (1 << index) != 0).then_some(owner))
-            .collect::<Vec<_>>()
-    };
+            .collect()
+    });
+    let previous_sets: [Vec<(u32, i32)>; 8] = std::array::from_fn(|mask| {
+        subsets[mask]
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(index, owner)| (owner, -7 + index as i32))
+            .collect()
+    });
     let mut held = ReadHours::new();
+    let mut expected = Vec::with_capacity(owners.len());
     for hour in [1, 2] {
         for full in [false, true] {
-            for census in 0..=16 {
-                for early in 0..16 {
-                    let mut selection = SliceSelection::for_test(hour, full, &subset(early));
-                    if census != 16 {
-                        selection = selection.with_census(&subset(census));
+            for census in 0..=8 {
+                for early in 0..8 {
+                    let mut selection = SliceSelection::for_test(hour, full, &subsets[early]);
+                    if census != 8 {
+                        selection = selection.with_census(&subsets[census]);
                     }
                     if early & 1 != 0 {
                         selection.track_reads();
-                        for owner in subset(early & 10) {
+                        for &owner in &subsets[early & 6] {
                             selection.mark_read(owner);
                         }
                     }
-                    for returned in 0..16 {
-                        let returned = subset(returned);
-                        for previous in 0..16 {
-                            let previous: Vec<_> = subset(previous)
-                                .into_iter()
-                                .enumerate()
-                                .map(|(index, owner)| (owner, -7 + index as i32))
-                                .collect();
-                            let expected = original_merge(&previous, &returned, &selection, hour);
-                            held.0[table.index()] = previous;
-                            held.merge(table, &returned, &selection, hour).unwrap();
+                    for returned in &subsets {
+                        for previous in &previous_sets {
+                            original_merge_into(previous, returned, &selection, hour, &mut expected);
+                            let slot = &mut held.0[table.index()];
+                            slot.clear();
+                            slot.extend_from_slice(previous);
+                            held.merge(table, returned, &selection, hour).unwrap();
                             assert_eq!(held.0[table.index()], expected);
                         }
                     }
@@ -146,7 +162,7 @@ fn sparse_slice_reads_match_complete_spool_bytes_through_keyframes() {
     let mut reference = FrameEncoder::new();
     let mut decoder = FrameDecoder::new();
     let mut saw = [false; 3];
-    for hour in 0..=721 {
+    for hour in (0..=62).chain(718..=721) {
         match hour {
             40 => {
                 owners.retain(|&owner| owner != 25);

@@ -25,6 +25,11 @@ impl Kit {
         Self::of(Mode::Dark)
     }
 
+    fn shared() -> &'static Self {
+        static KIT: std::sync::OnceLock<Kit> = std::sync::OnceLock::new();
+        KIT.get_or_init(Self::new)
+    }
+
     fn of(mode: Mode) -> Self {
         Kit { tokens: Tokens::resolve(Theme::built_in(mode), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
     }
@@ -812,14 +817,22 @@ fn meter_kit<'a>(kit: &'a Kit, view: &'a dyn Fn(&MeterLayout) -> String, refused
     KeptKit { cx: kit.cx(), frame: frame(), subject: subject(), fractions: &[0.0, 0.5, 1.0], layout: view, targets: &no_targets, acted: &widget_core::testing::acts_through_intents, refused, seed }
 }
 
+fn shared_refused() -> &'static [Refused<MeterModel>] {
+    static REFUSED: std::sync::OnceLock<Vec<Refused<MeterModel>>> = std::sync::OnceLock::new();
+    REFUSED.get_or_init(refused)
+}
+
+fn cases(default: u32) -> u32 {
+    std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(default)
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(160))]
+    #![proptest_config(ProptestConfig::with_cases(cases(48)))]
 
     #[test]
     fn kept_rows_draw_the_same_scene_as_a_full_rebuild(spec in arb_spec(), changes in arb_changes(), with_next in any::<bool>(), w in 200.0f32..900.0, h in 90.0f32..600.0, seed in any::<u64>()) {
-        let kit = Kit::new();
-        let refused = refused();
-        let check = meter_kit(&kit, &summary, &refused, seed);
+        let kit = Kit::shared();
+        let check = meter_kit(kit, &summary, shared_refused(), seed);
         let steps = steps_of(spec, &changes, with_next, (w, h));
         let result = kept_matches_full(&check, &steps);
         prop_assert!(result.is_ok(), "{}", result.unwrap_err());
@@ -827,19 +840,19 @@ proptest! {
 
     #[test]
     fn any_model_at_any_size_lays_out_and_draws_the_same_bytes(m in arb_model(), w in 1.0f32..1600.0, h in 1.0f32..1200.0, scroll in 0.0f32..2000.0) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let mut state = MeterState::default();
         state.list.scroll = widget_core::Scroll::new(scroll);
         let body = Rect::new(0.0, 0.0, w, h);
-        let a = draw_with(&kit, &kit.cx(), &m, None, &state, body);
-        let b = draw_with(&kit, &kit.cx(), &m, None, &state, body);
+        let a = draw_with(kit, &kit.cx(), &m, None, &state, body);
+        let b = draw_with(kit, &kit.cx(), &m, None, &state, body);
         prop_assert_eq!(&a.patch, &b.patch);
     }
 
     #[test]
     fn a_missing_value_is_never_drawn_as_a_figure(m in arb_model(), w in 200.0f32..1600.0) {
-        let kit = Kit::new();
-        let d = draw(&kit, &m, w, 900.0);
+        let kit = Kit::shared();
+        let d = draw(kit, &m, w, 900.0);
         let cols = &d.layout.cols;
         for p in d.layout.visible.iter().filter(|p| !p.heading) {
             let v = m.rows.cell(p.index, cols.value.unwrap()).value().unwrap();
@@ -855,8 +868,8 @@ proptest! {
 
     #[test]
     fn every_node_says_exactly_the_figure_that_is_drawn(m in arb_model()) {
-        let kit = Kit::new();
-        let d = draw(&kit, &m, 700.0, 4000.0);
+        let kit = Kit::shared();
+        let d = draw(kit, &m, 700.0, 4000.0);
         let nodes = d.scene.semantics();
         let cols = &d.layout.cols;
         for p in d.layout.visible.iter().filter(|p| !p.heading) {

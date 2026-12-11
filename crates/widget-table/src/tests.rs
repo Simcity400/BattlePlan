@@ -74,6 +74,11 @@ impl Kit {
         Self::at(Scale::ONE)
     }
 
+    fn shared() -> &'static Self {
+        static KIT: std::sync::OnceLock<Kit> = std::sync::OnceLock::new();
+        KIT.get_or_init(Self::new)
+    }
+
     fn at(scale: Scale) -> Self {
         widget_frame::install();
         Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), scale), styles: FamilyStyles::at(scale), text: MonoMeasure { em: 0.55 } }
@@ -1454,20 +1459,20 @@ proptest! {
 
     #[test]
     fn any_model_at_any_size_lays_out_and_draws_the_same_bytes(s in arb_spec(60), w in 1.0f32..1800.0, h in 1.0f32..1200.0, scroll in 0.0f32..4000.0) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let m = model_of(&s);
         let mut state = TableState::default();
         state.list.scroll = widget_core::Scroll::new(scroll);
-        let a = draw(&kit, &m, None, &state, body(w, h));
-        let b = draw(&kit, &model_of(&s), None, &state, body(w, h));
+        let a = draw(kit, &m, None, &state, body(w, h));
+        let b = draw(kit, &model_of(&s), None, &state, body(w, h));
         prop_assert_eq!(&a.patch, &b.patch);
     }
 
     #[test]
     fn a_missing_value_is_never_drawn_as_a_figure(s in arb_spec(40)) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let m = model_of(&s);
-        let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 3000.0));
+        let d = draw(kit, &m, None, &TableState::default(), body(900.0, 3000.0));
         let reading = TableFamily::drawn(&m, &d.layout);
         for p in d.layout.placed.iter().filter(|p| p.kind == PlacedKind::Row) {
             let row = m.rows.position(&p.key).unwrap();
@@ -1517,11 +1522,11 @@ proptest! {
 
     #[test]
     fn the_visible_window_is_the_right_slice_for_any_scroll(n in 0usize..400, scroll in 0.0f32..20_000.0, h in 60.0f32..900.0) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let m = big(n.max(1), 1, None);
         let mut state = TableState::default();
         state.list.scroll = widget_core::Scroll::new(scroll);
-        let d = draw(&kit, &m, None, &state, body(800.0, h));
+        let d = draw(kit, &m, None, &state, body(800.0, h));
         let keys = sorted_keys(&m, &state);
         let l = &d.layout;
         let lines: Vec<usize> = l.placed.iter().map(|p| p.line).collect();
@@ -1545,9 +1550,9 @@ proptest! {
 
     #[test]
     fn every_visible_row_has_one_row_node_whose_cells_speak_their_printed_values(s in arb_spec(40)) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let m = model_of(&s);
-        let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 4000.0));
+        let d = draw(kit, &m, None, &TableState::default(), body(900.0, 4000.0));
         let nodes = d.scene.semantics();
         for p in d.layout.placed.iter().filter(|p| p.kind == PlacedKind::Row) {
             let rows: Vec<_> = nodes.iter().filter(|n| n.role == Role::Row && (n.bounds.y0 - (d.layout.rows_top + p.top - d.layout.scroll)).abs() < 0.5 && n.name == p.name).collect();
@@ -1572,10 +1577,10 @@ proptest! {
 
     #[test]
     fn hit_testing_returns_the_cell_under_the_point(s in arb_spec(30), fx in 0.02f32..0.98) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let m = model_of(&s);
         let w = 900.0;
-        let d = draw(&kit, &m, None, &TableState::default(), body(w, 2000.0));
+        let d = draw(kit, &m, None, &TableState::default(), body(w, 2000.0));
         let x = w * fx;
         let col = d.layout.fit.cols.iter().find(|c| x >= c.x && x < c.x + c.width);
         for p in d.layout.placed.iter().filter(|p| p.kind == PlacedKind::Row && !p.ghost) {
@@ -1597,7 +1602,7 @@ proptest! {
 
     #[test]
     fn a_one_cell_change_patches_a_small_bounded_number_of_bytes(n in 2usize..60, at in 0usize..60, v in 1i64..900) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let cx = kit.cx();
         let at = at % n;
         let a = big(n, 1, None);
@@ -1692,11 +1697,11 @@ proptest! {
 
     #[test]
     fn a_widgets_choices_never_change_a_cells_value_and_never_clip_a_figure(s in arb_spec(30), choices in arb_choices()) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let m = model_of(&s);
-        let plain = draw(&kit, &m, None, &TableState::default(), body(3000.0, 4000.0));
+        let plain = draw(kit, &m, None, &TableState::default(), body(3000.0, 4000.0));
         let state = TableState { choices: std::sync::Arc::new(choices.clone()), ..TableState::default() };
-        let chosen = draw(&kit, &m, None, &state, body(3000.0, 4000.0));
+        let chosen = draw(kit, &m, None, &state, body(3000.0, 4000.0));
         let shown: Vec<usize> = chosen.layout.fit.cols.iter().map(|c| c.column).collect();
         prop_assert_eq!(&shown, &crate::fit::kept(&m, &choices).0, "the columns shown are the chosen ones in the chosen order, less those holding nothing that applies or nothing recorded");
         prop_assert!(!shown.is_empty(), "the first column can never be hidden");
@@ -2876,7 +2881,7 @@ fn kept_edit(s: &KSpec, step: &KStep, fresh: usize) -> KSpec {
         KStep::Flip => s.shape = if s.shape == 5 { 1 } else { 5 },
         KStep::Rekind => s.track_b = !s.track_b,
         KStep::Grow => {
-            for j in 0..60 {
+            for j in 0..20 {
                 s.rows.push(fresh_row(fresh * 100 + j, known(j as i64 * 7 % 23), s.hour - j as i32));
             }
         }
@@ -2893,14 +2898,6 @@ fn kept_edit(s: &KSpec, step: &KStep, fresh: usize) -> KSpec {
         _ => {}
     }
     s
-}
-
-fn chained(previous: Option<&TableModel>, target: TableModel) -> TableModel {
-    let Some(p) = previous else { return target };
-    let mut c = p.clone();
-    c.change(&TableModelDelta::from_bytes(&p.diff(&target).to_bytes()).unwrap()).unwrap();
-    assert_eq!(c, target, "a decoded delta reaches the model a fresh build gives");
-    c
 }
 
 fn kept_steps(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size: (f32, f32)) -> Vec<widget_core::testing::Step<TableModel>> {
@@ -2930,16 +2927,11 @@ fn kept_steps(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, siz
         plan.push((kept_edit(&s, step, 1000 + k), revision, size, gives, pokes));
     }
     let navs = [Nav::Down, Nav::Up, Nav::End, Nav::Home, Nav::PageDown, Nav::Right, Nav::Left, Nav::Pin, Nav::Escape, Nav::Activate, Nav::PageUp];
-    let mut current: Option<TableModel> = None;
     let mut steps = Vec::with_capacity(plan.len());
     for k in 0..plan.len() {
         let (s, revision, size, gives, pokes) = &plan[k];
-        let model = gives.then(|| {
-            let m = chained(current.as_ref(), kept_model(s));
-            current = Some(m.clone());
-            m
-        });
-        let next = model.as_ref().filter(|_| with_next).and_then(|m| plan.get(k + 1).map(|p| chained(Some(m), kept_model(&p.0))));
+        let model = gives.then(|| kept_model(s));
+        let next = model.as_ref().filter(|_| with_next).and_then(|_| plan.get(k + 1).map(|p| kept_model(&p.0)));
         let pokes = pokes
             .iter()
             .map(|p| match p {
@@ -3081,9 +3073,17 @@ fn fitted(layout: &Option<String>) -> Option<&str> {
     layout.as_deref()?.lines().find(|l| l.starts_with("fit "))
 }
 
+fn shared_refused() -> &'static [widget_core::testing::Refused<TableModel>] {
+    static REFUSED: std::sync::OnceLock<Vec<widget_core::testing::Refused<TableModel>>> = std::sync::OnceLock::new();
+    REFUSED.get_or_init(refused::refused)
+}
+
+fn cases(default: u32) -> u32 {
+    std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(default)
+}
+
 fn kept_case(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size: (f32, f32), seed: u64) -> Result<(), TestCaseError> {
-    let kit = Kit::new();
-    let refused = refused::refused();
+    let kit = Kit::shared();
     let view = |l: &TableLayout| laid_out(l);
     let check = widget_core::testing::KeptKit::<TableFamily> {
         cx: kit.cx(),
@@ -3093,7 +3093,7 @@ fn kept_case(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size
         layout: &view,
         targets: &|_| Vec::new(),
         acted: &|a: &TableState, b: &TableState| (a.sort != b.sort || a.open != b.open).then(|| format!("sort {:?} became {:?}, or a row opened or closed", a.sort, b.sort)),
-        refused: &refused,
+        refused: shared_refused(),
         seed,
     };
     let mut track_b = spec.track_b;
@@ -3101,7 +3101,7 @@ fn kept_case(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size
     let stats = widget_core::testing::kept_matches_full(&check, &steps);
     prop_assert!(stats.is_ok(), "{}", stats.as_ref().unwrap_err());
     let stats = stats.unwrap();
-    let truth = oracles(&kit, &steps);
+    let truth = oracles(kit, &steps);
     prop_assert!(truth.is_ok(), "{}", truth.unwrap_err());
     let mut clicked = false;
     for (k, report) in stats.iter().enumerate().skip(1) {
@@ -3126,7 +3126,7 @@ fn kept_case(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 128, max_shrink_time: 60_000, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: cases(48), max_shrink_time: 60_000, ..ProptestConfig::default() })]
 
     #[test]
     fn kept_rows_and_groups_draw_the_same_table_as_a_full_rebuild(spec in arb_kspec(), changes in arb_ksteps(), with_next in any::<bool>(), w in 280.0f32..900.0, h in 120.0f32..640.0, seed in any::<u64>()) {

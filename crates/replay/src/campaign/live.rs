@@ -493,7 +493,18 @@ pub struct LiveWriter {
     parallel_compression: bool,
     cadence: Cadence,
     #[cfg(test)]
+    codec: Codec,
+    #[cfg(test)]
+    with_forms: bool,
+    #[cfg(test)]
     watch: Watch,
+}
+
+#[cfg(test)]
+struct TestConfig {
+    codec: Codec,
+    with_forms: bool,
+    cadence: Cadence,
 }
 
 impl LiveWriter {
@@ -502,6 +513,47 @@ impl LiveWriter {
     }
 
     pub fn open_compacting(path: &Path, source: &str, capture: u32, writers: Writers, cycles: Cycles, kept: Kept) -> io::Result<Self> {
+        Self::open_configured(
+            path,
+            source,
+            capture,
+            writers,
+            cycles,
+            kept,
+            #[cfg(test)]
+            TestConfig { codec: CODEC, with_forms: true, cadence: Cadence::RECORDING },
+            #[cfg(test)]
+            true,
+        )
+    }
+
+    #[cfg(test)]
+    fn open_test(
+        path: &Path,
+        source: &str,
+        capture: u32,
+        writers: Writers,
+        cycles: Cycles,
+        kept: Kept,
+        config: TestConfig,
+    ) -> io::Result<Self> {
+        Self::open_configured(path, source, capture, writers, cycles, kept, config, false)
+    }
+
+    fn open_configured(
+        path: &Path,
+        source: &str,
+        capture: u32,
+        writers: Writers,
+        cycles: Cycles,
+        kept: Kept,
+        #[cfg(test)] config: TestConfig,
+        #[cfg(test)] parallel_compression: bool,
+    ) -> io::Result<Self> {
+        #[cfg(not(test))]
+        let (cadence, parallel_compression) = (Cadence::RECORDING, true);
+        #[cfg(test)]
+        let TestConfig { codec, with_forms, cadence } = config;
         let kinds = schema()?;
         let columns = kinds.iter().map(Vec::len).collect();
         let derived = writers.tables();
@@ -548,8 +600,12 @@ impl LiveWriter {
             },
             cycles,
             defer_compactions: false,
-            parallel_compression: true,
-            cadence: Cadence::RECORDING,
+            parallel_compression,
+            cadence,
+            #[cfg(test)]
+            codec,
+            #[cfg(test)]
+            with_forms,
             #[cfg(test)]
             watch: Watch::default(),
         };
@@ -656,9 +712,21 @@ impl LiveWriter {
         self.begun.as_ref().map(|(_, session)| session.capture_mode)
     }
 
+    fn make_forms(&self, identity: Option<&Identity>) -> Box<dyn Forms> {
+        #[cfg(test)]
+        if !self.with_forms {
+            return Box::new(NoForms);
+        }
+        forms(self.pack.as_ref(), identity)
+    }
+
     fn settings(&self) -> io::Result<HourSettings> {
         let mut settings = hour_settings(self.capture_mode().ok_or_else(|| invalid("A recording's tables are declared once its session is known"))?);
         settings.cadence = self.cadence;
+        #[cfg(test)]
+        {
+            settings.codec = self.codec;
+        }
         Ok(settings)
     }
 
@@ -728,11 +796,16 @@ impl LiveWriter {
             self.defined = true;
         }
         let under_way = cursor.as_ref().is_some_and(|cursor| !cursor.finished);
-        let settings = match self.known.sessions.last() {
+        let mut settings = match self.known.sessions.last() {
             Some(session) => hour_settings(session.capture_mode),
             None => HourSettings { codec: CODEC, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: Vec::new() },
         };
-        let (mut writer, caller) = HourWriter::resume(self.disk(file)?, &recording, settings, forms(self.pack.as_ref(), self.known.sessions.last().map(|session| &session.identity)))?;
+        settings.cadence = self.cadence;
+        #[cfg(test)]
+        {
+            settings.codec = self.codec;
+        }
+        let (mut writer, caller) = HourWriter::resume(self.disk(file)?, &recording, settings, self.make_forms(self.known.sessions.last().map(|session| &session.identity)))?;
         writer.set_parallel_compression(self.parallel_compression);
         let ResumeState { source, capture, at, saved, identity, campaign: _, records: records_state, run, adapter, writers } = ResumeState::decode(&caller)?;
         let own = source == self.source.as_bytes() && capture == self.capture;
@@ -815,7 +888,7 @@ impl LiveWriter {
                     self.started = Some(entry);
                 }
                 Ok(Rebuilt::Retires(why)) => {
-                    writer.renew_forms(forms(self.pack.as_ref(), self.known.sessions.last().map(|session| &session.identity)))?;
+                    writer.renew_forms(self.make_forms(self.known.sessions.last().map(|session| &session.identity)))?;
                     self.writers.prime(&self.store, entry.branch, through);
                     self.run = Some(Run { branch: entry.branch, epoch: entry.epoch, first_hour: through + 1, hours: 0, skipped: false, started: true });
                     self.started = Some(entry);
@@ -1438,7 +1511,7 @@ impl LiveWriter {
 
     fn file(&mut self) -> io::Result<&mut HourWriter<Disk>> {
         if self.file.is_none() {
-            let forms = forms(self.pack.as_ref(), self.session().ok().map(|session| &session.identity));
+            let forms = self.make_forms(self.session().ok().map(|session| &session.identity));
             let file = open_for_writing(held().create_new(true), &self.path)?;
             let mut writer = HourWriter::create(self.disk(file)?, self.settings()?, forms)?;
             writer.set_parallel_compression(self.parallel_compression);

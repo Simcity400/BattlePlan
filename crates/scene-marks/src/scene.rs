@@ -1343,8 +1343,12 @@ impl Scene {
     }
 
     fn region_bin_bounds(&self, owned: &Owned, region: &Region, fraction: Option<f32>) -> Option<Rect> {
+        let mut last_glyph = None;
         self.records(owned, region)
             .filter_map(|r| {
+                if !keep_glyph(r, &mut last_glyph) {
+                    return None;
+                }
                 let t = self.slot_transform(r.slot);
                 let b = crate::pick::bounds(r, &t, fraction, region.laid, region.reach)?;
                 let clip = self.clip_rect(r.clip);
@@ -1476,7 +1480,11 @@ impl Scene {
             crate::work::add(&crate::work::HIT_TESTS, 1);
             crate::work::add(&crate::work::OWNED_PICK_VISITS, 1);
         }
+        let mut last_glyph = None;
         self.records(owned, region).find_map(|r| {
+            if !keep_glyph(r, &mut last_glyph) {
+                return None;
+            }
             let t = self.slot_transform(r.slot);
             let held = self.takes_input(r.slot) && self.clip_rect(r.clip).is_none_or(|c| c.contains(point)) && crate::pick::holds(r, &t, self.fraction, region.laid, region.reach, point);
             held.then_some(t)
@@ -1484,8 +1492,9 @@ impl Scene {
     }
 
     fn region_extent(&self, owned: &Owned, region: &Region) -> Option<Rect> {
+        let mut last_glyph = None;
         self.records(owned, region)
-            .filter(|r| self.takes_input(r.slot))
+            .filter(|r| keep_glyph(r, &mut last_glyph) && self.takes_input(r.slot))
             .filter_map(|r| {
                 let t = self.slot_transform(r.slot);
                 let b = crate::pick::reach_extent(r, &t, self.fraction, region.laid, region.reach)?;
@@ -1661,25 +1670,71 @@ impl Scene {
         Some(Hit { key: h.key, rect: clipped(rect, clip), local })
     }
 
+    fn region_holds(&self, owned: &Owned, region: &Region, point: Point) -> bool {
+        let mut last_glyph = None;
+        self.records(owned, region).any(|r| {
+            keep_glyph(r, &mut last_glyph)
+                && self.takes_input(r.slot)
+                && self.clip_rect(r.clip).is_none_or(|c| c.contains(point))
+                && crate::pick::holds(r, &self.slot_transform(r.slot), self.fraction, region.laid, region.reach, point)
+        })
+    }
+
     pub fn owned_points(&self) -> Vec<(Point, Key)> {
-        let mut owners: std::collections::HashMap<u32, (Owner, Option<Rect>)> = std::collections::HashMap::new();
-        for st in self.marks.values() {
-            if let Some(o) = st.owner {
-                owners.extend(st.pool.iter().map(|&i| (i, (o, st.laid))));
-            }
+        let owned = self.owned_index();
+        if owned.regions.is_empty() {
+            return Vec::new();
         }
-        let drawn: Vec<(Record, Owner, Option<Rect>)> = self.order.iter().filter_map(|i| owners.get(i).map(|&(o, laid)| (self.pool[*i as usize], o, laid))).collect();
-        let takes = |r: &Record, p: Point| self.takes_input(r.slot) && self.clip_rect(r.clip).is_none_or(|c| c.contains(p));
+        let grid_ref = if self.fraction.is_finite() {
+            self.ensure_grid(owned);
+            Some(owned.grid.borrow())
+        } else {
+            None
+        };
+        let grid = grid_ref.as_deref().and_then(Option::as_ref);
         let mut out = Vec::new();
-        for (i, (r, o, laid)) in drawn.iter().enumerate() {
-            let t = self.slot_transform(r.slot);
-            for p in crate::pick::samples(r, &t, self.fraction, *laid) {
-                if !takes(r, p) || !crate::pick::holds(r, &t, self.fraction, *laid, crate::Reach::EXACT, p) {
+        for (ri, region) in owned.regions.iter().enumerate() {
+            let ri_u32 = ri as u32;
+            let mut last_glyph = None;
+            for r in self.records(owned, region) {
+                if !keep_glyph(r, &mut last_glyph) || !self.takes_input(r.slot) {
                     continue;
                 }
-                let covered = drawn[i + 1..].iter().any(|(q, k, ql)| k.key != o.key && takes(q, p) && crate::pick::holds(q, &self.slot_transform(q.slot), self.fraction, *ql, k.reach, p));
-                if !covered {
-                    out.push((p, o.key));
+                let t = self.slot_transform(r.slot);
+                let Some(samples) = crate::pick::samples(r, &t, self.fraction, region.laid) else { continue };
+                let clip = self.clip_rect(r.clip);
+                for p in samples {
+                    if !clip.is_none_or(|c| c.contains(p)) || !crate::pick::holds(r, &t, self.fraction, region.laid, crate::Reach::EXACT, p) {
+                        continue;
+                    }
+                    let covered = match grid {
+                        Some(grid) => {
+                            if grid.cols > 0
+                                && p.x >= grid.bounds.x0
+                                && p.x <= grid.bounds.x1
+                                && p.y >= grid.bounds.y0
+                                && p.y <= grid.bounds.y1
+                            {
+                                let cx = (((p.x - grid.bounds.x0) * grid.inv_cell).floor() as i64).clamp(0, i64::from(grid.cols) - 1) as u32;
+                                let cy = (((p.y - grid.bounds.y0) * grid.inv_cell).floor() as i64).clamp(0, i64::from(grid.rows) - 1) as u32;
+                                let c = (cy * grid.cols + cx) as usize;
+                                let bin = &grid.entries[grid.offsets[c] as usize..grid.offsets[c + 1] as usize];
+                                let check = |slice: &[u32]| {
+                                    slice.iter().rev().take_while(|&&idx| idx > ri_u32).any(|&idx| {
+                                        let q = &owned.regions[idx as usize];
+                                        q.target != region.target && self.region_holds(owned, q, p)
+                                    })
+                                };
+                                check(bin) || check(&grid.overflow)
+                            } else {
+                                false
+                            }
+                        }
+                        None => owned.regions[ri + 1..].iter().any(|q| q.target != region.target && self.region_holds(owned, q, p)),
+                    };
+                    if !covered {
+                        out.push((p, region.target));
+                    }
                 }
             }
         }
@@ -1759,13 +1814,29 @@ impl Scene {
             .collect()
     }
 
-    pub fn draw_list(&self) -> Vec<(Record, SlotRecord)> {
+    pub fn draw_iter(&self) -> impl Iterator<Item = (Record, SlotRecord)> + '_ {
         self.order.iter().filter(|&&i| i != BLANK).map(|&i| {
             let r = self.pool[i as usize];
             let s = self.slot_record(usize::from(r.slot));
             (r, if s.parent == 0 { s } else { s.riding(&self.slot_record(s.parent as usize)) })
-        }).collect()
+        })
     }
+
+    pub fn draw_list(&self) -> Vec<(Record, SlotRecord)> {
+        self.draw_iter().collect()
+    }
+}
+
+fn keep_glyph(r: &Record, last: &mut Option<(u16, u16, u8, [u32; 4])>) -> bool {
+    if r.kind != crate::record::kind::GLYPH {
+        return true;
+    }
+    let key = (r.slot, r.clip, r.flags & crate::record::flag::TWO_STATE, [r.a[0].to_bits(), r.a[1].to_bits(), r.f[0].to_bits(), r.f[1].to_bits()]);
+    if *last == Some(key) {
+        return false;
+    }
+    *last = Some(key);
+    true
 }
 
 pub(crate) fn compaction_threshold(need: usize, marks: usize) -> usize {
@@ -2084,7 +2155,7 @@ impl Presented {
         }
     }
 
-    pub fn draw_list(&self) -> Vec<(Record, SlotRecord)> {
+    pub fn draw_iter(&self) -> impl Iterator<Item = (Record, SlotRecord)> + '_ {
         self.order
             .iter()
             .filter(|&&i| i != BLANK)
@@ -2092,7 +2163,10 @@ impl Presented {
                 let r = self.pool[i as usize];
                 (r, self.slot(r.slot))
             })
-            .collect()
+    }
+
+    pub fn draw_list(&self) -> Vec<(Record, SlotRecord)> {
+        self.draw_iter().collect()
     }
 
     pub fn slot(&self, i: u16) -> SlotRecord {

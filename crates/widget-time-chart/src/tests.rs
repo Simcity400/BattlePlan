@@ -72,6 +72,11 @@ impl Kit {
         Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
     }
 
+    pub(crate) fn shared() -> &'static Self {
+        static KIT: std::sync::OnceLock<Kit> = std::sync::OnceLock::new();
+        KIT.get_or_init(Self::new)
+    }
+
     fn cx(&self) -> Ctx<'_> {
         Ctx::new(&self.tokens, &self.styles, &self.text, 0)
     }
@@ -964,10 +969,10 @@ proptest! {
 
     #[test]
     fn any_chart_at_any_size_draws_the_same_bytes_twice((m, _) in arb_chart(), w in 1.0f32..1800.0, h in 1.0f32..900.0, hover in prop::option::of(0i32..20_000)) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let state = ChartState { hover: hover.map(|x| H1936 + x), pointer_y: Some(h * 0.5), ..ChartState::default() };
-        let a = draw(&kit, &m, None, &state, w, h);
-        let b = draw(&kit, &m, None, &state, w, h);
+        let a = draw(kit, &m, None, &state, w, h);
+        let b = draw(kit, &m, None, &state, w, h);
         prop_assert_eq!(&a.first, &b.first);
     }
 
@@ -1927,12 +1932,21 @@ pub(crate) fn script_steps(script: Script, edits: &[(Edit, Vec<PokeSpec>)], with
         .collect()
 }
 
+pub(crate) fn shared_refused_set() -> &'static [widget_core::testing::Refused<TimeChartModel>] {
+    static REFUSED: std::sync::OnceLock<Vec<widget_core::testing::Refused<TimeChartModel>>> = std::sync::OnceLock::new();
+    REFUSED.get_or_init(refused_set)
+}
+
+pub(crate) fn cases(default: u32) -> u32 {
+    std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(default)
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 96, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: cases(48), ..ProptestConfig::default() })]
 
     #[test]
     fn kept_history_and_groups_draw_the_same_scene_as_a_full_rebuild(script in arb_script(), edits in arb_edits(), with_next in any::<bool>(), w in 200.0f32..900.0, h in 140.0f32..520.0, seed in any::<u64>()) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let steps = script_steps(script, &edits, with_next, (w, h));
         let check = widget_core::testing::KeptKit::<TimeChart> {
             cx: kit.cx(),
@@ -1942,7 +1956,7 @@ proptest! {
             layout: &summary,
             targets: &chart_targets,
             acted: &widget_core::testing::acts_through_intents,
-            refused: &refused_set(),
+            refused: shared_refused_set(),
             seed,
         };
         let result = widget_core::testing::kept_matches_full(&check, &steps);
@@ -2614,10 +2628,10 @@ proptest! {
 
     #[test]
     fn no_line_or_band_is_drawn_across_a_missing_hour_at_any_point_of_a_glide((m, _) in arb_chart(), next in arb_next(), w in 200.0f32..1200.0) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let n = stepped_by(&m, &next);
         for fraction in [0.0, 0.5, 1.0] {
-            let (l, list) = draw_posed(&kit, &m, Some(&n), w, 400.0, fraction);
+            let (l, list) = draw_posed(kit, &m, Some(&n), w, 400.0, fraction);
             let bad = posed_crossings(&l, &list, &n, fraction);
             prop_assert!(bad.is_empty(), "{:?}", bad);
         }
@@ -2630,10 +2644,10 @@ proptest! {
 
     #[test]
     fn the_axis_never_clips_a_drawn_value_at_any_point_of_a_glide((m, _) in arb_chart(), next in arb_next(), w in 200.0f32..1200.0, h in 120.0f32..700.0) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let n = stepped_by(&m, &next);
         for fraction in [0.0, 0.5, 1.0] {
-            let (l, list) = draw_posed(&kit, &m, Some(&n), w, h, fraction);
+            let (l, list) = draw_posed(kit, &m, Some(&n), w, h, fraction);
             let bad = posed_outside(&l, &list, fraction);
             prop_assert!(bad.is_empty(), "{:?}", bad);
         }

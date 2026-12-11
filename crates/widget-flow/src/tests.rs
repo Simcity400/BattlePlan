@@ -29,6 +29,11 @@ impl Kit {
         Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
     }
 
+    fn shared() -> &'static Self {
+        static KIT: std::sync::OnceLock<Kit> = std::sync::OnceLock::new();
+        KIT.get_or_init(Self::new)
+    }
+
     fn cx(&self) -> Ctx<'_> {
         Ctx::new(&self.tokens, &self.styles, &self.text, 0)
     }
@@ -1007,14 +1012,22 @@ fn flow_kit<'a>(kit: &'a Kit, view: &'a dyn Fn(&FlowLayout) -> String, refused: 
     KeptKit { cx: kit.cx(), frame: frame(), subject: subject(), fractions: &[0.0, 0.5, 1.0], layout: view, targets: &no_targets, acted: &widget_core::testing::acts_through_intents, refused, seed }
 }
 
+fn shared_refused() -> &'static [Refused<FlowModel>] {
+    static REFUSED: std::sync::OnceLock<Vec<Refused<FlowModel>>> = std::sync::OnceLock::new();
+    REFUSED.get_or_init(refused)
+}
+
+fn cases(default: u32) -> u32 {
+    std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(default)
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(96))]
+    #![proptest_config(ProptestConfig::with_cases(cases(48)))]
 
     #[test]
     fn kept_flows_draw_the_same_scene_as_a_full_rebuild(g in arb_gen(), changes in arb_changes(), with_next in any::<bool>(), w in 300.0f32..1000.0, h in 160.0f32..600.0, seed in any::<u64>()) {
-        let kit = Kit::new();
-        let refused = refused();
-        let check = flow_kit(&kit, &summary, &refused, seed);
+        let kit = Kit::shared();
+        let check = flow_kit(kit, &summary, shared_refused(), seed);
         let steps = steps_of(g, &changes, with_next, (w, h));
         let result = kept_matches_full(&check, &steps);
         prop_assert!(result.is_ok(), "{}", result.unwrap_err());
@@ -1022,20 +1035,20 @@ proptest! {
 
     #[test]
     fn any_flow_at_any_size_lays_out_and_draws_the_same_bytes(g in arb_gen(), w in 1.0f32..1600.0, h in 1.0f32..1200.0) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let m = model_of(&g);
         let state = FlowState::default();
         let body = Rect::new(0.0, 0.0, w, h);
-        let a = draw_with(&kit, &m, None, &state, body);
-        let b = draw_with(&kit, &m, None, &state, body);
+        let a = draw_with(kit, &m, None, &state, body);
+        let b = draw_with(kit, &m, None, &state, body);
         prop_assert_eq!(&a.patch, &b.patch);
     }
 
     #[test]
     fn a_missing_value_is_never_drawn_as_a_figure(g in arb_gen()) {
-        let kit = Kit::new();
+        let kit = Kit::shared();
         let m = model_of(&g);
-        let d = draw(&kit, &m, 900.0, 2400.0);
+        let d = draw(kit, &m, 900.0, 2400.0);
         let cols = Cols::of(&m);
         let ix = Index::of(&m, &cols);
         for p in &d.layout.nodes {

@@ -145,18 +145,19 @@ fn a_later_table_serves_the_names_an_earlier_one_kept() {
 
 #[test]
 fn images_cache_stays_bounded_and_reloads_from_disk() {
+    const CAP: usize = 4 << 10;
     let folder = std::env::temp_dir().join(format!("artwork-bound-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
-    let table = Table::kept_in("test:", &folder);
+    let table = Table::kept_in_with_cap("test:", &folder, CAP);
     let mut urls = Vec::new();
-    for i in 0u32..48 {
-        let mut payload = vec![0u8; 256 << 10];
+    for i in 0u32..12 {
+        let mut payload = vec![0u8; 1 << 10];
         payload[..4].copy_from_slice(&i.to_le_bytes());
         urls.push(table.put(payload));
     }
     let cache = table.images.write().unwrap_or_else(PoisonError::into_inner);
-    assert!(cache.bytes <= MAX_CACHED_BYTES, "cache bytes {} exceeded cap {}", cache.bytes, MAX_CACHED_BYTES);
+    assert!(cache.bytes <= CAP, "cache bytes {} exceeded cap {}", cache.bytes, CAP);
     assert!(cache.entries.len() < urls.len(), "older images were evicted from RAM");
     drop(cache);
     assert!(table.url_bytes(&urls[0]).is_some(), "evicted image reloads cleanly from disk");

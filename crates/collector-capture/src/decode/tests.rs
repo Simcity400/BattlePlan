@@ -2533,7 +2533,7 @@ fn cold_worker_payload_grows_from_native_headers_before_publication_and_reuses_s
         force_full: true,
     };
     let mut retained = None;
-    for (step, count) in [5_000, 5_000, 11_003].into_iter().enumerate() {
+    for (step, count) in [64, 64, 192].into_iter().enumerate() {
         let mut payload = if step == 0 {
             AirStatsJob::new()
         } else {

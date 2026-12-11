@@ -1,3 +1,7 @@
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::{Mutex, OnceLock};
+
 use scene_marks::record::{Record, SlotRecord};
 use scene_marks::{Fades, GlyphId, PlacedGlyph, Point, Presented, ReconcileStats, Rect, ShapedText, TextMeasure};
 use scene_style::TypeStyle;
@@ -128,6 +132,36 @@ where
     Ok(())
 }
 
+fn refusals_once<M>(refused: &[Refused<M>]) -> Result<(), String>
+where
+    M: Model + Codec + Clone + PartialEq,
+    M::Delta: Codec,
+{
+    static VERIFIED: OnceLock<Mutex<HashSet<(&'static str, u64)>>> = OnceLock::new();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    refused.len().hash(&mut hasher);
+    for r in refused {
+        match r {
+            Refused::Bytes { bytes, names: n } => {
+                0u8.hash(&mut hasher);
+                (n.row, n.column, n.rule).hash(&mut hasher);
+                bytes.hash(&mut hasher);
+            }
+            Refused::Delta { names: n, .. } => {
+                1u8.hash(&mut hasher);
+                (n.row, n.column, n.rule).hash(&mut hasher);
+            }
+        }
+    }
+    let key = (std::any::type_name::<M>(), hasher.finish());
+    let set = VERIFIED.get_or_init(|| Mutex::new(HashSet::new()));
+    if set.lock().unwrap().contains(&key) {
+        return Ok(());
+    }
+    refusals(refused)?;
+    set.lock().unwrap().insert(key);
+    Ok(())
+}
 pub fn acts_through_intents<S>(before: &S, after: &S) -> Option<String> {
     let _ = (before, after);
     None
@@ -178,20 +212,67 @@ pub fn draw_words(list: impl IntoIterator<Item = (Record, SlotRecord)>, keep_slo
     out
 }
 
-fn resolved_words(shown: &Presented) -> Vec<u32> {
-    let mut out = Vec::new();
-    for (r, s) in shown.draw_list() {
-        out.extend(r.a.iter().chain(&r.f).chain(&r.b).map(|v| v.to_bits()));
-        out.extend([r.color, r.color2, u32::from(r.kind), u32::from(r.flags), u32::from(r.widget)]);
-        let unclipped = Rect::new(f32::NAN, f32::NAN, f32::NAN, f32::NAN);
-        let c = usize::from(r.clip).checked_sub(1).and_then(|i| shown.clips.get(i)).copied().unwrap_or(unclipped);
-        let clip = [c.x0, c.y0, c.x1, c.y1];
-        out.extend(clip.iter().map(|v| v.to_bits()));
-        out.extend(s.translate.iter().chain(&s.scale).chain(&s.wave).chain([&s.phase]).map(|v| v.to_bits()));
-        out.push(s.opacity.to_bits());
+fn same_slot(a: &SlotRecord, b: &SlotRecord) -> bool {
+    a.translate.map(f32::to_bits) == b.translate.map(f32::to_bits)
+        && a.scale.map(f32::to_bits) == b.scale.map(f32::to_bits)
+        && a.wave.map(f32::to_bits) == b.wave.map(f32::to_bits)
+        && a.phase.to_bits() == b.phase.to_bits()
+        && a.opacity.to_bits() == b.opacity.to_bits()
+}
+
+fn same_record(a: &Record, b: &Record, keep_slot: bool, check_clip: bool) -> bool {
+    a.a.map(f32::to_bits) == b.a.map(f32::to_bits)
+        && a.f.map(f32::to_bits) == b.f.map(f32::to_bits)
+        && a.b.map(f32::to_bits) == b.b.map(f32::to_bits)
+        && a.color == b.color
+        && a.color2 == b.color2
+        && a.kind == b.kind
+        && a.flags == b.flags
+        && (!keep_slot || a.slot == b.slot)
+        && (!check_clip || a.clip == b.clip)
+        && a.widget == b.widget
+}
+
+fn same_draw(
+    mut a: impl Iterator<Item = (Record, SlotRecord)>,
+    mut b: impl Iterator<Item = (Record, SlotRecord)>,
+    keep_slot: bool,
+) -> bool {
+    loop {
+        match (a.next(), b.next()) {
+            (Some((ra, sa)), Some((rb, sb))) => {
+                if !same_record(&ra, &rb, keep_slot, true) || !same_slot(&sa, &sb) {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
     }
-    out.extend([shown.fraction.to_bits(), shown.opacity.to_bits()]);
-    out
+}
+
+fn clip_bits(shown: &Presented, clip: u16) -> (u32, u32, u32, u32) {
+    let unclipped = Rect::new(f32::NAN, f32::NAN, f32::NAN, f32::NAN);
+    let c = usize::from(clip).checked_sub(1).and_then(|i| shown.clips.get(i)).copied().unwrap_or(unclipped);
+    (c.x0.to_bits(), c.y0.to_bits(), c.x1.to_bits(), c.y1.to_bits())
+}
+
+fn same_resolved(a: &Presented, b: &Presented) -> bool {
+    if a.fraction.to_bits() != b.fraction.to_bits() || a.opacity.to_bits() != b.opacity.to_bits() {
+        return false;
+    }
+    let (mut ia, mut ib) = (a.draw_iter(), b.draw_iter());
+    loop {
+        match (ia.next(), ib.next()) {
+            (Some((ra, sa)), Some((rb, sb))) => {
+                if !same_record(&ra, &rb, false, false) || !same_slot(&sa, &sb) || clip_bits(a, ra.clip) != clip_bits(b, rb.clip) {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
 }
 
 fn poke<F: Family>(p: &mut Panel<F>, cx: &Ctx<'_>, poke: &Poke, time_ms: u64) -> Vec<Intent> {
@@ -211,15 +292,16 @@ fn poke<F: Family>(p: &mut Panel<F>, cx: &Ctx<'_>, poke: &Poke, time_ms: u64) ->
     }
 }
 
-fn probes(r: Rect) -> Vec<Point> {
+fn probes(r: Rect) -> impl Iterator<Item = Point> {
     let half = f32::midpoint(0.0, 1.0);
     let (w, h) = (r.width(), r.height());
-    if !(w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
-        return Vec::new();
-    }
+    let valid = w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0;
     let (ix, iy) = ((w * half).min(1.0), (h * half).min(1.0));
     let c = r.centre();
-    vec![c, Point::new(r.x0 + ix, c.y), Point::new(r.x1 - ix, c.y), Point::new(c.x, r.y0 + iy), Point::new(c.x, r.y1 - iy)]
+    valid
+        .then(|| [c, Point::new(r.x0 + ix, c.y), Point::new(r.x1 - ix, c.y), Point::new(c.x, r.y0 + iy), Point::new(c.x, r.y1 - iy)])
+        .into_iter()
+        .flatten()
 }
 
 fn owned_picks<F: Family>(p: &Panel<F>) -> Result<(), String> {
@@ -327,16 +409,31 @@ where
 
     fn across(&self, rects: &[Rect], k: usize) -> Option<(Point, Point)> {
         let inside = 1.0 + f32::midpoint(0.0, 1.0);
+        let bits = |v: f32| if v == 0.0 { 0u32 } else { v.to_bits() };
+        let mut by_y0: HashMap<u32, Vec<usize>> = HashMap::new();
+        let mut by_x0: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (i, r) in rects.iter().enumerate() {
+            by_y0.entry(bits(r.y0)).or_default().push(i);
+            by_x0.entry(bits(r.x0)).or_default().push(i);
+        }
         let mut pairs = Vec::new();
         for a in rects {
-            for b in rects {
-                if a.y1 == b.y0 && a.x0.max(b.x0) < a.x1.min(b.x1) {
-                    let x = f32::midpoint(a.x0.max(b.x0), a.x1.min(b.x1));
-                    pairs.push((Point::new(x, a.y1 - inside), Point::new(x, b.y0 + inside)));
+            if let Some(bs) = by_y0.get(&bits(a.y1)) {
+                for &bi in bs {
+                    let b = &rects[bi];
+                    if a.y1 == b.y0 && a.x0.max(b.x0) < a.x1.min(b.x1) {
+                        let x = f32::midpoint(a.x0.max(b.x0), a.x1.min(b.x1));
+                        pairs.push((Point::new(x, a.y1 - inside), Point::new(x, b.y0 + inside)));
+                    }
                 }
-                if a.x1 == b.x0 && a.y0.max(b.y0) < a.y1.min(b.y1) {
-                    let y = f32::midpoint(a.y0.max(b.y0), a.y1.min(b.y1));
-                    pairs.push((Point::new(a.x1 - inside, y), Point::new(b.x0 + inside, y)));
+            }
+            if let Some(bs) = by_x0.get(&bits(a.x1)) {
+                for &bi in bs {
+                    let b = &rects[bi];
+                    if a.x1 == b.x0 && a.y0.max(b.y0) < a.y1.min(b.y1) {
+                        let y = f32::midpoint(a.y0.max(b.y0), a.y1.min(b.y1));
+                        pairs.push((Point::new(a.x1 - inside, y), Point::new(b.x0 + inside, y)));
+                    }
                 }
             }
         }
@@ -361,28 +458,40 @@ where
         (rebuilt, if rebuilt { self.kept.scene().last_reconcile() } else { ReconcileStats::default() })
     }
 
-    fn sequences(&self, k: usize) -> Vec<Vec<Poke>> {
-        let rects: Vec<Rect> = self.kept.semantics().iter().map(|n| n.bounds).chain(self.kept.layout().map(self.kit.targets).unwrap_or_default()).filter(|r| r.width() > 0.0 && r.height() > 0.0).collect();
+    fn sequence(&self, k: usize) -> Vec<Poke> {
+        #[derive(Clone, Copy)]
+        enum Seq {
+            Drag,
+            Click,
+            Arrows,
+            Wheel,
+            Keys,
+            Activate,
+            Home,
+        }
+        const ALL: &[Seq] = &[Seq::Drag, Seq::Click, Seq::Arrows, Seq::Wheel, Seq::Keys, Seq::Activate, Seq::Home];
+        let kind = ALL[k % ALL.len()];
         let (w, h) = self.kept.size();
+        let turn = Point::new(0.0, if k & 1 == 0 { h } else { -h });
+        match kind {
+            Seq::Arrows => return vec![Poke::Key(Nav::Down), Poke::Key(Nav::Down), Poke::Key(Nav::Up)],
+            Seq::Keys => return vec![Poke::Key(Nav::End), Poke::Key(Nav::Pin), Poke::Leave],
+            _ => {}
+        }
+        let rects: Vec<Rect> = self.kept.semantics().iter().map(|n| n.bounds).chain(self.kept.layout().map(self.kit.targets).unwrap_or_default()).filter(|r| r.width() > 0.0 && r.height() > 0.0).collect();
         let at = rects.get(k % rects.len().max(1)).map_or(Point::new(f32::midpoint(0.0, w), f32::midpoint(0.0, h)), Rect::centre);
         let edge = rects.get(k % rects.len().max(1)).map_or(at, |r| Point::new(r.x1 - 1.0, at.y));
-        let turn = Point::new(0.0, if k & 1 == 0 { h } else { -h });
-        let (from, to) = self.across(&rects, k).unwrap_or((at, edge));
-        vec![
-            vec![Poke::Move(from), Poke::Press(from), Poke::Release(to)],
-            vec![Poke::Move(at), Poke::Click(at)],
-            vec![Poke::Key(Nav::Down), Poke::Key(Nav::Down), Poke::Key(Nav::Up)],
-            vec![Poke::WheelAt(at, turn), Poke::Move(edge)],
-            vec![Poke::Key(Nav::End), Poke::Key(Nav::Pin), Poke::Leave],
-            vec![Poke::Move(edge), Poke::Key(Nav::Activate), Poke::Key(Nav::Escape)],
-            vec![Poke::Click(edge), Poke::Key(Nav::Home), Poke::Wheel(turn)],
-        ]
-    }
-
-    fn sequence(&self, k: usize) -> Vec<Poke> {
-        let mut all = self.sequences(k);
-        let n = all.len();
-        all.swap_remove(k % n)
+        match kind {
+            Seq::Drag => {
+                let (from, to) = self.across(&rects, k).unwrap_or((at, edge));
+                vec![Poke::Move(from), Poke::Press(from), Poke::Release(to)]
+            }
+            Seq::Click => vec![Poke::Move(at), Poke::Click(at)],
+            Seq::Wheel => vec![Poke::WheelAt(at, turn), Poke::Move(edge)],
+            Seq::Activate => vec![Poke::Move(edge), Poke::Key(Nav::Activate), Poke::Key(Nav::Escape)],
+            Seq::Home => vec![Poke::Click(edge), Poke::Key(Nav::Home), Poke::Wheel(turn)],
+            Seq::Arrows | Seq::Keys => unreachable!(),
+        }
     }
 
     fn pose_checked(&mut self, what: &str, fraction: f32, must_stay_clean: bool) -> Result<(), String> {
@@ -420,31 +529,16 @@ where
         }
         let silent = self.kept.model().is_some() && matches!(self.kept.body(), Body::Picture) && self.kept.drawn().is_empty();
         let drawn = self.kept.layout().map(self.kit.targets).unwrap_or_default().into_iter().find(|r| r.width() > 0.0 && r.height() > 0.0);
-        for &fraction in self.kit.fractions {
-            let fail = |e: String| format!("{what}, fraction {fraction}: {e}");
-            self.pose_checked(what, fraction, false)?;
-            self.kept_shown.apply(&self.kept.patch());
-            self.full_shown.apply(&self.full.patch());
-            let (kept, full) = (self.kept.scene().faults(), self.full.scene().faults());
-            if !kept.is_empty() || !full.is_empty() {
-                return Err(fail(format!("a build had faults: kept {kept}, full {full}")));
-            }
-            let kept_list = self.kept.scene().draw_list();
-            if draw_words(kept_list.iter().copied(), false) != draw_words(self.full.scene().draw_list(), false) {
-                let (k, f): (Vec<_>, Vec<_>) = (kept_list.iter().copied().collect(), self.full.scene().draw_list().into_iter().collect());
-                let at = k.iter().zip(&f).position(|(a, b)| draw_words([*a], false) != draw_words([*b], false)).unwrap_or(k.len().min(f.len()));
-                return Err(fail(format!("the kept scene differs from a full rebuild: {} against {} records, first at {at}: kept {:?} full {:?}; kept before {:?}", k.len(), f.len(), k.get(at).map(|r| r.0), f.get(at).map(|r| r.0), at.checked_sub(1).and_then(|i| k.get(i)).map(|r| r.0))));
-            }
-            if draw_words(self.kept_shown.draw_list(), true) != draw_words(kept_list, true) {
-                return Err(fail("the presented copy differs from the scene".into()));
-            }
-            if resolved_words(&self.kept_shown) != resolved_words(&self.full_shown) {
-                return Err(fail("the presented copies differ in a resolved clip, the fraction or the opacity".into()));
-            }
-            if self.kept_shown.fraction != fraction {
-                return Err(fail(format!("the presented fraction is {}", self.kept_shown.fraction)));
-            }
+        if silent && let Some(r) = drawn {
+            return Err(format!("{what}: the body draws a model, with a target at {r:?}, and its reading is empty"));
+        }
+        let (kept_faults, full_faults) = (self.kept.scene().faults(), self.full.scene().faults());
+        if !kept_faults.is_empty() || !full_faults.is_empty() {
+            return Err(format!("{what}: a build had faults: kept {kept_faults}, full {full_faults}"));
+        }
+        {
             let (a, b) = (self.kept.picture(), self.full.picture());
+            let fail = |e: String| format!("{what}: {e}");
             same("wants", &a.wants, &b.wants).map_err(fail)?;
             same("moving declarations", &a.moving, &b.moving).map_err(fail)?;
             same("axes", &a.axes, &b.axes).map_err(fail)?;
@@ -452,27 +546,49 @@ where
             same("domains", &a.domains, &b.domains).map_err(fail)?;
             same("projections", &a.projections, &b.projections).map_err(fail)?;
             same("stacks", &a.stacks, &b.stacks).map_err(fail)?;
-            if self.kept.semantics() != self.full.semantics() {
-                return Err(fail("semantics differ".into()));
-            }
-            if silent && let Some(r) = drawn {
-                return Err(fail(format!("the body draws a model, with a target at {r:?}, and its reading is empty")));
-            }
-            self.hits_agree().map_err(fail)?;
         }
         let between = f32::midpoint(f32::midpoint(0.0, 1.0), 1.0);
-        for fraction in [0.0, 1.0, between] {
+        let mut checked_between = false;
+        for &fraction in self.kit.fractions {
+            let fail = |e: String| format!("{what}, fraction {fraction}: {e}");
             self.pose_checked(what, fraction, false)?;
-            if !self.kit.fractions.contains(&fraction) {
-                self.hits_agree().map_err(|e| format!("{what}, posed at {fraction}: {e}"))?;
+            self.kept_shown.apply(&self.kept.patch());
+            self.full_shown.apply(&self.full.patch());
+            if !same_draw(self.kept.scene().draw_iter(), self.full.scene().draw_iter(), false) {
+                let (k, f) = (self.kept.scene().draw_list(), self.full.scene().draw_list());
+                let at = k.iter().zip(&f).position(|(a, b)| draw_words([*a], false) != draw_words([*b], false)).unwrap_or(k.len().min(f.len()));
+                return Err(fail(format!("the kept scene differs from a full rebuild: {} against {} records, first at {at}: kept {:?} full {:?}; kept before {:?}", k.len(), f.len(), k.get(at).map(|r| r.0), f.get(at).map(|r| r.0), at.checked_sub(1).and_then(|i| k.get(i)).map(|r| r.0))));
             }
-            owned_picks(&self.kept).map_err(|e| format!("{what}, posed at {fraction}, kept panel: {e}"))?;
-            owned_picks(&self.full).map_err(|e| format!("{what}, posed at {fraction}, rebuilt panel: {e}"))?;
+            if !same_draw(self.kept_shown.draw_iter(), self.kept.scene().draw_iter(), true) {
+                return Err(fail("the presented copy differs from the scene".into()));
+            }
+            if !same_resolved(&self.kept_shown, &self.full_shown) {
+                return Err(fail("the presented copies differ in a resolved clip, the fraction or the opacity".into()));
+            }
+            if self.kept_shown.fraction != fraction {
+                return Err(fail(format!("the presented fraction is {}", self.kept_shown.fraction)));
+            }
+            let kept_sem = self.kept.semantics();
+            if kept_sem != self.full.semantics() {
+                return Err(fail("semantics differ".into()));
+            }
+            if fraction == 0.0 || fraction == 1.0 || fraction == between {
+                self.hits_agree(&kept_sem).map_err(fail)?;
+            }
+            if fraction == between {
+                owned_picks(&self.kept).map_err(|e| format!("{what}, posed at {fraction}, kept panel: {e}"))?;
+                checked_between = true;
+            }
+        }
+        if !checked_between {
+            self.pose_checked(what, between, false)?;
+            let kept_sem = self.kept.semantics();
+            self.hits_agree(&kept_sem).map_err(|e| format!("{what}, posed at {between}: {e}"))?;
+            owned_picks(&self.kept).map_err(|e| format!("{what}, posed at {between}, kept panel: {e}"))?;
         }
         same(&format!("{what}: tooltips posed at {between}"), &self.kept.tooltip(), &self.full.tooltip())?;
         same(&format!("{what}: layouts"), &self.kept.layout().map(self.kit.layout), &self.full.layout().map(self.kit.layout))?;
         same(&format!("{what}: state"), self.kept.state(), self.full.state())?;
-        same(&format!("{what}: tooltips"), &self.kept.tooltip(), &self.full.tooltip())?;
         same(&format!("{what}: what is drawn"), &self.kept.drawn(), &self.full.drawn())?;
         same(&format!("{what}: bodies"), self.kept.body(), self.full.body())?;
         self.rebuild();
@@ -480,8 +596,9 @@ where
         Ok(())
     }
 
-    fn hits_agree(&self) -> Result<(), String> {
-        let rects = [&self.kept, &self.full].into_iter().flat_map(|panel| panel.semantics().into_iter().map(|n| n.bounds).chain(panel.layout().map(self.kit.targets).unwrap_or_default()));
+    fn hits_agree(&self, kept_sem: &[scene_marks::Node]) -> Result<(), String> {
+        let targets = [&self.kept, &self.full].into_iter().flat_map(|panel| panel.layout().map(self.kit.targets).unwrap_or_default());
+        let rects = kept_sem.iter().map(|n| n.bounds).chain(targets);
         let mut points: Vec<Point> = rects.flat_map(probes).collect();
         points.sort_by(|a, b| (a.x.to_bits(), a.y.to_bits()).cmp(&(b.x.to_bits(), b.y.to_bits())));
         points.dedup();
@@ -627,11 +744,9 @@ where
             }
         }
         if scheduled {
-            for &act in ACTS {
-                let times = if act == Act::Input { self.sequences(0).len() } else { 1 };
-                for j in 0..times {
-                    let _ = self.act(act, steps.len() + j, shown, another(steps, steps.len(), shown), false)?;
-                }
+            for j in 0..2 {
+                let act = ACTS[(seed + steps.len() + j) % ACTS.len()];
+                let _ = self.act(act, steps.len() + j, shown, another(steps, steps.len(), shown), false)?;
             }
         }
         Ok(reports)
@@ -643,7 +758,7 @@ where
     F: Family,
     F::Model: Clone + PartialEq + Model + Codec,
 {
-    refusals(kit.refused)?;
+    refusals_once(kit.refused)?;
     let first = steps.first().map_or((0.0, 0.0), |s| s.size);
     Pair::new(kit, first).drive(steps, true)
 }

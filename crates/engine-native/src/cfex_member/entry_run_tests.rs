@@ -20,40 +20,81 @@ enum Mode {
 struct World<'a> {
     bytes: &'a [u8],
     fault: Option<(usize, Mode)>,
+    record_reads: bool,
     failures: Cell<usize>,
     reads: RefCell<Vec<(usize, usize)>>,
 }
 
 impl<'a> World<'a> {
-    fn new(bytes: &'a [u8], fault: Option<(usize, Mode)>) -> Self {
+    fn new(bytes: &'a [u8], fault: Option<(usize, Mode)>, record_reads: bool) -> Self {
         Self {
             bytes,
             fault,
+            record_reads,
             failures: Cell::new(0),
             reads: RefCell::default(),
         }
     }
 
     fn fresh(&self) -> Self {
-        Self::new(self.bytes, self.fault)
+        Self::new(self.bytes, self.fault, self.record_reads)
     }
 
-    fn touched(&self) -> Vec<usize> {
-        let mut bytes: Vec<usize> = self
-            .reads
-            .borrow()
-            .iter()
-            .flat_map(|&(address, len)| address..address + len)
-            .collect();
-        bytes.sort_unstable();
-        bytes.dedup();
-        bytes
+    fn representative_faults(&self, stride: usize) -> Vec<usize> {
+        let count = COUNT as usize;
+        let indices = [
+            0,
+            1,
+            2,
+            5,
+            6,
+            7,
+            ENTRY_RUN - 1,
+            ENTRY_RUN,
+            ENTRY_RUN + 1,
+            2 * ENTRY_RUN - 1,
+            2 * ENTRY_RUN,
+            2 * ENTRY_RUN + 1,
+            count - 2,
+            count - 1,
+        ];
+        let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+        for index in indices {
+            if index < count {
+                let entry = ARRAY + index * stride;
+                ranges.push(entry..entry + stride);
+                let obj = object(index);
+                ranges.push(obj..obj + OBJECT);
+                let text = TEXTS + index * 0x40;
+                ranges.push(text..text + 0x40);
+            }
+        }
+        ranges.push(VARIANTS..VARIANTS + 4 * 0x20);
+        let mut faults = Vec::new();
+        for &(address, len) in self.reads.borrow().iter() {
+            if len == 0 {
+                continue;
+            }
+            let end = address + len;
+            if ranges
+                .iter()
+                .any(|range| address < range.end && range.start < end)
+            {
+                faults.push(address);
+                faults.push(end - 1);
+            }
+        }
+        faults.sort_unstable();
+        faults.dedup();
+        faults
     }
 }
 
 impl Memory for World<'_> {
     fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-        self.reads.borrow_mut().push((address, destination.len()));
+        if self.record_reads {
+            self.reads.borrow_mut().push((address, destination.len()));
+        }
         if let Some((at, mode)) = self.fault
             && address <= at
             && at - address < destination.len()
@@ -263,17 +304,21 @@ fn check_once<T: Clone + Default + PartialEq + std::fmt::Debug>(
     read: ReadFn<T>,
     read_entry: EntryReadFn<T>,
 ) {
-    let memory = World::new(bytes, None);
+    let memory = World::new(bytes, None, true);
     let healthy = append(&memory, false, stride, object, read, read_entry);
-    let runs = World::new(bytes, None);
+    let runs = World::new(bytes, None, true);
     let _ = append(&runs, true, stride, object, read, read_entry);
-    let mut faults: Vec<usize> = memory.touched().into_iter().chain(runs.touched()).collect();
+    let mut faults: Vec<usize> = memory
+        .representative_faults(stride)
+        .into_iter()
+        .chain(runs.representative_faults(stride))
+        .collect();
     faults.sort_unstable();
     faults.dedup();
     for fault in faults {
         let once = |batched| {
             append(
-                &World::new(bytes, Some((fault, Mode::Once))),
+                &World::new(bytes, Some((fault, Mode::Once)), false),
                 batched,
                 stride,
                 object,

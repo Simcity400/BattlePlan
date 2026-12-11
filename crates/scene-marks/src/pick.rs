@@ -313,43 +313,37 @@ pub(crate) fn bounds(r: &Record, t: &Transform, fraction: Option<f32>, text: Opt
     Some(if r.kind == kind::GLYPH { u.inset(-1.0) } else { u })
 }
 
-pub(crate) fn samples(r: &Record, t: &Transform, fraction: f32, text: Option<Rect>) -> Vec<Point> {
+pub(crate) fn samples(r: &Record, t: &Transform, fraction: f32, text: Option<Rect>) -> Option<[Point; 5]> {
     const AT: [(f32, f32); 5] = [(0.5, 0.5), (0.125, 0.5), (0.875, 0.5), (0.5, 0.125), (0.5, 0.875)];
     let a = posed(r, fraction);
     let xf = |x: f32, y: f32| t.apply(Point::new(x, y));
-    let within = |b: Rect| AT.iter().map(|&(u, v)| Point::new(lerp(b.x0, b.x1, u), lerp(b.y0, b.y1, v))).collect::<Vec<_>>();
+    let within = |b: Rect| AT.map(|(u, v)| Point::new(lerp(b.x0, b.x1, u), lerp(b.y0, b.y1, v)));
     match r.kind {
-        kind::RECT | kind::ART | kind::GLASS | kind::HATCH | kind::GLYPH => extent(r, t, fraction, text).map_or_else(Vec::new, within),
+        kind::RECT | kind::ART | kind::GLASS | kind::HATCH | kind::GLYPH => extent(r, t, fraction, text).map(within),
         kind::CAPSULE => {
             let (p0, p1) = (xf(a[0], a[1]), xf(a[2], a[3]));
             let (dx, dy) = (p1.x - p0.x, p1.y - p0.y);
             let len = dx.hypot(dy);
             let (nx, ny) = if len > 0.0 { (-dy / len, dx / len) } else { (0.0, 1.0) };
             let w = r.b[0];
-            AT.iter().map(|&(u, v)| Point::new(lerp(p0.x, p1.x, u) + nx * w * (2.0 * v - 1.0), lerp(p0.y, p1.y, u) + ny * w * (2.0 * v - 1.0))).collect()
+            Some(AT.map(|(u, v)| Point::new(lerp(p0.x, p1.x, u) + nx * w * (2.0 * v - 1.0), lerp(p0.y, p1.y, u) + ny * w * (2.0 * v - 1.0))))
         }
-        kind::TRAPEZOID => AT
-            .iter()
-            .map(|&(u, v)| {
-                let top = lerp(a[2], a[3], u);
-                xf(lerp(a[0], a[1], u), lerp(top, r.b[0], v))
-            })
-            .collect(),
-        kind::BAND => AT
-            .iter()
-            .map(|&(u, v)| {
-                let e = band_ease(u, r.b[2]).0;
-                xf(lerp(r.b[0], r.b[1], u), lerp(lerp(a[0], a[2], e), lerp(a[1], a[3], e), v))
-            })
-            .collect(),
+        kind::TRAPEZOID => Some(AT.map(|(u, v)| {
+            let top = lerp(a[2], a[3], u);
+            xf(lerp(a[0], a[1], u), lerp(top, r.b[0], v))
+        })),
+        kind::BAND => Some(AT.map(|(u, v)| {
+            let e = band_ease(u, r.b[2]).0;
+            xf(lerp(r.b[0], r.b[1], u), lerp(lerp(a[0], a[2], e), lerp(a[1], a[3], e), v))
+        })),
         kind::SECTOR => {
             let c = xf(r.b[0], r.b[1]);
             let (lo, hi) = (a[2].min(a[3]), a[2].max(a[3]));
-            AT.iter().map(|&(u, v)| {
+            Some(AT.map(|(u, v)| {
                 let (angle, radius) = (lerp(lo, hi, u), lerp(a[0], a[1], v));
                 Point::new(c.x + radius * angle.cos(), c.y + radius * angle.sin())
-            }).collect()
+            }))
         }
-        _ => Vec::new(),
+        _ => None,
     }
 }
