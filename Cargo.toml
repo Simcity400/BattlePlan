@@ -9,7 +9,7 @@ visual = [
     "widget-card", "widget-flow", "widget-frame", "widget-heat", "widget-table",
     "widget-time-chart", "widget-timeline",
 ]
-separate = ["recorder-app"]
+separate = ["app-harness", "recorder-app"]
 
 [workspace.package]
 version = "0.1.0"
