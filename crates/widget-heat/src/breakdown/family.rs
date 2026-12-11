@@ -214,6 +214,10 @@ impl Family for Breakdown {
         layout::foot_of(model, state, cx)
     }
 
+    fn in_view(model: &BreakdownModel, state: &BreakdownState, layout: &BreakdownLayout) -> Option<widget_core::frame::Foot> {
+        (layout.missing_root.is_none()).then(|| layout::foot_from(model, state, &layout.level))
+    }
+
     fn back(model: Option<&BreakdownModel>, state: &BreakdownState) -> Option<widget_core::frame::Drill> {
         let model = model?;
         let d = layout::drilled_of(model, state)?;

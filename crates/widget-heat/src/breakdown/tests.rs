@@ -813,3 +813,44 @@ fn a_category_takes_the_colour_every_view_gives_its_slot_and_no_two_shown_parts_
         }
     }
 }
+
+#[test]
+fn a_ring_or_mosaic_names_only_the_parts_it_can_show_whole_at_its_size() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let names: Vec<String> = (0..20).map(|e| format!("Land{e:02}")).collect();
+    let model = |form: Form| {
+        let mut b = BreakdownBuilder::new(1, form, "Held", Format::Integer);
+        b.title("Territory").unit("States").whole(known(420));
+        for (e, name) in names.iter().enumerate() {
+            b.part(&format!("p{e}"), Who::new(TextValue::Known(widget_core::Text::new(name.as_str()).unwrap()), Paint::Series(u8::try_from(e).unwrap())), known(40 - 2 * i64::try_from(e).unwrap()));
+        }
+        b.build().unwrap()
+    };
+    let colours = widget_core::series::SeriesColours::room(&kit.tokens);
+    let texts = |l: &crate::breakdown::BreakdownLayout| -> Vec<String> {
+        let marks = l.picture.iter().chain(l.list.iter().flat_map(|a| a.rows.iter().flat_map(|r| &r.marks)));
+        marks.filter_map(|m| if let crate::breakdown::layout::Mark::Text { text, .. } = m { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect()
+    };
+    for form in [Form::Ring, Form::Mosaic] {
+        let m = model(form);
+        let laid = |w: f32, h: f32| crate::breakdown::layout::layout(&m, None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, h), &cx);
+        let named = |l: &crate::breakdown::BreakdownLayout| l.level.parts.iter().filter(|s| matches!(s.piece, Piece::Row(_))).map(|s| s.name.clone()).collect::<Vec<_>>();
+        let wide = laid(1180.0, 620.0);
+        assert_eq!(named(&wide).len(), colours, "{form:?}: expanded names as many parts as the ramp holds apart");
+        for (w, h) in [(390.0, 220.0), (260.0, 150.0)] {
+            let tile = laid(w, h);
+            let shown = named(&tile);
+            assert!(!shown.is_empty(), "{form:?} at {w}: names at least one part");
+            if let Some(list) = &tile.list {
+                assert!(list.extent <= list.rect.height() + 0.5, "{form:?} at {w}: the list shows every row it names without scrolling ({} > {})", list.extent, list.rect.height());
+            }
+            let drawn = texts(&tile);
+            for name in &shown {
+                let stem: String = name.chars().take(3).collect();
+                assert!(drawn.iter().any(|t| t.starts_with(&stem)), "{form:?} at {w}: {name} is named but carries no label: {drawn:?}");
+            }
+        }
+        assert!(named(&laid(260.0, 150.0)).len() < colours, "{form:?}: the smallest tile names fewer parts than the ramp holds apart");
+    }
+}
