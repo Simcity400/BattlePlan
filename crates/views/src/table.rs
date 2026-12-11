@@ -183,15 +183,15 @@ pub fn column_total(state: &State, key: &str, format: Format, unit: &str) -> wid
     widget_data::frame::Total { value, format, unit: Some(Arc::from(unit)), out: None }
 }
 
-pub fn table(look: &TableLook, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn table(look: &TableLook, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
     built(look, Adds::Plain, options, state, population, beside, hour)
 }
 
-pub fn linked(look: &TableLook, link: &Link, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn linked(look: &TableLook, link: &Link, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
     built(look, Adds::Linked(link), options, state, population, beside, hour)
 }
 
-pub fn tipped(look: &TableLook, tips: &[&str], options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn tipped(look: &TableLook, tips: &[&str], options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
     built(look, Adds::Tipped(tips), options, state, population, beside, hour)
 }
 
@@ -211,7 +211,7 @@ enum Adds<'a> {
     Tipped(&'a [&'a str]),
 }
 
-fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
     let (link, tips): (Option<&Link>, &[&str]) = match adds {
         Adds::Plain => (None, &[]),
         Adds::Linked(link) => (Some(link), &[]),
@@ -226,7 +226,7 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
     let mut columns: Vec<Column> = Vec::new();
     for shown in look.shown {
         let (shown, key) = match *shown {
-            Shown::Sorted { shown: Shown::Family(_) | Shown::Sorted { .. }, .. } => return Err(format!("{}: only a single shown column takes a sort key", look.missing)),
+            Shown::Sorted { shown: Shown::Family(_) | Shown::Sorted { .. }, .. } => return Err(format!("{}: only a single shown column takes a sort key", look.missing).into()),
             Shown::Sorted { shown, by } => {
                 let c = column(by)?;
                 let spec = &t.columns()[c];
@@ -284,7 +284,7 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
                 let spec = &t.columns()[c];
                 columns.push(Column::Who(c, t.column(art), keyed(b.who(&spec.key, &spec.label), key, look.hint(&spec.key))));
             }
-            Shown::Sorted { .. } => return Err(format!("{}: only a single shown column takes a sort key", look.missing)),
+            Shown::Sorted { .. } => return Err(format!("{}: only a single shown column takes a sort key", look.missing).into()),
         }
     }
     if let Some((key, direction)) = look.sort {
@@ -295,7 +295,7 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
             Some(Column::Date(_, id)) => b.sort(*id, direction),
             Some(Column::Track(_, id)) => b.sort(*id, direction),
             Some(Column::Who(_, _, id)) => b.sort(*id, direction),
-            Some(Column::Key(..)) | None => return Err(look.missing.to_owned()),
+            Some(Column::Key(..)) | None => return Err(look.missing.to_owned().into()),
         };
     }
     match withheld(population) {
@@ -382,5 +382,5 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
     if let Some((one, many)) = look.noun {
         b.noun(one, many);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }

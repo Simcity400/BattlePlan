@@ -8,7 +8,7 @@ use dashboard_host::hosted::{At as PerHour, Model, NOT_A_WINDOW, NOT_RESTAMPED, 
 use dataset::State;
 use dataset::log_read::Page;
 use dataset::rows::Population;
-use views::{Beside, Gain, Options, Program, Slice, Stamped, View};
+use views::{Beside, Blocked, Gain, Options, Program, Slice, Stamped, View};
 use widget_bars::{Bars, BarsModel, Bind};
 use widget_card::{Card, meter::Meters, upgrades::Upgrades};
 use widget_core::{Panel, model::Valid};
@@ -135,23 +135,20 @@ impl Logs {
         Logs { program, stamped: true, page: None }
     }
 
-    fn table(&self, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, String> {
+    fn table(&self, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, Blocked> {
         log_table(&self.program, self.stamped, options, page, beside, hour)
     }
 }
 
-fn log_table(program: &views::log::LogProgram, stamped: bool, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Model<Logs>, String> {
-    if stamped {
-        views::log::stamped(program.project, options, page, beside, hour)
-    } else {
-        (program.project)(options, page, beside, hour)
-    }
+fn log_table(program: &views::log::LogProgram, stamped: bool, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Model<Logs>, Blocked> {
+    let model = if stamped { views::log::stamped(program.project, options, page, beside, hour)? } else { (program.project)(options, page, beside, hour)? };
+    views::log::matched(program, options, beside, model)
 }
 
 impl Projection for Logs {
     type Family = widget_table::TableFamily;
 
-    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, String> {
+    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, Blocked> {
         let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned())?;
         let options = views::log::options_for(&self.program, options, beside)?;
         let page = views::log::page(slice, hour)?;
@@ -192,12 +189,12 @@ impl Projection for Logs {
         true
     }
 
-    fn step(&mut self, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Model<Self>, from: i32, gains: &[(i32, Gain)], hour: i32) -> Result<u64, String> {
+    fn step(&mut self, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Model<Self>, from: i32, gains: &[(i32, Gain)], hour: i32) -> Result<u64, Blocked> {
         let options = views::log::options_for(&self.program, options, beside)?;
         let through = hour.min(slice.through);
         let held = self.page.take().filter(|(window, page)| Arc::ptr_eq(window, &slice.window) && page.hour >= from && page.hour <= through);
         let Some((_, page)) = held else {
-            return Err("This log window was replaced and must project from its start".to_owned());
+            return Err("This log window was replaced and must project from its start".to_owned().into());
         };
         let fresh = &gains[gains.partition_point(|(at, _)| *at <= page.hour)..];
         let (page, read) = (views::log::step(&page, fresh, through)?, gain_rows(fresh));
@@ -251,19 +248,19 @@ impl BuiltProgram {
             Program::Bars(bind) => BuiltProgram::Bind(Box::new(bind(options))),
             Program::BarsAt(program) => BuiltProgram::PerHour(program),
             Program::Stamped(views::Stamped::Bars(program)) => BuiltProgram::Stamped(program),
-            _ => BuiltProgram::PerHour(|_, _, _, _, _| Err(NOT_BARS.to_owned())),
+            _ => BuiltProgram::PerHour(|_, _, _, _, _| Err(NOT_BARS.to_owned().into())),
         }
     }
 }
 
 const NOT_BARS: &str = "This view is not a bars view";
 
-pub(crate) fn projected(built: &BuiltProgram, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+pub(crate) fn projected(built: &BuiltProgram, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, Blocked> {
     match built {
         BuiltProgram::Bind(bind) => {
             let Population { refused, unplaced, breakdown } = population.clone();
             let followed = bind.followed.is_some().then(|| views::common::followed((**bind).clone(), options, beside));
-            widget_bars::project_population(followed.as_ref().unwrap_or(&**bind), &state.table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
+            widget_bars::project_population(followed.as_ref().unwrap_or(&**bind), &state.table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(views::not_built)
         }
         BuiltProgram::PerHour(program) => program(options, state, population, beside, hour),
         BuiltProgram::Stamped(program) => views::stamp::project(*program, options, state, population, beside, hour),
@@ -277,7 +274,7 @@ impl Projection for BuiltProgram {
         *self = BuiltProgram::of(view, options);
     }
 
-    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, Blocked> {
         let state = table(content)?;
         projected(self, options, state, &dataset::rows::population(state), beside, hour)
     }

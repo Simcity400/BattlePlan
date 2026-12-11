@@ -537,17 +537,35 @@ fn each_country_s_factory_ic_is_the_sum_of_the_types_each_kind_of_factory_builds
     assert_eq!(root.keys().len(), 2, "at the root the Lines view draws each country's military factory IC, one line each");
     assert_ne!(root.spec().empty.as_ref().map(|e| e.label()), Some(produced_view::ONE_TYPE), "and never asks for one type");
     let counted = view.options([("count".to_owned(), OptionValue::Choice(Arc::from("units")))]).unwrap();
-    let units_root = (stepping.project)(&counted, &sl, &beside, 3).unwrap();
-    assert_eq!((units_root.keys().len(), units_root.spec().empty.as_ref().map(|e| e.label())), (0, Some(produced_view::ONE_TYPE)), "units of different types are never added, so units still ask for one type");
-    let offered = units_root.spec().empty.as_ref().expect("units at the root are refused");
+    use widget_data::body::{Action, Pick};
+    let asked = |options: &views::Options| match (stepping.project)(options, &sl, &beside, 3) {
+        Err(views::Blocked::Choose(ask)) => ask,
+        other => panic!("a choice the user must make is asked for, never drawn or called not recorded: {other:?}"),
+    };
+    let offered = asked(&counted);
+    assert_eq!(offered.title.as_deref(), Some(produced_view::ONE_TYPE), "units of different types are never added, so units still ask for one type");
     assert_eq!(offered.why.as_deref(), Some(produced_view::UNITS_APART), "the refusal says why in the game's terms");
-    assert_eq!(offered.pick, Some(widget_data::body::Pick::new("count", "ic", produced_view::COUNT_IC)), "and offers the one move that draws here: count IC");
+    assert_eq!(offered.control, Some(Action::Pick(Pick::new("count", "ic", produced_view::COUNT_IC))), "and offers the one move that draws here: count IC");
+    let unconverted = asked(&view.options([("conversions".to_owned(), OptionValue::Toggle(false))]).unwrap());
+    assert_eq!((unconverted.title.as_deref(), unconverted.control), (Some(produced_view::IC_WITH_CONVERSIONS), Some(Action::Pick(Pick::toggle("conversions", true, "Count Conversions")))), "IC without conversions has no series here, so the one move is the toggle that counts them");
+    let category = view.options(Vec::new()).unwrap().drilled(Some(views::Drilled { path: vec![Arc::from("c:interface_category_land")], root: 0, label: Some(Arc::from("Land Equipment")) }));
+    let drilled = asked(&category);
+    assert_eq!((drilled.title.as_deref(), drilled.control), (Some(produced_view::ONE_TYPE), Some(Action::Choose(produced_view::TYPE_CHOICES.choose))), "a category in IC asks for one type and opens the equipment type chooser");
+    let text = |t: &str| Cell::Text(TextValue::Known(Text::new(t).unwrap()));
+    let mut types = Table::new(vec![Column::new("type-key", "type-key"), Column::new("category-key", "category-key")]);
+    types.push(RowKey::from("t#44"), vec![text("zeqq_tank"), text("interface_category_land")]).unwrap();
+    let typed_sides = [Side::Read(Arc::new(holders_table(&[("KQA", 0, 0, None), ("KQB", 1, 0, None)]))), Side::Read(Arc::new(State::new(types)))];
+    let typed_beside = Beside::new(view.beside(), &typed_sides);
+    let chosen = view.options([("type".to_owned(), OptionValue::Row(Some(Arc::from("44"))))]).unwrap().drilled(category.drill().cloned());
+    assert!((stepping.project)(&chosen, &sl, &typed_beside, 3).is_ok_and(|lines| lines.keys().len() > 0), "the chosen type draws its lines in the category");
+    let elsewhere = view.options([("type".to_owned(), OptionValue::Row(Some(Arc::from("44"))))]).unwrap().drilled(Some(views::Drilled { path: vec![Arc::from("c:interface_category_air")], root: 0, label: Some(Arc::from("Air Equipment")) }));
+    assert!(matches!((stepping.project)(&elsewhere, &sl, &typed_beside, 3), Err(views::Blocked::Choose(_))), "a chosen type from another category asks again rather than drawing the wrong one");
     let mut older = series_source(0, 3, |h, out| {
         out.set(produced::key_of(0, produced::WHOLE), Reading::Value(1_000 * i64::from(h)));
         out.set(produced::key_of(0, 44), Reading::Value(1_000 * i64::from(h)));
     });
     let older = slice(&mut older, 0, 3);
-    assert_eq!((stepping.project)(&view.options(Vec::new()).unwrap(), &older, &beside, 3).err().as_deref(), Some(produced_view::TOTALS_UNKEPT), "a series written before it kept factory totals says they are not recorded, never that no country produced");
+    assert_eq!((stepping.project)(&view.options(Vec::new()).unwrap(), &older, &beside, 3).err(), Some(views::Blocked::from(produced_view::TOTALS_UNKEPT)), "a series written before it kept factory totals says they are not recorded, never that no country produced");
 }
 
 #[test]
@@ -600,6 +618,9 @@ fn equipment_produced_series_lines_and_race_match_recorded_totals_and_follow_hol
     assert_eq!(listed.table.cell(0, name_col).text().and_then(TextValue::text).map(Text::as_str), Some("Zeqq Carbines"));
     let units_col = listed.table.column(produced_types::UNITS.key).unwrap();
     assert_eq!(listed.table.cell(0, units_col).value().and_then(Value::measured), Some(Fixed::new(i128::from(44 * produced::UNIT_SCALE), 5).unwrap()), "carbines of every country together");
+    let offered: Vec<(String, String)> = views::choices::listed(&produced_view::TYPE_CHOICES, listed).into_iter().map(|row| (row.key, row.label)).collect();
+    assert!(offered.contains(&("41".to_owned(), "Zeqq Carbines".to_owned())) && offered.len() == 2, "the equipment type chooser lists each produced type by its recorded name, keyed by its token");
+    assert_eq!(views::choices::hosted(&produced_view::LINES, &produced_view::TYPE_OPTION), Ok(()), "and the Lines view reads the table it lists from");
 
     let _ = listed;
 }
@@ -696,7 +717,7 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     let ic = project_at(&at(&[&armor], 0, &[])).unwrap();
     assert_eq!(ic.spec.0.drill.as_ref().unwrap().share.as_deref(), Some("88%"), "a drilled part says its share of the widget's whole");
 
-    assert_eq!(project_at(&at(&["t:panther"], 1, &[])).err().as_deref(), Some("This recording has no Panther."), "a rooted widget whose part is gone says so by its last-known name");
+    assert_eq!(project_at(&at(&["t:panther"], 1, &[])).err(), Some(views::common::drill_gone("Panther")), "a rooted widget whose part is gone says so by its last-known name and offers the way out");
     assert!(project_at(&at(&[&armor, "t:panther"], 1, &[])).is_ok(), "below the root a part that is gone steps back to the deepest level that exists");
 
     let held = |m: &Valid<widget_models::bars::BarsModel>| m.spec.0.drill.as_ref().unwrap().held.iter().map(|held| format!("{}: {}", held.option, held.why)).collect::<Vec<_>>();
@@ -1024,13 +1045,13 @@ fn equipment_losses_price_each_lost_unit_at_its_designs_average_new_production_c
     }
     let view = &losses_view::PARTS;
     assert!(view.beside().is_empty(), "the widget prices from production.losses alone, as the CLI and exports read it");
-    let project = |given: Vec<(String, OptionValue)>, state: &State| -> Result<Valid<BreakdownModel>, String> {
+    let project = |given: Vec<(String, OptionValue)>, state: &State| -> Result<Valid<BreakdownModel>, views::Blocked> {
         let opts = view.options(given).unwrap();
         let Program::Stamped(views::Stamped::Breakdown(f)) = view.program else { panic!("expected breakdown") };
         f(&opts, state, &Population::default(), &Beside::new(view.beside(), &[]), BASE_HOUR + 2)
     };
     let kqa = || ("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))));
-    assert!(project(vec![], h2).unwrap_err().contains("Choose a country"));
+    assert!(project(vec![], h2).unwrap_err() == views::common::choose_country());
     let m = project(vec![kqa()], h2).unwrap();
     assert_eq!((m.spec.0.unit.as_deref(), m.spec.0.label.as_ref(), m.spec.0.count_label.as_deref()), (Some("IC"), "Lost", Some("Units")));
     let key = child_key(&child_key(&child_key("Dockyards", "interface_category_capital_ships"), "t43"), "v14");

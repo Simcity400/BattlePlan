@@ -80,7 +80,7 @@ fn look(options: &Options) -> &'static MatrixLook {
     }
 }
 
-pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
+pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, views::Blocked> {
     matrix(look(options), Ranking::Look, options, state, beside, hour)
 }
 

@@ -329,13 +329,13 @@ fn picked(options: &Options) -> Vec<String> {
     options.rows(REGIONS.name).iter().map(|key| key.strip_prefix('#').unwrap_or(key).to_owned()).collect()
 }
 
-fn home(options: &Options, beside: &Beside<'_>) -> Result<Vec<lanes::Seen>, String> {
-    let Some(tag) = options.country(COUNTRY.name) else { return Err(CHOOSE_PROMPT.to_owned()) };
+fn home(options: &Options, beside: &Beside<'_>) -> Result<Vec<lanes::Seen>, views::Blocked> {
+    let Some(tag) = options.country(COUNTRY.name) else { return Err(views::common::choose_country()) };
     let state = match beside.of(&TERRITORY_REGIONS) {
         Some(Side::Read(state)) if state.missing.is_none() => state,
-        Some(Side::Read(state)) => return Err(state.missing.as_deref().unwrap_or_default().to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
-        None => return Err(NO_TERRITORY.to_owned()),
+        Some(Side::Read(state)) => return Err(state.missing.as_deref().unwrap_or_default().to_owned().into()),
+        Some(Side::Without(why)) => return Err(why.to_string().into()),
+        None => return Err(NO_TERRITORY.to_owned().into()),
     };
     let held = format!("{tag}#");
     let value = state.table.column(dataset::parts::VALUE);
@@ -356,18 +356,18 @@ fn home(options: &Options, beside: &Beside<'_>) -> Result<Vec<lanes::Seen>, Stri
     Ok(out)
 }
 
-fn shown(options: &Options, beside: &Beside<'_>) -> Result<Vec<u64>, String> {
+fn shown(options: &Options, beside: &Beside<'_>) -> Result<Vec<u64>, views::Blocked> {
     let picked = picked(options);
     let defaults = if picked.is_empty() { home(options, beside)? } else { Vec::new() };
     Ok(lanes::arrange(&lanes::manual(options), &picked, defaults).iter().filter_map(|key| key.parse::<u64>().ok()).collect())
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, views::Blocked> {
     let only = shown(options, beside)?;
     lanes::lanes(&LOOK, beside, slice, hour, Some(&only), views::chart::legend_at(options), &views::chart::hidden(options))
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let only = shown(options, beside)?;
     lanes::step_beside(&LOOK, beside, slice, model, gains, hour, Some(&only))
 }
@@ -613,7 +613,7 @@ mod tests {
         let beside = Beside::new(DEFAULT.beside(), &sides);
         let country = || ("country".to_owned(), OptionValue::Country(Some(Arc::from("ZQA"))));
         let options = DEFAULT.options([country()]).unwrap();
-        assert_eq!(project(&DEFAULT.options([]).unwrap(), &slice, &beside, 7).unwrap_err(), CHOOSE_PROMPT, "weather follows a country's home regions");
+        assert_eq!(project(&DEFAULT.options([]).unwrap(), &slice, &beside, 7).unwrap_err(), views::common::choose_country(), "weather follows a country's home regions");
         assert_eq!(shown(&options, &beside).unwrap(), [20, 10], "the regions where the country holds states, most states first, never region 0, never another country's");
 
         let mut model = project(&options, &slice, &beside, 7).unwrap();

@@ -183,7 +183,7 @@ fn scale(look: &LanesLook) -> Scale {
     }
 }
 
-pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, only: Option<&[u64]>, legend: widget_data::legend_at::LegendAt, hidden: &[Arc<str>]) -> Result<Valid<LanesModel>, String> {
+pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, only: Option<&[u64]>, legend: widget_data::legend_at::LegendAt, hidden: &[Arc<str>]) -> Result<Valid<LanesModel>, crate::Blocked> {
     let read = read_of(slice)?;
     let shift = read.shift;
     let origin = series::origin(read);
@@ -257,14 +257,14 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, on
     for (start, key, end, tile) in runs {
         b.run(&lane_key(key), start, end, tile);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }
 
 const UNHELD: &str = "No single country held this at these hours, so these readings are not given to a country.";
 const REHELD: &str = "A slot changes holder at this hour, so the lanes are projected again";
 
 #[expect(clippy::too_many_arguments, reason = "one lanes picture: its look, names, holders, window read, keys, gains, gaps and hours")]
-fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, keys: &BTreeSet<u64>, gains: &[(i32, Gain)], bands: &[(i32, Option<i32>, widget_models::time_chart::Darkness, Arc<str>)], first: i32, hour: i32, through: i32) -> Result<Valid<LanesModel>, String> {
+fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, keys: &BTreeSet<u64>, gains: &[(i32, Gain)], bands: &[(i32, Option<i32>, widget_models::time_chart::Darkness, Arc<str>)], first: i32, hour: i32, through: i32) -> Result<Valid<LanesModel>, crate::Blocked> {
     let shift = read.shift;
     let mut segs: BTreeMap<String, (u64, Vec<(u64, i32, i32)>)> = BTreeMap::new();
     for &key in keys {
@@ -348,7 +348,7 @@ fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, 
     for (start, id, end, tile) in runs {
         b.run(&id, start, end, tile);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }
 
 enum Open {
@@ -356,22 +356,22 @@ enum Open {
     Added(usize),
 }
 
-pub fn step_beside(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32, only: Option<&[u64]>) -> Result<(), String> {
+pub fn step_beside(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32, only: Option<&[u64]>) -> Result<(), crate::Blocked> {
     let names = Labels::from(beside, look.names);
     if let Some(tenancy) = names.tenancy() {
         let base = model.hour;
         if tenancy.changes_in(base, hour) || gains.iter().any(|(at, g)| *at > base && *at <= hour && matches!(g, Gain::Series(chart_read::Gain::Hour { .. }))) {
-            return Err(REHELD.to_owned());
+            return Err(REHELD.to_owned().into());
         }
     }
     step(look, slice, model, gains, hour, only)
 }
 
-pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32, only: Option<&[u64]>) -> Result<(), String> {
+pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32, only: Option<&[u64]>) -> Result<(), crate::Blocked> {
     let base = model.hour;
     let hour = hour.min(slice.through);
     if hour < base {
-        return Err(BACKWARD.to_owned());
+        return Err(BACKWARD.to_owned().into());
     }
     let through = slice.through.max(hour);
     let held = &model.spec.0;
@@ -400,14 +400,14 @@ pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gain
         }
         for (key, held) in changes {
             if *key == RECORDED {
-                return Err(RECOVERED.to_owned());
+                return Err(RECOVERED.to_owned().into());
             }
             if only.is_some_and(|only| !only.contains(key)) {
                 continue;
             }
             let lane = RowKey::new(lane_key(*key));
             if model.lanes.position(&lane).is_none() {
-                return Err(NEW_LANE.to_owned());
+                return Err(NEW_LANE.to_owned().into());
             }
             let now = tile(look, held);
             let was = match open.get(&lane) {
@@ -434,7 +434,7 @@ pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gain
         }
     }
     let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, runs, ..LanesDelta::default() };
-    model.apply(&delta).map_err(|e| e.to_string())
+    model.apply(&delta).map_err(crate::not_built)
 }
 
 pub const fn order(choices: &'static crate::Choices) -> crate::OptionSpec {
@@ -678,17 +678,13 @@ impl ScoreSteps {
     }
 }
 
-pub fn drilled_region(options: &crate::Options) -> Result<Option<(u32, bool, String)>, String> {
+pub fn drilled_region(options: &crate::Options) -> Result<Option<(u32, bool, String)>, crate::Blocked> {
     let Some(drill) = options.drill() else { return Ok(None) };
     let label = drill.label.as_deref().map(str::to_owned).or_else(|| drill.path.last().map(|id| id.to_string())).unwrap_or_default();
     match drill.path.first().map(|id| id.parse::<u32>()) {
         Some(Ok(region)) => Ok(Some((region, drill.root > 0, label))),
-        _ => Err(not_found(&label)),
+        _ => Err(crate::common::drill_gone(&label)),
     }
-}
-
-pub fn not_found(label: &str) -> String {
-    format!("This recording has no {label}.")
 }
 
 pub fn region_into(region: u32, name: &widget_data::TextValue, title: &str) -> widget_data::drill::Into {

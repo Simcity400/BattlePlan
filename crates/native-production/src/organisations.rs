@@ -315,9 +315,9 @@ pub(crate) fn id_after_slot(key: &str) -> Option<u64> {
     key.split_once('/').and_then(|(_, id)| id.parse().ok())
 }
 
-pub(crate) fn filter_country_rows(state: &State, tag: &str) -> Result<State, String> {
+pub(crate) fn filter_country_rows(state: &State, tag: &str) -> Result<State, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let t = &state.table;
     fn owner_of(key: &str) -> &str {
@@ -331,7 +331,7 @@ pub(crate) fn filter_country_rows(state: &State, tag: &str) -> Result<State, Str
     owners.sort_unstable();
     owners.dedup();
     if owners.len() > 1 {
-        return Err(format!("{tag} is held by {} at this hour; choose one of them", owners.join(" and ")));
+        return Err(views::common::shared_tag());
     }
     let mut kept = Table::new(t.columns().to_vec());
     for i in rows {

@@ -94,23 +94,154 @@ pub enum EmptyReason {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Pick {
     pub option: Arc<str>,
-    pub choice: Arc<str>,
+    pub set: Set,
     pub label: Arc<str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Set {
+    Choice(Arc<str>),
+    Toggle(bool),
+    Every,
 }
 
 impl Pick {
     pub fn new(option: &str, choice: &str, label: &str) -> Pick {
-        Pick { option: Arc::from(option), choice: Arc::from(choice), label: Arc::from(label) }
+        Pick { option: Arc::from(option), set: Set::Choice(Arc::from(choice)), label: Arc::from(label) }
+    }
+
+    pub fn toggle(option: &str, on: bool, label: &str) -> Pick {
+        Pick { option: Arc::from(option), set: Set::Toggle(on), label: Arc::from(label) }
+    }
+
+    pub fn every(option: &str, label: &str) -> Pick {
+        Pick { option: Arc::from(option), set: Set::Every, label: Arc::from(label) }
     }
 
     fn encode(&self, w: &mut crate::model::Writer) {
         w.str(&self.option);
-        w.str(&self.choice);
+        match &self.set {
+            Set::Choice(choice) => {
+                w.u8(0);
+                w.str(choice);
+            }
+            Set::Toggle(on) => {
+                w.u8(1);
+                w.bool(*on);
+            }
+            Set::Every => w.u8(2),
+        }
         w.str(&self.label);
     }
 
     fn decode(r: &mut crate::model::Reader<'_>) -> Result<Pick, crate::model::CodecError> {
-        Ok(Pick { option: r.str()?, choice: r.str()?, label: r.str()? })
+        let option = r.str()?;
+        let set = match r.u8()? {
+            0 => Set::Choice(r.str()?),
+            1 => Set::Toggle(r.bool()?),
+            2 => Set::Every,
+            tag => return Err(crate::model::CodecError::BadTag(tag)),
+        };
+        Ok(Pick { option, set, label: r.str()? })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Block {
+    Choose,
+    Gone,
+    NoMatch,
+    NotHere,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Ask {
+    pub title: Option<Arc<str>>,
+    pub why: Option<Arc<str>>,
+    pub control: Option<Action>,
+}
+
+impl Ask {
+    pub fn titled(title: &str) -> Ask {
+        Ask { title: Some(Arc::from(title)), why: None, control: None }
+    }
+
+    pub fn control(control: Action) -> Ask {
+        Ask { title: None, why: None, control: Some(control) }
+    }
+
+    pub fn because(self, why: &str) -> Ask {
+        Ask { why: Some(Arc::from(why)), ..self }
+    }
+
+    pub fn offering(self, control: Action) -> Ask {
+        Ask { control: Some(control), ..self }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Blocked {
+    NotRecorded(String),
+    Choose(Ask),
+    Gone(Ask),
+    NoMatch(Ask),
+    NotHere(Ask),
+}
+
+impl Blocked {
+    pub fn not_recorded(reason: impl Into<String>) -> Blocked {
+        Blocked::NotRecorded(reason.into())
+    }
+
+    pub fn ask(&self) -> Option<(Block, &Ask)> {
+        match self {
+            Blocked::NotRecorded(_) => None,
+            Blocked::Choose(ask) => Some((Block::Choose, ask)),
+            Blocked::Gone(ask) => Some((Block::Gone, ask)),
+            Blocked::NoMatch(ask) => Some((Block::NoMatch, ask)),
+            Blocked::NotHere(ask) => Some((Block::NotHere, ask)),
+        }
+    }
+
+    pub fn recorded_reason(&self) -> Option<&str> {
+        match self {
+            Blocked::NotRecorded(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
+    pub fn body(self) -> Body {
+        match self {
+            Blocked::NotRecorded(reason) => Body::NotRecorded { reason: Some(reason), span: None },
+            Blocked::Choose(ask) => Body::Blocked { block: Block::Choose, ask },
+            Blocked::Gone(ask) => Body::Blocked { block: Block::Gone, ask },
+            Blocked::NoMatch(ask) => Body::Blocked { block: Block::NoMatch, ask },
+            Blocked::NotHere(ask) => Body::Blocked { block: Block::NotHere, ask },
+        }
+    }
+}
+
+impl From<String> for Blocked {
+    fn from(reason: String) -> Blocked {
+        Blocked::NotRecorded(reason)
+    }
+}
+
+impl From<&str> for Blocked {
+    fn from(reason: &str) -> Blocked {
+        Blocked::NotRecorded(reason.to_owned())
+    }
+}
+
+impl fmt::Display for Blocked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.ask() {
+            None => f.write_str(self.recorded_reason().unwrap_or_default()),
+            Some((_, ask)) => {
+                let said: Vec<&str> = [ask.title.as_deref(), ask.why.as_deref(), ask.control.as_ref().map(Action::label)].into_iter().flatten().collect();
+                f.write_str(&said.join(" · "))
+            }
+        }
     }
 }
 
@@ -213,6 +344,10 @@ pub enum Body {
     },
     Choose {
         choice: Choice,
+    },
+    Blocked {
+        block: Block,
+        ask: Ask,
     },
     Picture,
     Held {
@@ -445,6 +580,9 @@ kinds!(BodyKind {
     FailedRetry => "failed-retry",
     Empty => "empty",
     Choose => "choose",
+    Gone => "gone",
+    NoMatch => "no-match",
+    NotHere => "not-here",
     Picture => "picture",
     Held => "held",
 });
@@ -466,7 +604,10 @@ impl Body {
             Body::Refused { .. } => BodyKind::Refused,
             Body::Failed { .. } => BodyKind::FailedRetry,
             Body::Empty { .. } => BodyKind::Empty,
-            Body::Choose { .. } => BodyKind::Choose,
+            Body::Choose { .. } | Body::Blocked { block: Block::Choose, .. } => BodyKind::Choose,
+            Body::Blocked { block: Block::Gone, .. } => BodyKind::Gone,
+            Body::Blocked { block: Block::NoMatch, .. } => BodyKind::NoMatch,
+            Body::Blocked { block: Block::NotHere, .. } => BodyKind::NotHere,
             Body::Picture => BodyKind::Picture,
             Body::Held { .. } => BodyKind::Held,
         }
@@ -474,6 +615,17 @@ impl Body {
 
     pub fn shows_picture(&self) -> bool {
         matches!(self, Body::Picture | Body::Waiting | Body::Held { .. })
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Body::NotApplicable { reason } => Some(reason),
+            Body::Unavailable { message } => Some(message),
+            Body::NotOverTime { detail } | Body::NotShown { detail } => Some(detail),
+            Body::NotRecorded { reason, .. } => reason.as_deref(),
+            Body::Blocked { ask, .. } => ask.why.as_deref(),
+            _ => None,
+        }
     }
 
     pub fn retry(&self) -> Option<Retry> {
@@ -695,6 +847,7 @@ pub enum Action {
     ChooseCountries,
     Choose(&'static str),
     Pick(Pick),
+    Back(Arc<str>),
 }
 
 impl Action {
@@ -707,6 +860,7 @@ impl Action {
             Action::ChooseCountries => "Choose Countries",
             Action::Choose(label) => label,
             Action::Pick(pick) => &pick.label,
+            Action::Back(label) => label,
         }
     }
 
@@ -873,6 +1027,12 @@ impl Body {
                     actions: vec![Action::Choose(action)],
                     ..StateText::default()
                 },
+            },
+            Body::Blocked { ask, .. } => StateText {
+                title: ask.title.as_deref().map(str::to_owned),
+                why: ask.why.as_deref().map(str::to_owned),
+                actions: ask.control.clone().into_iter().collect(),
+                ..StateText::default()
             },
         }
     }

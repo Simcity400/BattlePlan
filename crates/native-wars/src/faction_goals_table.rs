@@ -19,11 +19,11 @@ fn faction_of(country: &str, members: &State) -> Result<Followed<String>, String
     Ok(of_country(members, country)?.map_or_else(|| Followed::Absent(NO_FACTION.to_owned()), |member| Followed::Row(member.faction)))
 }
 
-fn no_goals(hour: i32, why: &str) -> Result<Valid<TableModel>, String> {
+fn no_goals(hour: i32, why: &str) -> Result<Valid<TableModel>, views::Blocked> {
     let mut b = TableBuilder::new(hour);
     b.who("item", "Goal");
     b.empty(why, None);
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static FACTION_CHOICES: Choices = Choices {
@@ -39,6 +39,8 @@ pub static FACTION_CHOICES: Choices = Choices {
 };
 
 pub const FACTION_OPTION: OptionSpec = OptionSpec { name: "faction", label: "Faction", kind: OptionKind::Row(&FACTION_CHOICES) };
+
+pub const NO_MATCHING_GOALS: &str = "No Matching Faction Goals";
 
 pub const GOALS_FILTER: OptionSpec = OptionSpec {
     name: "status",
@@ -83,13 +85,13 @@ fn held_in(key: &str) -> Option<&'static str> {
     }
 }
 
-fn goals(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn goals(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let faction = match views::choices::one_followed(options, beside, &FACTION_OPTION)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return no_goals(hour, &why),
+        Followed::Absent(why) => return Err(views::choices::not_here(&FACTION_OPTION, &why)),
     };
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let t = &state.table;
     let owner = t.column(FACTION.key).ok_or(MISSING)?;
@@ -178,9 +180,14 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
         let _ = out;
     }
     if shown == 0 {
-        b.empty("No Matching Faction Goals", None);
+        let chosen = match GOALS_FILTER.kind {
+            OptionKind::Choice { choices, .. } => choices.iter().find(|(key, _)| *key == filter).map_or(filter, |(_, label)| *label),
+            _ => filter,
+        };
+        let ask = views::Ask::titled(NO_MATCHING_GOALS).because(&format!("Showing {} goals only.", chosen.to_lowercase()));
+        return Err(views::Blocked::NoMatch(ask.offering(widget_data::body::Action::Pick(widget_data::body::Pick::new(GOALS_FILTER.name, "all", views::log::CLEAR_FILTER)))));
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static TABLE: View = View {
@@ -223,7 +230,7 @@ mod tests {
         let alone = view.options(vec![faction(&key(EMBER))]).unwrap();
         assert!(view.unbound(&alone).is_none(), "a chosen faction needs no country");
         assert_eq!(drawn(vec![faction(&key(EMBER))]), Ok(5));
-        assert_eq!(drawn(vec![faction("faction#999")]), Err("Faction faction#999 is not in this recording at this hour, so this view draws nothing".to_owned()), "a faction not among the hour's rows is named with its key, never swapped for another");
+        assert_eq!(drawn(vec![faction("faction#999")]), Err("Faction faction#999 is not in this recording at this hour, so this view draws nothing".to_owned()).map_err(Into::into), "a faction not among the hour's rows is named with its key, never swapped for another");
         assert!(view.unbound(&view.options(Vec::new()).unwrap()).is_some(), "with neither a country nor a faction the view asks for a country");
 
         let full = program(&view.options(country(&tag(2))).unwrap(), &state, &population, &beside, 10).unwrap();

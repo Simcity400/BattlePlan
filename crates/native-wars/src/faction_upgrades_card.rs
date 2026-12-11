@@ -56,17 +56,13 @@ fn status_reason(state: &State, key: &str, name_col: usize) -> Option<TextValue>
     }
 }
 
-fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
+fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
     let faction = match pick_faction(options, beside)? {
         views::Followed::Row(faction) => faction,
-        views::Followed::Absent(why) => {
-            let mut b = CardBuilder::new(hour, "Since", Format::Integer);
-            b.empty(&why);
-            return b.build().map_err(|e| e.to_string());
-        }
+        views::Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &why)),
     };
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let t = &state.table;
     let at = |k: &str| t.column(k).ok_or_else(|| format!("wars.faction-rules holds no {k} column"));
@@ -137,7 +133,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         b.list("__upgrades-unread", None, Vec::new(), why);
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

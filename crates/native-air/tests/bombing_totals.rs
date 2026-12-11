@@ -260,7 +260,7 @@ fn bombing_damage_view_projects_butterfly_ranked_by_the_chosen_side_without_rati
 
     let h6 = &by_hour[&6];
     let pop6 = dataset::rows::population(h6);
-    assert!(project(&opts, h6, &pop6, &Beside::NONE, 6).unwrap_err().contains("Bombing totals"));
+    assert!(project(&opts, h6, &pop6, &Beside::NONE, 6).unwrap_err().to_string().contains("Bombing totals"));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

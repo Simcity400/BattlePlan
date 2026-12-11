@@ -30,11 +30,11 @@ fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
     .with_facts(FACTS)
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     series::chart(&line_look(options), &lines(options, beside), slice, hour)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step(&line_look(options), &lines(options, beside), slice, model, gains, hour)
 }
 
@@ -72,11 +72,11 @@ fn mix_look(options: &Options) -> Look {
     Look { format: format(options), ..MIX_LOOK }
 }
 
-fn mix(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn mix(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     series::chart(&mix_look(options), &Lines::parts(options, beside, parts(options)).with_facts(FACTS), slice, hour)
 }
 
-fn mix_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn mix_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step(&mix_look(options), &Lines::parts(options, beside, parts(options)).with_facts(FACTS), slice, model, gains, hour)
 }
 

@@ -162,7 +162,7 @@ fn status_cell(cell: &Cell) -> (Status, bool) {
     }
 }
 
-pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
@@ -244,7 +244,7 @@ pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour:
     if page.total == 0 {
         t.empty(EMPTY, None);
     }
-    t.build().map_err(|e| e.to_string())
+    t.build().map_err(views::not_built)
 }
 
 pub static NAVAL_BATTLES: View = View {

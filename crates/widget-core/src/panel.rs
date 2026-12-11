@@ -1173,6 +1173,13 @@ impl<F: Family> Panel<F> {
         Vec::new()
     }
 
+    fn act(&mut self, action: crate::body::Action) -> Vec<Intent> {
+        match action {
+            crate::body::Action::Back(_) => self.went_back(),
+            action => vec![Intent::State(action)],
+        }
+    }
+
     fn went_back(&mut self) -> Vec<Intent> {
         if !self.drilling.steps.is_empty() {
             let shown = self.model.as_deref().and_then(F::drillable);
@@ -1267,7 +1274,10 @@ impl<F: Family> Panel<F> {
             Some(Target::Frame(FrameControl::Back)) if primary && pressed == Some(Target::Frame(FrameControl::Back)) => self.went_back(),
             Some(Target::Frame(FrameControl::Crumb(n))) if primary && pressed == Some(Target::Frame(FrameControl::Crumb(*n))) => self.back_to(usize::from(*n)),
             Some(Target::Frame(c)) if primary && pressed == Some(Target::Frame(*c)) => vec![Intent::Control(*c)],
-            Some(Target::Action(a)) if primary && pressed.as_ref() == Some(&Target::Action(a.clone())) => vec![Intent::State(a.clone())],
+            Some(Target::Action(a)) if primary && pressed.as_ref() == Some(&Target::Action(a.clone())) => {
+                let a = a.clone();
+                self.act(a)
+            }
             Some(t @ Target::Body(_)) if pressed.as_ref() == Some(t) => self.body_input(cx, Input::Release { at, over: over.and_then(body), button }),
             _ => self.body_input(cx, Input::Release { at, over: None, button }),
         }
@@ -1310,7 +1320,7 @@ impl<F: Family> Panel<F> {
                 if !state_body.shows_picture() {
                     let text = state_body.text(&self.subject);
                     if let Some(action) = text.actions.iter().find(|a| a.primary()).or_else(|| text.actions.first()) {
-                        return vec![Intent::State(action.clone())];
+                        return self.act(action.clone());
                     }
                 }
             }
@@ -1325,7 +1335,7 @@ impl<F: Family> Panel<F> {
                 Target::Frame(FrameControl::Back) => self.went_back(),
                 Target::Frame(FrameControl::Crumb(n)) => self.back_to(usize::from(n)),
                 Target::Frame(other) => vec![Intent::Control(other)],
-                Target::Action(action) => vec![Intent::State(action)],
+                Target::Action(action) => self.act(action),
                 Target::Note(_) => Vec::new(),
                 Target::Body(_) => {
                     let Some(rect) = self.scene.extent(key) else { return Vec::new() };

@@ -15,11 +15,11 @@ pub const BRANCH_ART: &[&str] = &["GFX_army_experience", "GFX_navy_experience", 
 
 const PARTS: Parts = Parts::lines(Names::Arted(&EXPERIENCE, BRANCH_ART));
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     series::chart(&LOOK, &Lines::parts(options, beside, &PARTS), slice, hour)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step(&LOOK, &Lines::parts(options, beside, &PARTS), slice, model, gains, hour)
 }
 

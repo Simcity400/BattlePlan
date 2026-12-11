@@ -220,7 +220,7 @@ fn campaign_clock_view_projects_formatted_table_and_refuses_withheld_hours() {
     assert!(matches!(model.rows().cell(0, cov_col), TableCell::Text(TextValue::Known(t), _) if t.as_str() == "Complete"));
 
     let gap_err = project(&options, &decoded[&15], &Population::default(), &Beside::NONE, 15).unwrap_err();
-    assert!(!gap_err.is_empty());
+    assert!(!gap_err.to_string().is_empty());
 }
 
 #[test]

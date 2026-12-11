@@ -5,7 +5,7 @@ use dataset::categories::{Category, Factory};
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::series::{self, HOLDERS, LABELS, Labels, Lines, Look};
 use views::table::{Shown as Col, TableLook};
-use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, Slice, Stepping, View};
+use views::{Beside, Choices, Family, Gain, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, Slice, Stepping, Unset, View};
 use widget_models::bars::{BarsModel, Bind, Measure, Parts};
 use widget_data::drill::Into;
 use widget_data::frame::Total;
@@ -122,12 +122,12 @@ const MIX_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COU
 const TABLE_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, TOP, FOLLOW, COUNTRIES];
 const TABLE_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COUNTRIES];
 const LINES_CHART: [OptionSpec; 8] = [views::chart::WINDOW, views::chart::END_LABELS, views::chart::LOG, views::chart::AXIS, views::chart::AXIS_FROM, views::chart::AXIS_TO, views::chart::LINES_LEGEND, views::chart::HIDDEN];
-const LINES_OPTIONS_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, TOP, FOLLOW, COUNTRIES, LINES_CHART[0], LINES_CHART[1], LINES_CHART[2], LINES_CHART[3], LINES_CHART[4], LINES_CHART[5], LINES_CHART[6], LINES_CHART[7]];
-const LINES_OPTIONS_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COUNTRIES, LINES_CHART[0], LINES_CHART[1], LINES_CHART[2], LINES_CHART[3], LINES_CHART[4], LINES_CHART[5], LINES_CHART[6], LINES_CHART[7]];
-
-fn not_found(name: &str) -> String {
-    format!("This recording has no {name}.")
-}
+pub static TYPE_CHOICES: Choices = Choices { dataset: &TYPES, key: crate::produced_types::TOKEN.key, label: dataset::NAME.key, art: Some(dataset::ART.key), group: Some(dataset::categories::CATEGORY.key), choose: "Choose An Equipment Type", find: "Find An Equipment Type", every: None, unset: Unset::Choose };
+pub static SHIP_TYPE_CHOICES: Choices = Choices { choose: "Choose A Ship Type", find: "Find A Ship Type", ..TYPE_CHOICES };
+pub const TYPE_OPTION: OptionSpec = OptionSpec { name: "type", label: "Equipment Type", kind: OptionKind::Row(&TYPE_CHOICES) };
+pub const SHIP_TYPE_OPTION: OptionSpec = OptionSpec { name: "type", label: "Ship Type", kind: OptionKind::Row(&SHIP_TYPE_CHOICES) };
+const LINES_OPTIONS_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, TYPE_OPTION, PERIOD, TOP, FOLLOW, COUNTRIES, LINES_CHART[0], LINES_CHART[1], LINES_CHART[2], LINES_CHART[3], LINES_CHART[4], LINES_CHART[5], LINES_CHART[6], LINES_CHART[7]];
+const LINES_OPTIONS_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, SHIP_TYPE_OPTION, PERIOD, TOP, FOLLOW, COUNTRIES, LINES_CHART[0], LINES_CHART[1], LINES_CHART[2], LINES_CHART[3], LINES_CHART[4], LINES_CHART[5], LINES_CHART[6], LINES_CHART[7]];
 
 fn types_state<'s>(beside: &Beside<'s>) -> Option<&'s State> {
     match beside.of(&TYPES) {
@@ -195,7 +195,7 @@ fn units_allowed(node: &Node) -> bool {
     matches!(node, Node::Kind(_) | Node::Purpose(_, Purpose::New))
 }
 
-pub fn read<'p>(w: &'static Widget, options: &Options, produced: &'p Produced, beside: &Beside<'_>) -> Result<Read2<'p>, String> {
+pub fn read<'p>(w: &'static Widget, options: &Options, produced: &'p Produced, beside: &Beside<'_>) -> Result<Read2<'p>, views::Blocked> {
     let saved = w;
     let w = belongs(w, options, beside);
     let moved = (!std::ptr::eq(w, saved)).then_some(w.kind);
@@ -209,7 +209,7 @@ pub fn read<'p>(w: &'static Widget, options: &Options, produced: &'p Produced, b
         Err((at, steps)) if at >= root => steps,
         Err(_) => {
             let name = drill.and_then(|d| d.label.clone()).map_or_else(|| path.last().map_or_else(String::new, |id| id.to_string()), |l| l.to_string());
-            return Err(not_found(&name));
+            return Err(views::common::drill_gone(&name));
         }
     };
     let nodes: Vec<Node> = steps.iter().map(|(n, _)| n.clone()).collect();
@@ -405,15 +405,15 @@ fn designs(r: &Read2<'_>) -> bool {
     matches!(r.level.node, Node::Purpose(..))
 }
 
-fn with_drill(model: Valid<BarsModel>, r: &Read2<'_>, keys: &[Arc<str>]) -> Result<Valid<BarsModel>, String> {
+fn with_drill(model: Valid<BarsModel>, r: &Read2<'_>, keys: &[Arc<str>]) -> Result<Valid<BarsModel>, views::Blocked> {
     let mut model = model.into_model();
     model.spec.0.drill = Some(drillable(r, keys));
     let hidden = model.spec.0.hidden.to_vec();
     model.spec.0.total = Some(total(r, &hidden));
-    Valid::new(model).map_err(|e| e.to_string())
+    Valid::new(model).map_err(|e| e.to_string()).map_err(views::Blocked::from)
 }
 
-fn bars(w: &'static Widget, mix: bool, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn bars(w: &'static Widget, mix: bool, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let produced = Produced::read(models(beside)?, hour)?;
     let mut r = read(w, options, &produced, beside)?;
     periodic(&mut r, options, state, beside);
@@ -512,7 +512,7 @@ fn per_unit(f: &produced_tree::Figures) -> Value {
     hundredths.and_then(|h| Fixed::new(h, 2).ok()).map_or_else(|| Value::NotRecorded(dataset::rows::reason(ABSENT)), Value::known)
 }
 
-fn table(w: &'static Widget, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn table(w: &'static Widget, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let produced = Produced::read(models(beside)?, hour)?;
     let mut r = read(w, options, &produced, beside)?;
     let w = belongs(w, options, beside);
@@ -559,7 +559,7 @@ fn table(w: &'static Widget, options: &Options, state: &State, population: &Popu
     };
     let state = State::new(t);
     let model = views::table::table(look, options, &state, population, beside, hour)?;
-    Valid::new(model.into_model().drilled(drillable(&r, &keys), total(&r, &[]))).map_err(|e| e.to_string())
+    Valid::new(model.into_model().drilled(drillable(&r, &keys), total(&r, &[]))).map_err(|e| e.to_string()).map_err(views::Blocked::from)
 }
 
 fn lines_look(options: &Options, unit: &str) -> Look {
@@ -569,7 +569,6 @@ fn lines_look(options: &Options, unit: &str) -> Look {
     }
 }
 
-const NO_LINE: u32 = u32::MAX - 1;
 pub const TOTALS_UNKEPT: &str = "This recording was made before factory totals were kept for each country";
 
 fn root_total(w: &Widget, options: &Options) -> Option<u32> {
@@ -588,44 +587,53 @@ fn totals_kept(w: &Widget, options: &Options, slice: &Slice, hour: i32) -> Resul
     if whole && !totals { Err(TOTALS_UNKEPT.to_owned()) } else { Ok(()) }
 }
 
-fn lines_of(w: &Widget, options: &Options, beside: &Beside<'_>) -> Result<Lines, String> {
-    let held = |why: &str| Ok(Lines::part(options, beside, NO_LINE).nothing(why));
+fn lines_of(w: &Widget, options: &Options, beside: &Beside<'_>) -> Result<Lines, views::Blocked> {
+    use views::{Ask, Blocked};
+    use widget_data::body::{Action, Pick};
+    let level = options.drill().and_then(|d| d.label.clone()).map_or_else(String::new, |label| label.to_string());
+    let leave = |why: &str| Err(Blocked::Choose(Ask::titled(why).offering(views::common::leave(&level))));
+    let purposed = |why: &str| Err(Blocked::Choose(Ask::titled(why).offering(Action::Pick(Pick::toggle(w.purpose.name, true, w.purpose.label)))));
     let units = options.choice("count") == UNITS;
     let counted = |label: &str, why: Option<&str>| {
-        let lines = Lines::part(options, beside, NO_LINE);
-        let lines = match why {
-            Some(why) => lines.nothing_because(label, why),
-            None => lines.nothing(label),
-        };
-        Ok(lines.offering(widget_data::body::Pick::new(w.count.name, IC, COUNT_IC)))
+        let ask = Ask::titled(label).offering(Action::Pick(Pick::new(w.count.name, IC, COUNT_IC)));
+        Err(Blocked::Choose(match why {
+            Some(why) => ask.because(why),
+            None => ask,
+        }))
     };
     let path = options.drill().map(|d| d.path.as_slice()).unwrap_or_default();
     let category = path.iter().find_map(|id| id.strip_prefix(produced_tree::CATEGORY)).and_then(|key| Category::of_token(key).ok());
     let token = match path.last().map(|id| &**id) {
         None if root_total(w, options).is_some() => root_total(w, options),
         None if units => return counted(w.one_type, Some(w.apart)),
-        None => return held(w.series_only),
-        Some(id) if id.starts_with(produced_tree::PURPOSE) => return held(ALWAYS_BY_DESIGN),
+        None => return purposed(w.series_only),
+        Some(id) if id.starts_with(produced_tree::PURPOSE) => return leave(ALWAYS_BY_DESIGN),
         Some(id) if (id.starts_with(produced_tree::TYPE) || id.starts_with(produced_tree::TOKEN)) && units => return counted(w.series_only, None),
-        Some(id) if (id.starts_with(produced_tree::TYPE) || id.starts_with(produced_tree::TOKEN)) && !options.toggle_or(w.purpose.name, true) => return held(w.series_only),
+        Some(id) if (id.starts_with(produced_tree::TYPE) || id.starts_with(produced_tree::TOKEN)) && !options.toggle_or(w.purpose.name, true) => return purposed(w.series_only),
         Some(id) if id.starts_with(produced_tree::TOKEN) => id.strip_prefix(produced_tree::TOKEN).and_then(|t| t.parse().ok()),
         Some(id) if id.starts_with(produced_tree::TYPE) => {
             let key = id.strip_prefix(produced_tree::TYPE).unwrap_or_default();
             let types = types_state(beside);
             match category {
-                Some(category) if type_token(types, key, category).is_some() && series_exact(types, key, category).is_none() => return held(SPLIT_CATEGORY),
+                Some(category) if type_token(types, key, category).is_some() && series_exact(types, key, category).is_none() => return leave(SPLIT_CATEGORY),
                 Some(category) => type_token(types, key, category),
                 None => type_token(types, key, if w.factory == Factory::Dockyards { Category::CapitalShips } else { Category::Land }),
             }
         }
         _ if units => return counted(w.one_type, Some(w.apart)),
-        _ => return held(w.one_type),
+        _ => match (category, options.row("type")) {
+            (Some(category), Some(chosen)) if token_lookup(types_state(beside))(chosen).is_some_and(|(_, of)| of.is_none_or(|of| of == category)) => chosen.parse().ok(),
+            _ => {
+                let typed = if w.factory == Factory::Dockyards { &SHIP_TYPE_CHOICES } else { &TYPE_CHOICES };
+                return Err(Blocked::Choose(Ask::titled(w.one_type).offering(Action::Choose(typed.choose))));
+            }
+        },
     };
     let label = options.drill().and_then(|d| d.label.clone()).map_or_else(String::new, |l| l.to_string());
-    token.map(|token| Lines::part(options, beside, token)).ok_or_else(|| not_found(&label))
+    token.map(|token| Lines::part(options, beside, token)).ok_or_else(|| views::common::drill_gone(&label))
 }
 
-fn project_lines(w: &'static Widget, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project_lines(w: &'static Widget, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let to = belongs(w, options, beside);
     totals_kept(to, options, slice, hour)?;
     let model = series::chart(&lines_look(options, to.unit), &lines_of(to, options, beside)?, slice, hour)?;
@@ -634,43 +642,43 @@ fn project_lines(w: &'static Widget, options: &Options, slice: &Slice, beside: &
     }
     let mut model = model.into_model();
     model.spec.0.moved = Some(Arc::from(to.kind));
-    Valid::new(model).map_err(|e| e.to_string())
+    Valid::new(model).map_err(|e| e.to_string()).map_err(views::Blocked::from)
 }
 
-fn step_lines(w: &'static Widget, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step_lines(w: &'static Widget, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let to = belongs(w, options, beside);
     totals_kept(to, options, slice, hour)?;
     series::step(&lines_look(options, to.unit), &lines_of(to, options, beside)?, slice, model, gains, hour)
 }
 
-fn race_eq(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<BarsModel>, String> {
+fn race_eq(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     bars(&EQUIPMENT, false, o, s, p, b, h)
 }
-fn race_ships(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<BarsModel>, String> {
+fn race_ships(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     bars(&SHIPS, false, o, s, p, b, h)
 }
-fn mix_eq(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<BarsModel>, String> {
+fn mix_eq(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     bars(&EQUIPMENT, true, o, s, p, b, h)
 }
-fn mix_ships(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<BarsModel>, String> {
+fn mix_ships(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     bars(&SHIPS, true, o, s, p, b, h)
 }
-fn table_eq(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<TableModel>, String> {
+fn table_eq(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<TableModel>, views::Blocked> {
     table(&EQUIPMENT, o, s, p, b, h)
 }
-fn table_ships(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<TableModel>, String> {
+fn table_ships(o: &Options, s: &State, p: &Population, b: &Beside<'_>, h: i32) -> Result<Valid<TableModel>, views::Blocked> {
     table(&SHIPS, o, s, p, b, h)
 }
-fn lines_eq(o: &Options, s: &Slice, b: &Beside<'_>, h: i32) -> Result<Valid<TimeChartModel>, String> {
+fn lines_eq(o: &Options, s: &Slice, b: &Beside<'_>, h: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     project_lines(&EQUIPMENT, o, s, b, h)
 }
-fn lines_ships(o: &Options, s: &Slice, b: &Beside<'_>, h: i32) -> Result<Valid<TimeChartModel>, String> {
+fn lines_ships(o: &Options, s: &Slice, b: &Beside<'_>, h: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     project_lines(&SHIPS, o, s, b, h)
 }
-fn step_eq(o: &Options, s: &Slice, b: &Beside<'_>, m: &mut Valid<TimeChartModel>, g: &[(i32, Gain)], h: i32) -> Result<(), String> {
+fn step_eq(o: &Options, s: &Slice, b: &Beside<'_>, m: &mut Valid<TimeChartModel>, g: &[(i32, Gain)], h: i32) -> Result<(), views::Blocked> {
     step_lines(&EQUIPMENT, o, s, b, m, g, h)
 }
-fn step_ships(o: &Options, s: &Slice, b: &Beside<'_>, m: &mut Valid<TimeChartModel>, g: &[(i32, Gain)], h: i32) -> Result<(), String> {
+fn step_ships(o: &Options, s: &Slice, b: &Beside<'_>, m: &mut Valid<TimeChartModel>, g: &[(i32, Gain)], h: i32) -> Result<(), views::Blocked> {
     step_lines(&SHIPS, o, s, b, m, g, h)
 }
 

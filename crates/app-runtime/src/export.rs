@@ -295,6 +295,7 @@ pub fn presented<'f, 'g>(
             }
             Some(app_state::layout::BoundCountry::Gone(tag)) => chip(format!("{} · Not at this date", lookup(&tag).0), None),
             Some(app_state::layout::BoundCountry::Unset) => chip(widget_core::body::Action::ChooseCountry.label().to_owned(), None),
+            Some(app_state::layout::BoundCountry::Every) => chip(crate::shell::EVERY_COUNTRY.to_owned(), Some(widget_core::Icon::Globe.art())),
             None => match placement.countries.group().filter(|_| catalogue.view(&placement.view).and_then(Catalogue::countries_option).is_some()) {
                 Some(group) => chip(crate::groups::label(group, held, hour, &|tag| lookup(tag).0), None),
                 None => crate::shell::multi_country_chip(catalogue, placement, lookup),

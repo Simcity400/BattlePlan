@@ -149,9 +149,9 @@ fn pick_follow(entries: &[Entry], want: &str) -> Option<RowKey> {
     Some(matches[0].key.clone())
 }
 
-fn project(butterfly: bool, options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn project(butterfly: bool, options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let include_unknown = options.toggle(INCLUDE_UNKNOWN.name);
     let all = read_entries(&state.table, include_unknown, butterfly)?;
@@ -318,14 +318,14 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         let country_tag = entry.tag.as_deref().unwrap_or_else(|| entry.key.as_str());
         row.country(country_tag.split_once('#').map_or(country_tag, |(base, _)| base));
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
-fn project_butterfly(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn project_butterfly(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     project(true, options, state, population, beside, hour)
 }
 
-fn project_race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn project_race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     project(false, options, state, population, beside, hour)
 }
 

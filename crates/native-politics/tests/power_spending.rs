@@ -711,15 +711,15 @@ fn political_power_spending_table_view_shows_categories_children_share_last_summ
             .unwrap()
     };
 
-    assert!(program(&with(None), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap_err().contains("Choose a country"));
-    assert!(program(&with(Some("XXX")), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap_err().contains("XXX"));
+    assert!(program(&with(None), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap_err() == views::common::choose_country());
+    assert!(program(&with(Some("XXX")), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap_err().to_string().contains("XXX"));
 
     let empty = program(&with(Some("KRR")), &by_hour[&1], &Population::default(), &Beside::NONE, 1).unwrap();
     assert_eq!(empty.rows().len(), 0);
     assert_eq!(empty.spec().empty.as_ref().map(|e| e.message.as_ref()), Some("Nothing Spent Yet"));
 
     let unread = program(&with(Some("KRR")), &by_hour[&0], &Population::default(), &Beside::NONE, 0).unwrap_err();
-    assert!(unread.contains("first hour"), "spending the recording did not read is not recorded with why, never shown as not applicable: {unread}");
+    assert!(unread.to_string().contains("first hour"), "spending the recording did not read is not recorded with why, never shown as not applicable: {unread}");
     let holed = program(&with(Some("ZYY")), &by_hour[&4], &Population::default(), &Beside::NONE, 4).unwrap();
     assert!(holed.spec().warnings.iter().any(|why| why.contains("Spending events were not recorded")), "after a hole the spending counted is shown, naming the hole");
 
@@ -815,7 +815,7 @@ fn command_power_spending_table_view_shows_cp_unit_and_lost_at_cap_summary() {
             .unwrap()
     };
 
-    assert!(program(&with(None), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap_err().contains("Choose a country"));
+    assert!(program(&with(None), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap_err() == views::common::choose_country());
     let model = program(&with(Some("KRR")), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap();
     assert_eq!(model.rows().len(), 4);
     let spent_col = model.columns().iter().position(|c| &*c.key == "spent").unwrap();
@@ -849,8 +849,8 @@ fn political_power_spending_breakdown_shows_whole_parts_and_children_in_every_vi
     let Program::Stamped(views::Stamped::Breakdown(program)) = power_spending_breakdown::RING.program else { panic!("political spending breakdown is a breakdown") };
     let with = |tag: Option<&str>| power_spending_breakdown::RING.options(tag.map(|t| ("country".to_owned(), OptionValue::Country(Some(Arc::from(t)))))).unwrap();
 
-    assert!(program(&with(None), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap_err().contains("Choose a country"));
-    assert!(program(&with(Some("XXX")), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap_err().contains("XXX"));
+    assert!(program(&with(None), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap_err() == views::common::choose_country());
+    assert!(program(&with(Some("XXX")), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap_err().to_string().contains("XXX"));
 
     let model = program(&with(Some("KRR")), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap();
     assert_eq!(model.spec.0.form, widget_models::breakdown::Form::Ring);

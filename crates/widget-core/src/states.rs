@@ -194,7 +194,7 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     let loading = matches!(body, Body::Loading { .. });
     let failed = matches!(body, Body::Failed { .. });
     let gap = matches!(body, Body::NotRecorded { span: Some(_), .. });
-    let strong = failed || matches!(body, Body::Choose { .. });
+    let strong = failed || matches!(body, Body::Choose { .. } | Body::Blocked { block: crate::body::Block::Choose | crate::body::Block::Gone, .. });
 
     let pad = cx.space(SpaceRole::Lg);
     let width = f.state_max_width.min(rect.width() - pad - pad).max(0.0);

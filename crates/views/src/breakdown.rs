@@ -220,22 +220,22 @@ fn collect(t: &Table, cols: &Columns, fallback: &str, by_parent: &HashMap<String
     out
 }
 
-pub fn read(look: &Look, options: &Options, state: &State) -> Result<Parts, String> {
+pub fn read(look: &Look, options: &Options, state: &State) -> Result<Parts, crate::Blocked> {
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or(NOT_PARTS);
     let (owner, part, parent, name, value, composition) = (column(OWNER.key)?, column(PART.key)?, column(PARENT.key)?, column(NAME.key)?, column(VALUE)?, column(dataset::COMPOSITION.key)?);
     let cols = Columns { name, value, composition, paint: t.column(PAINT.key), art: t.column(ART.key) };
     let (rows, whole_missing, fallback): (Vec<usize>, &str, &str) = match look.scope {
-        Scope::Country { choose, none } => {
-            let tag = options.country(COUNTRY.name).ok_or(choose)?;
+        Scope::Country { none, .. } => {
+            let tag = options.country(COUNTRY.name).ok_or_else(crate::common::choose_country)?;
             let rows: Vec<usize> = (0..t.len()).filter(|&i| text(t, i, owner).is_some_and(|o| tag_of(o) == tag)).collect();
             let mut owners: Vec<&str> = rows.iter().filter_map(|&i| text(t, i, owner)).collect();
             owners.sort_unstable();
             owners.dedup();
             match owners.as_slice() {
-                [] => return Err(format!("{none} {tag} at this hour")),
+                [] => return Err(format!("{none} {tag} at this hour").into()),
                 [_] => {}
-                many => return Err(format!("{tag} is held by {} at this hour; choose one of them", many.join(" and "))),
+                _ => return Err(crate::common::shared_tag()),
             }
             (rows, NO_WHOLE, none)
         }
@@ -318,7 +318,7 @@ pub struct Setup<'a> {
     pub hierarchy: &'a str,
 }
 
-pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, hour: i32) -> Result<Valid<BreakdownModel>, crate::Blocked> {
     let mut b = BreakdownBuilder::new(hour, shape.form, look.label, parts.format);
     b.title(look.title).basis(shape.basis).hierarchy(shape.hierarchy).labels(options.toggle_or(LABELS, true));
     b.placed(crate::chart::legend_at(options)).hidden(&crate::chart::hidden(options));
@@ -355,7 +355,7 @@ pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, ho
     for top in parts.parts {
         emit(&mut b, None, top);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }
 
 pub fn decimals(options: &Options, spec: &OptionSpec) -> Format {

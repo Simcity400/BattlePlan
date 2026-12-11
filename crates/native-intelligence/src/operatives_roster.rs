@@ -42,8 +42,8 @@ pub fn roster_of(state: &State, tag: &str) -> Result<State, String> {
     Ok(State { table: kept, missing: state.missing.clone(), population: state.population.clone() })
 }
 
-fn roster(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| "Choose a country to see its operatives.".to_owned())?;
+fn roster(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     tipped(&TABLE_LOOK, TIPS, options, &roster_of(state, tag)?, &Population::default(), beside, hour)
 }
 

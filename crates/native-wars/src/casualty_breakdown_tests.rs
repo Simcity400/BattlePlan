@@ -419,7 +419,7 @@ fn casualty_breakdown_attributes_client_and_own_wars_ended_relations_and_departe
         unread_empty_totals.spec.0.whole
     );
 
-    assert!(run(66, "Z00", "ring").unwrap_err().starts_with("War casualties were not recorded at this hour"), "unread lifetimes refuses the hour");
+    assert!(run(66, "Z00", "ring").unwrap_err().to_string().starts_with("War casualties were not recorded at this hour"), "unread lifetimes refuses the hour");
     assert!(run(52, "Z00", "ring").is_err(), "gap refuses the hour");
 
     let partial_72 = run(72, "Z00", "ring").unwrap();

@@ -120,9 +120,9 @@ fn reason_of(cell: &Cell) -> Arc<str> {
     }
 }
 
-pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
+pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let name_col = state.table.column("name").ok_or_else(|| "intelligence.operative-pairs is missing column name".to_owned())?;
     let ops_col = state.table.column("operatives").ok_or_else(|| "intelligence.operative-pairs is missing column operatives".to_owned())?;
@@ -272,7 +272,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
             }
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static MATRIX_VIEW: View = View {

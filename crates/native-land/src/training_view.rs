@@ -23,8 +23,8 @@ const YES: &str = "Yes";
 pub const EQUIPMENT: &str = "Equipment";
 pub const NEEDED: &str = "needed";
 
-pub fn queue(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    let tag = chosen::tag(options, CHOOSE)?;
+pub fn queue(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let tag = chosen::tag(options)?;
     let t = &state.table;
     let c: Vec<usize> = ["country", "parent", "name", "counter", "divisions", "training", "equipment", "manpower", "needed", "priority", "ordinal", "waves", "closed", "exile", "location", "held", "need"].iter().map(|key| t.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<_, _>>()?;
     let chosen_rows = chosen::rows(t, c[0], tag)?;
@@ -93,7 +93,7 @@ pub fn queue(options: &Options, state: &State, population: &Population, hour: i3
         }
         r.country(tag);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 fn order_tips(t: &Table, row: usize, c: &[usize], priority: &TextValue) -> Vec<TipLine> {
@@ -144,7 +144,7 @@ fn division_tips(t: &Table, needs: &[usize], c: &[usize], fill: &Value) -> Vec<T
     tips
 }
 
-fn program(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn program(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     queue(options, state, population, hour)
 }
 

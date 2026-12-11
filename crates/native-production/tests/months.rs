@@ -474,7 +474,7 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
 
     let without = [holders, Side::Without(Arc::from("production.spending-month-totals is not in this recording"))];
     let beside = Beside::new(FACTORY_MONTHS.beside(), &without);
-    assert_eq!((factory.project)(&options(&FACTORY_MONTHS, air), &slice, &beside, hour).err().as_deref(), Some("production.spending-month-totals is not in this recording"), "a recording made before the month totals refuses the chart by name");
+    assert_eq!((factory.project)(&options(&FACTORY_MONTHS, air), &slice, &beside, hour).err(), Some(views::Blocked::from("production.spending-month-totals is not in this recording")), "a recording made before the month totals refuses the chart by name");
 }
 
 fn loaded_campaign() -> Campaign {

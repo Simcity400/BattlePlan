@@ -77,7 +77,7 @@ fn every(interval: &Value) -> TextValue {
     }
 }
 
-fn elections_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn elections_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let source = &state.table;
     let last_col = source.column("last").ok_or_else(|| MISSING.to_owned())?;
     let next_col = source.column("next").ok_or_else(|| MISSING.to_owned())?;

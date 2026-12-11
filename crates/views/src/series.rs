@@ -426,9 +426,9 @@ fn part_specs(look: &MixLook, parts: &[u32], beside: &Beside<'_>) -> Vec<PartSpe
         .collect()
 }
 
-pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, crate::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let t = &state.table;
     let key_col = t.column(KEY).ok_or(NOT_SERIES_STATE)?;
@@ -564,7 +564,7 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
         let empty = specs.iter().map(|s| (s.key.clone(), val.clone())).collect::<Vec<_>>();
         b.share_row(&tag, who, val, empty).country(&tag);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2195,36 +2195,36 @@ fn normalized_gaps(gaps: &[(i32, Option<i32>, Darkness, Arc<str>)], first: i32, 
     out
 }
 
-pub fn empty_chart(look: &Look, slice: &Slice, hour: i32, empty: &widget_data::body::Empty) -> Result<Valid<TimeChartModel>, String> {
+pub fn empty_chart(look: &Look, slice: &Slice, hour: i32, empty: &widget_data::body::Empty) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     let origin = origin(read_of(slice)?);
     let mut b = TimeChartBuilder::lines(origin, hour.min(slice.through).max(origin), look.measure, look.format.clone());
     b.empty_state(empty.clone());
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }
 
-pub fn chart(look: &Look, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+pub fn chart(look: &Look, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     chart_with(look, Axis::Fitted, lines, slice, hour)
 }
 
-pub fn chart_marked(look: &Look, lines: &Lines, slice: &Slice, hour: i32, markers: &MarkerSet) -> Result<Valid<TimeChartModel>, String> {
+pub fn chart_marked(look: &Look, lines: &Lines, slice: &Slice, hour: i32, markers: &MarkerSet) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     chart_scaled_marked(look, Scale::Decimal(look.decimals), Axis::Fitted, lines, slice, hour, Some(markers))
 }
 
 const AXIS_EMPTY: &str = "The view declares a fixed axis whose top is not above its bottom";
 
-pub fn chart_with(look: &Look, axis: Axis, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+pub fn chart_with(look: &Look, axis: Axis, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     chart_scaled(look, Scale::Decimal(look.decimals), axis, lines, slice, hour)
 }
 
-pub fn chart_with_marked(look: &Look, axis: Axis, lines: &Lines, slice: &Slice, hour: i32, markers: &MarkerSet) -> Result<Valid<TimeChartModel>, String> {
+pub fn chart_with_marked(look: &Look, axis: Axis, lines: &Lines, slice: &Slice, hour: i32, markers: &MarkerSet) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     chart_scaled_marked(look, Scale::Decimal(look.decimals), axis, lines, slice, hour, Some(markers))
 }
 
-pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     chart_scaled_marked(look, scale, axis, lines, slice, hour, None)
 }
 
-pub fn chart_scaled_marked(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice: &Slice, hour: i32, markers: Option<&MarkerSet>) -> Result<Valid<TimeChartModel>, String> {
+pub fn chart_scaled_marked(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice: &Slice, hour: i32, markers: Option<&MarkerSet>) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     lines.check()?;
     let read = read_of(slice)?;
     let asked = Asked { look, scale, axis, lines, slice, read, hour: hour.min(slice.through), markers };
@@ -2248,7 +2248,7 @@ struct Asked<'a> {
     markers: Option<&'a MarkerSet>,
 }
 
-fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result<Valid<TimeChartModel>, String> {
+fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     let Asked { look, scale, axis, lines, slice, read, hour, markers } = *asked;
     let shift = read.shift;
     let origin = origin(read);
@@ -2292,7 +2292,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
                 b.min(lo);
                 b.max(hi);
             }
-            _ => return Err(AXIS_EMPTY.to_owned()),
+            _ => return Err(AXIS_EMPTY.to_owned().into()),
         },
     }
     if area {
@@ -2309,10 +2309,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
         b.subject(tag);
     }
     if let Some(empty) = &lines.empty {
-        match empty.why() {
-            Some(why) => b.empty_because(empty.label(), why),
-            None => b.empty(empty.label()),
-        };
+        b.empty_state(empty.clone());
     } else if lines.top.is_some() {
         b.empty("No Country Above Zero");
     } else {
@@ -2458,7 +2455,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
             }
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }
 
 #[cfg(test)]
@@ -2480,12 +2477,12 @@ const REHELD: &str = "A slot changes holder at this hour, so the chart is projec
 const REMARKED: &str = "The chart's markers changed in a way that needs a fresh projection";
 const NAMED: &str = "A named fact enters at this hour, so the chart is projected again";
 
-pub fn step(look: &Look, lines: &Lines, slice: &Slice, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+pub fn step(look: &Look, lines: &Lines, slice: &Slice, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), crate::Blocked> {
     step_scaled(look, Scale::Decimal(look.decimals), lines, slice, model, gains, hour)
 }
 
-pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    step_scaled_with(look, scale, lines, slice, model, gains, hour, |_, _, _| Ok(()))
+pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), crate::Blocked> {
+    step_scaled_with(look, scale, lines, slice, model, gains, hour, |_, _, _| Ok(())).map_err(Into::into)
 }
 
 #[expect(clippy::too_many_arguments, reason = "stepping a marked time chart updates both the primary series and its companion marker log in one delta")]

@@ -386,7 +386,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     assert_eq!(filtered.rows().key(0).as_str(), "VXX#3");
 
     let bare = State::new(Table::new(vec![Column::new("name", "name")]));
-    assert!(program(&options, &bare, &Population::default(), &Beside::NONE, 10).unwrap_err().contains("intelligence agency"));
+    assert!(program(&options, &bare, &Population::default(), &Beside::NONE, 10).unwrap_err().to_string().contains("intelligence agency"));
 }
 
 #[test]

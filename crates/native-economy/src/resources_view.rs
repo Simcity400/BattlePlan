@@ -59,11 +59,11 @@ fn summed(terms: &[&Value], sign: i128) -> Value {
     Value::known(Fixed::integer(sign * sum))
 }
 
-fn resource_bars(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn resource_bars(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
-    let (slot, _) = chosen_slot(options, beside, NO_COUNTRY)?;
+    let (slot, _) = chosen_slot(options, beside)?;
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| format!("economy.resources holds no {key} column"));
     let (slot_col, res_col, name_col, paint_col, art_col) = (col(COL_SLOT)?, col(COL_RESOURCE)?, col(dataset::NAME.key)?, col(dataset::PAINT.key)?, col(dataset::ART.key)?);
@@ -115,7 +115,7 @@ fn resource_bars(options: &Options, state: &State, population: &Population, besi
             row = row.fact_value(label, figures[i].clone(), net_fmt.clone());
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static BARS_VIEW: View = View {

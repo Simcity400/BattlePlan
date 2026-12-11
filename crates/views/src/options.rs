@@ -443,6 +443,23 @@ impl Options {
         }).filter(|tag| !tag.contains('#'))
     }
 
+    pub(crate) fn named(&self) -> impl Iterator<Item = (&'static str, &OptionValue)> {
+        self.0.iter().map(|(name, value)| (*name, value))
+    }
+
+    pub(crate) fn cleared(&self, name: &str) -> Options {
+        let mut out = self.clone();
+        for (at, value) in &mut out.0 {
+            if *at == name {
+                *value = match value {
+                    OptionValue::Countries(_) => OptionValue::Countries(Vec::new()),
+                    _ => OptionValue::Country(None),
+                };
+            }
+        }
+        out
+    }
+
     pub fn unranked(&self) -> Options {
         let mut out = self.clone();
         for (name, value) in &mut out.0 {

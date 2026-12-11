@@ -32,7 +32,7 @@ fn last_paid(state: &State, key: &str) -> Option<String> {
     Some(format!("{LAST_PAID} {}", widget_data::date::format_day(hour)))
 }
 
-pub fn political(form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+pub fn political(form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     let command = options.choice(CURRENCY.name) == "command";
     let look = if command { &COMMAND } else { &POLITICAL };
     let currency = if command { "Command Power" } else { "Political Power" };
@@ -58,15 +58,15 @@ pub fn political(form: Form, options: &Options, state: &State, hour: i32) -> Res
     breakdown::build(look, &Setup { form, basis: &basis, hierarchy: "category" }, options, parts, hour)
 }
 
-fn parts(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn parts(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     political(Form::Parts, options, state, hour)
 }
 
-fn ring(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn ring(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     political(Form::Ring, options, state, hour)
 }
 
-fn mosaic(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn mosaic(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     political(Form::Mosaic, options, state, hour)
 }
 

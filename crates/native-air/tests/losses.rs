@@ -444,7 +444,7 @@ fn losses_butterfly_ranks_by_measure_heads_its_sort_and_tones_its_ratio() {
 
     let h5 = &by_hour[&5];
     let pop5 = dataset::rows::population(h5);
-    assert!(butterfly_fn(&taken_opts, h5, &pop5, &Beside::NONE, 5).unwrap_err().contains("Air losses are"));
+    assert!(butterfly_fn(&taken_opts, h5, &pop5, &Beside::NONE, 5).unwrap_err().to_string().contains("Air losses are"));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

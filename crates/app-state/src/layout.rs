@@ -15,6 +15,7 @@ pub const FOLLOW_OPTION: &str = "follow";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoundCountry {
     Unset,
+    Every,
     Following(String),
     Pinned(String),
     Gone(String),
@@ -24,7 +25,7 @@ impl BoundCountry {
     pub fn tag(&self) -> Option<&str> {
         match self {
             BoundCountry::Following(tag) | BoundCountry::Pinned(tag) => Some(tag),
-            BoundCountry::Unset | BoundCountry::Gone(_) => None,
+            BoundCountry::Unset | BoundCountry::Every | BoundCountry::Gone(_) => None,
         }
     }
 }
@@ -534,13 +535,10 @@ impl Catalogue {
         if option.when.is_some() && !Self::shown(entry, &placement.options).contains(&option) {
             return None;
         }
-        let pinned = match placement.options.get(&option.name) {
-            Some(OptionValue::Country(Some(tag))) => Some(tag.clone()),
-            _ => None,
-        };
-        let bound = match pinned {
-            Some(tag) => BoundCountry::Pinned(tag),
-            None => following(header, player),
+        let bound = match placement.options.get(&option.name) {
+            Some(OptionValue::Country(Some(tag))) => BoundCountry::Pinned(tag.clone()),
+            Some(OptionValue::NoCountry) => BoundCountry::Every,
+            _ => following(header, player),
         };
         Some(ResolvedCountry { option: option.name.clone(), bound })
     }
