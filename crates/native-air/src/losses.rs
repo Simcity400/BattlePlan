@@ -63,7 +63,7 @@ pub const CAUSES_PARAM: ParamSpec = ParamSpec { name: "causes", choices: &[], de
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "air.losses",
-    version: 4,
+    version: 5,
     title: "Air kills & losses by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded air losses; the series is keyed by (slot << 32) | part (0 own losses, 1 enemy losses)",
@@ -71,7 +71,7 @@ pub static LOSSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[REGIONS_PARAM, CAUSES_PARAM],
-    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete, or while a region or cause filter is not a list of ids; unattributed losses (slot = u32::MAX) mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; a held country with no air loss rows lost and shot down nothing the recorder counted, so its totals are zero. The recorder counts AirLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once AirLossEvents has been complete in the branch, a gap, the hours a load missed, or an hour AirLossEvents is not complete (as the partial interval after a load) leaves its events uncounted, so every total from then on is an at-least lower bound whose reason names what it may miss and when: what was done while the game sat paused at a load whose run starts at its parent's last hour, hours not recorded, or hours read only in part",
+    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete, or while a region or cause filter is not a list of ids; unattributed losses (slot = u32::MAX) mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; a held country with no air loss rows lost and shot down nothing the recorder counted, so its totals are zero. The recorder counts AirLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once AirLossEvents has been complete in the branch, a gap, the hours a load missed, or an hour AirLossEvents is not complete (as the partial interval after a load) leaves its events uncounted, so every total from then on is an at-least lower bound whose reason names what it may miss and when: a load whose run starts at its parent's last hour (only what was done while the game sat paused there when the run is handed the parent's reading of that hour, ADR 0904), hours not recorded, or hours read only in part",
 };
 
 const FIELDS: [&str; 4] = ["dealt_known", "dealt_unknown", "taken_known", "taken_unknown"];
@@ -736,6 +736,10 @@ impl Fold for AirLosses {
         self.bank.settle();
         self.uncounted.settle();
         self.shown.settle()
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        true
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {

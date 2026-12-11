@@ -61,10 +61,21 @@ At a load each ledger discards what it holds between the parent's last read and 
 
 Naval result sources withhold only that hour's fields and leave no lasting bound.
 
-There is a second loss at such a load. The run reads the hour of the load again and is handed the parent's state of the hour before (`carry::parent_records` takes `join.hour - 1`). Its ledgers hold nothing for that hour, so a fold summing a ledger does not count what the parent counted in it either. A ledger no command could feed would still miss the hour of the load until the carry hands such a fold the parent's last hour.
+### The hour of the load belongs to the run when the save carries the parent's reading of it
+
+The run reads the hour of the load again, and a carried fold is handed the parent's state of the hour before (`carry::parent_records` takes `join.hour - 1`). Some folds sum a ledger that starts empty at a load (`Fold::takes_up_load_hour`): air losses, bombing, bombing totals, power spending and equipment losses. Such a fold would lose what the parent counted in that hour. So `recorder-forms` also prepares it from the parent's own reading of the hour (`AtLoad`), and keeps that copy at the run's first hour when the recorded facts show the save carries that reading:
+
+- **The run starts at the hour the parent last recorded** (`Seam::same_hour`). The saved game's clock is that hour, and the parent never read a later one.
+- **The parent read that hour after its update, and the save came after the read.** The parent read the hour at the return of the frame that ran its hourly update (ADR 0101), and a save at that clock is written after the update. The run reads the game's save counters at its first hour: the allocation counters and synced random count the branch link compares (`branch_links::follows`). None of them is behind the parent's reading of that hour.
+- **A save made before the parent's read is caught when a counter moved.** An autosave runs as a command (`CAutosave`) and can run in the update's own batch, before the batch returns. It misses whatever moved a counter between the save and the read, and the run then reads that counter behind. What the counters cannot see is a command between such a save and the read that moves no counter.
+
+When a fact is missing, the fold is handed the hour before, and its bound says it may miss the hour of the load. That covers a clock not read on either side, a counter behind, and a reading not handed over.
+
+With the reading handed over, nothing is counted twice. The run's ledgers start empty at a load, so what the run adds in that hour is only what it drained itself after the load. The bound that remains is what was done while the game sat paused at the load, before the save or after the load. The collector discards that.
 
 Where the mark stays, the bound says what it may miss and when. Each fold keeps the hours it could not count in its branch (`dataset::uncounted`) as runs of like hours, handed over with its state, with one of three causes:
-- a load whose run starts at its parent's last hour: anything in the hour of the load, and anything done while the game sat paused there, before or after the load;
+- a load whose run starts at its parent's last hour and was handed the parent's reading of that hour: anything done while the game sat paused there, before or after the load;
+- such a load whose run was handed the hour before: anything in the hour of the load as well;
 - an hour no session read;
 - an hour read only in part.
 
