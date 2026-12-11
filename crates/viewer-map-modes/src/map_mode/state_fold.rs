@@ -189,8 +189,7 @@ impl SelectedStates {
         if !missing.is_empty() {
             warnings.push(format!("The {mode} map mode leaves {} controlled states unfilled without a StateResistance row", missing.len()));
         }
-        let occupies_none = missing.is_empty()
-            && !styles.keys().any(|key| key.checked_sub(1).and_then(|state| rows.values.get(&u128::from(state))).is_some_and(|row| row.country as i32 > 0));
+        let occupies_none = !styles.keys().any(|key| key.checked_sub(1).and_then(|state| rows.values.get(&u128::from(state))).is_some_and(|row| row.country as i32 > 0));
         warnings.push(format!(
             "The {mode} map mode shows the recording's sampled StateResistance values"
         ));

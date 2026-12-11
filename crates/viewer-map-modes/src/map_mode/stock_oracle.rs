@@ -763,7 +763,7 @@ fn occupation(
             "The {mode} map mode leaves {missing} controlled states unfilled without a StateResistance row"
         ));
     }
-    if missing == 0 && !owned.iter().any(|state| by_state.get(state).is_some_and(|row| row.country as i32 > 0)) {
+    if !owned.iter().any(|state| by_state.get(state).is_some_and(|row| row.country as i32 > 0)) {
         *quiet = Some(Quiet::Occupies {});
     }
     warnings.push(format!(

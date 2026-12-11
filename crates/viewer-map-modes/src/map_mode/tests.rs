@@ -653,7 +653,8 @@ fn resistance_and_compliance_say_when_the_viewing_country_occupies_no_states() {
         assert_eq!(run(&frame, stock, Some(1)), None, "{stock:?}: a country holding an occupied state paints it");
     }
     frame.tables[TableId::StateResistance.index()] = resistance(vec![row(2, 300)]);
-    assert_eq!(run(&frame, Stock::Resistance, Some(0)), None, "a controlled state with no occupation row is not recorded, so nothing is claimed");
+    assert_eq!(run(&frame, Stock::Resistance, Some(0)), Some(Quiet::Occupies {}), "a state with no occupation row in a table read whole is not occupied, as the recorder's occupation totals read it");
+    assert_eq!(run(&frame, Stock::Resistance, Some(1)), None);
     frame.tables[TableId::StateResistance.index()] = TableView::Unavailable { reason: "not recorded".into() }.into();
     assert_eq!(run(&frame, Stock::Resistance, Some(0)), None, "occupation not recorded never reads as none");
 }
