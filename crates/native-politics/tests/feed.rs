@@ -201,9 +201,9 @@ fn feed(hour: u32) -> Vec<FeedEventRow> {
         2 => vec![FeedEventRow { route: Recorded::Value(25), ally_slot: Recorded::Value(Some(0)), reason: Recorded::Value(Some(2)), flags: Recorded::Value(1), ..native(4, h, feed::code::WAR_JOINED, 2, 1) }],
         3 => vec![
             token(native(5, h, feed::code::NEWS_EVENT, NONE, 0), "synth_news_tide"),
-            FeedEventRow { option: Some(1), ..token(native(6, h, feed::code::EVENT_OPTION, 0, NONE), "synth_news_tide") },
+            FeedEventRow { option: Some(1), ..token(native(6, h, feed::code::EVENT_OPTION, 1, 0), "synth_news_tide") },
             token(native(12, h, feed::code::SCRIPT_EVENT, NONE, 2), "synth_hidden_tick"),
-            FeedEventRow { option: Some(0), ..token(native(13, h, feed::code::EVENT_OPTION, 2, NONE), "synth_hidden_tick") },
+            FeedEventRow { option: Some(0), ..token(native(13, h, feed::code::EVENT_OPTION, 2, 2), "synth_hidden_tick") },
         ],
         5 => vec![
             derived(7, h, FeedEventRow::GUARANTEE_GRANTED, 1, 2, 2),
@@ -368,6 +368,7 @@ fn politics_feed_logs_each_native_and_scripted_event_once_with_its_details() {
     assert_eq!(words(&detail(news, "Description")[column::EVENT]).as_deref(), Some("The sea rises along Glass Coast."));
     let option = row(&page, "Option chosen");
     assert_eq!(words(&option.cells[column::EVENT]).as_deref(), Some("The Great Tide"));
+    assert_eq!(option.cells[column::ACTOR], Cell::Int(0), "the receiving country that chose, not the sender its option names");
     assert_eq!(words(&detail(option, "Chosen option")[column::EVENT]).as_deref(), Some("Evacuate the shore"));
 
     assert!(!page.bounded);

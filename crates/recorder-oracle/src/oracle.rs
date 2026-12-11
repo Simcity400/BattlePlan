@@ -38,7 +38,7 @@ use recorder_oracle_counters::counters;
 mod country_emissions;
 use recorder_oracle_economy::economy;
 use recorder_oracle_equipment_destruction::equipment_destruction;
-use recorder_oracle_event_feed::{event_feed, map_events};
+use recorder_oracle_event_feed::{choice_links, event_feed, map_events};
 use recorder_oracle_faction_theatres::faction_theatres;
 use recorder_oracle_factories::factories;
 use recorder_oracle_fog::fog;
@@ -373,6 +373,9 @@ pub fn command(args: Vec<OsString>) -> io::Result<()> {
     });
     report.attempt_table(TableId::EventFeedHistory, |report| {
         event_feed::compare(&replay, &frame, &save_document, report)
+    });
+    report.attempt_table(TableId::FeedEvents, |report| {
+        choice_links::compare(&replay, &frame, report)
     });
     report.attempt_table(TableId::MapEvents, |report| {
         map_events::compare(&replay, &frame, report)
