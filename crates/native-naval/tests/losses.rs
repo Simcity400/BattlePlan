@@ -772,3 +772,31 @@ fn naval_losses_and_ship_classes_carry_across_a_load() {
     let losses = states(&missed, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()));
     assert_eq!(cell(&losses[&9], "KRR#0", "lost:ships"), &at_least(7, losses::MISSED_AT_LOAD), "hours missed at the load make the carried losses a lower bound");
 }
+
+#[test]
+fn naval_losses_and_ship_classes_handed_the_parents_reading_of_the_load_hour_count_it() {
+    let recorded = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |s, run, ordinal| {
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 10, literal: b"zz_skiff".to_vec() }]);
+        let from = if run == 0 { 0 } else { 4 };
+        let o = i64::from(ordinal);
+        snapshot(s, TableId::NavalLossTotals, &[run_row(SHIPS, from), run_row(CONVOYS, from), total(0, KRR, LOST, SHIPS, o, 0)]);
+        let earlier = if run == 0 { 0 } else { 4 };
+        let mut entries: Vec<SunkShipEntry> = (1..=earlier).map(|i| sunk_entry(format!("Run0-{i}").as_bytes(), KRR, MNN, i, 10, 0)).collect();
+        entries.extend((1..=ordinal).map(|i| sunk_entry(format!("Run{run}-{i}").as_bytes(), KRR, MNN, from + i32::try_from(i).unwrap(), 10, 0)));
+        snapshot(s, TableId::SunkShips, &[SunkShipsRow { entries }]);
+    });
+    let stretches = vec![(0, 0, 4), (1, 4, 9)];
+    let tenures = Arc::new(dataset::tenures::Tenures::read(&recorded, &stretches));
+    let campaign = Campaign { facts: Facts { tenures, ..class_facts() }, recording: recorded, stretches, span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() };
+    let lost = |handed: i32| {
+        let state = dataset_fixtures::across_a_load(&campaign, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()), (0, 0), (1, 4, 9), handed).state.expect("a table");
+        cell(&state, "KRR#0", "lost:ships").clone()
+    };
+    assert_eq!(lost(4), count(9), "handed the parent's reading of the hour of the load, the branch counts every sinking an unbroken run would");
+    assert_eq!(lost(3), count(8), "handed the hour before, the sinking the parent counted in the hour of the load is lost, as the run counts again from its first list");
+    let classes = dataset_fixtures::across_a_load(&campaign, Registration::Chain(&sunk_classes::DATASET), &SUNK_CLASSES.instance(SUNK_CLASSES.defaults()), (0, 0), (1, 4, 9), 4).state.expect("a table");
+    assert_eq!((cell(&classes, "KRR#0", "ships"), cell(&classes, "KRR#0", "part:ship:zz_skiff")), (&count(9), &count(9)), "the class breakdown counts it too and still reconciles with the total");
+}
