@@ -9,7 +9,7 @@ use widget_models::bars::{BarsBuilder, BarsModel, Head, RatioTone, Who};
 use widget_data::date::format_day;
 use widget_data::model::{Cell, Paint, RowKey, Table, Valid};
 use widget_data::value::{Direction, Place, compare_shown, keep_places, ranks_zero};
-use widget_data::{Fixed, Format, Text, TextValue, Value};
+use widget_data::{Fixed, Format, TextValue, Value};
 
 use crate::casualty_totals::{CASUALTY_TOTALS, DEALT, LAST_HOUR, NOT_SUMMED, TAKEN, UNKNOWN, UNKNOWN_NOT_RECORDED};
 

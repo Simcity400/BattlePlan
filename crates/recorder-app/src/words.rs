@@ -885,7 +885,7 @@ pub(crate) mod tests {
         assert_eq!(line(&base), Some((Tone::Quiet, "Update 0.1.418 Available".into(), Some(Fix::Download), None)));
         let ready = UpdateState { downloaded_version: Some("0.1.418".into()), ..base.clone() };
         assert_eq!(line(&ready), Some((Tone::Quiet, "Update 0.1.418 Ready".into(), Some(Fix::Restart), None)));
-        let blocked = UpdateState { install_blocked: Some("BattlePlan Recorder is recording. Stop the recording, then restart.".into()), ..ready.clone() };
+        let blocked = UpdateState { install_blocked: Some("BattlePlan Recorder is recording. Stop the recording, then restart.".into()), ..ready };
         let held = line(&blocked).expect("a blocked restart shows");
         assert_eq!((held.0, held.2), (Tone::Warning, None), "a blocked restart is a warning whose reason is its next step");
         assert_eq!(held.3, blocked_reason(Some(&blocked)));

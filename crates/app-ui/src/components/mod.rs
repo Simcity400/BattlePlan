@@ -1265,11 +1265,11 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                     let row = match line {
                         Line::Row(row) => row,
                         Line::Why(why) => {
-                            let causes = causes(said(why));
-                            let wide = taffy::Size { width: taffy::prelude::length(causes.iter().map(|cause| natural(cause, TypeRole::Label)).fold(0.0, f32::max).min(inner)), height: taffy::prelude::auto() };
+                            let sentences = causes(said(why));
+                            let wide = taffy::Size { width: taffy::prelude::length(sentences.iter().map(|sentence| natural(sentence, TypeRole::Label)).fold(0.0, f32::max).min(inner)), height: taffy::prelude::auto() };
                             m.boxed(taffy::Style { size: wide, ..crate::menu::build::column(c.tooltip_mark_gap) }, |m| {
-                                for cause in &causes {
-                                    m.wrapped(cause, TypeRole::Label, c.overlay_quiet_ink);
+                                for sentence in &sentences {
+                                    m.wrapped(sentence, TypeRole::Label, c.overlay_quiet_ink);
                                 }
                             });
                             continue;
