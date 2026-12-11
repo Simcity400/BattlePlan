@@ -481,7 +481,7 @@ fn countries(campaign: &Campaign, hour: i32) -> State {
     states(campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES)[&hour].clone()
 }
 
-fn card(campaign: &Campaign, tag: Option<&str>, hour: i32) -> Result<widget_data::model::Valid<widget_models::card::CardModel>, String> {
+fn card(campaign: &Campaign, tag: Option<&str>, hour: i32) -> Result<widget_data::model::Valid<widget_models::card::CardModel>, views::Blocked> {
     let active = states(campaign, Registration::Chain(&ACTIVE_DATASET), &ACTIVE);
     let view = &national_spirits::DEFAULT;
     let options = view.options(tag.map(|tag| ("country".to_owned(), OptionValue::Country(Some(Arc::from(tag)))))).unwrap();
@@ -495,7 +495,7 @@ fn card(campaign: &Campaign, tag: Option<&str>, hour: i32) -> Result<widget_data
 fn national_spirits_card_lists_the_chosen_countrys_spirits_with_since_and_keeps_partial_reasons() {
     assert_eq!(national_spirits::DEFAULT.hosted(), Ok(()));
     let campaign = campaign();
-    assert_eq!(card(&campaign, None, 4).err().as_deref(), Some(national_spirits::CHOOSE));
+    assert_eq!(card(&campaign, None, 4).err(), Some(views::common::choose_country()));
     let model = card(&campaign, Some("KRR"), 4).unwrap();
     let keys: Vec<String> = model.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect();
     let id = |token: &str| format!("KRR#0/{}", idea_of(token));
@@ -519,8 +519,8 @@ fn national_spirits_card_lists_the_chosen_countrys_spirits_with_since_and_keeps_
     assert_eq!(at(&id("synth_mystery"), col::ART), Cell::Art(dataset::art::sprite(dataset::art::IDEA_UNKNOWN, "synth_mystery")), "an idea without a picture draws the game's idea placeholder");
     let none = card(&campaign, Some("MNN"), 4).unwrap();
     assert_eq!(words(&none.rows.cell(none.rows.position(&RowKey::from("none")).unwrap(), none.rows.column(col::NONE).unwrap()).clone()).as_deref(), Some(national_spirits::NONE));
-    assert!(card(&campaign, Some("KRR"), 6).err().is_some_and(|why| why.starts_with("Ideas are")));
-    assert_eq!(card(&campaign, Some("KZZ"), 4).err().as_deref(), Some("No country holds KZZ at this hour."));
+    assert!(card(&campaign, Some("KRR"), 6).err().is_some_and(|why| why.to_string().starts_with("Ideas are")));
+    assert_eq!(card(&campaign, Some("KZZ"), 4).err(), Some(views::common::country_absent()));
 }
 
 fn slot_tokens(hour: i32) -> BTreeMap<(u32, String), i64> {

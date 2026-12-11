@@ -74,12 +74,12 @@ pub fn selected(options: &Options) -> (&'static Look, u32) {
     (&LOOKS[usize::from(attribution)][usize::from(kind)], part(attribution, kind))
 }
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let (look, part) = selected(options);
     series::chart(look, &Lines::part(options, beside, part), slice, hour)
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let (look, part) = selected(options);
     series::step(look, &Lines::part(options, beside, part), slice, model, gains, hour)
 }

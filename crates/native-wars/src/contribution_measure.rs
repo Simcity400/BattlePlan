@@ -92,17 +92,13 @@ pub fn shares(war: &SelectedWar, col: usize) -> ([war_overview::MeasureSide<usiz
     (computed, missing)
 }
 
-pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let chosen = options.choice(MEASURE.name);
     let pos = MEASURES.iter().position(|&(key, _)| key == chosen).unwrap_or(0);
     let (_, label) = MEASURES[pos];
     let war = match select_war(options, state, beside, hour)? {
         views::Followed::Row(war) => war,
-        views::Followed::Absent(why) => {
-            let mut b = BarsBuilder::opponents(hour, label, Format::Share);
-            b.empty(&why);
-            return b.build().map_err(|e| e.to_string());
-        }
+        views::Followed::Absent(why) => return Err(views::choices::not_here(&crate::war_choice::WAR_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
     };
     let col = MEASURE_INDEX[pos];
     let participation = col == PARTICIPATION;
@@ -185,7 +181,7 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
         }
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static MEASURE_VIEW: View = View {

@@ -1704,7 +1704,7 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
                     let empty = empty.unwrap_or_else(|| panic!("ranked by {by} under {raw:?} every score is 0 and the view says so"));
                     assert_eq!(empty.label(), words, "the state states the fact");
                     assert_eq!(empty.why(), Some(multiplier.as_str()), "and its one short reason names the recorded multiplier in the player's words");
-                    let pick = empty.pick().map(|p| (p.option.as_ref(), p.choice.as_ref()));
+                    let pick = empty.pick().map(|p| (p.option.as_ref(), match &p.set { widget_data::body::Set::Choice(choice) => choice.as_ref(), _ => "" }));
                     assert_eq!(pick, offer.map(|o| ("rankBy", o)), "it offers ranking by the part the game does score, and nothing when none is");
                 }
             }

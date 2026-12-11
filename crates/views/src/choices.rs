@@ -1,5 +1,6 @@
 use dataset::State;
 use widget_data::model::Cell;
+use widget_data::body::{Action, Ask, Blocked};
 use widget_data::{Art, TextValue};
 
 use crate::common::{COUNTRIES, COUNTRY, SCOPE, scope};
@@ -48,10 +49,6 @@ pub fn absent(option: &OptionSpec, keys: &[&str]) -> String {
     }
 }
 
-pub fn gone(option: &OptionSpec, key: &str) -> String {
-    format!("{}, so this view draws nothing", absent(option, &[key]))
-}
-
 fn spec(option: &OptionSpec) -> Result<&'static Choices, String> {
     option.kind.choices().ok_or_else(|| format!("The option {} is not a choice of the recording's rows", option.name))
 }
@@ -98,18 +95,40 @@ fn label_of(choices: &Choices, state: &State, row: usize) -> TextValue {
     }
 }
 
-fn followed(choices: &Choices, options: &Options, state: &State) -> Result<Followed<String>, String> {
+fn followed(choices: &Choices, options: &Options, state: &State) -> Result<Followed<String>, Blocked> {
     match choices.unset {
         Unset::Follow(rule) => {
-            let country = options.country(COUNTRY.name).ok_or_else(|| format!("Choose a country, or {}", choices.choose.to_lowercase()))?;
-            rule(country, state)
+            let country = options.country(COUNTRY.name).ok_or_else(|| choose(choices))?;
+            Ok(rule(country, state)?)
         }
-        Unset::Scoped(Scoped { follow: Some(rule), .. }) => rule(&scope(options, choices.choose)?, state),
-        Unset::Scoped(Scoped { follow: None, .. }) | Unset::Choose | Unset::Every => Err(choices.choose.to_owned()),
+        Unset::Scoped(Scoped { follow: Some(rule), .. }) => Ok(rule(&scope(options, choices.choose)?, state)?),
+        Unset::Scoped(Scoped { follow: None, .. }) | Unset::Choose | Unset::Every => Err(choose(choices)),
     }
 }
 
-pub fn one_followed<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> Result<Followed<Picked<'s>>, String> {
+pub fn choose(choices: &Choices) -> Blocked {
+    Blocked::Choose(Ask::control(Action::Choose(choices.choose)))
+}
+
+pub fn not_here(option: &OptionSpec, why: &str) -> Blocked {
+    let ask = Ask::titled(&format!("No {}", option.label)).because(why);
+    Blocked::NotHere(match option.kind.choices() {
+        Some(choices) => ask.offering(Action::Choose(choices.choose)),
+        None => ask,
+    })
+}
+
+pub fn chosen_gone(option: &OptionSpec, many: bool) -> Blocked {
+    let what = option.label.to_lowercase();
+    let why = if many { format!("None of the chosen {what} is in this recording at this hour.") } else { format!("The chosen {what} is not in this recording at this hour.") };
+    let ask = Ask::titled(&format!("Chosen {} Not Found", option.label)).because(&why);
+    Blocked::Gone(match option.kind.choices() {
+        Some(choices) => ask.offering(Action::Choose(choices.choose)),
+        None => ask,
+    })
+}
+
+pub fn one_followed<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> Result<Followed<Picked<'s>>, Blocked> {
     let choices = spec(option)?;
     let state = rows(option, choices, beside)?;
     let (key, followed) = match options.row(option.name) {
@@ -119,18 +138,18 @@ pub fn one_followed<'s>(options: &Options, beside: &Beside<'s>, option: &OptionS
             Followed::Absent(why) => return Ok(Followed::Absent(why)),
         },
     };
-    let row = find(choices, state, &key).ok_or_else(|| gone(option, &key))?;
+    let row = find(choices, state, &key).ok_or_else(|| chosen_gone(option, false))?;
     Ok(Followed::Row(Picked { key, state, row, followed }))
 }
 
-pub fn one<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> Result<Picked<'s>, String> {
+pub fn one<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> Result<Picked<'s>, Blocked> {
     match one_followed(options, beside, option)? {
         Followed::Row(picked) => Ok(picked),
-        Followed::Absent(why) => Err(why),
+        Followed::Absent(why) => Err(not_here(option, &why)),
     }
 }
 
-pub fn any<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> Result<Picks<'s>, String> {
+pub fn any<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> Result<Picks<'s>, Blocked> {
     let choices = spec(option)?;
     let state = rows(option, choices, beside)?;
     let saved = options.rows(option.name);
@@ -139,15 +158,15 @@ pub fn any<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> R
         (true, Unset::Every) => return Ok(Picks { state, every: true, keys: Vec::new(), rows: (0..state.table.len()).collect(), gone: None }),
         (true, unset) if unset.follows() => match followed(choices, options, state)? {
             Followed::Row(key) => vec![key],
-            Followed::Absent(why) => return Err(why),
+            Followed::Absent(why) => return Err(not_here(option, &why)),
         },
-        (true, Unset::Follow(_) | Unset::Scoped(_) | Unset::Choose) => return Err(choices.choose.to_owned()),
+        (true, Unset::Follow(_) | Unset::Scoped(_) | Unset::Choose) => return Err(choose(choices)),
     };
     let held: Vec<usize> = (0..state.table.len()).filter(|&row| key_at(choices, state, row).is_some_and(|key| wanted.iter().any(|w| w == key))).collect();
     let (keys, missing): (Vec<String>, Vec<String>) = wanted.into_iter().partition(|key| held.iter().any(|&row| key_at(choices, state, row) == Some(key.as_str())));
     let missing: Vec<&str> = missing.iter().map(String::as_str).collect();
     if keys.is_empty() {
-        return Err(format!("{}, so this view draws nothing", absent(option, &missing)));
+        return Err(chosen_gone(option, true));
     }
     let gone = (!missing.is_empty()).then(|| absent(option, &missing));
     Ok(Picks { state, every: false, keys, rows: held, gone })
@@ -365,7 +384,8 @@ mod tests {
         let header = [("country", OptionValue::Country(Some(Arc::from("ZZA"))))];
         let top = |options: &Options| match one_followed(options, &beside, &LEADER) {
             Ok(Followed::Row(picked)) => Ok((picked.key, picked.followed)),
-            Ok(Followed::Absent(why)) | Err(why) => Err(why),
+            Ok(Followed::Absent(why)) => Err(Blocked::from(why)),
+            Err(why) => Err(why),
         };
 
         assert_eq!(top(&given(&PLAIN, &header)), Ok(("2".to_owned(), true)), "with no scope option the rule follows the one country, as today");
@@ -375,7 +395,7 @@ mod tests {
         assert_eq!(every.country("country"), None, "the selected country is not applied while the scope is every country");
         let chosen = given(&SCOPED, &[("scope", OptionValue::Choice(Arc::from("chosen"))), header[0].clone(), ("countries", OptionValue::Countries(vec![Arc::from("ZZA"), Arc::from("ZZB")]))]);
         assert_eq!(top(&chosen), Ok(("3".to_owned(), true)), "chosen countries: the best among them");
-        assert_eq!(top(&given(&SCOPED, &[("scope", OptionValue::Choice(Arc::from("chosen")))])), Err("Choose countries, or choose a leader".to_owned()), "chosen with none chosen asks for them");
+        assert_eq!(top(&given(&SCOPED, &[("scope", OptionValue::Choice(Arc::from("chosen")))])), Err(choose(&TOP_LEADER)), "chosen with none chosen asks for them, with the chooser that holds both");
         let picked = given(&SCOPED, &[("scope", OptionValue::Choice(Arc::from("every"))), ("leader", OptionValue::Row(Some(Arc::from("1"))))]);
         assert_eq!(top(&picked), Ok(("1".to_owned(), false)), "a chosen row is drawn whatever the scope");
 
@@ -386,10 +406,10 @@ mod tests {
         assert_eq!(offered(&chosen, &ANY_LEADER), Some(vec!["1".to_owned(), "2".to_owned(), "3".to_owned()]), "a scoped choice with no follow rule is filtered the same");
         assert_eq!(offered(&given(&PLAIN, &header), &MIXED_CHOICES), None, "a choice without a scope is never filtered");
         let leaders = OptionSpec { name: "leaders", label: "Leaders", kind: OptionKind::Rows(&ANY_LEADER) };
-        assert!(matches!(any(&given(&SCOPED, &header), &beside, &leaders), Err(why) if why == "Choose A Leader"), "a scoped choice with no follow rule must be chosen");
+        assert!(matches!(any(&given(&SCOPED, &header), &beside, &leaders), Err(why) if why == choose(&ANY_LEADER)), "a scoped choice with no follow rule must be chosen");
 
         static FIXED: &[Read] = &[Read { dataset: &dataset::catalogue::ARMY, params: &[] }, Read { dataset: &LEADERS, params: &[] }];
-        static VIEW: crate::View = crate::View { kind: "test", view: "scoped", title: "Scoped", group: "Test", label: "Scoped", family: crate::Family::Card, reads: FIXED, options: &SCOPED, program: crate::Program::Card(|_, _, _, _, _| Err(String::new())), choose: None };
+        static VIEW: crate::View = crate::View { kind: "test", view: "scoped", title: "Scoped", group: "Test", label: "Scoped", family: crate::Family::Card, reads: FIXED, options: &SCOPED, program: crate::Program::Card(|_, _, _, _, _| Err(Blocked::from(String::new()))), choose: None };
         assert_eq!(VIEW.hosted(), Ok(()));
         static WITHOUT_LIST: [OptionSpec; 3] = [SCOPE, SCOPED_COUNTRY, LEADER];
         assert!(matches!(crate::View { options: &WITHOUT_LIST, ..VIEW }.hosted(), Err(crate::ViewError::Choices { option: "leader", .. })), "a scope option needs the countries its chosen scope reads");

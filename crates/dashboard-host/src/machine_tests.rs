@@ -57,7 +57,7 @@ fn drawable(widget: usize, hour: i32) -> bool {
     widget == STREAM_WIDGET || !refused(hour) && (widget == 0 || !lacks(hour))
 }
 
-fn table(_: &Options, state: &State, _: &dataset::rows::Population, _: &views::Beside<'_>, hour: i32) -> Result<widget_core::model::Valid<TableModel>, String> {
+fn table(_: &Options, state: &State, _: &dataset::rows::Population, _: &views::Beside<'_>, hour: i32) -> Result<widget_core::model::Valid<TableModel>, views::Blocked> {
     let t = &state.table;
     let total = t.column("all.available").ok_or("the dataset holds no factory totals")?;
     t.position(&RowKey::from("AAA")).ok_or_else(|| format!("The recording holds no row for AAA at {hour}"))?;
@@ -67,7 +67,7 @@ fn table(_: &Options, state: &State, _: &dataset::rows::Population, _: &views::B
     for (i, row) in t.rows().iter().enumerate() {
         b.row(row.key.as_str()).value(value, t.cell(i, total).value().cloned().ok_or("a total is missing")?);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 static TABLE: View = View {
@@ -530,7 +530,7 @@ impl Run {
         tags
     }
 
-    fn bars(&self, widget: usize, content: &Content, hour: i32) -> Result<widget_core::model::Valid<widget_bars::BarsModel>, String> {
+    fn bars(&self, widget: usize, content: &Content, hour: i32) -> Result<widget_core::model::Valid<widget_bars::BarsModel>, views::Blocked> {
         let (view, options) = &self.views[widget];
         let state = content.table().ok_or("a bars widget reads a table")?;
         projected(&BuiltProgram::of(view, options), options, state, &dataset::rows::population(state), &views::Beside::NONE, hour)
@@ -538,9 +538,9 @@ impl Run {
 
     fn refusal(&self, widget: usize, content: &Content, hour: i32) -> Option<String> {
         match (self.views[widget].0.family, content) {
-            (Families::Table, Content::Table(state)) => table(&self.views[widget].1, state, &dataset::rows::population(state), &views::Beside::NONE, hour).err(),
-            (Families::TimeChart, Content::Window(slice)) => chart(&self.views[widget].1, slice, &views::Beside::NONE, hour).err(),
-            _ => self.bars(widget, content, hour).err(),
+            (Families::Table, Content::Table(state)) => table(&self.views[widget].1, state, &dataset::rows::population(state), &views::Beside::NONE, hour).err().map(|why| why.to_string()),
+            (Families::TimeChart, Content::Window(slice)) => chart(&self.views[widget].1, slice, &views::Beside::NONE, hour).err().map(|why| why.to_string()),
+            _ => self.bars(widget, content, hour).err().map(|why| why.to_string()),
         }
     }
 
@@ -751,7 +751,7 @@ impl Run {
         })
     }
 
-    fn clean<F: Family<Model: Clone>>(&self, widget: usize, panel: &Panel<F>, at: &Expected, project: impl Fn(&Content, i32) -> Result<widget_core::model::Valid<F::Model>, String>) -> Result<(), String> {
+    fn clean<F: Family<Model: Clone>>(&self, widget: usize, panel: &Panel<F>, at: &Expected, project: impl Fn(&Content, i32) -> Result<widget_core::model::Valid<F::Model>, views::Blocked>) -> Result<(), String> {
         let Some(model) = panel.model() else { return Ok(()) };
         let index = self.index(widget);
         let next = self.page.lookahead(index).and_then(|n| self.told(self.source_of(widget), n).and_then(|t| t.exact(n)).and_then(|s| project(s, n).ok()));
@@ -795,7 +795,7 @@ fn stepped_is_projected(run: &Run, widget: usize) -> Result<(), String> {
     let (content, hour) = run.page.hosted(index).shows().ok_or("a stepped picture with nothing drawn")?;
     let slice = content.slice().ok_or("a stepped picture drawn from a table")?;
     let model = run.page.panel_of::<TimeChart>(index).and_then(Panel::model).ok_or("a stepped picture with no model")?;
-    let fresh = chart(&run.views[widget].1, slice, &views::Beside::NONE, hour)?;
+    let fresh = chart(&run.views[widget].1, slice, &views::Beside::NONE, hour).map_err(|why| why.to_string())?;
     if **model != *fresh {
         return Err(format!("the chart stepped to hour {hour} is not its window projected at that hour ({} stepped, {} projected)", run.page.hosted(index).work().stepped, run.page.hosted(index).work().projected));
     }

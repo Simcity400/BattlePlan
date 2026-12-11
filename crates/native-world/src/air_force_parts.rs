@@ -111,9 +111,10 @@ pub static MIX: View = View {
 };
 
 pub const NO_PARTS: &str = "Manpower has no breakdown: it is recorded as one figure for the whole air force, not per aircraft type.";
+pub const SHOW_AIRCRAFT: &str = "Show Aircraft";
 
 fn mix(o: &views::Options) -> Bind {
-    let nothing = (!crate::air_force::WITH_PARTS.contains(&o.choice(crate::air_force::MEASURE.name))).then(|| widget_data::body::Empty::because(views::army_size::NO_BREAKDOWN, NO_PARTS));
+    let nothing = (!crate::air_force::WITH_PARTS.contains(&o.choice(crate::air_force::MEASURE.name))).then(|| widget_data::body::Empty::because(views::army_size::NO_BREAKDOWN, NO_PARTS).offering(Some(widget_data::body::Pick::new(crate::air_force::MEASURE.name, crate::air_force::WITH_PARTS[0], SHOW_AIRCRAFT))));
     Bind { nothing, summed: true, unit: Some(Arc::from(counted_by(o).unit)), ..views::common::mixed(Bind::shares(PLANES.key, Parts::Prefix(PART.into())), o) }
 }
 

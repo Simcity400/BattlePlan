@@ -278,7 +278,7 @@ pub fn runs(slice: &Slice, hour: i32) -> Result<(Vec<Run>, Vec<Gap>, i32), Strin
     Ok((r.shown(first).runs, gaps, hour))
 }
 
-pub fn timeline(look: &Look, beside: &Beside<'_>, slice: &Slice, hour: i32) -> Result<Valid<TimelineModel>, String> {
+pub fn timeline(look: &Look, beside: &Beside<'_>, slice: &Slice, hour: i32) -> Result<Valid<TimelineModel>, crate::Blocked> {
     let (runs, gaps, hour) = runs(slice, hour)?;
     let first = slice.window.first;
     let lane_labels = Labels::from(beside, look.lanes);
@@ -333,18 +333,18 @@ pub fn timeline(look: &Look, beside: &Beside<'_>, slice: &Slice, hour: i32) -> R
             r.paint(paint);
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(crate::not_built)
 }
 
 const REHELD: &str = "A slot changes holder at this hour, so the timeline is projected again";
 
-pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), crate::Blocked> {
     let base = model.hour;
     let lane_labels = Labels::from(beside, look.lanes);
     let lanes = Lanes::of(look, &lane_labels);
     let held = lanes.held.is_some();
     if lanes.held.is_some_and(|t| t.changes_in(base, hour)) {
-        return Err(REHELD.to_owned());
+        return Err(REHELD.to_owned().into());
     }
     let open: Vec<Run> = model
         .open_runs()
@@ -405,7 +405,7 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
             let mut existing_ids: Vec<u64> = Vec::with_capacity(model.lanes.rows().len());
             for row in model.lanes.rows() {
                 let Some(id) = row.key.as_str().strip_prefix("lane").and_then(|s| s.parse().ok()) else {
-                    return Err(NESTED_LANE.to_owned());
+                    return Err(NESTED_LANE.to_owned().into());
                 };
                 existing_ids.push(id);
             }
@@ -419,7 +419,7 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
                 }
             }
             if seen_existing != existing_ids.len() {
-                return Err(NESTED_LANE.to_owned());
+                return Err(NESTED_LANE.to_owned().into());
             }
             let by_id: BTreeMap<u64, &Run> = new_lanes.iter().map(|(lane, _, run)| (*lane, run)).collect();
             for (idx, (lane_id, parent, has_children)) in ordered.into_iter().enumerate() {
@@ -497,5 +497,5 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
     let tail = open_gap.zip(gaps.first()).filter(|(was, now)| was != now).map(|(_, now)| now.clone());
     let gaps = widget_models::timeline::GapStep { tail, appended: gaps.split_off(held_gaps) };
     let delta = TimelineDelta { hour: (hour != base).then_some(hour), gaps, lanes: lanes_delta, runs, ..TimelineDelta::default() };
-    model.apply(&delta).map_err(|e| e.to_string())
+    model.apply(&delta).map_err(crate::not_built)
 }

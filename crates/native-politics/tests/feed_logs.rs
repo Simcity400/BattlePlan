@@ -668,7 +668,7 @@ fn labels(campaign: &Campaign, hour: i32) -> State {
     dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
 }
 
-fn table(view: &'static views::View, project: fn(&views::Options, &Page, &Beside<'_>, i32) -> Result<widget_data::model::Valid<widget_models::table::TableModel>, String>, page: &Page, labels: State, country: Option<&str>) -> widget_models::table::TableModel {
+fn table(view: &'static views::View, project: fn(&views::Options, &Page, &Beside<'_>, i32) -> Result<widget_data::model::Valid<widget_models::table::TableModel>, views::Blocked>, page: &Page, labels: State, country: Option<&str>) -> widget_models::table::TableModel {
     let sides = [Side::Read(Arc::new(labels))];
     let beside = Beside::new(view.beside(), &sides);
     let options = view.options(country.map(|c| ("country".to_owned(), OptionValue::Country(Some(c.into()))))).unwrap();

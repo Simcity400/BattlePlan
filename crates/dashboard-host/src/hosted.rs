@@ -3,12 +3,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dashboard_engine::core::{Content, Decision, Reading, SourceId};
-use dashboard_engine::hosted::{Carried, Detached, Hosted, Measure, PENDING, Presentation, Shown, Sided, Spawn, UNSIDED, WindowSided, Work};
+use dashboard_engine::hosted::{Carried, Detached, Hosted, Measure, Presentation, Shown, Sided, Spawn, UNSIDED, WindowSided, Work};
 use dashboard_engine::page::{Handled, Input, Placement};
 use dataset::State;
 use scene_marks::{Fades, Key, Node, Patch, Point, Rect, Scene};
 use views::stamp::Stamp;
-use views::{Beside, Gain, Options, Side, Slice, Stepping, View, WindowSide};
+use views::{Beside, Blocked, Gain, Options, Side, Slice, Stepping, View, WindowSide};
 use widget_core::body::Subject;
 use widget_core::model::Valid;
 use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip, ViewSwitch};
@@ -17,7 +17,19 @@ pub type Model<P> = Valid<<<P as Projection>::Family as Family>::Model>;
 
 const JOBS: usize = 2;
 
-type Landed<M> = Arc<Mutex<Option<(Result<(M, Option<Carried>), String>, Work, u64)>>>;
+type Landed<M> = Arc<Mutex<Option<(Result<(M, Option<Carried>), Blocked>, Work, u64)>>>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Unmade {
+    Pending,
+    Refused(Blocked),
+}
+
+impl From<Blocked> for Unmade {
+    fn from(blocked: Blocked) -> Unmade {
+        Unmade::Refused(blocked)
+    }
+}
 
 struct Job<M> {
     content: Content,
@@ -40,7 +52,7 @@ impl<M> Job<M> {
 pub trait Projection: 'static {
     type Family: Family<Model: Clone> + 'static;
 
-    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, String>;
+    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, Blocked>;
 
     fn retuned(&mut self, view: &'static View, options: &Options) {
         let _ = (view, options);
@@ -59,9 +71,9 @@ pub trait Projection: 'static {
         false
     }
 
-    fn step(&mut self, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Model<Self>, from: i32, gains: &[(i32, Gain)], hour: i32) -> Result<u64, String> {
+    fn step(&mut self, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Model<Self>, from: i32, gains: &[(i32, Gain)], hour: i32) -> Result<u64, Blocked> {
         let _ = (options, slice, beside, model, from, gains, hour);
-        Err(NOT_STEPPED.to_owned())
+        Err(Blocked::not_recorded(NOT_STEPPED))
     }
 
     fn hour_only(&mut self, slice: &Slice, from: i32, gains: &[(i32, Gain)], hour: i32) -> bool {
@@ -183,7 +195,7 @@ pub struct At<F: Family>(pub views::PerHour<F::Model>);
 impl<F: Family<Model: Clone> + 'static> Projection for At<F> {
     type Family = F;
 
-    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<F::Model>, String> {
+    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<F::Model>, Blocked> {
         let state = table(content)?;
         (self.0)(options, state, &dataset::rows::population(state), beside, hour)
     }
@@ -202,7 +214,7 @@ pub struct Stamped<F: Family>(pub views::PerHour<F::Model>);
 impl<F: Family<Model: Clone + Stamp> + 'static> Projection for Stamped<F> {
     type Family = F;
 
-    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<F::Model>, String> {
+    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<F::Model>, Blocked> {
         let state = table(content)?;
         views::stamp::project(self.0, options, state, &dataset::rows::population(state), beside, hour)
     }
@@ -240,7 +252,7 @@ impl<F: Family> Steps<F> {
 impl<F: Family<Model: Clone> + 'static> Projection for Steps<F> {
     type Family = F;
 
-    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<F::Model>, String> {
+    fn project(&mut self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<F::Model>, Blocked> {
         let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned())?;
         (self.stepping.project)(options, slice, beside, hour)
     }
@@ -249,7 +261,7 @@ impl<F: Family<Model: Clone> + 'static> Projection for Steps<F> {
         true
     }
 
-    fn step(&mut self, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<F::Model>, from: i32, gains: &[(i32, Gain)], hour: i32) -> Result<u64, String> {
+    fn step(&mut self, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<F::Model>, from: i32, gains: &[(i32, Gain)], hour: i32) -> Result<u64, Blocked> {
         let _ = from;
         (self.stepping.step)(options, slice, beside, model, gains, hour)?;
         Ok(gain_rows(gains))
@@ -380,8 +392,8 @@ fn project_with<M>(
     steps: bool,
     content: &Content,
     hour: i32,
-    project: impl FnOnce(&Options, &Content, &Beside<'_>, i32) -> Result<M, String>,
-) -> (Result<M, String>, Work) {
+    project: impl FnOnce(&Options, &Content, &Beside<'_>, i32) -> Result<M, Blocked>,
+) -> (Result<M, Blocked>, Work) {
     let beside = Beside::with_windows(reads, sides, window_reads, windows);
     let series = view.reads.first().is_some_and(|read| read.dataset.shape == dataset::Shape::Series);
     let mut work = Work { projections: 1, ..Work::default() };
@@ -414,7 +426,7 @@ fn project_into<P: Projection>(
     sides: &[Side],
     window_reads: &[views::Read],
     windows: &[WindowSide],
-) -> Result<Model<P>, String> {
+) -> Result<Model<P>, Blocked> {
     let steps = projection.steps();
     let (model, done) = project_with(placement.view, options, (reads, sides), (window_reads, windows), steps, content, hour, |options, content, beside, hour| projection.project(options, content, beside, hour));
     *work = work.plus(done);
@@ -515,11 +527,11 @@ where
         self.spawn.is_some() && self.projection.detached().is_some()
     }
 
-    fn fresh(&mut self, content: &Content, hour: i32, sides: Vec<Side>) -> Result<Model<P>, String> {
+    fn fresh(&mut self, content: &Content, hour: i32, sides: Vec<Side>) -> Result<Model<P>, Unmade> {
         self.fresh_or_off(content, hour, sides, false)
     }
 
-    fn fresh_or_off(&mut self, content: &Content, hour: i32, sides: Vec<Side>, off: bool) -> Result<Model<P>, String> {
+    fn fresh_or_off(&mut self, content: &Content, hour: i32, sides: Vec<Side>, off: bool) -> Result<Model<P>, Unmade> {
         let fits = !off
             && (self.room == u64::MAX
                 || (content.slice().is_none()
@@ -529,7 +541,7 @@ where
             let began = dashboard_engine::page::now();
             let model = project_into(&self.placement, &self.options, &self.reads, &mut self.projection, &mut self.work, content, hour, &sides, &self.window_reads, &self.window_beside);
             self.projected(dashboard_engine::page::now().saturating_sub(began), content, hour);
-            return model;
+            return model.map_err(Unmade::Refused);
         };
         if let Some(at) = self.jobs.iter().position(|job| job.is(content, hour, &sides)) {
             let landed = self.jobs[at].landed.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -538,14 +550,14 @@ where
                     self.jobs.remove(at);
                     self.projected(cost, content, hour);
                     self.work = self.work.plus(work);
-                    model.map(|(model, carried)| {
+                    model.map_err(Unmade::Refused).map(|(model, carried)| {
                         if let Some(carried) = carried {
                             self.projection.absorb(carried);
                         }
                         model
                     })
                 }
-                None => Err(PENDING.to_owned()),
+                None => Err(Unmade::Pending),
             };
         }
         let landed: Landed<Model<P>> = Arc::new(Mutex::new(None));
@@ -570,16 +582,16 @@ where
         if self.jobs.len() > JOBS {
             self.jobs.remove(0).cancel.store(true, Ordering::Relaxed);
         }
-        Err(PENDING.to_owned())
+        Err(Unmade::Pending)
     }
 
-    fn main(&mut self, content: &Content, hour: i32) -> Result<Model<P>, String> {
+    fn main(&mut self, content: &Content, hour: i32) -> Result<Model<P>, Unmade> {
         self.main_or_off(content, hour, false)
     }
 
-    fn main_or_off(&mut self, content: &Content, hour: i32, off: bool) -> Result<Model<P>, String> {
+    fn main_or_off(&mut self, content: &Content, hour: i32, off: bool) -> Result<Model<P>, Unmade> {
         let model = self.fresh_or_off(content, hour, self.beside.clone(), off);
-        self.pending |= model.as_ref().err().is_some_and(|why| why == PENDING);
+        self.pending |= model.as_ref().err() == Some(&Unmade::Pending);
         model
     }
 
@@ -694,7 +706,7 @@ where
                     *built = b;
                     (Body::Held { since: shows }, TimeChip::Held { hour: shows }, Some(generation))
                 }
-                Err(why) if why == PENDING => self.unchanged(decision),
+                Err(Unmade::Pending) => self.unchanged(decision),
                 Err(_) => {
                     self.kept = None;
                     self.clear();
@@ -773,7 +785,7 @@ where
         let stepped = target.gains(from, |gains| {
             let rows = projection.step(options, target, &beside, &mut model, from, gains, hour)?;
             work.rows_stepped += rows;
-            Ok::<(), String>(())
+            Ok::<(), Blocked>(())
         });
         self.stepped = Some(Cost::measured(self.stepped, dashboard_engine::page::now().saturating_sub(began), hours));
         match stepped {
@@ -788,7 +800,7 @@ where
         }
     }
 
-    fn draw_stepped(&mut self, state: &Content, hour: i32) -> Result<bool, String> {
+    fn draw_stepped(&mut self, state: &Content, hour: i32) -> Result<bool, Unmade> {
         let hour = state.slice().map_or(hour, |s| hour.min(s.through));
         if self.drawn.as_ref().is_some_and(|(s, h, _)| s.same(state) && *h == hour) {
             return Ok(false);
@@ -844,7 +856,7 @@ where
         self.panel.set_model(model, next.map(|(m, _)| m));
     }
 
-    fn draw(&mut self, state: &Content, hour: i32, next: Option<(&Content, i32)>) -> Result<bool, String> {
+    fn draw(&mut self, state: &Content, hour: i32, next: Option<(&Content, i32)>) -> Result<bool, Unmade> {
         if self.projection.steps() {
             return self.draw_stepped(state, hour);
         }
@@ -911,8 +923,8 @@ where
                             next_ready = Some((n.clone(), h, sides));
                             next_model = Some((model, h));
                         }
-                        Err(why) if why == PENDING => {}
-                        Err(why) => self.next_failed = Some(why),
+                        Err(Unmade::Pending) => {}
+                        Err(Unmade::Refused(why)) => self.next_failed = Some(why.to_string()),
                     },
                 }
             }
@@ -1128,7 +1140,7 @@ where
         } else {
             match self.fresh(&reading.content, reading.shows, self.beside.clone()) {
                 Ok(model) => Some(model),
-                Err(why) if why == PENDING => None,
+                Err(Unmade::Pending) => None,
                 Err(_) => return,
             }
         };
@@ -1161,11 +1173,11 @@ where
                         }
                         (Body::Picture, decision.chip, decision.generation)
                     }
-                    Err(reason) if reason == PENDING => self.unchanged(&decision),
-                    Err(reason) => {
+                    Err(Unmade::Pending) => self.unchanged(&decision),
+                    Err(Unmade::Refused(blocked)) => {
                         self.clear();
-                        let body = self.refused_beside(&reason).unwrap_or_else(|| Body::NotRecorded { reason: Some(reason.clone()), span: None });
-                        self.failed = Some(reason);
+                        self.failed = Some(blocked.to_string());
+                        let body = blocked.recorded_reason().and_then(|reason| self.refused_beside(reason)).unwrap_or_else(|| blocked.body());
                         (body, decision.chip, decision.generation)
                     }
                 },
@@ -1177,7 +1189,7 @@ where
                             self.kept = generation.map(|generation| Kept { content: now.clone(), shows: since, rank: (since, 2), generation, model: None });
                             (Body::Held { since }, TimeChip::Held { hour: since }, generation)
                         }
-                        Err(why) if why == PENDING => self.unchanged(&decision),
+                        Err(Unmade::Pending) => self.unchanged(&decision),
                         Err(_) => self.keep_drawn(&decision, &mut built),
                     }
                 }

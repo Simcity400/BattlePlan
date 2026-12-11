@@ -395,12 +395,12 @@ fn step_threat_birth(
     Some(MarkerEntry { key: format!("threat:{hour}:{id}"), hour, title, detail, art, paint: Some(threat_paint(delta)) })
 }
 
-fn lines_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn lines_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let markers = threat_markers(options, slice, beside, hour);
     series::chart_marked(&LINES_LOOK, &Lines::part(options, beside, PART_CONTRIBUTION), slice, hour, &markers)
 }
 
-fn lines_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn lines_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     let lines = Lines::part(options, beside, PART_CONTRIBUTION);
     let filter = allowed_slots(options, &lines.labels);
     series::step_with_log_markers(
@@ -414,28 +414,28 @@ fn lines_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut
         gains,
         hour,
         |at, birth| step_threat_birth(at, birth, &lines.labels, filter.as_ref()),
-    )
+    ).map_err(Into::into)
 }
 
 fn stack_lines(options: &Options, beside: &Beside<'_>) -> Lines {
     Lines::part(options, beside, PART_SHARE).with_other(series::OTHER).unit(UNIT)
 }
 
-fn stack_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn stack_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let mut model = series::chart(&SHARE_LOOK, &stack_lines(options, beside), slice, hour)?.into_model();
     model.spec.0.form = Form::Stacked;
     model.spec.0.area = true;
     model.spec.0.axis.full = Some(Fixed::integer(FULL_TENSION));
-    Valid::new(model).map_err(|e| e.to_string())
+    Valid::new(model).map_err(views::not_built)
 }
 
-fn stack_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+fn stack_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     series::step(&SHARE_LOOK, &stack_lines(options, beside), slice, model, gains, hour)
 }
 
-pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let t = &state.table;
     let key_col = t.column(KEY).ok_or(NOT_SERIES_STATE)?;
@@ -521,7 +521,7 @@ pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Besi
         let total = Value::sum(shared.iter()).unwrap_or_else(|_| Value::NotRecorded(reason(CONTRIBUTION_MISSING)));
         b.row(series::UNATTRIBUTED_KEY, BarWho::unpainted(series::unattributed_name()), total);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static LINES: View = View {

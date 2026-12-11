@@ -181,16 +181,16 @@ fn fallback_track_name(t_ord: u32) -> TextValue {
     }
 }
 
-pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     if let Some(Side::Read(labels)) = beside.of(LABELS.dataset)
         && labels.missing.is_none()
         && holders(&labels.table, tag).next().is_none()
     {
-        return Err(format!("No country holds {tag} at this hour."));
+        return Err(views::common::country_absent());
     }
     let chosen_folders = if options.rows(FOLDERS_OPTION.name).is_empty() {
         None
@@ -244,7 +244,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
 
     if folders.is_empty() {
         b.section("doctrines", known("Doctrine Mastery")).count(known("0 Tracks Active")).caption(known("No doctrine chosen yet."));
-        return b.build().map_err(|e| e.to_string());
+        return b.build().map_err(views::not_built);
     }
 
     let shown_folders: Vec<FolderGroup<'_>> = folders
@@ -261,7 +261,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
             sec = sec.count(known(gone));
         }
         let _ = sec;
-        return b.build().map_err(|e| e.to_string());
+        return b.build().map_err(views::not_built);
     }
 
     let gone_caption = chosen_folders.as_ref().and_then(|picks| picks.gone.as_deref());
@@ -362,7 +362,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
         }
     }
 
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {
@@ -421,8 +421,8 @@ mod tests {
         };
         let project_at = |tag: Option<&str>, hour: i32| project_with(tag, Vec::new(), hour);
 
-        assert_eq!(project_at(None, 0).unwrap_err(), CHOOSE);
-        assert!(project_at(Some("KZZ"), 0).unwrap_err().contains("No country holds KZZ"));
+        assert_eq!(project_at(None, 0).unwrap_err(), views::common::choose_country());
+        assert!(project_at(Some("KZZ"), 0).unwrap_err() == views::common::country_absent());
 
         let empty_kqb = project_at(Some("KQB"), 0).unwrap();
         assert_eq!(empty_kqb.rows.len(), 1);
@@ -477,6 +477,6 @@ mod tests {
         let only_air = project_with(Some("KQA"), vec!["zz_air_manual"], 0).unwrap();
         assert!(only_air.rows.position(&RowKey::from("KQA#0/f/0/t/0")).is_none());
         assert!(only_air.rows.position(&RowKey::from("folder:1:zz_air_manual:none")).is_some());
-        assert!(project_with(Some("KQA"), vec!["zz_missing_folder"], 0).unwrap_err().contains("zz_missing_folder"));
+        assert!(project_with(Some("KQA"), vec!["zz_missing_folder"], 0).unwrap_err() == views::choices::chosen_gone(&FOLDERS_OPTION, true), "folders the recording lacks are gone, with the folder chooser");
     }
 }

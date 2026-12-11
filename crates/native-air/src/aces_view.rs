@@ -46,7 +46,7 @@ fn tag_of(t: &Table, row: usize, column: usize) -> Option<&str> {
     }
 }
 
-pub fn aces_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn aces_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let t = &state.table;
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let [name, art, callsign, country, country_tag, flag, wing, aircraft, since, status, killed, killer] = [
@@ -139,7 +139,7 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, _: 
         }
     }
     b.empty("No Air Aces", None);
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

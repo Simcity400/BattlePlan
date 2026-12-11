@@ -94,16 +94,16 @@ fn days_note(days: &Value) -> TextValue {
     }
 }
 
-pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     if let Some(Side::Read(labels)) = beside.of(LABELS.dataset)
         && labels.missing.is_none()
         && holders(&labels.table, tag).next().is_none()
     {
-        return Err(format!("No country holds {tag} at this hour."));
+        return Err(views::common::country_absent());
     }
     let c = Columns::of(state)?;
     let chosen_folders = if options.rows(FOLDERS_OPTION.name).is_empty() {
@@ -128,7 +128,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
             }
             None => {
                 if let Some(TextValue::NotRecorded(why)) = cells[c.status].text() {
-                    return Err(why.as_str().to_owned());
+                    return Err(why.as_str().to_owned().into());
                 }
             }
         }
@@ -204,7 +204,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
             }
         }
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {
@@ -260,9 +260,9 @@ mod tests {
         };
         let project_at = |tag: Option<&str>, hour: i32| project_with(tag, Vec::new(), hour);
 
-        assert_eq!(project_at(None, start).unwrap_err(), CHOOSE);
-        assert!(project_at(Some("KZZ"), start).unwrap_err().contains("No country holds KZZ"));
-        assert_eq!(project_at(Some("KQB"), start).unwrap_err(), NO_COVERAGE);
+        assert_eq!(project_at(None, start).unwrap_err(), views::common::choose_country());
+        assert!(project_at(Some("KZZ"), start).unwrap_err() == views::common::country_absent());
+        assert_eq!(project_at(Some("KQB"), start).unwrap_err(), views::Blocked::from(NO_COVERAGE));
 
         let m0 = project_at(Some("KQA"), start).unwrap();
         let keys: Vec<&str> = m0.rows.rows().iter().map(|r| r.key.as_str()).collect();
@@ -288,7 +288,7 @@ mod tests {
         assert_eq!(f_keys, ["researching", "KQA#0/s/0"]);
         let filtered_other = project_with(Some("KQA"), vec!["zz_chassis_folder"], start).unwrap();
         assert_eq!(filtered_other.rows.len(), 1);
-        assert!(project_with(Some("KQA"), vec!["zz_nonexistent"], start).unwrap_err().contains("zz_nonexistent"));
+        assert!(project_with(Some("KQA"), vec!["zz_nonexistent"], start).unwrap_err() == views::choices::chosen_gone(&FOLDERS_OPTION, true), "folders the recording lacks are gone, with the folder chooser");
 
         let m24 = project_at(Some("KQA"), start + 24).unwrap();
         let row0 = m24.rows.position(&RowKey::from("KQA#0/s/0")).unwrap();

@@ -417,14 +417,14 @@ fn the_pooled_strength_views_show_the_chosen_countrys_faction_pools() {
     let direct = manpower.options(vec![("faction".to_owned(), OptionValue::Row(Some(Arc::from(crate::factions::key(EMBER)))))]).unwrap();
     assert!(manpower.unbound(&direct).is_none(), "direct faction picker needs no country");
     assert_eq!(manpower_at(&direct, state, &population, &beside, 10).unwrap().rows.len(), 3);
-    assert_eq!(manpower_at(&manpower.options(country(&tag(4))).unwrap(), state, &population, &beside, 10).unwrap_err(), crate::faction_pools::LOCKED, "a pool not unlocked says so");
-    assert_eq!(manpower_at(&manpower.options(country(&tag(8))).unwrap(), state, &population, &beside, 10).unwrap().spec.0.empty.as_ref().map(|e| e.label()), Some(crate::faction_goals_table::NO_FACTION), "no faction is a known absence");
+    assert_eq!(manpower_at(&manpower.options(country(&tag(4))).unwrap(), state, &population, &beside, 10).unwrap_err(), views::Blocked::from(crate::faction_pools::LOCKED), "a pool not unlocked says so");
+    assert_eq!(manpower_at(&manpower.options(country(&tag(8))).unwrap(), state, &population, &beside, 10).unwrap_err(), views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, crate::faction_goals_table::NO_FACTION), "no faction is a known absence, with the faction chooser beside it");
     let pooled = resources_at(&resources.options(country(&tag(0))).unwrap(), state, &population, &beside, 10).unwrap();
     assert_eq!(pooled.rows.len(), 3, "every pooled resource of the faction");
     assert_eq!(pooled.rows.rows().first().map(|row| row.key.as_str()), Some(pool_row(EMBER, "resource#1").as_str()), "the largest amount first");
     let direct_res = resources.options(vec![("faction".to_owned(), OptionValue::Row(Some(Arc::from(crate::factions::key(GREY)))))]).unwrap();
     assert_eq!(resources_at(&direct_res, state, &population, &beside, 10).unwrap().rows.len(), 1);
     let refused = &pools[&101];
-    assert!(manpower_at(&manpower.options(country(&tag(1))).unwrap(), refused, &dataset::rows::population(refused), &beside, 101).unwrap_err().starts_with("Faction manpower pool is"), "a refused pool says why");
-    assert!(resources_at(&resources.options(country(&tag(1))).unwrap(), refused, &dataset::rows::population(refused), &beside, 101).unwrap_err().starts_with("Faction resources pool is"), "a refused resources pool says why");
+    assert!(manpower_at(&manpower.options(country(&tag(1))).unwrap(), refused, &dataset::rows::population(refused), &beside, 101).unwrap_err().to_string().starts_with("Faction manpower pool is"), "a refused pool says why");
+    assert!(resources_at(&resources.options(country(&tag(1))).unwrap(), refused, &dataset::rows::population(refused), &beside, 101).unwrap_err().to_string().starts_with("Faction resources pool is"), "a refused resources pool says why");
 }

@@ -42,24 +42,24 @@ struct Viewer {
     paint: Option<Paint>,
 }
 
-fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<Viewer, String> {
+fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<Viewer, views::Blocked> {
     let Some(tag) = options.country(COUNTRY.name) else {
-        return Err(CHOOSE_PROMPT.to_owned());
+        return Err(views::common::choose_country());
     };
     match beside.of(&dataset::countries::COUNTRIES) {
-        None => return Err(NO_COUNTRIES_READ.to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
+        None => return Err(NO_COUNTRIES_READ.to_owned().into()),
+        Some(Side::Without(why)) => return Err(why.to_string().into()),
         Some(Side::Read(countries)) => {
             if let Some(why) = &countries.missing {
-                return Err(why.to_string());
+                return Err(why.to_string().into());
             }
         }
     }
     let labels = Labels::of(beside);
     let slot = match labels.slots(tag).as_slice() {
-        [] => return Err(format!("world.countries holds no country for {tag} at this hour.")),
+        [] => return Err(views::common::country_absent()),
         [one] => u32::try_from(*one).map_err(|_| format!("world.countries slot {one} does not fit a country slot"))?,
-        [first, second, ..] => return Err(format!("More than one country holds {tag} at this hour (slots {first} and {second}).")),
+        [_, _, ..] => return Err(views::common::shared_tag()),
     };
     let (_, paint, _) = labels.who(u64::from(slot));
     let paint = match paint {
@@ -95,9 +95,9 @@ struct Entry {
     enemy: Value,
 }
 
-pub fn project(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+pub fn project(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.to_string().into());
     }
     let viewer = resolve_viewer(options, beside)?;
     let picked_channel = views::choices::one(options, beside, &CHANNEL)?;
@@ -161,7 +161,7 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
         };
         b.sides_row(&entry.region.to_string(), who, entry.ours, entry.enemy);
     }
-    b.build().map_err(|e| e.to_string())
+    b.build().map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

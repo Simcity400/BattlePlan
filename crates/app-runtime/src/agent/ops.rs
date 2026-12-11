@@ -97,6 +97,22 @@ impl<F: Frames> Operator<F> {
     }
 }
 
+fn body_reading(body: Option<&widget_core::Body>, out: &mut Map<String, Value>) {
+    out.insert("body".into(), json!(body.map_or("absent", |body| body.kind().name())));
+    let Some(body) = body else { return };
+    if let widget_core::Body::Blocked { ask, .. } = body {
+        if let Some(says) = &ask.title {
+            out.insert("says".into(), json!(&**says));
+        }
+        if let Some(control) = &ask.control {
+            out.insert("control".into(), json!(control.label()));
+        }
+    }
+    if let Some(reason) = body.reason() {
+        out.insert("reason".into(), json!(reason));
+    }
+}
+
 fn lower(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for (at, c) in text.chars().enumerate() {
@@ -464,17 +480,11 @@ impl<F: Frames> Operator<F> {
             .filter(|(_, widget)| !widget.hidden)
             .map(|(at, widget)| {
                 let body = shell.dashboard.body(at);
-                let mut out = json!({ "n": widget.placement.0, "title": widget.title, "body": body.map_or("absent", |body| body.kind().name()) });
-                if let Some(reason) = body.and_then(|body| match body {
-                    widget_core::Body::NotApplicable { reason } => Some(reason.clone()),
-                    widget_core::Body::Unavailable { message } => Some(message.clone()),
-                    widget_core::Body::NotOverTime { detail } | widget_core::Body::NotShown { detail } => Some(detail.clone()),
-                    widget_core::Body::NotRecorded { reason, .. } => reason.clone(),
-                    _ => None,
-                }) {
-                    out["reason"] = json!(reason);
-                }
-                out
+                let mut out = Map::new();
+                out.insert("n".into(), json!(widget.placement.0));
+                out.insert("title".into(), json!(widget.title));
+                body_reading(body, &mut out);
+                Value::Object(out)
             })
             .collect();
         let page_json = (location == "analytics" && !page.is_null()).then(|| json!({ "id": page["id"], "title": page["label"], "widgets": widgets }));
@@ -644,7 +654,7 @@ impl<F: Frames> Operator<F> {
         out.insert("n".into(), json!(placement.0));
         out.insert("title".into(), json!(widget.title));
         out.insert("view".into(), json!(widget.name));
-        out.insert("body".into(), json!(body.map_or("absent", |body| body.kind().name())));
+        body_reading(body, &mut out);
         let snapshot = serde_json::to_value(shell.app.snapshot()).unwrap_or(Value::Null);
         let entry = snapshot["page"]["widgets"].as_array().and_then(|all| all.iter().find(|w| w["placement"] == json!(placement.0)).cloned()).unwrap_or(Value::Null);
         out.insert("expanded".into(), json!(snapshot["page"]["expanded"] == json!(placement.0)));

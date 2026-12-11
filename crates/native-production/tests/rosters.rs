@@ -384,12 +384,12 @@ fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
     state.table.cell(row, at)
 }
 
-fn project(view: &'static View, tag: Option<&str>, state: &State, hour: i32) -> Result<Valid<TableModel>, String> {
+fn project(view: &'static View, tag: Option<&str>, state: &State, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let given: Vec<(String, OptionValue)> = tag.into_iter().map(|t| ("country".to_owned(), OptionValue::Country(Some(Arc::from(t))))).collect();
     project_with(view, given, state, &Beside::NONE, hour)
 }
 
-fn project_with(view: &'static View, given: Vec<(String, OptionValue)>, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn project_with(view: &'static View, given: Vec<(String, OptionValue)>, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let options = view.options(given).unwrap();
     let (Program::Table(f) | Program::Stamped(views::Stamped::Table(f))) = view.program else { panic!("expected table view") };
     f(&options, state, &Population::default(), beside, hour)
@@ -454,7 +454,7 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
 
     let view = &lines_view::DEFAULT;
     assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("production-lines", "default", "Production Lines", "Economy", "Table"));
-    assert!(project(view, None, h0, BASE_HOUR).unwrap_err().contains("Choose a country"));
+    assert!(project(view, None, h0, BASE_HOUR).unwrap_err() == views::common::choose_country());
     let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
     let keys = widget_models::table::default_sorted_keys(&model);
     assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [row_a.as_str(), row_b.as_str()], "sorted descending by active factories");
@@ -529,7 +529,7 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
 
     let view = &designs_view::DEFAULT;
     assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("equipment-designs", "default", "Equipment Designs", "Economy", "Table"));
-    assert!(project(view, None, h2, BASE_HOUR + 2).unwrap_err().contains("Choose a country"));
+    assert!(project(view, None, h2, BASE_HOUR + 2).unwrap_err() == views::common::choose_country());
     let model = project(view, Some("KQA"), h2, BASE_HOUR + 2).unwrap();
     let keys: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
     let group = keys.iter().copied().find(|key| key.starts_with("category:") && !key.ends_with("/obsolete")).expect("customisable designs sit under their production category");
@@ -641,7 +641,7 @@ fn industrial_organisations_dataset_and_view_track_details_policies_cooldowns_an
 
     let view = &organisations_view::DEFAULT;
     assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("industrial-organisations", "default", "Industrial Organisations", "Economy", "Table"));
-    assert!(project(view, None, h0, BASE_HOUR).unwrap_err().contains("Choose a country"));
+    assert!(project(view, None, h0, BASE_HOUR).unwrap_err() == views::common::choose_country());
     let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
     let keys = widget_models::table::default_sorted_keys(&model);
     assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [foundry_key.as_str(), guild_key.as_str()], "sorted descending by size");

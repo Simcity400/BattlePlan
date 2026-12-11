@@ -171,11 +171,17 @@ impl<'a> Beside<'a> {
     }
 }
 
-pub type PerHour<M> = fn(&Options, &State, &Population, &Beside<'_>, i32) -> Result<Valid<M>, String>;
+pub use widget_data::body::{Ask, Blocked};
+
+pub fn not_built(why: impl fmt::Display) -> Blocked {
+    Blocked::NotRecorded(why.to_string())
+}
+
+pub type PerHour<M> = fn(&Options, &State, &Population, &Beside<'_>, i32) -> Result<Valid<M>, Blocked>;
 
 pub struct Stepping<M> {
-    pub project: fn(&Options, &Slice, &Beside<'_>, i32) -> Result<Valid<M>, String>,
-    pub step: fn(&Options, &Slice, &Beside<'_>, &mut Valid<M>, &[(i32, Gain)], i32) -> Result<(), String>,
+    pub project: fn(&Options, &Slice, &Beside<'_>, i32) -> Result<Valid<M>, Blocked>,
+    pub step: fn(&Options, &Slice, &Beside<'_>, &mut Valid<M>, &[(i32, Gain)], i32) -> Result<(), Blocked>,
     pub trailing: fn(&Options) -> Option<u32>,
 }
 

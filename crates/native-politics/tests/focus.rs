@@ -291,7 +291,7 @@ fn politics_focus_carries_completion_dates_across_a_load() {
     assert_eq!(number(cell(&states[&8], "KRR#0/done/2", focus::COMPLETED_AT)), Some(7), "one completed after the load is dated by the hour it was seen");
 }
 
-fn card(campaign: &Campaign, tag: Option<&str>, hour: i32) -> Result<widget_data::model::Valid<widget_models::card::CardModel>, String> {
+fn card(campaign: &Campaign, tag: Option<&str>, hour: i32) -> Result<widget_data::model::Valid<widget_models::card::CardModel>, views::Blocked> {
     let view = &national_focus::DEFAULT;
     let options = view.options(tag.map(|tag| ("country".to_owned(), OptionValue::Country(Some(Arc::from(tag)))))).unwrap();
     let countries = dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
@@ -305,7 +305,7 @@ fn card(campaign: &Campaign, tag: Option<&str>, hour: i32) -> Result<widget_data
 fn national_focus_card_leads_with_the_focus_in_progress_then_completed_focuses_newest_first() {
     assert_eq!(national_focus::DEFAULT.hosted(), Ok(()));
     let campaign = campaign();
-    assert_eq!(card(&campaign, None, 4).err().as_deref(), Some(national_focus::CHOOSE));
+    assert_eq!(card(&campaign, None, 4).err(), Some(views::common::choose_country()));
     let before_step = card(&campaign, Some("KRR"), 3).unwrap();
     let at3 = |key: &str, column: &str| before_step.rows.cell(before_step.rows.position(&RowKey::from(key)).unwrap(), before_step.rows.column(column).unwrap()).clone();
     assert_eq!(words(&at3("KRR#0/current", col::SUB)).as_deref(), Some("Day 2 Of 10"), "no due date before the first progress step");
@@ -338,7 +338,7 @@ fn national_focus_card_leads_with_the_focus_in_progress_then_completed_focuses_n
     assert_eq!(at("MNN#1/current", col::ART), Cell::Art(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite("GFX_goal_synth_cont", "Continuous Industry"))));
     assert_eq!(words(&at("MNN#1/current", col::STATE)).as_deref(), Some("Continuous Focus"));
     assert_eq!(why(&at("completed-unread", col::NONE)).as_deref(), Some(focus::INCOMPLETE), "a list not recorded whole is said, not shown empty");
-    assert!(card(&campaign, Some("KRR"), 5).err().is_some_and(|why| why.starts_with("National focuses are")));
+    assert!(card(&campaign, Some("KRR"), 5).err().is_some_and(|why| why.to_string().starts_with("National focuses are")));
 }
 
 #[test]
