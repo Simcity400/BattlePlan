@@ -2043,3 +2043,38 @@ fn no_two_keyed_colours_one_timeline_draws_look_alike_and_each_run_is_drawn_in_i
     let inks: Vec<Color> = d.layout.placed.iter().flat_map(|p| p.runs.iter().chain(&p.live)).filter_map(|m| if let Mark::Rect { ink, .. } = m { Some(ink.with_alpha(1.0)) } else { None }).collect();
     assert!(keyed.iter().all(|(_, c)| inks.contains(&c.with_alpha(1.0))), "each run is drawn in its key's colour: {keyed:?} {inks:?}");
 }
+
+#[test]
+fn lane_names_and_pair_names_each_show_every_country_whole_or_every_flag_alone() {
+    let kit = Kit::new();
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.lane("a", text("Civil war in Arvenia")).flag(flag("ARV")).pair(text("Arvenia"), Some(flag("ARW")));
+    b.lane("b", text("Civil war in the Grand Duchy of the Western Marches")).flag(flag("GDW")).pair(text("Grand Duchy of the Western Marches"), Some(flag("GDX")));
+    for k in ["a", "b"] {
+        b.run(k, "r", FIRST + 10 * DAY, Some(FIRST + 100 * DAY)).label(text("War"));
+    }
+    let m = b.build().unwrap().into_model();
+    let names = ["Civil war in Arvenia", "Civil war in the Grand Duchy of the Western Marches"];
+    let pairs = ["Arvenia", "Grand Duchy of the Western Marches"];
+    let (mut bare, mut pairs_bare) = (0, 0);
+    let cx = kit.cx();
+    for w in [1400.0, 900.0, 640.0, 480.0, 360.0] {
+        let d = draw_with(&kit, &cx, &m, None, &TimelineState::default(), Rect::new(0.0, 0.0, w, 200.0));
+        let said = |k: &str| -> Vec<String> {
+            d.layout.placed(&RowKey::from(k)).unwrap().head.iter().filter_map(|mk| match mk {
+                Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+                _ => None,
+            }).filter(|t| t.chars().any(char::is_alphabetic)).collect()
+        };
+        let (a, b) = (said("a"), said("b"));
+        let named = |s: &[String]| s.iter().any(|t| names.contains(&t.as_str()));
+        let paired = |s: &[String]| s.iter().any(|t| pairs.contains(&t.as_str()));
+        assert_eq!(named(&a), named(&b), "at {w} px one lane is named and another shows its flag alone: {a:?} {b:?}");
+        assert_eq!(paired(&a), paired(&b), "at {w} px one pair is named and another shows its flag alone: {a:?} {b:?}");
+        assert!(a.iter().chain(&b).all(|t| names.contains(&t.as_str()) || pairs.contains(&t.as_str())), "at {w} px a name beside a flag is whole: {a:?} {b:?}");
+        bare += usize::from(!named(&a));
+        pairs_bare += usize::from(named(&a) && !paired(&a));
+    }
+    assert!(bare + pairs_bare > 0, "some width is too narrow for the long names, so the short one's flag stands alone too");
+}

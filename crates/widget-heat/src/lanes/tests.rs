@@ -332,17 +332,22 @@ fn a_narrow_lane_name_shows_whole_or_cut_after_a_whole_word_and_never_inside_one
     }
     assert!(cut > 0, "some width is narrow enough to shorten a name");
     let mut flagged = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
-    flagged.lane("SPA", LaneHead::named("Nationalist Spain").art(widget_core::Art::new(format!("{}SPA", widget_core::art::FLAG_PREFIX), "SPA")));
-    flagged.run("SPA", s, None, level(known(40)));
-    let flagged = flagged.build().unwrap();
-    for w in [520.0, 360.0, 280.0, 220.0] {
-        let d = draw::<HeatLanes>(&kit, &flagged, None, &LanesState::default(), body(w, 220.0));
-        for p in &d.layout.visible {
-            let Some((_, _, t, _)) = &p.name else { continue };
-            let t: String = t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect();
-            assert!(t.is_empty() || t == "Nationalist Spain", "at {w} px a country's name {t:?} is cut where its flag could stand alone");
-        }
+    for (tag, name) in [("SPA", "Nationalist Spain"), ("VES", "Vessin")] {
+        flagged.lane(tag, LaneHead::named(name).art(widget_core::Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag)));
+        flagged.run(tag, s, None, level(known(40)));
     }
+    let flagged = flagged.build().unwrap();
+    let mut bare = 0;
+    for w in [520.0, 360.0, 300.0, 280.0, 250.0, 220.0, 200.0, 180.0] {
+        let d = draw::<HeatLanes>(&kit, &flagged, None, &LanesState::default(), body(w, 220.0));
+        let named: Vec<String> = d.layout.visible.iter().filter_map(|p| p.name.as_ref()).map(|(_, _, t, _)| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()).collect();
+        for t in &named {
+            assert!(t.is_empty() || t == "Nationalist Spain" || t == "Vessin", "at {w} px a country's name {t:?} is cut where its flag could stand alone");
+        }
+        assert!(named.iter().all(String::is_empty) || named.iter().all(|t| !t.is_empty()), "at {w} px one lane is named and another shows its flag alone: {named:?}");
+        bare += usize::from(named.iter().all(String::is_empty));
+    }
+    assert!(bare > 0, "some width is too narrow for Nationalist Spain, so Vessin's flag stands alone with it");
     let tile = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(520.0, 220.0)).layout.geo.name_x1;
     let wide = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(1600.0, 600.0));
     for p in &wide.layout.visible {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use scene_marks::motion::{Decimal, nice_ceiling, ticks};
 use scene_marks::{Color, Corners, Hatch, Key, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::{BarsStyle, ColourRole, Density, SpaceRole, TypeRole};
-use widget_core::ctx::{Ctx, baseline, readable_on};
+use widget_core::ctx::{Ctx, FlagSet, baseline, readable_on};
 use widget_core::fit::{Priority, Slot, allocate, longest_indices};
 use widget_core::format::{FormatOptions, Shared, format_shared, format_text, shared_form};
 use widget_core::model::{Cell, Paint, RowKey, Table};
@@ -508,6 +508,8 @@ pub struct Geo {
     pub ranked: bool,
     pub gap: f32,
     pub forms: Forms,
+    pub names: FlagSet,
+    pub right_names: FlagSet,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -1201,6 +1203,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             geometry(model, &cols, shown, plot_body, plot_body.width() + pad2, has_media, cx, &mut name_widths)
         }
     };
+    let geo = Geo { names: names_beside_flags(t, &cols, shown, (cols.name, cols.art, geo.name_w), row_h, cx), right_names: names_beside_flags(t, &cols, shown, (cols.opp_name, cols.opp_art, geo.right_name_w), row_h, cx), ..geo };
 
     let next_rows = next.map(|n| (&n.rows, if n.rows.columns() == t.columns() { cols.clone() } else { cols.mapped(t, &n.rows) }, &n.spec.0));
     let next_value = |i: usize, key: &RowKey, pick: fn(&Cols) -> Option<usize>| -> Option<f32> {
@@ -1952,6 +1955,20 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
     g
 }
 
+fn names_beside_flags(t: &Table, cols: &Cols, shown: usize, (name, art, width): (Option<usize>, Option<usize>, f32), row_h: f32, cx: &Ctx<'_>) -> FlagSet {
+    let st = &cx.styles.bars;
+    let most = (row_h / cx.ty(st.name_font).line_height).floor() as usize;
+    let alt = |i: usize| if name == cols.name { alt_of(t, cols, i) } else { None };
+    let flagged: Vec<String> = (0..shown.min(t.len()))
+        .filter(|&i| !is_section(t, cols, i) && cell(t, i, art).art().is_some_and(Art::is_flag))
+        .filter_map(|i| cell(t, i, name).text().map(|n| widget_core::format::name_or_tag(name_of(n), alt(i)).drawn))
+        .collect();
+    if width <= 0.0 {
+        return FlagSet::Named;
+    }
+    cx.flag_set_wrapped(flagged.iter().map(|n| (n.as_str(), width)), st.name_font, most)
+}
+
 fn alt_of<'t>(t: &'t Table, cols: &Cols, i: usize) -> Option<&'t str> {
     let text = |c: Option<usize>| cell(t, i, c).text().and_then(TextValue::text).map(|x| x.as_str()).filter(|s| !s.is_empty());
     text(cols.short).or_else(|| text(cols.country))
@@ -2129,12 +2146,12 @@ fn place(
                 Some(f) => {
                     let flag = cell(t, i, cols.art).art().is_some_and(Art::is_flag);
                     let line = cx.ty(st.name_font).line_height;
-                    let lines = if g.name_w > 0.0 { cx.wrap_beside(&f.drawn, st.name_font, g.name_w, (height / line).floor() as usize, flag) } else { Vec::new() };
+                    let lines = if g.name_w > 0.0 { cx.wrap_beside(&f.drawn, st.name_font, g.name_w, (height / line).floor() as usize, flag, g.names) } else { Vec::new() };
                     if !lines.is_empty() {
                         r.stacked(|_| g.name_x, lines, line, if name_missing { muted } else { ink });
                         r.shows(Field::Name, f.look);
                     } else if g.name_w > 0.0 {
-                        let shaped = if flag { cx.fit_entire(&f.drawn, st.name_font, g.name_w) } else { Some(cx.fit_words(&f.drawn, st.name_font, g.name_w).unwrap_or_else(|| cx.fit_label(&f.drawn, st.name_font, g.name_w))) };
+                        let shaped = if flag { cx.fit_beside(&f.drawn, st.name_font, g.name_w, true, g.names) } else { Some(cx.fit_words(&f.drawn, st.name_font, g.name_w).unwrap_or_else(|| cx.fit_label(&f.drawn, st.name_font, g.name_w))) };
                         if let Some(shaped) = shaped {
                             r.plain(g.name_x, shaped, if name_missing { muted } else { ink });
                             r.shows(Field::Name, f.look);
@@ -2532,14 +2549,14 @@ fn place(
                 }
                 let flag = cell(t, i, cols.opp_art).art().is_some_and(Art::is_flag);
                 let line = cx.ty(st.name_font).line_height;
-                let lines = oname.as_ref().map(|n| cx.wrap_beside(&n.drawn, st.name_font, g.right_name_w, (height / line).floor() as usize, flag)).unwrap_or_default();
+                let lines = oname.as_ref().map(|n| cx.wrap_beside(&n.drawn, st.name_font, g.right_name_w, (height / line).floor() as usize, flag, g.right_names)).unwrap_or_default();
                 let mut named = false;
                 if let Some(n) = oname.as_ref().filter(|_| !lines.is_empty()) {
                     let end = g.right_name_x + g.right_name_w;
                     r.stacked(|t| end - t.width, lines, line, if n.look.is_missing() { muted } else { ink });
                     named = true;
                 } else if let Some(n) = &oname
-                    && let Some(shaped) = cx.fit_beside(&n.drawn, st.name_font, g.right_name_w, flag)
+                    && let Some(shaped) = cx.fit_beside(&n.drawn, st.name_font, g.right_name_w, flag, g.right_names)
                 {
                     r.plain(g.right_name_x + g.right_name_w - shaped.width, shaped, if n.look.is_missing() { muted } else { ink });
                     named = true;

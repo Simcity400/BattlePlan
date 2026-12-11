@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use scene_marks::{Color, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::{ColourRole, Density, TableStyle, TypeRole};
-use widget_core::ctx::{Ctx, baseline};
+use widget_core::ctx::{Ctx, FlagSet, baseline};
 use widget_core::date::format_date_range;
 use widget_core::model::{Darkness, RowKey};
 use widget_core::series::{Dealt, SeriesColours};
@@ -124,12 +124,12 @@ fn more(fit: &Fit, row: Rect, terse: bool, pane: &PaneGeo, cx: &Ctx<'_>) -> More
     More { rect: Rect::new((x1 - width).round(), y0, x1.round(), y0 + height), count, text, terse }
 }
 
-fn pane_title(model: &TableModel, index: usize, room: f32, cx: &Ctx<'_>) -> Option<(ShapedText, Option<Art>, Color)> {
+fn pane_title(model: &TableModel, index: usize, room: f32, names: FlagSet, cx: &Ctx<'_>) -> Option<(ShapedText, Option<Art>, Color)> {
     let st = &cx.styles.table;
     model.spec().panes.get(index).map(|pane| {
         let f = cells::name_of(&pane.title);
         let ink = if f.look.is_missing() { cx.ink(st.secondary_ink) } else { cx.ink(st.primary_ink) };
-        (cx.fit_name(&f.drawn, TypeRole::BodyStrong, room - st.flag_w - st.flag_gap, pane.art.as_ref().is_some_and(Art::is_flag)), pane.art.clone(), ink)
+        (cx.fit_name(&f.drawn, TypeRole::BodyStrong, room - st.flag_w - st.flag_gap, pane.art.as_ref().is_some_and(Art::is_flag), names), pane.art.clone(), ink)
     })
 }
 
@@ -1026,6 +1026,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         (_, Some(beside)) => beside,
         _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &measured, &state.choices, cx),
     };
+    let fit = names_beside_flags(model, fit, &order, cx);
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
     let natural = match feed {
         Some(_) => Natural::size(cx.styles.card.row_max_width, tall),
@@ -1056,8 +1057,14 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         None => {
             let last = panes.len().saturating_sub(1);
             let mut terse = fit.terse;
+            let room = |index: usize, terse: bool| pane_w - if chip_row.is_some() && title_row.is_some() && index == last { chip_room(hidden, terse, cx) } else { 0.0 };
+            let titles: Vec<(String, f32)> = panes
+                .iter()
+                .filter_map(|p| model.spec().panes.get(p.index).filter(|pane| pane.art.as_ref().is_some_and(Art::is_flag)).map(|pane| (cells::name_of(&pane.title).drawn, room(p.index, true) - cx.styles.table.flag_w - cx.styles.table.flag_gap)))
+                .collect();
+            let names = cx.flag_set(titles.iter().map(|(t, r)| (t.as_str(), *r)), TypeRole::BodyStrong);
             for p in &mut panes {
-                let beside = |terse: bool| pane_title(model, p.index, pane_w - if chip_row.is_some() && title_row.is_some() && p.index == last { chip_room(hidden, terse, cx) } else { 0.0 }, cx);
+                let beside = |terse: bool| pane_title(model, p.index, room(p.index, terse), names, cx);
                 p.title = beside(false);
                 if chip_row.is_some() && title_row.is_some() && p.index == last {
                     let shorter = beside(true);
@@ -1310,6 +1317,34 @@ pub fn opens(model: &TableModel, row: usize, cx: &Ctx<'_>) -> bool {
 pub fn view_width(cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     st.glyph_size + st.cell_pad_x + st.cell_pad_x
+}
+
+fn names_beside_flags(model: &TableModel, mut fit: Fit, order: &Ordered, cx: &Ctx<'_>) -> Fit {
+    let st = &cx.styles.table;
+    let tree = fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark);
+    for (ci, c) in fit.cols.iter_mut().enumerate() {
+        if model.look(c.column).kind != Kind::Who || !c.names {
+            continue;
+        }
+        let (a, b) = c.inner(st.cell_pad_x);
+        let whole = order.lines.iter().filter(|l| l.is_row()).all(|l| {
+            let row = l.row as usize;
+            let TableCell::Who(w) = model.rows.cell(row, c.column) else { return true };
+            let tag = c.country_who.then(|| fit::country_tag(model, row, w)).flatten();
+            let Some(art) = w.art.as_ref().filter(|a| a.is_flag() || tag.is_some()) else { return true };
+            let info = model.rows.info(row);
+            let indent = if Some(ci) == tree && (l.level > 1 || info.branch) { st.tree_indent * l.level as f32 } else { 0.0 };
+            let art_w = if c.pictures || art.is_flag() { (if model.spec().media { st.media_art_w } else { st.flag_w }) + st.flag_gap } else { 0.0 };
+            let facts = crate::facts::compose(model, row, c.column, None);
+            let Some(value) = facts.item(Field::Value) else { return true };
+            let named = widget_core::format::name_or_tag(value.text().clone(), tag);
+            let strong = info.total || model.rows.cell(row, c.column).figure().is_some_and(|f| f.strong);
+            let role = if strong { TypeRole::BodyStrong } else { st.name_font };
+            cx.text.width(&named.drawn, &cx.ty(role)) <= b - a - indent - art_w
+        });
+        c.names = whole;
+    }
+    fit
 }
 
 pub fn actions_width(model: &TableModel, row: usize, cx: &Ctx<'_>) -> f32 {

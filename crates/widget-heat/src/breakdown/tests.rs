@@ -420,6 +420,33 @@ fn a_row_keyed_by_its_swatch_draws_no_category_picture_and_a_country_keeps_its_f
 }
 
 #[test]
+fn a_part_list_shows_every_countrys_name_whole_or_every_flag_alone() {
+    let kit = Kit::new();
+    let flag = |tag: &str| widget_core::Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let mut b = BreakdownBuilder::new(10, Form::Parts, "Used", Format::Integer);
+    b.title("Casualties").unit("Casualties").whole(known(900));
+    b.part("ita", plain("Vessin").art(flag("ITA")), known(500)).country("ITA");
+    b.part("boh", plain("Grand Duchy of the Western Marches and Isles").art(flag("BOH")), known(400)).country("BOH");
+    let model = b.build().unwrap();
+    let mut bare = 0;
+    for w in [900.0, 600.0, 420.0, 330.0, 260.0] {
+        let p = panel(&kit, model.clone(), (w, 300.0));
+        let l = p.layout().unwrap();
+        let name = |k: &str| -> String {
+            l.list.as_ref().unwrap().rows.iter().find(|r| r.piece == row(k)).unwrap().marks.iter().filter_map(|m| match m {
+                crate::breakdown::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+                _ => None,
+            }).filter(|t| t.chars().any(char::is_alphabetic)).collect()
+        };
+        let (ita, boh) = (name("ita"), name("boh"));
+        assert_eq!(ita.is_empty(), boh.is_empty(), "at {w} one part is named and another shows its flag alone: {ita:?} {boh:?}");
+        assert!(boh.is_empty() || boh == "Grand Duchy of the Western Marches and Isles", "at {w} a name beside a flag is whole: {boh:?}");
+        bare += usize::from(ita.is_empty());
+    }
+    assert!(bare > 0, "a list too narrow for the long name shows Vessin's flag alone too");
+}
+
+#[test]
 fn the_foot_holds_the_total_and_a_lower_bound_is_marked() {
     let kit = Kit::new();
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Lost", Format::Integer);

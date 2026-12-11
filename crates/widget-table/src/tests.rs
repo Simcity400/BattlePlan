@@ -1067,8 +1067,8 @@ fn a_narrow_table_shows_a_countrys_name_whole_or_its_flag_alone_and_keeps_its_fi
         let head = l.heads.iter().find(|h| h.column == amount.index()).unwrap();
         assert_eq!(glyphs(&head.text), "On Market", "at {w} px the sorted heading is cut while the names beside it can still fold to a whole word");
     }
-    assert!(alone > 0, "some width is too narrow for a whole name, so that row shows its flag alone");
-    assert!(flags > 0, "some width is too narrow for any whole word, so the names give way to the figures");
+    assert_eq!(alone, 0, "a column that shows names shows every one whole, never one row's flag alone beside its neighbours' names");
+    assert!(flags > 0, "some width is too narrow for every whole name, so the whole column shows its flags alone");
 }
 
 #[test]
@@ -4069,7 +4069,7 @@ fn name_column_reclaims_slack_from_short_text_and_date_columns_and_ellipsizes_ov
 }
 
 #[test]
-fn a_country_too_long_for_its_cell_shows_its_flag_alone_and_keeps_its_full_accessible_name() {
+fn a_column_with_one_country_too_long_for_its_cell_shows_every_flag_alone_and_keeps_each_full_accessible_name() {
     let kit = Kit::new();
     let long = "Democratic Republic of the Very Long Federation Name";
     let mut t = TableBuilder::new(1);
@@ -4090,13 +4090,18 @@ fn a_country_too_long_for_its_cell_shows_its_flag_alone_and_keeps_its_full_acces
             _ => None,
         })
     };
-    assert_eq!(drawn_of("ITA").as_deref(), Some("Italy"), "a country that fits keeps its name beside one that overflows");
+    assert_eq!(drawn_of("ITA"), None, "a country whose name would fit shows its flag alone when another in its column cannot, so no name looks missing");
     assert_eq!(drawn_of("DRC"), None, "a country whose name does not fit whole shows its flag alone, never a cut name or its tag");
     assert!(drawn_of("gun").is_some_and(|g| g.starts_with("Infan") && g != "ITA"), "a row that belongs to a country but names something else keeps its own label, shortened: {:?}", drawn_of("gun"));
     let row_node = d.scene.semantics().into_iter().find(|n| n.role == Role::Row && n.name == long).expect("full country name is accessible row name");
     assert_eq!(row_node.name, long);
     let tip = crate::family::tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("DRC"))).unwrap();
     assert_eq!(tip.title, long);
+    assert!(d.scene.semantics().into_iter().any(|n| n.role == Role::Row && n.name == "Italy"), "a flag shown alone still names its country to a screen reader");
+    assert_eq!(crate::family::tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("ITA"))).unwrap().title, "Italy", "and on hover");
+    let wide = draw(&kit, &m, None, &TableState::default(), body(900.0, 200.0));
+    let named = |key: &str| wide.layout.placed(&RowKey::from(key)).unwrap().outs.iter().find(|o| o.column == who.index()).unwrap().marks.iter().any(|mk| matches!(mk, crate::layout::Mark::Text { .. }));
+    assert!(named("ITA") && named("DRC"), "a column with room for every name shows them all");
 }
 
 struct FamilyMeasure {

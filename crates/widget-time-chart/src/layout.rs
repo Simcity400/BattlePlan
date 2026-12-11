@@ -1109,13 +1109,15 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let x_origin = ((window.0.max(0.0) as u64) / grain * grain) as f32;
     let label_x = plot.x1 + st.end_label_offset;
     let budget = (body.x1 - label_x).max(0.0);
+    let flagged = |l: &EndLabel| l.art.as_ref().is_some_and(widget_core::Art::is_flag);
+    let set = widget_core::ctx::FlagSet::all(labels.iter().filter(|l| flagged(l) && l.name.is_some()).all(|l| l.width <= budget));
     for l in &mut labels {
-        if l.width > budget
+        if (l.width > budget || (flagged(l) && set == widget_core::ctx::FlagSet::Bare))
             && let Some(n) = l.name.take()
         {
             l.width -= n.width + st.end_label_inner_gap;
             let room = (budget - l.width - st.end_label_inner_gap).max(0.0);
-            l.name = cx.fit_beside(&l.full_name, st.end_label_font, room, l.art.as_ref().is_some_and(widget_core::Art::is_flag));
+            l.name = cx.fit_beside(&l.full_name, st.end_label_font, room, flagged(l), set);
             l.name_room = if l.name.is_some() { room } else { 0.0 };
             l.width += l.name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap);
         }

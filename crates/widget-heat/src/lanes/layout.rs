@@ -164,6 +164,7 @@ pub struct Geo {
     pub start: i32,
     pub end: i32,
     pub flags: bool,
+    pub names: widget_core::ctx::FlagSet,
     pub stacked: bool,
     pub tiny: bool,
     pub short_years: bool,
@@ -481,6 +482,16 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let natural = widget_core::natural::Natural::tall(rows_top - body.y0 + fits(lanes as f32 * (label_h + st.row_min + st.row_gap) + sections as f32 * st.section_height - st.row_gap) + st.row_gap + st.add_height + st.axis_height + body.y1 - plot_area.y1);
     let (axis_y0, viewport) = if whole < viewport && !drilled { ((rows_top + whole).ceil(), whole) } else { (axis_y0, viewport) };
     let axis_y1 = (axis_y0 + st.axis_height).min(plot_area.y1);
+    let value_room = match (stacked, value) {
+        (true, Some((x0, _))) => x0 - st.pad,
+        _ => name_x1 - st.pad,
+    };
+    let flagged: Vec<String> = (0..model.lanes.len())
+        .filter(|&i| !facts::is_section(model, i) && model.lanes.column(col::ART).and_then(|c| model.lanes.get(i, c)).and_then(Cell::art).is_some_and(widget_core::Art::is_flag))
+        .map(|i| facts::lane_name(model, i).drawn)
+        .collect();
+    let name_room = fits(value_room - body.x0 - st.flag_w - st.flag_gap - st.remove_size);
+    let names = cx.flag_set(flagged.iter().map(|n| (n.as_str(), name_room)), TypeRole::Body);
     Geo {
         body,
         legend: legend_rect,
@@ -498,6 +509,7 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
         start: spec.start,
         end: spec.end,
         flags,
+        names,
         stacked,
         tiny,
         short_years: stacked,
@@ -661,7 +673,7 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
         _ => name_band.x1 - st.pad,
     };
     let flag = art.as_ref().is_some_and(|(_, a)| a.is_flag());
-    let shaped = cx.fit_name(&name.drawn, TypeRole::Body, fits(value_room - x - st.remove_size), flag);
+    let shaped = cx.fit_name(&name.drawn, TypeRole::Body, fits(value_room - x - st.remove_size), flag, g.names);
     let x_after = (x + shaped.width + st.flag_gap).round();
     let remove = if m.spec.0.drilled() { Rect::default() } else { Rect::from_size(x_after, f32::midpoint(band_h, -st.remove_size).round(), st.remove_size, st.remove_size) };
     let track = Rect::new(g.plot.x0, if g.stacked { g.label_h } else { st.track_inset }, g.plot.x1, height - st.track_inset);

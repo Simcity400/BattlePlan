@@ -1403,6 +1403,27 @@ fn every_ramp_cell_drawn_carries_its_figure_however_narrow_the_matrix() {
 }
 
 #[test]
+fn row_heads_show_every_countrys_name_whole_or_every_flag_alone() {
+    let kit = Kit::new();
+    let flagged = |name: &str, tag: &str| Head::named(name).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag));
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+    b.column("ITA", flagged("Vessin", "ITA"));
+    b.column("BOH", flagged("Grand Duchy of the Western Marches and Isles", "BOH"));
+    b.row("ITA", flagged("Vessin", "ITA")).cell("BOH", Entry::value(known(12)));
+    b.row("BOH", flagged("Grand Duchy of the Western Marches and Isles", "BOH")).cell("ITA", Entry::value(known(3)));
+    let m = b.build().unwrap();
+    let mut bare = 0;
+    for w in [900.0, 600.0, 420.0, 330.0] {
+        let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(w, 220.0));
+        let named: Vec<String> = d.layout.visible.iter().filter_map(|r| r.name.as_ref()).map(|(_, t, _)| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()).collect();
+        assert!(named.iter().all(String::is_empty) || named.iter().all(|t| !t.is_empty()), "at {w} px one row head is named and another shows its flag alone: {named:?}");
+        assert!(named.iter().all(|t| t.is_empty() || t == "Vessin" || t == "Grand Duchy of the Western Marches and Isles"), "at {w} px a name beside a flag is whole: {named:?}");
+        bare += usize::from(named.iter().all(String::is_empty));
+    }
+    assert!(bare > 0, "a gutter too narrow for the long name shows Vessin's flag alone too");
+}
+
+#[test]
 fn a_flag_that_stands_alone_names_its_country_when_its_picture_fails() {
     let kit = Kit::new();
     let failed = Art::missing("GER", widget_core::flag::NOT_RECORDED);

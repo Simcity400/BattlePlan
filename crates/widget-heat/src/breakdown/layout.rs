@@ -660,11 +660,9 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
     let mut entries = Vec::with_capacity(specs.len());
     let first_visible = tops.partition_point(|(t, h)| t + h < scroll);
     let last_visible = tops.partition_point(|(t, _)| *t < scroll + whole);
+    let mut pending = Vec::with_capacity(specs.len());
     for (n, (s, &(top, h))) in specs.iter().zip(&tops).enumerate() {
         entries.push(Entry { piece: s.shown.piece.clone(), name: s.shown.name.clone(), span: (top, h) });
-        if n < first_visible.saturating_sub(1) || n > last_visible {
-            continue;
-        }
         let mut marks = Vec::new();
         let p = &s.shown.piece;
         marks.push(Mark::Area { piece: p.clone(), rect: Rect::new(rect.x0, 0.0, rect.x1, h) });
@@ -679,7 +677,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         } else {
             marks.push(Mark::Fill { key: key("swatch", p), rect: sr, colour: colour_of(s.shown, cx), radius: st.swatch_radius, corners: Corners::ROUND });
         }
-        x = sr.x1 + st.swatch_gap;
+        x += sw + st.swatch_gap;
         let amount = &amounts[n];
         let missing = s.shown.missing();
         let value_font = if s.sub { st.sub_value_font } else { st.value_font };
@@ -720,10 +718,18 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         if let Some(art) = flag_of(c, s.shown) {
             let ar = Rect::from_size(x.round(), (f32::midpoint(h, 0.0) - f32::midpoint(st.flag_h, 0.0)).round(), st.flag_w, st.flag_h);
             marks.push(Mark::Art { key: key("art", p), rect: ar, art, radius: widget_core::art::flag_radius(c.cx) });
-            x = ar.x1 + st.art_gap;
+            x += st.flag_w + st.art_gap;
         }
-        let name_room = (right_edge - st.value_gap - x).max(0.0);
-        let t = cx.fit_name(&s.shown.name, font, (name_room - dot_room).max(0.0), flagged);
+        let name_room = (right_edge - st.value_gap - x - dot_room).max(0.0);
+        pending.push((n, s, top, h, marks, figures, x, name_room, font, flagged, partial, amount));
+    }
+    let names = widget_core::ctx::FlagSet::all(pending.iter().filter(|r| r.9).all(|r| cx.flag_set([(r.1.shown.name.as_str(), r.7)], r.8).named()));
+    for (n, s, top, h, mut marks, figures, x, name_room, font, flagged, partial, amount) in pending {
+        if n < first_visible.saturating_sub(1) || n > last_visible {
+            continue;
+        }
+        let p = &s.shown.piece;
+        let t = cx.fit_name(&s.shown.name, font, name_room, flagged, names);
         let unnamed = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::unnamed).is_some();
         let name_ink = if unnamed { ink.tertiary } else if s.sub { ink.secondary } else { ink.primary };
         let nw = t.width;

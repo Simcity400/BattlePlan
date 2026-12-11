@@ -5,7 +5,8 @@ use widget_core::date::format_day;
 use widget_core::fit::sample_widest_with;
 use widget_core::model::{Cell, RowKey, Table};
 use widget_core::stamp::{At, row_stamp, unchanged};
-use widget_core::{Ctx, ListState, Previous, Rows};
+use widget_core::ctx::FlagSet;
+use widget_core::{Art, Ctx, ListState, Previous, Rows};
 
 use crate::draw::{self, HeroDrawn, Mark, Spoken};
 use crate::facts::{Cols, Meters, RowFacts, cell, compose, hero, kind, look, profile_of, text_of, words};
@@ -126,6 +127,8 @@ pub struct Geo {
     pub meter_room: f32,
     pub meter_figure: f32,
     pub item_meter_figure: f32,
+    pub tile_names: FlagSet,
+    pub meter_names: FlagSet,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -198,6 +201,8 @@ impl Geo {
             meter_room,
             meter_figure: figures.0,
             item_meter_figure: figures.1,
+            tile_names: FlagSet::Named,
+            meter_names: FlagSet::Named,
         }
     }
 
@@ -709,6 +714,31 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
     Head { height: parts.height, flag, flag_marks, flag_stamp, profile, profile_stamp, heroes }
 }
 
+fn tile_names(model: &CardModel, cols: &Cols, geo: &Geo, tops: &[Slot], meters: &Meters<'_>, cx: &Ctx<'_>) -> FlagSet {
+    let st = &cx.styles.card;
+    let t = &model.rows;
+    let marked = |i: usize| look(t, cols, i) == ItemLook::Mark || geo.size == Size::Tiny;
+    let tiles = (0..t.len()).filter(|&i| kind(t, cols, i) == RowKind::Item && look(t, cols, i).tiled() && !marked(i));
+    let flagged: Vec<(String, f32)> = tiles
+        .filter_map(|i| match compose(t, cols, i, meters) {
+            RowFacts::Item(it) if it.flag.is_some_and(Art::is_flag) => Some((text_of(it.title, "Name").drawn, tops[i].x1 - tops[i].x0 - st.item_flag_w - st.tile_gap - st.tile_gap)),
+            _ => None,
+        })
+        .collect();
+    cx.flag_set(flagged.iter().map(|(n, room)| (n.as_str(), *room)), st.list_font)
+}
+
+fn meter_names(model: &CardModel, cols: &Cols, geo: &Geo, tops: &[Slot], meters: &Meters<'_>, cx: &Ctx<'_>) -> FlagSet {
+    let t = &model.rows;
+    FlagSet::all((0..t.len()).filter(|&i| kind(t, cols, i) == RowKind::Meter).all(|i| match compose(t, cols, i, meters) {
+        RowFacts::Meter(r) => {
+            let columns = draw::meter_columns(&r.meter, &model.meters.spec.0, geo, tops[i].height, cx);
+            crate::meter::row::flagged_name(&r.meter).is_none_or(|n| crate::meter::row::name_fits(n, columns.name, cx))
+        }
+        _ => true,
+    }))
+}
+
 fn slots(model: &CardModel, cols: &Cols, state: &CardState, geo: &Geo, start: f32, cx: &Ctx<'_>) -> (Vec<Slot>, f32) {
     let st = &cx.styles.card;
     let t = &model.rows;
@@ -805,6 +835,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let mut facts: Vec<(usize, RowFacts<'_>)> = shown.iter().map(|&i| (i, compose(t, &cols, i, &meters))).collect();
     let figures = (widest(&facts, RowKind::Meter, st.meter_figure, cx), widest(&facts, RowKind::Item, st.item_meter_figure, cx));
     let geo = Geo { meter_figure: figures.0, item_meter_figure: figures.1, ..base_geo };
+    let geo = Geo { tile_names: tile_names(model, &cols, &geo, &tops, &meters, cx), meter_names: meter_names(model, &cols, &geo, &tops, &meters, cx), ..geo };
 
     let next_cols = next.map(|n| crate::meter::Cols::of(&n.meters.rows));
     let next_meters = next.zip(next_cols.as_ref()).map(|(n, c)| Meters { model: &n.meters, cols: c });

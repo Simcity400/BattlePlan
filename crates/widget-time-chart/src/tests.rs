@@ -306,6 +306,20 @@ fn end_labels_print_compact_figures_keep_names_whole_or_cut_after_a_whole_word_a
     assert_eq!(width_of(&quiet, "ITA"), width_of(&quiet, "ENG"), "with the highlight off the followed line is drawn at the plain width");
     let cuts = (17..40).map(|step| draw(&kit, &m, None, &ChartState::default(), step as f32 * 20.0, 320.0)).filter(|d| d.layout.labels.iter().any(|e| e.name.as_ref().is_some_and(|n| glyphs(n) != e.full_name))).count();
     assert!(cuts > 0, "between the widths where a name fits whole and where none fits, it is cut after a whole word");
+    let mut flagged = TimeChartBuilder::lines(H1936, play, "Manpower", Format::Integer);
+    flagged.line("ITA", who("Vessin", 0).art(Art::new(format!("{}ITA", widget_core::art::FLAG_PREFIX), "ITA"))).readings([(H1936, known(900_000)), (play, known(2_961_060))]);
+    flagged.line("BOH", who("Grand Duchy of the Western Marches, the Upper Valleys and the Northern Coastal Isles", 1).art(Art::new(format!("{}BOH", widget_core::art::FLAG_PREFIX), "BOH"))).readings([(H1936, known(400_000)), (play, known(905_120))]);
+    let flagged = flagged.build().unwrap().into_model();
+    let (mut bare, mut named_all) = (0, 0);
+    for step in 45..90 {
+        let d = draw(&kit, &flagged, None, &ChartState::default(), step as f32 * 20.0, 320.0);
+        let named: Vec<bool> = d.layout.labels.iter().map(|e| e.name.is_some()).collect();
+        assert!(named.iter().all(|&n| n == named[0]), "at {} px the end labels choose name or flag one by one: {:?}", step * 20, d.layout.labels.iter().map(|e| (&e.full_name, e.name.as_ref().map(glyphs))).collect::<Vec<_>>());
+        assert!(d.layout.labels.iter().all(|e| e.name.as_ref().is_none_or(|n| glyphs(n) == e.full_name)), "at {} px a name beside a flag is whole: {:?}", step * 20, d.layout.labels.iter().map(|e| (&e.full_name, e.name.as_ref().map(glyphs))).collect::<Vec<_>>());
+        bare += usize::from(named.iter().all(|&n| !n));
+        named_all += usize::from(named.iter().all(|&n| n));
+    }
+    assert!(bare > 0 && named_all > 0, "a width too narrow for the long name shows Vessin's flag alone too, and a wide one names both: {bare} {named_all}");
 
     let mut b = TimeChartBuilder::share(H1936, play, "Popularity", Format::Integer);
     b.line("F", who("Fascist", 0)).reading(play, known(64));
