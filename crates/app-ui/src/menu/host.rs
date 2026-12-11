@@ -321,6 +321,35 @@ pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: 
     Hosted { inner, rect, scope, layer, laid, origin }
 }
 
+enum Tabbed {
+    Walked,
+    Left,
+}
+
+fn tabbed(ctx: &egui::Context, layer: egui::LayerId) -> Option<Tabbed> {
+    let back = ctx.input(|input| {
+        input.events.iter().find_map(|event| match event {
+            egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } if !modifiers.ctrl && !modifiers.alt && !modifiers.command => Some(modifiers.shift),
+            _ => None,
+        })
+    })?;
+    let focused = ctx.memory(|memory| memory.focused());
+    let held = focused.and_then(|id| ctx.read_response(id)).map(|response| response.layer_id);
+    if let Some(held) = held.filter(|held| *held != layer)
+        && ctx.memory(|memory| memory.layer_ids().skip_while(|at| *at != layer).any(|at| at == held))
+    {
+        return None;
+    }
+    let stops: Vec<Id> = ctx.viewport(|viewport| viewport.prev_pass.widgets.get_layer(layer).filter(|widget| widget.enabled && widget.sense.is_focusable()).map(|widget| widget.id).collect());
+    let Some(at) = focused.filter(|_| held == Some(layer)).and_then(|id| stops.iter().position(|stop| *stop == id)) else { return Some(Tabbed::Left) };
+    let to = if back { (at + stops.len() - 1) % stops.len() } else { (at + 1) % stops.len() };
+    ctx.memory_mut(|memory| {
+        memory.move_focus(egui::FocusDirection::None);
+        memory.request_focus(stops[to]);
+    });
+    Some(Tabbed::Walked)
+}
+
 pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> PopoverResponse<R> {
     let kit = kit.floating().compact();
     let c = kit.c;
@@ -363,6 +392,7 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         let base = kit_ui::popover_placement(&c, config.anchor, estimated, viewport, config.align);
         egui::pos2(base.x, base.y + offset_y)
     };
+    let walked = if just_opened { None } else { tabbed(ctx, egui::LayerId::new(config.order, config.id)) };
     let Hosted { inner, rect, scope, .. } = surface(ctx, &kit, &shape, scope, opacity, place, add);
     let escape = !scope.escape_consumed && ctx.input(|input| input.key_pressed(egui::Key::Escape));
     let outside_click = !just_opened && !scope.keep_open && ctx.input(|input| input.pointer.any_pressed() && input.pointer.interact_pos().is_some_and(|pt| !rect.contains(pt) && !config.anchor.rect.contains(pt)));
@@ -372,6 +402,8 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         Some(CloseReason::Escape)
     } else if outside_click {
         Some(CloseReason::OutsideClick)
+    } else if matches!(walked, Some(Tabbed::Left)) {
+        Some(CloseReason::TabbedAway)
     } else {
         None
     };
@@ -379,7 +411,10 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
     if closed {
         ctx.data_mut(|data| data.remove::<Session>(session_key));
         kit_ui::record_active_popover(ctx, config.id, false);
-        if close_reason != Some(CloseReason::OutsideClick)
+        if close_reason == Some(CloseReason::TabbedAway) {
+            kit_ui::forget_opener(ctx, config.id);
+        }
+        if matches!(close_reason, Some(CloseReason::Escape | CloseReason::Programmatic))
             && kit_ui::keyboard_led(ctx)
             && let Some(target) = opener
         {

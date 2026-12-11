@@ -72,6 +72,7 @@ pub enum CloseReason {
     Escape,
     OutsideClick,
     Programmatic,
+    TabbedAway,
 }
 
 #[derive(Clone, Debug)]
@@ -579,6 +580,12 @@ pub fn popover_close(ctx: &egui::Context, id: egui::Id, restore_focus: bool) {
         set_managed(ctx, id, Some(ManagedPopover { open: false, changed_at: now, opener: None }));
     }
     record_active_popover(ctx, id, false);
+}
+
+pub(crate) fn forget_opener(ctx: &egui::Context, id: egui::Id) {
+    if let Some(state) = managed_map(ctx).into_iter().find(|(entry, _)| *entry == id).map(|(_, state)| state) {
+        set_managed(ctx, id, Some(ManagedPopover { opener: None, ..state }));
+    }
 }
 
 pub fn popover_toggle(ctx: &egui::Context, id: egui::Id, opener: Option<egui::Id>) -> bool {
