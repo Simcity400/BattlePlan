@@ -3043,6 +3043,36 @@ fn pointer_keyboard_and_screen_reader_open_the_same_detail_from_the_same_mark() 
 }
 
 #[test]
+fn a_header_chip_rests_without_its_plate_and_takes_it_while_hovered_or_while_its_menu_is_open() {
+    crate::install();
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let c = content();
+    let plate = scene_marks::Key::of(("frame", FrameControl::ViewMenu));
+    let l = frame::layout(&c, 900.0, 300.0, true, &cx);
+    let drawn = |hover: Option<FrameControl>| {
+        let mut out: Out<()> = Out::new();
+        frame::marks(&c, &l, hover, true, false, &cx, &mut out);
+        let mut scene = Scene::new();
+        scene.reconcile(out.finish().0, Fades::NONE);
+        scene.painted_bounds(plate).map(|(rect, _)| rect)
+    };
+    assert_eq!(drawn(None), None, "a resting header chip is its value and chevron, with no plate");
+    assert!(drawn(Some(FrameControl::ViewMenu)).is_some(), "a hovered chip takes its plate");
+    let mut p: Panel<Opener> = Panel::new(c.clone(), subject(), (900.0, 300.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let before = p.scene().painted_bounds(plate).map(|(rect, _)| rect);
+    p.set_opened(Some(FrameControl::ViewMenu));
+    p.rebuild(&cx, Fades::NONE);
+    let open = p.scene().painted_bounds(plate).map(|(rect, _)| rect);
+    p.set_opened(None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!((before.is_some(), open.is_some(), p.scene().painted_bounds(plate).map(|(rect, _)| rect).is_some()), (false, true, false), "the chip keeps its plate while its menu is open, with the pointer elsewhere");
+}
+
+#[test]
 fn static_single_mode_time_chip_has_no_chevron_no_plate_and_is_not_clickable() {
     crate::install();
     let k = kit();
