@@ -245,7 +245,7 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("decryption", &["ciphers", "matrix"]),
     ("division-equipment", &["equipment", "template"]),
     ("dockyard-spending", &["parts", "ring", "mosaic", "months"]),
-    ("eapm", &["graph", "table", "players"]),
+    ("eapm", &["table", "graph", "players"]),
     ("equipment-losses", &["parts", "ring", "mosaic"]),
     ("equipment-produced", &["race", "lines", "mix", "table"]),
     ("equipment-stockpile", &["bars", "time"]),
@@ -755,6 +755,7 @@ mod tests {
                 assert!(cell.w == Share::new(1, 3) && [0, 1, 2].map(|k| Share::new(k, 3)).contains(&cell.x), "{view:?} on {:?} sits a third wide: {cell:?}", page.id);
             }
         }
+        assert_eq!(super::kin("eapm").first().map(|v| v.view), Some("table"), "eAPM opens on the table, which answers who plays fastest; the graph's hourly rates of every country are a second view");
     }
 
     #[test]
