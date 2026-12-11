@@ -30,6 +30,7 @@ pub enum ChartTarget {
     Gap(RowKey),
     LegendMore,
     Unread,
+    Readout,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -376,7 +377,23 @@ pub struct ChartLayout {
     pub paints: Paints,
     pub panels: Option<crate::panels::PanelsPlace>,
     pub value_slot: (Vec<String>, f32),
+    pub readout: Option<Readout>,
     pub stamps: Stamps,
+}
+
+#[derive(Clone, Debug)]
+pub struct Readout {
+    pub rect: Rect,
+    pub figure: ShapedText,
+    pub said: ShapedText,
+    pub spoken: String,
+    pub stamp: Stamp,
+}
+
+impl PartialEq for Readout {
+    fn eq(&self, o: &Self) -> bool {
+        (self.rect, &self.figure, &self.said, &self.spoken) == (o.rect, &o.figure, &o.said, &o.spoken)
+    }
 }
 
 pub fn chunk_origin(l: &ChartLayout, chunk: u64) -> u64 {
@@ -583,6 +600,41 @@ fn line_look(model: &TimeChartModel, paints: &Paints, key: &RowKey, state: &Char
     (colour, width, opacity, area)
 }
 
+fn readout_of(model: &TimeChartModel, body: Rect, cx: &Ctx<'_>) -> Option<Readout> {
+    let st = &cx.styles.time_chart;
+    let spec = model.spec();
+    let size = |k: &RowKey| valued(model.answer(k, model.hour()), Scale::Linear).map_or(f32::NEG_INFINITY, |(_, v)| v.abs());
+    let key = spec.followed.as_ref().filter(|f| model.has_line(f)).or_else(|| model.keys().filter(|k| !matches!(model.role(k), Role::Tail | Role::Part)).max_by(|a, b| size(a).total_cmp(&size(b))))?;
+    let printed = said_last(model, key).map_or_else(|| widget_core::missing::NOT_RECORDED.to_owned(), |s| s.node().0);
+    let words = format!("{} \u{b7} {}", name_of(model.name(key)).drawn, spec.measure);
+    let figure = cx.shape(&printed, st.readout_figure_font, None);
+    let said = cx.fit_label(&words, st.readout_name_font, (body.width() - figure.width - st.end_label_offset).max(0.0));
+    let spoken = format!("{words}, {printed}");
+    Some(Readout { rect: body, figure, said, spoken, stamp: Stamp::fresh() })
+}
+
+fn drawn_in(model: &TimeChartModel, key: &RowKey, (lo, hi): (f32, f32)) -> bool {
+    let Some(trace) = model.trace(key) else { return false };
+    let held = trace.scaled(Scale::Linear).range(lo.max(0.0) as u64, (hi.max(0.0) as u64).saturating_add(1), 0);
+    held.has_value() && (held.drawn_min() != 0.0 || held.drawn_max() != 0.0)
+}
+
+fn since(model: &TimeChartModel) -> Option<String> {
+    let parts: Vec<&RowKey> = model.keys().filter(|k| !matches!(model.role(k), Role::Tail | Role::Ceiling | Role::Part)).collect();
+    let whole = |k: &RowKey| valued(model.answer(k, model.hour()), Scale::Linear).is_some_and(|(_, v)| v != 0.0);
+    let [held] = parts.iter().copied().filter(|k| whole(k)).collect::<Vec<_>>()[..] else { return None };
+    let mut from = 0u64;
+    for k in parts.iter().filter(|k| **k != held) {
+        let trace = model.trace(k)?;
+        trace.runs(0, model.covered(), |_, end, r| {
+            if r.and_then(widget_core::model::series::Reading::drawn).is_some_and(|v| v != 0.0) {
+                from = from.max(end);
+            }
+        });
+    }
+    (from > 0 && from < model.covered()).then(|| widget_core::date::clock(model.hour_of(from)).map(|d| format!("{} {SINCE} {}", name_of(model.name(held)).drawn, widget_core::date::format_date(d))))?
+}
+
 fn follows(model: &TimeChartModel, followed: &RowKey, key: &RowKey) -> bool {
     key == followed || matches!(model.role(key), Role::Comparison | Role::Ceiling) && model.paint(key) == model.paint(followed)
 }
@@ -632,6 +684,7 @@ fn spoken(model: &TimeChartModel, key: &RowKey, name: Option<String>) -> Spoken 
 }
 
 pub const SHARE_OF: &str = "Share Of";
+pub const SINCE: &str = "Since";
 pub const LOG_REFUSED: &str = "Log scale needs a value above zero, and no value shown is, so the value axis is linear.";
 pub const LOG_SCALE: &str = "Log Scale";
 fn log_shown(model: &TimeChartModel, zoom: Option<Zoom>) -> bool {
@@ -670,7 +723,10 @@ pub fn foot(model: &TimeChartModel, state: &ChartState) -> widget_core::frame::F
     }
     match spec.form {
         Form::Stacked => Foot::total(Some(Total { value: crate::facts::stack_total(model), format: spec.format.clone(), unit: spec.unit.clone(), out: None })),
-        Form::Share => Foot { scope: unit.and_then(|u| scope(format!("{SHARE_OF} {u}"))), ..Foot::default() },
+        Form::Share => {
+            let words: Vec<String> = unit.map(|u| format!("{SHARE_OF} {u}")).into_iter().chain(since(model)).collect();
+            Foot { scope: (!words.is_empty()).then(|| words.join(" \u{b7} ")).and_then(scope), ..Foot::default() }
+        }
         Form::Lines => {
             let words: Vec<&str> = unit.into_iter().chain(log_shown(model, state.zoom).then_some(LOG_SCALE)).collect();
             Foot { scope: (!words.is_empty()).then(|| words.join(" \u{b7} ")).and_then(scope), ..Foot::default() }
@@ -919,7 +975,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         (targets, entries, h, hidden)
     };
     let lead = st.plot_pad_top;
-    let shows_legend = spec.legend || unread_key || paired(model) || (!spec.end_labels && spec.months.is_none()) || labels.len() > fit(body.y0 + lead);
+    let unlabelled = spec.form != Form::Lines && keys.iter().any(|k| !matches!(model.role(k), Role::Tail | Role::Ceiling) && !labels.iter().any(|l| &l.key == k) && drawn_in(model, k, window));
+    let shows_legend = spec.legend || unread_key || paired(model) || unlabelled || (!spec.end_labels && spec.months.is_none()) || labels.len() > fit(body.y0 + lead);
     let legend_inputs = |s: &ChartState| (s.focus.clone(), s.line.clone(), s.legend_open);
     let carried = prior
         .as_mut()
@@ -1476,6 +1533,10 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         paints,
         panels: None,
         value_slot,
+        readout: (plot.height() < st.readout_plot_min && spec.months.is_none() && !state.legend_open).then(|| readout_of(model, full, cx)).flatten().map(|r| match prior.as_ref().and_then(|p| p.layout.readout.as_ref()).filter(|was| **was == r) {
+            Some(was) => Readout { stamp: was.stamp, ..r },
+            None => r,
+        }),
         stamps,
     };
     if layout.months.is_some() {

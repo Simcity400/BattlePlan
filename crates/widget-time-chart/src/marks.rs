@@ -401,6 +401,18 @@ fn tlabel_key(hour: i32) -> Key {
     Key::of(("tc", "tlabel", hour))
 }
 
+fn readout(r: &crate::layout::Readout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    let st = &cx.styles.time_chart;
+    let k = Key::of(("tc", "readout"));
+    let y = baseline(r.rect.y0, r.rect.height(), &r.figure);
+    out.area(ChartTarget::Readout, r.rect);
+    out.group(Key::of(("tc", "g", "readout")), r.stamp, |out| {
+        out.b.text(k.child("figure"), Point::new(r.rect.x0.round(), y), &r.figure, cx.ink(st.value_ink));
+        out.b.text(k.child("said"), Point::new((r.rect.x0 + r.figure.width + st.end_label_offset).round(), y), &r.said, cx.ink(st.tick_ink));
+    });
+    out.node(Node::new(k.child("button"), Role::Button, r.rect).name(widget_core::frame::EXPAND.to_owned()).value(r.spoken.clone(), r.spoken.clone()));
+}
+
 pub(crate) fn says_nothing(l: &ChartLayout) -> bool {
     l.panels.is_none() && l.lines.is_empty() && l.gaps.is_empty()
 }
@@ -409,6 +421,10 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
     out.clock(model.hour());
     if let Some(p) = &l.panels {
         crate::panels::marks(model, l, p, cx, out);
+        return;
+    }
+    if let Some(r) = &l.readout {
+        readout(r, cx, out);
         return;
     }
     if says_nothing(l) {

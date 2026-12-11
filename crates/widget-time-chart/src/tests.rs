@@ -1925,6 +1925,9 @@ fn summary(l: &ChartLayout) -> String {
         e.stamp = one;
         e.who = one;
     }
+    if let Some(r) = &mut l.readout {
+        r.stamp = one;
+    }
     format!("{l:?}")
 }
 
@@ -3766,4 +3769,53 @@ fn two_countries_the_game_paints_alike_are_told_apart_by_a_dash_on_the_line_the_
     assert!(entries.iter().any(|e| e.label == "British Raj" && e.dash == dash("RAJ")), "its key draws the dash: {entries:?}");
     let raj = d.layout.labels.iter().find(|e| e.key.as_str() == "RAJ").unwrap();
     assert_eq!(raj.sample, dash("RAJ").map(crate::layout::Sample::Dashed), "and so does its end label");
+}
+
+#[test]
+fn a_share_names_every_state_it_drew_in_view_and_says_since_when_one_state_has_held_the_whole() {
+    let kit = Kit::new();
+    let end = H1936 + 2_000 * 24;
+    let calm = H1936 + 400 * 24;
+    let mut b = TimeChartBuilder::share(H1936, end, "Supply health", Format::Integer);
+    b.step().unit("Divisions");
+    b.line("none", who("No Supply", 0)).readings([(H1936, known(1)), (H1936 + 200 * 24, known(0))]);
+    b.line("strained", who("Strained", 1)).readings([(H1936, known(3)), (calm, known(0))]);
+    b.line("in", who("In Supply", 2)).readings([(H1936, known(6)), (calm, known(10))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 560.0, 300.0);
+    let (_, entries, _) = d.layout.legend.as_ref().expect("states no longer current still need a name");
+    let named: Vec<&str> = entries.iter().map(|e| e.label.as_str()).collect();
+    for state in ["No Supply", "Strained", "In Supply"] {
+        assert!(named.contains(&state), "{state} drew in view and is named: {named:?}");
+    }
+    let scope = crate::layout::foot(&m, &ChartState::default()).scope.map(|s| s.text).unwrap_or_default();
+    let since = widget_core::date::format_date(widget_core::date::clock(calm).unwrap());
+    assert!(scope.ends_with(&format!("In Supply Since {since}")), "the foot says since when the whole has been in one state: {scope}");
+    let mut b = TimeChartBuilder::share(H1936, end, "Supply health", Format::Integer);
+    b.step().unit("Divisions");
+    b.line("strained", who("Strained", 1)).readings([(H1936, known(3)), (end, known(1))]);
+    b.line("in", who("In Supply", 2)).readings([(H1936, known(6)), (end, known(9))]);
+    let mixed = b.build().unwrap().into_model();
+    let scope = crate::layout::foot(&mixed, &ChartState::default()).scope.map(|s| s.text).unwrap_or_default();
+    assert!(!scope.contains("Since"), "a share that is not whole says no since: {scope}");
+}
+
+#[test]
+fn a_chart_whose_plot_cannot_carry_a_scale_is_a_named_readout_that_expands_the_widget() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Factories", Format::Integer);
+    b.line("ESP", who("Spain", 0)).readings([(H1936, known(10)), (H1936 + 100, known(42))]);
+    b.line("GER", who("German Reich", 1)).readings([(H1936, known(90)), (H1936 + 100, known(400))]);
+    b.follow("ESP");
+    let m = b.build().unwrap().into_model();
+    let tall = draw(&kit, &m, None, &ChartState::default(), 560.0, 300.0);
+    assert!(tall.layout.readout.is_none(), "a plot with room keeps its scale");
+    let short = draw(&kit, &m, None, &ChartState::default(), 560.0, 60.0);
+    let r = short.layout.readout.as_ref().expect("a plot too short for a scale becomes a readout");
+    assert_eq!(glyphs(&r.figure), "42", "the followed country's latest figure");
+    let said = glyphs(&r.said);
+    assert!(said.contains("Spain") && said.contains("Factories"), "named by country and measure: {said}");
+    assert!(short.scene.semantics().iter().any(|n| n.role == Role::Button && n.name == widget_core::frame::EXPAND), "the readout is a button that expands the widget");
+    let (_, intents) = TimeChart::reduce(&m, &short.layout, &ChartState::default(), &released(ChartTarget::Readout), &kit.cx());
+    assert_eq!(intents, [Intent::Control(widget_core::frame::FrameControl::Expand)], "and pressing it expands the widget");
 }
