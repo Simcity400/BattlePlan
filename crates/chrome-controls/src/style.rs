@@ -145,7 +145,7 @@ impl Overlay {
         let ink = colour(tokens, c.overlay_ink);
         Self {
             plate,
-            border: colour(tokens, c.overlay_line),
+            border: colour(tokens, c.overlay_edge),
             divider: colour(tokens, c.divider_line),
             ink,
             quiet_ink: colour(tokens, c.overlay_quiet_ink),
