@@ -302,6 +302,7 @@ pub fn frame(kind: CardKind, playing: bool) -> FrameContent {
         expand: None,
         expand_key: None,
         expand_note: None,
+        counted: None,
     }
 }
 

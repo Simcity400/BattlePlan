@@ -45,6 +45,7 @@ fn content() -> FrameContent {
         back: None,
         exported: None,
         expand: None,
+        counted: None,
     }
 }
 

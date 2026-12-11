@@ -100,6 +100,10 @@ impl Reader {
         countries
     }
 
+    pub fn game_start(&self, branch: u64) -> Option<i32> {
+        self.native.facts(branch).ok().and_then(|facts| facts.definitions.game_start().ok())
+    }
+
     pub fn live(&self, branch: u64) -> Result<Arc<Live>, String> {
         off_frame();
         self.native.live(branch)

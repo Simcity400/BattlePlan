@@ -232,7 +232,7 @@ impl<F: Family> Measure<F> {
         let mut zoomed = self.zoomed.clone();
         at(&mut zoomed, self.fit);
         let part = F::part_not_recorded(model);
-        let foot = parted(F::foot(model, &self.state, &within(&zoomed, cx)), part.as_ref());
+        let foot = parted(F::foot(model, &self.state, &within(&zoomed, cx)), part.as_ref(), self.frame.counted.as_ref());
         let share = foot.share.as_deref().or_else(|| F::drillable(model).and_then(|d| d.share.as_deref()));
         let content = foot_content(&self.frame, &foot, share, true, cx);
         let measured = frame::foot_height(&content, cx);
@@ -257,7 +257,7 @@ impl<F: Family> Measure<F> {
         let body_cx = within(&zoomed, cx);
         let mut out = Out::new();
         F::marks(model, &layout, &self.state, &body_cx, &mut out);
-        let seen = F::in_view(model, &self.state, &layout).map(|seen| parted(seen, part.as_ref())).filter(|seen| frame::foot_height(&foot_content(&self.frame, seen, share, true, cx), cx) == measured);
+        let seen = F::in_view(model, &self.state, &layout).map(|seen| parted(seen, part.as_ref(), self.frame.counted.as_ref())).filter(|seen| frame::foot_height(&foot_content(&self.frame, seen, share, true, cx), cx) == measured);
         let content = seen.as_ref().map_or(content, |seen| foot_content(&self.frame, seen, share, true, cx));
         if !F::empty(model, &layout) {
             frame::foot(&mut out, &content, full, None, cx);
@@ -745,7 +745,7 @@ impl<F: Family> Panel<F> {
             let full = fl.body;
             let body_cx = bodied(self.zoomed.as_ref(), self.zoom, self.factor(), cx);
             self.foot = match (&self.model, shows) {
-                (Some(model), true) => parted(F::foot(model, &self.state, &body_cx), self.part.as_ref()),
+                (Some(model), true) => parted(F::foot(model, &self.state, &body_cx), self.part.as_ref(), self.frame.counted.as_ref()),
                 _ => frame::Foot::default(),
             };
             let share = self.foot.share.clone().or_else(|| self.drillable().and_then(|d| d.share.as_deref().map(str::to_owned)));
@@ -764,7 +764,7 @@ impl<F: Family> Panel<F> {
         let presented = backed(presented(&self.frame, self.steady, self.playing, held), self.drill());
         let share = self.foot.share.clone().or_else(|| self.drillable().and_then(|d| d.share.as_deref().map(str::to_owned)));
         if let (Some(layout), Some(model)) = (&laid, self.model.as_deref())
-            && let Some(seen) = F::in_view(model, &self.state, layout).map(|seen| parted(seen, self.part.as_ref())).filter(|seen| frame::foot_height(&foot_content(&presented, seen, share.as_deref(), shows, cx), cx) == measured)
+            && let Some(seen) = F::in_view(model, &self.state, layout).map(|seen| parted(seen, self.part.as_ref(), self.frame.counted.as_ref())).filter(|seen| frame::foot_height(&foot_content(&presented, seen, share.as_deref(), shows, cx), cx) == measured)
         {
             self.foot = seen;
         }
@@ -1441,7 +1441,8 @@ fn foot_content<'a>(frame: &'a FrameContent, foot: &'a frame::Foot, share: Optio
     }
 }
 
-fn parted(foot: frame::Foot, part: Option<&std::sync::Arc<str>>) -> frame::Foot {
+fn parted(foot: frame::Foot, part: Option<&std::sync::Arc<str>>, counted: Option<&frame::Scope>) -> frame::Foot {
+    let foot = frame::Foot { scope: frame::counted_scope(foot.scope.as_ref(), counted), ..foot };
     match foot.part {
         Some(_) => foot,
         None => frame::Foot { part: part.cloned(), ..foot },
