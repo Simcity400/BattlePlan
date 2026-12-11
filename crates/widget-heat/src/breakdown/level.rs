@@ -241,6 +241,21 @@ pub fn split(t: &Table, rows: &[usize], keep: usize, by_size: bool) -> Split {
     Split { shown, other, rest }
 }
 
+pub fn named_past_other(t: &Table, rows: &[usize], keep: usize) -> usize {
+    let sizes: Vec<Option<f64>> = ranked(t, rows, true).into_iter().filter(|&i| kind_of(t, i) == Kind::Part).map(|i| positive(&value_of(t, i))).collect();
+    let mut tail: f64 = sizes.iter().skip(keep).flatten().sum();
+    let mut smallest = sizes.iter().take(keep).rev().find_map(|s| *s);
+    let mut named = keep;
+    while named + 1 < sizes.len() && smallest.is_some_and(|s| tail > s) {
+        if let Some(size) = sizes[named] {
+            tail -= size;
+            smallest = Some(size);
+        }
+        named += 1;
+    }
+    named
+}
+
 pub fn sum(values: &[Value]) -> Value {
     Value::sum(values.iter()).unwrap_or_else(|_| Value::NotRecorded(Reason::new("The parts could not be added.").expect("a fixed reason")))
 }
@@ -535,7 +550,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let dominant = dominant.filter(|_| spare >= rules.open_parts);
     let open_cut = dominant.map(|d| {
         let kids = &tree.kids[d];
-        split(t, kids, room.sub_rows.saturating_sub(level_parts).max(rules.open_parts).min(spare), by_size(t, kids, rules))
+        split(t, kids, named_past_other(t, kids, room.sub_rows.saturating_sub(level_parts).max(rules.open_parts).min(spare)), by_size(t, kids, rules))
     });
     if let Some(c) = &open_cut {
         reserve(t, &c.shown, &mut book, &mut held);
@@ -571,7 +586,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
             _ => {
                 let kids = &tree.kids[i];
                 let steps = if kids.is_empty() { 0 } else { shades(snapshot.colour, rules, room.tokens).len() };
-                p.own = own_parts(m, tree, &snapshot, base, &split(t, kids, steps, by_size(t, kids, rules)), None, steps);
+                p.own = own_parts(m, tree, &snapshot, base, &split(t, kids, named_past_other(t, kids, steps), by_size(t, kids, rules)), None, steps);
                 p.listed = room.small && level_parts <= rules.small && !p.own.is_empty();
             }
         }

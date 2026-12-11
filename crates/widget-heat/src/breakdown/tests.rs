@@ -129,13 +129,14 @@ fn an_open_parts_colours_skip_every_colour_its_siblings_and_itself_use_and_never
     let m = b.build().unwrap();
     let l = level_in(&m, &[], &[], colours * 3);
     let siblings: Vec<Colour> = l.parts.iter().map(|p| p.colour).collect();
-    let own: Vec<Colour> = l.parts[0].own.iter().filter(|o| matches!(o.piece, Piece::Row(_))).map(|o| o.colour).collect();
+    let own: Vec<Colour> = l.parts[0].own.iter().filter(|o| matches!(o.piece, Piece::Row(_))).map(|o| o.colour).filter(|c| *c != Colour::Other).collect();
     assert!(own.iter().all(|c| !siblings.contains(c)), "{own:?} against {siblings:?}");
     let mut seen = own.clone();
     seen.dedup();
     assert_eq!(seen.len(), own.len(), "no colour repeats");
     assert_eq!(own.len(), colours - 2, "as many parts as free colours");
-    assert!(matches!(l.parts[0].own.last().map(|o| &o.piece), Some(Piece::Other { .. })), "the rest go into Other");
+    let rest: Vec<&str> = l.parts[0].own.iter().filter(|o| o.colour == Colour::Other).map(|o| o.name.as_str()).collect();
+    assert_eq!(rest, [format!("Kid {}", colours - 2), format!("Kid {}", colours - 1), format!("Kid {colours}"), format!("Kid {}", colours + 1)], "the rest, each as large as an Other of them would be, keep their names in the Other ink");
 
     let crowded = |siblings: usize| {
         let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
@@ -152,10 +153,10 @@ fn an_open_parts_colours_skip_every_colour_its_siblings_and_itself_use_and_never
     let opened = |siblings: usize| {
         let l = level_in(&crowded(siblings), &[], &[], colours * 3);
         let own = &l.parts[0].own;
-        (l.parts[0].open, own.iter().filter(|o| matches!(o.piece, Piece::Row(_)) && o.shade.is_none()).count(), matches!(own.last().map(|o| &o.piece), Some(Piece::Other { .. })))
+        (l.parts[0].open, own.iter().filter(|o| matches!(o.piece, Piece::Row(_)) && o.shade.is_none() && o.colour != Colour::Other).count(), own.iter().filter(|o| o.colour == Colour::Other).count())
     };
-    assert_eq!(opened(colours - 3), (true, 2, true), "two free colours open it, and the parts beyond them go into Other");
-    assert_eq!(opened(colours - 2), (false, 0, false), "with one free colour it stays closed, its parts in shades of its colour");
+    assert_eq!(opened(colours - 3), (true, 2, 2), "two free colours open it, and the parts beyond them, each as large as an Other of them, keep their names in the Other ink");
+    assert_eq!(opened(colours - 2), (false, 0, 0), "with one free colour it stays closed, its parts in shades of its colour");
 }
 
 #[test]
@@ -1140,6 +1141,26 @@ fn a_parts_own_parts_take_lightness_steps_of_its_colour_that_stay_apart_and_clea
             }
         }
         assert!(own.iter().skip(shaded.len()).all(|o| o.shade.is_none() && o.colour == Colour::Other || matches!(o.piece, Piece::Other { .. })), "{mode:?}: the parts past the steps are named in Other's ink");
+        for (whole, guns) in [(1_000, 400), (1_000, 900)] {
+            let mut b = BreakdownBuilder::new(1, Form::Mosaic, "Used", Format::Integer);
+            b.whole(known(whole));
+            b.part("a", Who::new(TextValue::Known(widget_core::Text::new("Guns").unwrap()), Paint::Series(0)), known(guns));
+            let kids = [guns * 30 / 100, guns * 20 / 100, guns * 12 / 100, guns * 8 / 100, guns * 6 / 100, guns * 5 / 100, guns * 5 / 100, guns * 4 / 100, guns * 4 / 100, guns * 3 / 100, guns * 3 / 100];
+            for (i, v) in kids.into_iter().enumerate() {
+                b.child("a", &format!("k{i}"), plain(&format!("Kid {i}")), known(v));
+            }
+            b.part("b", Who::new(TextValue::Known(widget_core::Text::new("Tanks").unwrap()), Paint::Series(1)), known(whole - guns));
+            let m = b.build().unwrap();
+            let tree = Tree::of(&m.rows);
+            let l = level::level(&m, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 12, small: true, rules: rules(&kit.tokens), tokens: &kit.tokens });
+            let guns_part = l.parts.iter().find(|p| p.name == "Guns").unwrap();
+            assert_eq!(guns_part.open, guns > 600, "{mode:?}: the rule is held both in a part opened across the level and in one shaded inside its tile");
+            let own = &guns_part.own;
+            let smallest = own.iter().filter(|o| matches!(o.piece, Piece::Row(_))).filter_map(|o| o.amount).fold(f64::INFINITY, f64::min);
+            let other = own.iter().find(|o| matches!(o.piece, Piece::Other { .. })).and_then(|o| o.amount);
+            assert!(other.is_none_or(|o| o <= smallest), "{mode:?} Guns at {guns} of {whole}: its own Other ({other:?}) holds more than the smallest own part named beside it ({smallest})");
+            assert!(own.iter().filter(|o| matches!(o.piece, Piece::Row(_))).count() >= 3, "{mode:?} Guns at {guns} of {whole}: its own parts are still drawn");
+        }
     }
 }
 
