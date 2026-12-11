@@ -575,13 +575,7 @@ impl Fold for RefitHistory {
     }
 
     fn joined(&mut self, seam: Seam) {
-        self.uncounted.joined(seam);
-        for hour in seam.last.saturating_add(1)..seam.first {
-            self.uncounted.gap(hour);
-        }
-        if seam.same_hour() && !seam.load_hour_taken_up() {
-            self.uncounted.missed(seam.first);
-        }
+        self.uncounted.restarted(seam, false);
         self.refused = true;
     }
 

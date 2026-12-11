@@ -512,11 +512,18 @@ fn loaded_refit(missed: bool) -> Campaign {
 fn a_refit_line_across_a_load_counts_on_and_is_at_least_what_was_recorded_when_the_load_missed_hours() {
     let line = "KRR#0/t7/v1002/r501";
     let whole_run = states(&loaded_refit(false), Registration::Chain(&refit_history::DATASET), &refit_instance());
-    assert_eq!(cell(&whole_run[&7], line, "refitted"), &whole(8), "the ships refitted before the load are kept and the new run's are added");
-    assert_eq!(cell(&whole_run[&7], line, "ic"), &Cell::Value(Value::known(Fixed::new(800_000, 5).unwrap())));
+    let mut first_lost = dataset::uncounted::Uncounted::new();
+    first_lost.joined(dataset::fold::Seam { last: 4, first: 5, handed: 4 });
+    first_lost.missed(5);
+    let first_why = first_lost.since(0).expect("the run's first hour");
+    let first_at_least = |raw: i128, scale: u8| Cell::Value(Value::partial(Fixed::new(raw, scale).unwrap(), dataset::rows::reason(&first_why), Bound::AtLeast));
+    assert_eq!(cell(&whole_run[&7], line, "refitted"), &first_at_least(8, 0), "the ships refitted before the load are kept and the new run's are added, and the run's first hour, the hour after its parent's last, makes them a lower bound that names it");
+    assert_eq!(cell(&whole_run[&7], line, "ic"), &first_at_least(800_000, 5));
     let missed = states(&loaded_refit(true), Registration::Chain(&refit_history::DATASET), &refit_instance());
     let mut unread = dataset::uncounted::Uncounted::new();
+    unread.joined(dataset::fold::Seam { last: 3, first: 5, handed: 3 });
     unread.gap(4);
+    unread.missed(5);
     let why = unread.since(0).expect("the hour no session read");
     let at_least = |raw: i128, scale: u8| Cell::Value(Value::partial(Fixed::new(raw, scale).unwrap(), dataset::rows::reason(&why), Bound::AtLeast));
     assert_eq!(cell(&missed[&3], line, "refitted"), &whole(4), "before the load nothing was missed");
@@ -526,7 +533,11 @@ fn a_refit_line_across_a_load_counts_on_and_is_at_least_what_was_recorded_when_t
 }
 
 fn refit_load_at_the_parents_last_hour(handed: i32) -> State {
-    let recorded = dataset::testing::recording_runs(&[(0, 5), (4, 3)], |s, run, ordinal| {
+    refit_resumed_after_the_parents_last_hour(4, handed)
+}
+
+fn refit_resumed_after_the_parents_last_hour(first: i32, handed: i32) -> State {
+    let recorded = dataset::testing::recording_runs(&[(0, 5), (first, (7 - first).unsigned_abs())], |s, run, ordinal| {
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
         snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR)]);
         snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }]);
@@ -538,7 +549,7 @@ fn refit_load_at_the_parents_last_hour(handed: i32) -> State {
         snapshot(s, TableId::ProductionLines, &[line(501, KRR, LANCER, 3, 400_000)]);
         snapshot(s, TableId::NavalRefitProgress, &[NavalRefitProgressRow { line: 501, progress_raw: 1 }]);
         snapshot(s, TableId::NavalRefitShips, &[NavalRefitShipRow { ship: 11, line: 501 }]);
-        let (since, units) = if run == 0 { (0, i64::from(ordinal) + 1) } else { (4, i64::from(ordinal)) };
+        let (since, units) = if run == 0 { (0, i64::from(ordinal) + 1) } else { (first, i64::from(ordinal)) };
         snapshot(
             s,
             TableId::ProductionLineOutput,
@@ -556,7 +567,7 @@ fn refit_load_at_the_parents_last_hour(handed: i32) -> State {
             }],
         );
     });
-    let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 4), (1, 4, 6)], span: Span::new(0, 6).unwrap(), witnessed: BTreeMap::new() };
+    let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 4), (1, first, 6)], span: Span::new(0, 6).unwrap(), witnessed: BTreeMap::new() };
     let instance = refit_instance();
     let reg = &refit_history::DATASET;
     let mut fold = (reg.open)(&instance, &campaign.facts);
@@ -569,10 +580,10 @@ fn refit_load_at_the_parents_last_hour(handed: i32) -> State {
     assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))));
     let mut next = (reg.open)(&instance, &campaign.facts);
     next.import(&records).expect("the new run's fold takes the hand-over");
-    next.joined(dataset::fold::Seam { last: 4, first: 4, handed });
+    next.joined(dataset::fold::Seam { last: 4, first, handed });
     let mut cursor = campaign.recording.cursor(1, reg.inputs);
-    for hour in 4..=6 {
-        next.hour(&cursor.at(hour, hour == 4));
+    for hour in first..=6 {
+        next.hour(&cursor.at(hour, hour == first));
         next.take(&mut Vec::new());
     }
     next.shown().clone()
@@ -590,5 +601,14 @@ fn a_refit_line_loaded_at_the_parents_last_hour_counts_that_hour_only_when_the_r
         cell(&refit_load_at_the_parents_last_hour(3), line, "refitted"),
         &Cell::Value(Value::partial(Fixed::integer(6), dataset::rows::reason(&why), Bound::AtLeast)),
         "handed the hour before, the run loses the hour of the load, and the bound names it"
+    );
+    let mut first_lost = dataset::uncounted::Uncounted::new();
+    first_lost.joined(dataset::fold::Seam { last: 4, first: 5, handed: 4 });
+    first_lost.missed(5);
+    let why = first_lost.since(0).expect("the run's first hour");
+    assert_eq!(
+        cell(&refit_resumed_after_the_parents_last_hour(5, 4), line, "refitted"),
+        &Cell::Value(Value::partial(Fixed::integer(6), dataset::rows::reason(&why), Bound::AtLeast)),
+        "a run that starts the hour after its parent's last loses its own first hour, and the bound names it"
     );
 }

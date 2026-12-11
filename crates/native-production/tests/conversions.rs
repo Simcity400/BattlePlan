@@ -200,11 +200,18 @@ fn loaded(missed: bool) -> Campaign {
 fn a_line_converting_across_a_load_counts_on_and_is_at_least_what_was_recorded_when_the_load_missed_hours() {
     let key = "KRR#0/t7/v1003/l501/v1001";
     let whole = states(&loaded(false), Registration::Chain(&conversions::DATASET), &instance());
-    assert_eq!(cell(&whole[&7], key, "units"), &Cell::Value(Value::known(Fixed::integer(8))), "a line counted from its creation an hour after the recording began misses nothing, the units before the load are kept and the new run's are added");
-    assert_eq!(cell(&whole[&7], key, "ic"), &ic(800_000));
+    let mut first_lost = dataset::uncounted::Uncounted::new();
+    first_lost.joined(dataset::fold::Seam { last: 4, first: 5, handed: 4 });
+    first_lost.missed(5);
+    let first_why = first_lost.since(1).expect("the run's first hour");
+    let first_at_least = |raw: i128, scale: u8| Cell::Value(Value::partial(Fixed::new(raw, scale).unwrap(), dataset::rows::reason(&first_why), Bound::AtLeast));
+    assert_eq!(cell(&whole[&7], key, "units"), &first_at_least(8, 0), "the units before the load are kept and the new run's are added, and the run's first hour, the hour after its parent's last, makes them a lower bound that names it");
+    assert_eq!(cell(&whole[&7], key, "ic"), &first_at_least(800_000, 5));
     let missed = states(&loaded(true), Registration::Chain(&conversions::DATASET), &instance());
     let mut unread = dataset::uncounted::Uncounted::new();
+    unread.joined(dataset::fold::Seam { last: 3, first: 5, handed: 3 });
     unread.gap(4);
+    unread.missed(5);
     let why = unread.since(1).expect("the hour no session read");
     let at_least = |raw: i128, scale: u8| Cell::Value(Value::partial(Fixed::new(raw, scale).unwrap(), dataset::rows::reason(&why), Bound::AtLeast));
     assert_eq!(cell(&missed[&3], key, "units"), &Cell::Value(Value::known(Fixed::integer(4))), "before the load nothing was missed");
@@ -256,18 +263,26 @@ fn a_line_that_began_converting_after_a_load_is_counted_from_its_creation_by_its
     let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 4), (1, 5, 7)], span: Span::new(0, 7).unwrap(), witnessed: BTreeMap::new() };
     let by_hour = states(&campaign, Registration::Chain(&conversions::DATASET), &instance());
     let key = "KRR#0/t7/v1003/l501/v1001";
-    assert_eq!(cell(&by_hour[&7], key, "units"), &Cell::Value(Value::known(Fixed::integer(3))), "the line was read from its creation, so the conversions it began after the load miss nothing");
+    let mut first_lost = dataset::uncounted::Uncounted::new();
+    first_lost.joined(dataset::fold::Seam { last: 4, first: 5, handed: 4 });
+    first_lost.missed(5);
+    let why = first_lost.since(5).expect("the run's first hour");
+    assert_eq!(cell(&by_hour[&7], key, "units"), &Cell::Value(Value::partial(Fixed::integer(3), dataset::rows::reason(&why), Bound::AtLeast)), "the line is counted from its creation, which is the run's first hour, the hour after its parent's last, so the bound names that hour alone");
     hands_over(&campaign, Registration::Chain(&conversions::DATASET), &instance()).unwrap();
 }
 
 fn load_at_the_parents_last_hour(handed: i32) -> State {
-    let recorded = dataset::testing::recording_runs(&[(0, 5), (4, 3)], |s, run, ordinal| {
+    resumed_after_the_parents_last_hour(4, handed)
+}
+
+fn resumed_after_the_parents_last_hour(first: i32, handed: i32) -> State {
+    let recorded = dataset::testing::recording_runs(&[(0, 5), (first, (7 - first).unsigned_abs())], |s, run, ordinal| {
         base_tables(s);
-        let row = if run == 0 { line_output(501, 0, 0, OutputPurpose::Converted, true, i64::from(ordinal) + 1) } else { line_output(501, 0, 4, OutputPurpose::Converted, false, i64::from(ordinal)) };
+        let row = if run == 0 { line_output(501, 0, 0, OutputPurpose::Converted, true, i64::from(ordinal) + 1) } else { line_output(501, 0, first, OutputPurpose::Converted, false, i64::from(ordinal)) };
         snapshot(s, TableId::ProductionLineOutput, &[row]);
         snapshot(s, TableId::ProductionLineConversions, &[source(501, 0, Some(OLD), 4)]);
     });
-    let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 4), (1, 4, 6)], span: Span::new(0, 6).unwrap(), witnessed: BTreeMap::new() };
+    let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 4), (1, first, 6)], span: Span::new(0, 6).unwrap(), witnessed: BTreeMap::new() };
     let instance = instance();
     let reg = &conversions::DATASET;
     let mut fold = (reg.open)(&instance, &campaign.facts);
@@ -280,10 +295,10 @@ fn load_at_the_parents_last_hour(handed: i32) -> State {
     assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))));
     let mut next = (reg.open)(&instance, &campaign.facts);
     next.import(&records).expect("the new run's fold takes the hand-over");
-    next.joined(dataset::fold::Seam { last: 4, first: 4, handed });
+    next.joined(dataset::fold::Seam { last: 4, first, handed });
     let mut cursor = campaign.recording.cursor(1, reg.inputs);
-    for hour in 4..=6 {
-        next.hour(&cursor.at(hour, hour == 4));
+    for hour in first..=6 {
+        next.hour(&cursor.at(hour, hour == first));
         next.take(&mut Vec::new());
     }
     next.shown().clone()
@@ -300,4 +315,10 @@ fn a_load_at_the_parents_last_hour_counts_that_hour_only_when_the_run_is_handed_
     lost.missed(4);
     let why = lost.since(0).expect("the hour of the load");
     assert_eq!(cell(&before, key, "units"), &Cell::Value(Value::partial(Fixed::integer(6), dataset::rows::reason(&why), Bound::AtLeast)), "handed the hour before, the run loses the hour of the load, and the bound names it");
+    let late = resumed_after_the_parents_last_hour(5, 4);
+    let mut first_lost = dataset::uncounted::Uncounted::new();
+    first_lost.joined(dataset::fold::Seam { last: 4, first: 5, handed: 4 });
+    first_lost.missed(5);
+    let why = first_lost.since(0).expect("the run's first hour");
+    assert_eq!(cell(&late, key, "units"), &Cell::Value(Value::partial(Fixed::integer(6), dataset::rows::reason(&why), Bound::AtLeast)), "a run that starts the hour after its parent's last loses its own first hour, and the bound names it");
 }
