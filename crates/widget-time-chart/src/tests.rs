@@ -148,7 +148,7 @@ fn picks_four_or_five_value_ticks_at_default_size_and_labels_dates_from_the_firs
     assert_eq!(y_ticks(&small.layout), vec![0.0, 100.0, 200.0]);
     assert!(small.layout.axis.lo < 0.0, "room below zero for a negative reading");
     let line = kit.cx().ty(kit.styles.time_chart.tick_font).line_height;
-    for h in (100..=220).step_by(10).map(|h| h as f32) {
+    for h in (60..=220).step_by(10).map(|h| h as f32) {
         let l = draw(&kit, &m, None, &ChartState::default(), 272.0, h).layout;
         let span = (l.axis.hi - l.axis.lo) as f32;
         let ys: Vec<f32> = l.y_ticks.iter().map(|(d, _)| (l.scale.y(d.to_f64() as f32) - l.axis.lo as f32) / span * l.plot.height()).collect();
