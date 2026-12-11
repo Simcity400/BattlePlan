@@ -20,7 +20,7 @@ pub fn popover<R>(ctx: &egui::Context, c: &ChromeStyle, tokens: &Tokens, id: Id,
         .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(plate(c, tokens))
-                .stroke(Stroke::new(c.control_stroke, colour(tokens, c.overlay_line)))
+                .stroke(Stroke::new(c.control_stroke, colour(tokens, c.overlay_edge)))
                 .corner_radius(radius(tokens, c.overlay_radius))
                 .inner_margin(Margin::same(pad))
                 .show(ui, |ui| {

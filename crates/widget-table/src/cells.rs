@@ -436,18 +436,19 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         && measured.is_some_and(|m| !m.is_zero())
         && let Some(n) = now
     {
-        let h = st.behind_bar_height.get(cc.density);
-        let figure_h = cc.cx.ty(cc.figure_font()).line_height;
-        let y = (cc.mid() + f32::midpoint(figure_h, 0.0)).round().min(cc.height - h);
+        let h = st.behind_bar_height.get(cc.density).min(cc.height);
+        let y = (cc.mid() - f32::midpoint(h, 0.0)).round();
         let later = cc.later(n, f.bar.is_some());
         let colour = match f.mark {
-            Some(Tone::Accent) => cc.ink(st.accent_mark),
+            None | Some(Tone::Accent) => cc.ink(st.behind_bar_band),
             Some(tone) => cc.fill_tone(tone),
-            None => cc.ink(st.behind_bar_band).with_alpha(st.behind_bar_opacity),
-        };
-        let span = (right - left).clamp(0.0, st.behind_bar_max_width);
-        let r = |f: f32| Rect::new(right - span * f, y, right, y + h);
-        cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: f32::midpoint(h, 0.0), eased: true });
+        }
+        .with_alpha(st.behind_bar_opacity);
+        let pad = f32::midpoint(st.cell_pad_x, 0.0).min((cc.cell_x1 - right).max(0.0));
+        let end = right + pad;
+        let span = (end - left + pad).clamp(0.0, st.behind_bar_max_width);
+        let r = |f: f32| Rect::new(end - span * f, y, end, y + h);
+        cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: cc.cx.radius(st.behind_bar_radius), eased: true });
     }
     let value = if v.look.is_missing() {
         cc.missing(Field::Value, v, cc.col.end, left, right_edge);
