@@ -435,7 +435,7 @@ fn raid_campaign() -> Campaign {
 
 #[test]
 fn raid_log_records_phases_outcomes_targets_places_victims_restarts_blind_and_gaps() {
-    assert_eq!(raid_log::raid_status(5, OUTCOME_LIMITED_SUCCESS).text().map(|t| t.as_str()), Some("Limited success"));
+    assert_eq!(raid_log::raid_status(5, OUTCOME_LIMITED_SUCCESS).text().map(|t| t.as_str()), Some("Limited Success"));
     assert_eq!(raid_log::raid_status(5, OUTCOME_CANCELED).text().map(|t| t.as_str()), Some("Cancelled"));
     assert!(matches!(raid_log::raid_status(5, 99), TextValue::NotRecorded(r) if r.as_str().contains("Unsupported raid outcome")));
     assert!(matches!(raid_log::raid_status(99, 0), TextValue::NotRecorded(r) if r.as_str().contains("Unsupported raid phase")));

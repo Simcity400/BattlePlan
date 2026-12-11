@@ -44,7 +44,7 @@ fn option(spec: &views::OptionSpec) -> OptionEntry {
 
 fn unset(choices: &views::Choices) -> Unset {
     match choices.unset {
-        views::Unset::Follow(_) | views::Unset::Scoped(views::Scoped { follow: Some(_), .. }) => Unset::Follow,
+        views::Unset::Follow(_) | views::Unset::Lead(_) | views::Unset::Scoped(views::Scoped { follow: Some(_), .. }) => Unset::Follow,
         views::Unset::Choose | views::Unset::Scoped(views::Scoped { follow: None, .. }) => Unset::Choose,
         views::Unset::Every => Unset::Every,
     }

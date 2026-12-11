@@ -60,7 +60,7 @@ const LEXICAL_IN: usize = 6;
 
 pub static IDEAS: Descriptor = Descriptor {
     name: "politics.ideas",
-    version: 2,
+    version: 3,
     title: "Ideas held over time",
     shape: Shape::History,
     key: "A run for every idea a holder slot held: key (slot << 32) | idea, the idea being the deterministic hash of its token that keys politics.idea-names; lane the holder slot; id character_id + 1 on hired advisors so character swaps split runs, else 0",
@@ -83,7 +83,7 @@ pub const DESCRIPTION: ColumnSpec = ColumnSpec::new("description", CellKind::Tex
 
 pub static NAMES: Descriptor = Descriptor {
     name: "politics.idea-names",
-    version: 2,
+    version: 3,
     title: "Idea names",
     shape: Shape::Table,
     key: "#<idea> for the canonical entry, plus <TAG>/<idea> or <TAG>/<idea>@<character> where the holding country's look, art or advisor character differs from the canonical row",
@@ -117,7 +117,7 @@ pub const HELD_BEFORE: ColumnSpec = ColumnSpec::new("held-before", CellKind::Val
 
 pub static ACTIVE: Descriptor = Descriptor {
     name: "politics.active-ideas",
-    version: 2,
+    version: 3,
     title: "Ideas held",
     shape: Shape::Table,
     key: "The holder's TAG#slot, then /<idea>, the deterministic hash of the idea's token that keys politics.idea-names: one row for every idea the country holds at the hour",

@@ -27,7 +27,7 @@ const fn ic(key: &'static str, label: &'static str, meaning: &'static str) -> Co
 
 pub static MONTHS: Descriptor = Descriptor {
     name: "production.spending-months",
-    version: 3,
+    version: 4,
     title: "Production spending by month",
     shape: Shape::Series,
     key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the part (0 new, 1 refits, 2 repairs, 3 purpose not recorded, 4 converted)",
@@ -41,7 +41,7 @@ pub static MONTHS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[SCOPE],
-    missing: "Each value is the spending from the game month's first hour to the hour, so it starts again at every month. A month a carried load crosses with no hour missed goes on from the month so far, since the recorder counts its totals again from zero after a load. The hour is dark while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete. A part is not recorded with its reason for the rest of the month when the month began before the stretch and the recording was already counting, when the totals at the month's last hour before were not recorded, when the recording restarted counting during the month, while the recording marks spending unknown, when a design's spending is not recorded, or when a design whose equipment kind the recording does not hold spent IC with that purpose. A country without a ProductionCountryTotals row is not recorded. Repairs are counted from the first hour a country's total repair rate is recorded in the month or stretch, and are not recorded for the rest of the month after an hour whose rate, row or DockyardRepairRates is not recorded. A part with no spending row is absent, never zero",
+    missing: "Each value is the spending from the game month's first hour to the hour, so it starts again at every month. A month a carried load crosses with no hour missed goes on from the month so far, since the recorder counts its totals again from zero after a load. The hour is dark while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete. A part is not recorded with its reason for the rest of the month when the month began before the stretch and the recording was already counting, when the totals at the month's last hour before were not recorded, when the recording restarted counting during the month, while the recording marks spending unknown, when a design's spending is not recorded, or when a design whose equipment kind the recording does not hold spent IC with that purpose. A country without a ProductionCountryTotals row is not recorded. Repairs are counted from the first hour a country's total repair rate is recorded in the month or stretch, and are not recorded for the rest of the month after an hour whose rate, row or DockyardRepairRates is not recorded. Every part but repairs, which are read again each hour, is at least what was counted for the rest of a month holding the first hour of a run after a load that was not handed the parent's reading of that hour (the save-counter fallback, or a run that starts the hour after its parent's last), naming those hours. A part with no spending row is absent, never zero",
 };
 
 pub const SCOPE: ParamSpec = ParamSpec {
@@ -199,6 +199,7 @@ pub struct Counting {
     continued: Option<i64>,
     joining: bool,
     repairs_counted: Option<i32>,
+    uncounted: dataset::uncounted::Uncounted,
     rebuilding: bool,
     told: Scalars,
     told_last: Option<Option<Vec<u8>>>,
@@ -226,9 +227,10 @@ const BASE: u8 = handover::OWN + 3;
 const BASE_CTX: u8 = handover::OWN + 4;
 const REPAIRS: u8 = handover::OWN + 5;
 const CARRIED: u8 = handover::OWN + 6;
-pub const CLAIMED: [u8; 7] = [SCALARS, LAST, LAST_CTX, BASE, BASE_CTX, REPAIRS, CARRIED];
-pub const KEPT_CLAIMED: [u8; 5] = [SCALARS, BASE, BASE_CTX, REPAIRS, CARRIED];
-pub const FIRST_FREE: u8 = handover::OWN + 7;
+const UNCOUNTED: u8 = handover::OWN + 7;
+pub const CLAIMED: [u8; 9] = [SCALARS, LAST, LAST_CTX, BASE, BASE_CTX, REPAIRS, CARRIED, UNCOUNTED, UNCOUNTED + 1];
+pub const KEPT_CLAIMED: [u8; 7] = [SCALARS, BASE, BASE_CTX, REPAIRS, CARRIED, UNCOUNTED, UNCOUNTED + 1];
+pub const FIRST_FREE: u8 = UNCOUNTED + dataset::uncounted::Uncounted::PARTS;
 
 pub type Tally = BTreeMap<(u32, u32), Amount>;
 
@@ -319,6 +321,7 @@ impl Counting {
             carried_all: None,
             continued: None,
             joining: false,
+            uncounted: dataset::uncounted::Uncounted::new(),
             repairs_counted: None,
             rebuilding: false,
             told: Scalars::default(),
@@ -394,8 +397,14 @@ impl Counting {
         self.joining
     }
 
+    pub fn short(&self) -> Option<Arc<str>> {
+        self.month?;
+        self.uncounted.since(i32::try_from(self.month_first).ok()?).map(Arc::from)
+    }
+
     pub fn joined(&mut self, seam: dataset::fold::Seam) {
         self.repairs_counted = seam.load_hour_taken_up().then_some(seam.first);
+        self.uncounted.restarted(seam, false);
         if seam.missed() || self.month.is_none() {
             return;
         }
@@ -856,6 +865,7 @@ impl Counting {
         self.base_ctx.settle();
         self.repairs.settle();
         self.carried.settle();
+        self.uncounted.settle();
     }
 
     fn hash_blob<K: StateKey + Ord + Copy, V>(map: &HashMap<K, V>, put: impl Fn(&V, &mut Writer)) -> Option<Vec<u8>> {
@@ -949,6 +959,7 @@ impl Counting {
             && self.base_ctx.export(BASE_CTX, out, put_why)
             && self.repairs.export(REPAIRS, out, put_repair)
             && self.carried.export(CARRIED, out, put_amount)
+            && self.uncounted.export(UNCOUNTED, out)
     }
 
     pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
@@ -958,7 +969,8 @@ impl Counting {
         self.base.import(BASE, records, amount_of)?;
         self.base_ctx.import(BASE_CTX, records, why_of)?;
         self.repairs.import(REPAIRS, records, repair_of)?;
-        self.carried.import(CARRIED, records, amount_of)
+        self.carried.import(CARRIED, records, amount_of)?;
+        self.uncounted.import(UNCOUNTED, records)
     }
 
     pub fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -969,7 +981,8 @@ impl Counting {
         let base_ctx = self.base_ctx.changed(BASE_CTX, out, put_why);
         let repairs = self.repairs.changed(REPAIRS, out, put_repair);
         let carried = self.carried.changed(CARRIED, out, put_amount);
-        scalars && last && last_ctx && base && base_ctx && repairs && carried
+        let uncounted = self.uncounted.changed(UNCOUNTED, out);
+        scalars && last && last_ctx && base && base_ctx && repairs && carried && uncounted
     }
 
     pub fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -978,6 +991,7 @@ impl Counting {
             && self.base_ctx.export_packed(BASE_CTX, out, put_why)
             && self.repairs.export_by_key(REPAIRS, out, put_repair)
             && self.carried.export_packed(CARRIED, out, put_amount)
+            && self.uncounted.export_packed(UNCOUNTED, out)
     }
 
     pub fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
@@ -986,6 +1000,7 @@ impl Counting {
         self.base_ctx.import_packed(BASE_CTX, records, why_of)?;
         self.repairs.import_by_key(REPAIRS, records, repair_of)?;
         self.carried.import_packed(CARRIED, records, amount_of)?;
+        self.uncounted.import_packed(UNCOUNTED, records)?;
         self.rebuilding = true;
         Ok(())
     }
@@ -996,7 +1011,8 @@ impl Counting {
         let base_ctx = self.base_ctx.changed_packed(BASE_CTX, out, put_why);
         let repairs = self.repairs.changed_by_key(REPAIRS, out, put_repair);
         let carried = self.carried.changed_packed(CARRIED, out, put_amount);
-        scalars && base && base_ctx && repairs && carried
+        let uncounted = self.uncounted.changed_packed(UNCOUNTED, out);
+        scalars && base && base_ctx && repairs && carried && uncounted
     }
 }
 
@@ -1014,22 +1030,29 @@ pub struct Months {
 impl Stream for Months {
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
-        match self.counting.hour(at) {
+        match self.counting.hour(at).map(|(_, changed)| changed) {
             Err(why) => {
                 self.was_dark = true;
                 self.out.dark(Dark::Blind(why));
             }
-            Ok((tally, changed)) => {
+            Ok(changed) => {
                 self.out.lit();
                 if changed || self.was_dark || at.fresh {
                     self.was_dark = false;
+                    let tally = self.counting.cached_tally();
                     let live: BTreeSet<u64> = tally.keys().map(|&(slot, part)| part_key(u64::from(slot), part)).collect();
                     let gone: Vec<u64> = self.out.keys().filter(|key| !live.contains(key)).collect();
                     for key in gone {
                         self.out.gone(key);
                     }
+                    let short = self.counting.short();
                     for (&(slot, part), amount) in tally {
-                        self.out.set(part_key(u64::from(slot), part), amount.clone().map_or_else(Reading::Missing, Reading::Value));
+                        let reading = match (amount, short.as_ref().filter(|_| part != REPAIR)) {
+                            (Ok(value), Some(why)) => Reading::AtLeast(*value, Arc::clone(why)),
+                            (Ok(value), None) => Reading::Value(*value),
+                            (Err(why), _) => Reading::Missing(Arc::clone(why)),
+                        };
+                        self.out.set(part_key(u64::from(slot), part), reading);
                     }
                 }
             }

@@ -83,6 +83,13 @@ const EMPTY: &str = "No Matching Raids";
 const LOOK: TableLook = TableLook { who: "Seller", empty: "No contracts at this date." };"""
         found = [(site, label) for _, site, label, _ in lc.refusals(empties)]
         self.assertEqual(found, [("empty label", "No raids match these settings."), ("TableLook empty", "No contracts at this date.")], "a widget's empty state is a short Title Case label, never a sentence")
+        words = """fn parts(o: &Options) -> Vec<PartSpec> { vec![PartSpec::new(MINE, "Ours and friends", paint), PartSpec::new(THEIRS, format!("{} and friends", name), paint)] }
+const NO_WING: &str = "No wing";
+fn wing(t: &Text) -> TextValue { if t.is_empty() { known_text(NO_WING) } else { known_text("Wing Of Five") } }
+fn kind() -> TextValue { known_text("leader") }
+fn why() -> TextValue { known_text("Grouped as this country's own war overview groups its wars.") }"""
+        found = [(site, label) for _, site, label, _ in lc.refusals(words)]
+        self.assertEqual(found, [("new label", "Ours and friends"), ("known_text label", "No wing")], "a part's name and a short word the app writes into a cell are labels; a cell's key or sentence is not")
         found = [label for _, _, label, _ in lc.refusals('fn f(w: &mut Writer) { w.section("facts", "facts"); }', calls=False)]
         self.assertEqual(found, [])
         self.assertTrue(lc.product(Path("crates/native-land/src/view.rs")))

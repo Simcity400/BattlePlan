@@ -70,6 +70,10 @@ pub fn emblem<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art
     wanted(out, shown);
 }
 
+pub fn stand_in<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
+    crate::flag::not_recorded(&mut out.b, cx.tokens, cx.styles, key, rect, false);
+}
+
 pub fn not_recorded<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
-    crate::flag::not_recorded(&mut out.b, cx.tokens, cx.styles, key, rect);
+    crate::flag::not_recorded(&mut out.b, cx.tokens, cx.styles, key, rect, true);
 }

@@ -1,7 +1,7 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::hash::Hash;
 
-use scene_marks::{Color, Glass, GlassSource, Key, Node, Point, Rect, RectStyle, Role, Shadow};
+use scene_marks::{Color, Glass, GlassSource, Key, Node, Point, Rect, RectStyle, Role, Shadow, ShapedText};
 use scene_style::{FrameStyle, GlassSurface, GlassTier, RadiusRole, TypeRole};
 use widget_core::art::{self, art};
 use widget_core::ctx::{Ctx, baseline, mix};
@@ -18,6 +18,7 @@ pub fn install() {
         marks: marks_erased,
         ring: key_ring,
         tag: art_tag,
+        foot_word,
         rail: scroll_rail,
     });
 }
@@ -28,6 +29,10 @@ fn scroll_rail(key: Key, (track, thumb): (Rect, Rect), cx: &Ctx<'_>, out: &mut O
     let (rail, mark) = (cx.ink(f.rail_track), cx.ink(f.rail_mark));
     out.b.rect(key.child("track"), track, &RectStyle::fill(rail).radius(radius));
     out.b.rect(key.child("thumb"), thumb, &RectStyle::fill(mark).radius(radius));
+}
+
+fn foot_word(key: Key, at: Point, text: &ShapedText, cx: &Ctx<'_>, out: &mut Out<()>) {
+    out.b.text(key, at, text, cx.ink(cx.styles.frame.foot_ink));
 }
 
 fn art_tag(key: Key, rect: Rect, tag: &str, cx: &Ctx<'_>, out: &mut Out<()>) {

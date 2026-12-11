@@ -30,7 +30,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(STATES);
 
 pub static TERRITORY_REGIONS: Descriptor = Descriptor {
     name: "world.territory-regions",
-    version: 1,
+    version: 2,
     title: "Territory by strategic region",
     shape: Shape::Table,
     key: "A parts table with one owner, the world (owner world): its whole is the world's territory, level 1 is each country by its holder slot (TAG#slot, #slot while unnamed, or ~unheld for land no country holds), and level 2 is each strategic region id (or ~region when unrecorded, or ~unread when reconciled from TerritoryTotals)",
@@ -91,10 +91,10 @@ const UNSUMMED: &str = "This country's regional amounts cannot be added exactly,
 const ROUNDED: &str = "Shown to six decimal places: this state share is not an exact decimal";
 const NO_TERRITORY: &str = "No territory recorded at this hour";
 const NO_WORLD: &str = "Territory for the whole world was not recorded at this hour";
-const UNHELD_NAME: &str = "Held by no country";
-const NO_REGION_NAME: &str = "Region not recorded";
-const UNREAD_NAME: &str = "Regions not read";
-const UNSUMMED_NAME: &str = "Regions not added up";
+const UNHELD_NAME: &str = "Held By No Country";
+const NO_REGION_NAME: &str = "Region Not Recorded";
+const UNREAD_NAME: &str = "Regions Not Read";
+const UNSUMMED_NAME: &str = "Regions Not Added Up";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Ratio {

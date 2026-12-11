@@ -16,7 +16,7 @@ use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 pub static RAID_LOG: Descriptor = Descriptor {
     name: "intelligence.raid-log",
-    version: 4,
+    version: 5,
     title: "Raid log",
     shape: Shape::Log,
     key: "One occurrence for every raid episode observed in Raids, across a load too by the game's raid id, which the save keeps; a change of raider or backwards phase starts a new episode",
@@ -27,7 +27,7 @@ pub static RAID_LOG: Descriptor = Descriptor {
         ColumnSpec::new("victim", CellKind::Value, "The target country's canonical holder slot from completion_country, fixed building_country, leader_country, or target province/state controller; not recorded naming why when absent").label("Target"),
         ColumnSpec::new("place", CellKind::Text, "The target province, state or strategic region name from the recording's place tables and definitions; partial with its numeric id and reason when unavailable").label("Place"),
         ColumnSpec::new("preparation", CellKind::Value, "Recorded preparation hours while preparing or ready to launch; not applicable once under way or ended; not recorded when absent").label("Preparation").unit("Hours"),
-        ColumnSpec::new("status", CellKind::Text, "Assembling, Preparing, Ready to launch, In progress, Succeeded, Critical success, Limited success, Failed, Cancelled, or not recorded naming why").label("Status"),
+        ColumnSpec::new("status", CellKind::Text, "Assembling, Preparing, Ready To Launch, In Progress, Succeeded, Critical Success, Limited Success, Failed, Cancelled, or not recorded naming why").label("Status"),
         ColumnSpec::new("country", CellKind::Value, "The raider and target country holder slots known when the raid was born: the indexed column a view filters on").indexed(),
     ],
     cadence: Cadence::Hourly,
@@ -56,12 +56,12 @@ pub const OUTCOME_CANCELED: i32 = 5;
 
 pub const STATUS_ASSEMBLING: &str = "Assembling";
 pub const STATUS_PREPARING: &str = "Preparing";
-pub const STATUS_PREPARED: &str = "Ready to launch";
-pub const STATUS_IN_PROGRESS: &str = "In progress";
+pub const STATUS_PREPARED: &str = "Ready To Launch";
+pub const STATUS_IN_PROGRESS: &str = "In Progress";
 pub const STATUS_FAILED: &str = "Failed";
-pub const STATUS_LIMITED_SUCCESS: &str = "Limited success";
+pub const STATUS_LIMITED_SUCCESS: &str = "Limited Success";
 pub const STATUS_SUCCEEDED: &str = "Succeeded";
-pub const STATUS_CRITICAL_SUCCESS: &str = "Critical success";
+pub const STATUS_CRITICAL_SUCCESS: &str = "Critical Success";
 pub const STATUS_CANCELLED: &str = "Cancelled";
 
 const TYPE_NOT_RECORDED: &str = "The raid's type is not recorded";

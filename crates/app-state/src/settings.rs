@@ -259,6 +259,12 @@ impl Default for Typography {
     }
 }
 
+impl Typography {
+    pub fn factor(&self) -> f32 {
+        f32::from(self.size) / f32::from(Self::default().size)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Icon {
     Named(String),

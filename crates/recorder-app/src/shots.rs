@@ -142,22 +142,13 @@ fn shoot(gpu: &mut Gpu, kit: &Kit, scene: &Scene, path: &Path) {
     ctx.set_fonts(kit::fonts());
     ctx.set_global_style(kit.style());
     ctx.enable_accesskit();
-    let width = panel::WIDTH as f32;
+    let width = panel::width(kit.type_factor) as f32;
     let mut pictures = Pictures::default();
     let mut height = if matches!(scene, Scene::Panel(..)) { panel::OPENING_HEIGHT as f32 } else { 40.0 };
     let frame = |ctx: &egui::Context, height: f32, pictures: &mut Pictures, events: Vec<egui::Event>| {
         let mut used = height;
         let output = ctx.run_ui(input(width, height, events), |ui| match scene {
-            Scene::Panel(model, _) => {
-                let frame = kit.panel();
-                let response = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    view::draw(ui, kit, model, NOW, pictures);
-                    ui.min_rect().height()
-                });
-                kit.rim(&ui.ctx().layer_painter(response.response.layer_id), response.response.rect);
-                used = (response.inner + frame.total_margin().sum().y).ceil();
-            }
+            Scene::Panel(model, _) => used = view::panel(ui, kit, model, NOW, pictures).1,
             Scene::Tooltip(text) => {
                 let frame = egui::Frame::new().fill(kit.ink(kit.c.overlay_plate)).stroke(egui::Stroke::new(1.0, kit.ink(kit.c.overlay_edge))).inner_margin(8_i8);
                 let response = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
@@ -477,12 +468,15 @@ fn icons(folder: &Path) {
 fn panel_shots() {
     let out = std::env::var_os("BATTLEPLAN_RECORDER_SHOTS").expect("set BATTLEPLAN_RECORDER_SHOTS to a scratch folder");
     let mut gpu = Gpu::new();
+    let largest = app_state::settings::Typography { size: app_state::settings::TEXT_SIZE.end().round() as u8, ..app_state::settings::Typography::default() };
     for (mode, name) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
-        let kit = Kit::new(&kit::theme(&app_state::settings::Settings::default(), mode), false);
-        let folder = Path::new(&out).join(name);
-        std::fs::create_dir_all(&folder).expect("the shot folder");
-        for (scene, built) in scenes() {
-            shoot(&mut gpu, &kit, &built, &folder.join(format!("{scene}.png")));
+        for (typography, suffix) in [(app_state::settings::Typography::default(), ""), (largest, "-largest-text")] {
+            let kit = Kit::new(&kit::theme(&app_state::settings::Settings::default(), mode), false, typography.factor());
+            let folder = Path::new(&out).join(format!("{name}{suffix}"));
+            std::fs::create_dir_all(&folder).expect("the shot folder");
+            for (scene, built) in scenes() {
+                shoot(&mut gpu, &kit, &built, &folder.join(format!("{scene}.png")));
+            }
         }
     }
     let folder = Path::new(&out).join("icons");

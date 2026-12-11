@@ -42,7 +42,7 @@ const COLUMNS: [ColumnSpec; 13] = {
 
 pub static SPENDING: Descriptor = Descriptor {
     name: "production.spending",
-    version: 5,
+    version: 6,
     title: "Production spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), its first level (TAG#slot/source or purpose), the equipment type under it (TAG#slot/first/type) and the design under that (TAG#slot/first/type/design)",

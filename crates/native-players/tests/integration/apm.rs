@@ -238,6 +238,15 @@ fn eapm_is_one_widget_with_a_graph_and_a_table_named_through_world_countries() {
         let at = model.column(column).unwrap_or_else(|| panic!("the table shows {column}, the paused actions included"));
         assert!(model.spec().looks[at].hint.is_some(), "{column} explains itself in its header");
     }
+    let head = |m: &widget_models::table::TableModel| m.columns()[m.column(EAPM.key).unwrap()].label.to_string();
+    assert_eq!((head(&model), model.spec().foot_unit.as_deref()), ("eAPM".to_owned(), Some("eAPM Since The Stretch Began")), "the table ranks the rate since the stretch began and says so beside it");
+    let paused_on = || vec![(INCLUDE_PAUSED.name.to_owned(), OptionValue::Toggle(true))];
+    let counted = project(&TABLE.options(paused_on()).unwrap(), &decoded[&11], &Population::default(), &beside, 11).unwrap();
+    assert_eq!((head(&counted), counted.spec().foot_unit.as_deref()), ("APM".to_owned(), Some("APM Since The Stretch Began")), "with paused orders counted it is plain APM, at the head and in the foot");
+    let graph = |given: Vec<(String, OptionValue)>| native_players::eapm::graph_basis(&GRAPH.options(given).unwrap());
+    assert_eq!(graph(Vec::new()), "eAPM \u{b7} Rate Over The Last Minute Of Play", "the graph plots a rolling minute on real time");
+    assert_eq!(graph(vec![(TIME.name.to_owned(), OptionValue::Choice("game".into()))]), "eAPM \u{b7} Each Game Hour's Own Rate");
+    assert_eq!(graph(paused_on()), "APM \u{b7} Rate Over The Last Minute Of Play");
     let Program::Stamped(views::Stamped::Table(players)) = PLAYERS.program else { panic!("eapm/players is a table") };
     let by_player = states(&campaign(), Registration::Chain(&PLAYER_DATASET), &PLAYER_APM.instance(PLAYER_APM.defaults()));
     let model = players(&PLAYERS.options(Vec::new()).unwrap(), &by_player[&11], &Population::default(), &beside, 11).unwrap();

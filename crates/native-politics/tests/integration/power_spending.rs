@@ -595,7 +595,7 @@ fn power_spending_carries_across_a_load() {
     assert_eq!(cell(&carried[&5], "KRR#0", VALUE), &Cell::Value(Value::known(pp(4))), "the new run's uncounted first hour is not a hole");
     assert_eq!(cell(&carried[&9], "KRR#0", VALUE), &Cell::Value(Value::known(pp(8))), "the branch's spending so far is carried on");
     let missed = capture(&loaded_spending(true), "political");
-    let unread = format!("May miss anything in an hour not recorded on {}", widget_data::date::format_day(4));
+    let unread = format!("An hour on {} was not recorded, so anything in it is not counted", widget_data::date::format_day(4));
     assert!(
         matches!(cell(&missed[&9], "KRR#0", VALUE), Cell::Value(Value::Partial { value, reason, bound: Bound::AtLeast }) if *value == pp(7) && reason.as_str() == unread),
         "hours missed at the load make the carried spending a lower bound that names them: {:?}",
@@ -654,7 +654,7 @@ fn power_spending_after_a_load_at_the_parents_last_hour_says_it_may_miss_what_wa
         next.hour(&cursor.at(hour, hour == 4));
         next.take(&mut Vec::new());
     }
-    let paused = format!("May miss anything in the hour of the load on {}, or done while the game was paused there", widget_data::date::format_day(4));
+    let paused = format!("Anything in the hour of the load on {}, or done while the game was paused there, was not recorded", widget_data::date::format_day(4));
     assert!(
         matches!(cell(next.shown(), "KRR#0", VALUE), Cell::Value(Value::Partial { value, reason, bound: Bound::AtLeast }) if *value == Fixed::from_i64(800_000, 5).unwrap() && reason.as_str() == paused),
         "spending in the hour of the load, or done while the game sat paused there, is not in the recording, so the total is at least what was counted and says so with the load's date: {:?}",
@@ -713,7 +713,7 @@ fn power_spending_handed_the_parents_reading_of_the_load_hour_counts_it_and_may_
         next.hour(&cursor.at(hour, hour == 4));
         next.take(&mut Vec::new());
     }
-    let paused = format!("May miss anything done while the game was paused at the load on {}", widget_data::date::format_day(4));
+    let paused = format!("Anything done while the game was paused at the load on {} was not recorded", widget_data::date::format_day(4));
     assert!(
         matches!(cell(next.shown(), "KRR#0", VALUE), Cell::Value(Value::Partial { value, reason, bound: Bound::AtLeast }) if *value == Fixed::from_i64(900_000, 5).unwrap() && reason.as_str() == paused),
         "spending in the hour of the load, or done while the game sat paused there, is not in the recording, so the total is at least what was counted and says so with the load's date: {:?}",
@@ -803,7 +803,7 @@ fn politics_power_spending_political_accumulates_payments_days_gains_names_holes
     let h7 = &by_hour[&7];
     assert_eq!(h7.missing, None);
     let before_gap = cell(h7, "QRR#0", VALUE).value().and_then(Value::measured).expect("the spending counted before the gap");
-    let in_part = format!("May miss anything in an hour read only in part on {}", widget_data::date::format_day(6));
+    let in_part = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(6));
     assert!(matches!(cell(h7, "QRR#0", VALUE), Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().ends_with(&in_part)), "a hole names the hour it could not count: {:?}", cell(h7, "QRR#0", VALUE));
 
     let h8 = &by_hour[&8];
@@ -816,7 +816,7 @@ fn politics_power_spending_political_accumulates_payments_days_gains_names_holes
         "the sums go on across a gap, and are at least that: {:?}",
         cell(h11, "QRR#0", VALUE)
     );
-    let both = format!("May miss anything in 2 hours not recorded between {} and {}; {in_part}", widget_data::date::format_day(8), widget_data::date::format_day(9));
+    let both = format!("2 hours between {} and {} were not recorded, so anything in them is not counted. {in_part}", widget_data::date::format_day(8), widget_data::date::format_day(9));
     assert!(matches!(cell(h11, "QRR#0", VALUE), Cell::Value(Value::Partial { reason, .. }) if reason.as_str().ends_with(&both)), "and the bound names every hour it could not count: {:?}", cell(h11, "QRR#0", VALUE));
     let targeted_child = rows_of_owner(h11, "QRR#0").into_iter().find(|k| k.starts_with("QRR#0/decision:synth_cat_works/")).expect("targeted decision child");
     assert!(matches!(cell(h11, targeted_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Border Pact: Zeyy Federation"));

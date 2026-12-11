@@ -570,8 +570,8 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
     let mut b = TimelineBuilder::new(hour, first);
     b.placed(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     b.legend(known_text("Command"), Some(Paint::Series(0)))
-        .legend(known_text("Gained trait"), Some(Paint::Series(1)))
-        .legend(known_text("Held trait"), Some(Paint::Series(2)));
+        .legend(known_text("Gained Trait"), Some(Paint::Series(1)))
+        .legend(known_text("Held Trait"), Some(Paint::Series(2)));
     for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
         b.gap(g.first.max(first), g.last.map(|l| l.min(hour).max(g.first.max(first))), g.kind, g.reason);
     }

@@ -102,18 +102,24 @@ fn value_cell(cell: &Cell, fallback: &str) -> Value {
     cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(fallback)))
 }
 
+const ENEMY_SHIPS_UNREAD: &str = "The enemy's ships here were not recorded";
+const OWN_SHIPS_UNREAD: &str = "This side's own ships here were not recorded";
+
 fn ships_readout(own: &Value, enemy: &Value) -> TextValue {
     let own_n = own.measured().filter(|f| f.scale() == 0).map(Fixed::trunc);
     let enemy_n = enemy.measured().filter(|f| f.scale() == 0).map(Fixed::trunc);
-    let text = match (own_n, enemy_n) {
-        (Some(o), Some(e)) => Some(format!("{o} v {e} ships")),
-        (Some(o), None) => Some(format!("{o} v n/a ships")),
-        (None, Some(e)) => Some(format!("n/a v {e} ships")),
-        (None, None) => None,
+    let unread = |side: &Value, said: &str| side.reason().cloned().unwrap_or_else(|| reason(said));
+    let (text, missing) = match (own_n, enemy_n) {
+        (Some(o), Some(e)) if o == e => (Some(format!("{o} Ships Each Side")), None),
+        (Some(o), Some(e)) => (Some(format!("{o} Ships Against {e}")), None),
+        (Some(o), None) => (Some(format!("{o} Own Ships")), Some(unread(enemy, ENEMY_SHIPS_UNREAD))),
+        (None, Some(e)) => (Some(format!("{e} Enemy Ships")), Some(unread(own, OWN_SHIPS_UNREAD))),
+        (None, None) => (None, None),
     };
-    match text.and_then(|s| Text::new(s).ok()) {
-        Some(known) => TextValue::Known(known),
-        None => TextValue::NotRecorded(
+    match (text.and_then(|s| Text::new(s).ok()), missing) {
+        (Some(text), Some(reason)) => TextValue::Partial { text, reason, bound: widget_data::Bound::Partial },
+        (Some(known), None) => TextValue::Known(known),
+        (None, _) => TextValue::NotRecorded(
             own.reason()
                 .or_else(|| enemy.reason())
                 .cloned()
@@ -270,11 +276,11 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     let friendly_paint = viewer.paint.unwrap_or(Paint::Series(0));
     let enemy_paint = if friendly_paint == Paint::Series(1) { Paint::Series(2) } else { Paint::Series(1) };
     let parts = [
-        PartSpec::new(PART_FRIENDLY, format!("{} and friends", viewer.label), friendly_paint),
-        PartSpec::new(PART_ENEMY, format!("Enemies of {}", viewer.label), enemy_paint),
+        PartSpec::new(PART_FRIENDLY, format!("{} And Friends", viewer.label), friendly_paint),
+        PartSpec::new(PART_ENEMY, format!("Enemies Of {}", viewer.label), enemy_paint),
     ];
 
-    let mut b = BarsBuilder::shares(hour, "Dominance share", Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS), &parts);
+    let mut b = BarsBuilder::shares(hour, "Dominance Share", Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS), &parts);
     b.unit("Naval Dominance").empty_because("No Active Sea Regions", &format!("{} and its enemies contest no sea region at this date", viewer.label)).status(CONTROL_LABEL);
     let measured = TextValue::Known(Text::new(MEASURED_TEXT).expect("a fixed sentence is text"));
     if unranked {
@@ -461,11 +467,11 @@ mod tests {
 
         assert_eq!(model.rows.cell(1, friendly_col), &Cell::Value(share_pct(75_000)));
         assert_eq!(model.rows.cell(1, enemy_col), &Cell::Value(share_pct(25_000)));
-        assert_eq!(model.rows.cell(1, readout_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("5 v 1 ships"));
+        assert_eq!(model.rows.cell(1, readout_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("5 Ships Against 1"));
 
         assert_eq!(model.rows.cell(2, friendly_col), &Cell::Value(share_pct(42_500)));
         assert_eq!(model.rows.cell(2, enemy_col), &Cell::Value(share_pct(57_500)));
-        assert_eq!(model.rows.cell(2, readout_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("3 v n/a ships"));
+        assert!(matches!(model.rows.cell(2, readout_col), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "3 Own Ships"), "a side whose ships were not recorded is left out of the readout, which says it is partial: {:?}", model.rows.cell(2, readout_col));
 
         let status_col = model.rows.column(col::STATUS).unwrap();
         assert_eq!(&*model.rows.columns()[status_col].label, CONTROL_LABEL);
@@ -503,7 +509,7 @@ mod tests {
         assert_eq!(model.rows.cell(0, name_col), &known("Quiet Sound"));
         assert_eq!(model.rows.cell(0, whole_col), &Cell::Value(Value::Zero));
         assert_eq!(model.rows.cell(0, status_col), &known(NO_ACTIVITY));
-        assert_eq!(model.rows.cell(0, readout_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("0 v 0 ships"));
+        assert_eq!(model.rows.cell(0, readout_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("0 Ships Each Side"));
         assert_eq!(model.rows.cell(1, name_col), &known("Abyss Gate"), "a picked region with no reading is named from the recording's sea regions");
         assert_eq!(model.rows.cell(1, whole_col), &Cell::Value(Value::Zero));
         assert_eq!(model.rows.cell(1, status_col), &known(NO_ACTIVITY));

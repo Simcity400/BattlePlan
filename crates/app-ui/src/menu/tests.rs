@@ -287,7 +287,7 @@ fn a_tooltip_with_no_minimum_width_fits_its_short_text_and_wraps_long_text_at_it
 }
 
 #[test]
-fn egui_text_under_a_menu_is_cut_back_to_its_uncovered_side_and_under_a_scrim_disappears() {
+fn egui_text_under_a_menu_is_cut_back_to_its_uncovered_side_and_under_a_scrim_stays_darkened_beside_the_modal() {
     let (ctx, kit) = (ctx(), kit());
     let text_at = egui::pos2(60.0, 76.0);
     let frame = |modal_open: bool| {
@@ -300,21 +300,28 @@ fn egui_text_under_a_menu_is_cut_back_to_its_uncovered_side_and_under_a_scrim_di
             if modal_open {
                 let _ = super::modal(ui.ctx(), &kit, &Modal { id: Id::new("cover modal"), label: "Cover Modal", width: 200.0, height: Some(120.0), radius: None }, |m| m.space(10.0));
             }
-            super::host::cover(ui.ctx());
+            super::host::cover(ui.ctx(), kit.ink(kit.c.scrim_light_band));
         });
         out.textures_delta.clear();
         let menu = sheets(&ctx).into_iter().find(|sheet| sheet.id == Id::new("cover menu")).map(|sheet| egui_rect(sheet.rect())).expect("the menu is shown");
         let text = out.shapes.into_iter().find(|clipped| matches!(clipped.shape, egui::Shape::Text(_))).expect("the text is painted");
-        (menu, text.clip_rect, text.shape.visual_bounding_rect())
+        let opacity = match &text.shape {
+            egui::Shape::Text(shape) => shape.opacity_factor,
+            _ => unreachable!("found as text"),
+        };
+        (menu, text.clip_rect, text.shape.visual_bounding_rect(), opacity)
     };
     frame(false);
-    let (menu, clip, bounds) = frame(false);
+    let (menu, clip, bounds, opacity) = frame(false);
     assert!(bounds.intersects(menu), "the test text lies under the menu: {bounds:?} {menu:?}");
     assert!(!clip.intersect(menu).is_positive(), "the text is cut back clear of the menu: {clip:?} {menu:?}");
     assert!(clip.intersect(bounds).is_positive(), "the uncovered side of the text still shows: {clip:?}");
+    assert_eq!(opacity, 1.0, "a menu has no scrim, so nothing beside it darkens");
     frame(true);
-    let (_, clip, bounds) = frame(true);
-    assert!(!clip.intersect(bounds).is_positive(), "under a modal's scrim the text is hidden: {clip:?}");
+    let (_, clip, bounds, opacity) = frame(true);
+    let modal = sheets(&ctx).into_iter().find(|sheet| sheet.id == Id::new("cover modal")).map(|sheet| egui_rect(sheet.rect())).expect("the modal is shown");
+    assert!(clip.intersect(bounds).is_positive() && !clip.intersect(bounds).intersect(modal).is_positive(), "beside a modal the text stays, clear of the modal itself: {clip:?} {modal:?}");
+    assert!(opacity < 1.0, "and darkens with the scrim over it: {opacity}");
 }
 
 #[test]

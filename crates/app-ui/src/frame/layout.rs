@@ -298,6 +298,11 @@ impl Builder<'_> {
         tally
     }
 
+    fn tally_beside(mut tally: El) -> El {
+        tally.style.margin = taffy::Rect::zero();
+        tally
+    }
+
     fn flag(&self, art: &Art, (w, h): (f32, f32)) -> El {
         el(Style { size: sq(w, h), flex_shrink: 0.0, ..Default::default() }, Kind::Art { art: art.clone() }, vec![])
     }
@@ -395,7 +400,7 @@ impl Builder<'_> {
                 let icon = match enter {
                     Enter::PickFolder | Enter::Setup => Icon::Folder,
                     Enter::Retry | Enter::Refresh | Enter::EditsRetry | Enter::Campaign(_, app_state::session::CampaignEvent::Retry) => Icon::Refresh,
-                    Enter::EditsDismiss | Enter::Campaign(..) => Icon::Close,
+                    Enter::EditsDismiss | Enter::ClearSearch | Enter::Campaign(..) => Icon::Close,
                     Enter::More => Icon::ChevronDown,
                     Enter::Show(_) | Enter::Open(_) => Icon::File,
                     Enter::Detail(_) => Icon::Info,
@@ -948,7 +953,15 @@ fn lay_lists(b: &Builder<'_>, side: &super::Side, items: &mut Vec<Placed>, from:
                 continue;
             }
             let ink = if page.current { Ink::Accent } else { Ink::Faint };
-            let mut row = b.nav(Ctl::Page(at), page.icon, &page.label, (page.current, true, side.tint_at.is_none()), vec![b.tally(&page.count.to_string(), ink)]);
+            let tally = b.tally(&page.count.to_string(), ink);
+            let extra = if page.unsaved {
+                let mut mark = b.icon(Icon::Alert, c.nav_child_icon_size, Ink::Notice(crate::components::Severity::Warning));
+                mark.style.margin = push_right();
+                vec![mark, Builder::tally_beside(tally)]
+            } else {
+                vec![tally]
+            };
+            let mut row = b.nav(Ctl::Page(at), page.icon, &page.label, (page.current, true, side.tint_at.is_none()), extra);
             if page.renaming {
                 let role = if page.current { c.nav_child_current_font } else { c.nav_child_font };
                 row.children[1] = el(Style { size: tall(b.line_height(role)), ..grow() }, Kind::Slot(Slot::PageName(at)), vec![]);
@@ -1022,7 +1035,7 @@ mod tests {
             tint_at: None,
             map_current: location == Location::Map,
             analytics_open: true,
-            pages: (0..pages).map(|at| PageRow { id: app_state::layout::PageId(format!("p{at}")), icon: Icon::Grid, label: format!("Page {at}"), count: at, current: at == 0, renaming: false }).collect(),
+            pages: (0..pages).map(|at| PageRow { id: app_state::layout::PageId(format!("p{at}")), icon: Icon::Grid, label: format!("Page {at}"), count: at, unsaved: false, current: at == 0, renaming: false }).collect(),
             library: (0..library).map(|at| row(at, at == 0)).collect(),
             settings_current: false,
             update: false,

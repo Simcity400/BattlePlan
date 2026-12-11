@@ -53,7 +53,7 @@ const COLUMNS: [ColumnSpec; 13] = {
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "production.losses",
-    version: 6,
+    version: 8,
     title: "Equipment losses",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the loss cause (TAG#slot/cause), the equipment type under it (TAG#slot/cause/type) and the design under that (TAG#slot/cause/type/design)",
@@ -61,7 +61,7 @@ pub static LOSSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[SOURCE],
-    missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated over the branch. The recorder counts EquipmentLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Hours the fold could not count, at a gap or in a run's first hour at a load whose run was not handed the parent's reading of that hour (ADR 0904), make the totals and every row holding a measured figure at least the sum, naming those hours, and a drain the collector could not count (its first interval after an attach or a load) leaves the destruction part partial; both are said from the hours the fold could not count, each cause with its dates, a load whose run starts at its parent's last hour (the pause there alone when the run is handed the parent's reading of that hour, ADR 0904) included. Land combat and attrition are named by the combat log's In Combat and By Attrition headings from recorded localisation; the game's sunk convoy and lend-lease texts are templates for a count and a date, so those causes take plain labels; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation. IC prices each lost design from ProductionTotals, banked across loads like the losses, or, for a design never produced in the recording, from the first VariantStats build cost the branch recorded, kept across loads: an incomplete ProductionTotals leaves every IC not recorded with the table's reason, and production with no recorded IC, inexact units, hours the fold could not count or unread ProductionCoverage mark the average partial, and an IC priced at a partial average stays partial, never at least",
+    missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated over the branch. The recorder counts EquipmentLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Hours the fold could not count, at a gap or in a run's first hour at a load whose run was not handed the parent's reading of that hour (ADR 0904), make the totals and every row holding a measured figure at least the sum, naming those hours, and a drain the collector could not count (its first interval after an attach or a load) leaves the destruction part partial; both are said from the hours the fold could not count, each cause with its dates, a load whose run starts at its parent's last hour (the pause there alone when the run is handed the parent's reading of that hour, ADR 0904) included. Land combat and attrition are named by the combat log's In Combat and By Attrition headings from recorded localisation; the game's sunk convoy and lend-lease texts are templates for a count and a date, so those causes take plain labels; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation. IC prices each lost design from ProductionTotals, banked across loads like the losses, or, for a design never produced in the recording, from the first VariantStats build cost the branch recorded, kept across loads: an incomplete ProductionTotals leaves every IC not recorded with the table's reason, and production with no recorded IC, inexact units, hours the production totals could not count at a join (a gap, or the run's first hour when the run was not handed the parent's reading of it, ADR 0904), named with their dates, or unread ProductionCoverage mark the average partial, and an IC priced at a partial average stays partial, never at least",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -1208,11 +1208,11 @@ impl Losses {
                     Price::NoDesign => priced(lost_ref, Err(NO_DESIGN)),
                     Price::Design(design) => {
                         let cost = design_costs.entry(design).or_insert_with(|| costs.cost_one(design));
-                        priced(lost_ref, cost.as_ref().copied().map_err(String::as_str))
+                        priced(lost_ref, cost.as_ref().map_err(String::as_str))
                     }
                     Price::Convoys => {
                         let cost = convoy_cost.get_or_insert_with(|| Self::convoy_cost_of(costs, convoys));
-                        priced(lost_ref, cost.as_ref().copied().map_err(String::as_str))
+                        priced(lost_ref, cost.as_ref().map_err(String::as_str))
                     }
                 };
                 ledger.update(at.leaf, at.lost.clone(), ic, &mut touched)
@@ -1401,11 +1401,11 @@ impl Losses {
             let tpart = self.type_part(defs, lexical, v, &mut new_tokens);
             let dpart = self.design_part(at, holders, v);
             let cost = self.costs.cost_one(v);
-            let ic = priced(&val, cost.as_ref().copied().map_err(String::as_str));
+            let ic = priced(&val, cost.as_ref().map_err(String::as_str));
             (vec![cpart, tpart, dpart], ic, Price::Design(v), Some(v))
         } else if cause == Cause::SunkConvoys {
             let cost = self.convoy_cost();
-            let ic = priced(&val, cost.as_ref().copied().map_err(String::as_str));
+            let ic = priced(&val, cost.as_ref().map_err(String::as_str));
             (vec![cpart], ic, Price::Convoys, Some(CONVOYS))
         } else {
             let ic = priced(&val, Err(NO_DESIGN));
@@ -1604,7 +1604,7 @@ impl Losses {
                         let tpart = self.type_part(&defs, &lexical, v, tokens);
                         let dpart = self.design_part(at, holders, v);
                         let cost = self.costs.cost_one(v);
-                        let ic = priced(&val, cost.as_ref().copied().map_err(String::as_str));
+                        let ic = priced(&val, cost.as_ref().map_err(String::as_str));
                         put(&mut tree, &mut leaves, &[&ship_part, &tpart, &dpart], val, ic, Price::Design(v), None);
                     } else {
                         let ic = priced(&val, Err(NO_DESIGN));
@@ -1686,11 +1686,11 @@ impl Losses {
                     let tpart = self.type_part(&defs, &lexical, v, tokens);
                     let dpart = self.design_part(at, holders, v);
                     let cost = self.costs.cost_one(v);
-                    let ic = priced(&val, cost.as_ref().copied().map_err(String::as_str));
+                    let ic = priced(&val, cost.as_ref().map_err(String::as_str));
                     put(&mut tree, &mut leaves, &[&cpart, &tpart, &dpart], val, ic, Price::Design(v), entry);
                 } else if cause == Cause::SunkConvoys {
                     let cost = self.convoy_cost();
-                    let ic = priced(&val, cost.as_ref().copied().map_err(String::as_str));
+                    let ic = priced(&val, cost.as_ref().map_err(String::as_str));
                     put(&mut tree, &mut leaves, &[&cpart], val, ic, Price::Convoys, entry);
                 } else {
                     let ic = priced(&val, Err(NO_DESIGN));
@@ -1984,7 +1984,7 @@ impl Fold for Losses {
         let short = self.uncounted.restarted(seam, self.loss_bank.is_stale() || self.ship_bank.is_stale());
         self.loss_bank.joined(short);
         self.ship_bank.joined(short);
-        self.costs.joined(short);
+        self.costs.joined(seam);
         self.whole = true;
     }
 

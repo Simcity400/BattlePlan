@@ -63,7 +63,7 @@ pub const CAUSES_PARAM: ParamSpec = ParamSpec { name: "causes", choices: &[], de
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "air.losses",
-    version: 5,
+    version: 6,
     title: "Air kills & losses by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded air losses; the series is keyed by (slot << 32) | part (0 own losses, 1 enemy losses)",

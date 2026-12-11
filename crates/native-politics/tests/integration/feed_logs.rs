@@ -561,7 +561,7 @@ fn elided(text: &str) -> String {
     while let Some(open) = rest.find('[') {
         let close = rest[open..].find(']').map_or(rest.len(), |close| open + close + 1);
         shown.push_str(&rest[..open]);
-        shown.push('\u{2026}');
+        shown.push_str(content_reader_localisation::localisation::unrecorded_part(&rest[open..close]));
         rest = &rest[close..];
     }
     shown.push_str(rest);
@@ -683,7 +683,7 @@ fn event_and_decision_text_is_named_in_the_scopes_its_occurrence_recorded() {
     assert_eq!(words(&scoped.cells[choice::DESCRIPTION]).as_deref(), Some("The Korran court receives them."), "ROOT is the receiver");
     assert_eq!(words(&scoped.cells[choice::OPTION]).as_deref(), Some("Welcome the Mennish envoy"), "the chosen option is named in the scopes its event fired with");
     let unscoped = &chosen.rows.iter().find(|row| row.occurrence.cells[choice::RESOLVED] != Cell::Int(2)).unwrap().occurrence;
-    assert_eq!(partial(&unscoped.cells[choice::NAME]).as_deref(), Some("\u{2026} Sends an Envoy"), "an event whose scopes were not recorded keeps its expressions elided");
+    assert_eq!(partial(&unscoped.cells[choice::NAME]).as_deref(), Some("\u{2039}name\u{203a} Sends an Envoy"), "an event whose scopes were not recorded keeps its expressions elided");
     assert!(matches!(&unscoped.cells[choice::OPTION], Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == feed_logs::UNSEEN), "an event the recording never saw the game hold for a choice says so");
 
     let mut decisions = dataset_fixtures::log(&campaign, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
@@ -755,20 +755,20 @@ fn a_stored_form_from_before_scopes_were_kept_reads_as_it_did() {
     let option = NameKey::List(vec![event.clone(), NameKey::Id(0)]);
     let old_choice = NameKey::List(vec![NameKey::Code(5), event.clone(), NameKey::Code(0), option.clone()]);
     let Some(Named::Cells(cells)) = feed_logs::choices_named(facts, "", Some(&old_choice), 0) else { panic!("an old choice key reads") };
-    assert_eq!(partial(&cells[0]).as_deref(), Some("\u{2026} Sends an Envoy"), "title");
-    assert_eq!(partial(&cells[1]).as_deref(), Some("Welcome the \u{2026} envoy"), "option");
-    assert_eq!(partial(&cells[2]).as_deref(), Some("The \u{2026} court receives them."), "description");
+    assert_eq!(partial(&cells[0]).as_deref(), Some("\u{2039}name\u{203a} Sends an Envoy"), "title");
+    assert_eq!(partial(&cells[1]).as_deref(), Some("Welcome the \u{2039}adjective\u{203a} envoy"), "option");
+    assert_eq!(partial(&cells[2]).as_deref(), Some("The \u{2039}adjective\u{203a} court receives them."), "description");
     let Some(child) = feed_logs::child_named(facts, &option) else { panic!("an old option key reads") };
-    assert_eq!(partial(&child[0]).as_deref(), Some("Welcome the \u{2026} envoy"));
+    assert_eq!(partial(&child[0]).as_deref(), Some("Welcome the \u{2039}adjective\u{203a} envoy"));
 
     let old_decision = NameKey::List(vec![NameKey::List(vec![NameKey::Code(3), NameKey::Spelling(Arc::from("synth_dec_demand")), NameKey::Recorded(Arc::from("KRR")), NameKey::Code(0), NameKey::Recorded(Arc::from("")), NameKey::Recorded(Arc::from("zz_solar"))]), NameKey::Code(0)]);
     let Some(Named::Cells(cells)) = feed_logs::decisions_named(facts, "", Some(&old_decision), 0) else { panic!("an old decision key reads") };
-    assert_eq!(partial(&cells[0]).as_deref(), Some("Demand Tribute from \u{2026}"));
-    assert_eq!(partial(&cells[1]).as_deref(), Some("\u{2026} Works"));
+    assert_eq!(partial(&cells[0]).as_deref(), Some("Demand Tribute from \u{2039}name\u{203a}"));
+    assert_eq!(partial(&cells[1]).as_deref(), Some("\u{2039}adjective\u{203a} Works"));
 
     let old_feed = NameKey::List(vec![NameKey::Hour(1), NameKey::List(vec![NameKey::Code(2), event])]);
     let Some(Named::Cells(cells)) = native_politics::feed::named(facts, "", Some(&old_feed), 0) else { panic!("an old feed key reads") };
-    assert_eq!(partial(&cells[1]).as_deref(), Some("\u{2026} Sends an Envoy"));
+    assert_eq!(partial(&cells[1]).as_deref(), Some("\u{2039}name\u{203a} Sends an Envoy"));
 }
 
 #[test]
