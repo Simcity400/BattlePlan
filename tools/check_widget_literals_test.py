@@ -196,7 +196,7 @@ class Controls(unittest.TestCase):
         for name in ["crates/app-ui/src/popovers.rs", "crates/recorder-app/src/view.rs", "crates/app-details-ui/src/battle_paint.rs", "crates/app-details/src/details/army.rs", "crates/widget-frame/src/lib.rs"]:
             self.assertTrue(wl.control_checked(Path(name)), name)
 
-    def test_a_new_control_outside_the_kit_fails_and_the_baseline_only_falls(self):
+    def test_a_control_outside_the_kit_fails_and_write_cannot_allow_it(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             registry(root)
@@ -208,17 +208,12 @@ class Controls(unittest.TestCase):
             run = lambda *args: Ratchet.run_in(self, root, *args)
             code, out = run()
             self.assertEqual(code, 1)
-            self.assertIn("crates/recorder-app/src/view.rs:5: egui control ui.checkbox", out)
-            self.assertIn("5 found, the ratchet allows 0", out)
-            self.assertEqual(run("--write")[0], 1, "--write never raises the baseline")
-            (root / "tools" / "controls-ratchet.json").write_text(json.dumps({"crates/recorder-app/src/view.rs": 6}), encoding="utf-8")
-            code, out = run()
-            self.assertEqual(code, 1)
-            self.assertIn("below the ratchet's 6", out)
-            self.assertEqual(run("--write")[0], 0)
-            self.assertEqual(json.loads((root / "tools" / "controls-ratchet.json").read_text()), {"crates/recorder-app/src/view.rs": 5})
+            self.assertIn("crates/recorder-app/src/view.rs:5: egui control ui.checkbox: draw it with the controls kit", out)
+            self.assertIn("crates/recorder-app/src/view.rs:8: control look Kind::Switch", out)
+            self.assertEqual(run("--write")[0], 1, "--write never allows a control")
+            self.assertFalse((root / "tools" / "controls-ratchet.json").exists())
+            (source / "view.rs").write_text("pub fn row() {}\n", encoding="utf-8")
             self.assertEqual(run()[0], 0)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 use scene_controls::Kind;
+use scene_controls::metrics::{self, ButtonSize, Density};
 use scene_controls::paint::{Live, Paint};
 use scene_marks::{Key, Node, Point, Rect, RectStyle, Role, ShapedText, Stamp};
 use scene_style::{RadiusRole, SpaceRole, TypeRole};
@@ -208,7 +209,8 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     let titles: Vec<ShapedText> = text.title.as_deref().map(|t| cx.wrap(t, title_role, width)).unwrap_or_default();
     let details: Vec<ShapedText> = text.detail.as_deref().map(|t| cx.wrap(t, TypeRole::Body, width)).unwrap_or_default();
     let whys: Vec<ShapedText> = text.why.as_deref().map(|t| cx.wrap(t, TypeRole::Body, width)).unwrap_or_default();
-    let (btn_pad, btn_gap, btn_h) = (kit.button_small_pad_x, kit.button_gap, kit.button_small_height);
+    let small = metrics::button(kit, Density::Regular, ButtonSize::Small);
+    let (btn_pad, btn_gap, btn_h) = (small.pad_x, kit.button_gap, small.height);
     let buttons: Vec<(ShapedText, f32)> = text
         .actions
         .iter()
