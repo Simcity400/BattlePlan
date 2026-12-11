@@ -1919,7 +1919,8 @@ fn group_header_spans_plot_and_long_lane_labels_expand_or_ellipsize_with_full_ac
     let lane_name = "Ruritanian Timber & Guild Merchants";
     let very_long = "Extraordinarily Long Special Project Engineering Directorate Name";
     let mut b = TimelineBuilder::new(FIRST + 400, FIRST);
-    b.group("grp", text(group_name)).opens(true);
+    let note = "The game has no name for this kind of grouping; its key is ZQ_GROUPING";
+    b.group("grp", text(group_name)).opens(true).note(text(note));
     b.lane("child", text(lane_name)).within("grp");
     b.run("child", "r1", FIRST, Some(FIRST + 200)).label(text(lane_name));
     b.lane("long", text(very_long)).within("grp");
@@ -1937,6 +1938,9 @@ fn group_header_spans_plot_and_long_lane_labels_expand_or_ellipsize_with_full_ac
         })
         .expect("group header drawn");
     assert_eq!(grp_text, group_name, "run-less group header should span past label column without clipping");
+    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("grp"))).unwrap();
+    assert_eq!(tip.note.as_deref(), Some(note), "a heading's note is said on its hover");
+    assert!(grp.spoken.2.contains(note), "and to a screen reader: {}", grp.spoken.2);
     assert!(d.layout.geo.label.1 - d.layout.geo.label.0 > 180.0, "label column should expand into available room");
 
     let long_row = d.layout.placed.iter().find(|p| p.key == RowKey::from("long")).unwrap();

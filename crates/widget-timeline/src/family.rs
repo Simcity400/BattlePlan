@@ -281,7 +281,7 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
             }
             let title = lane.title();
             let _: Arc<str> = Arc::from(key.as_str());
-            Some(Tooltip::new(title, Some(model.hour), rows, band))
+            Some(Tooltip::new(title, Some(model.hour), rows, band).note(lane.note().map(str::to_owned)))
         }
     }
 }

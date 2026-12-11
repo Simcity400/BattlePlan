@@ -190,6 +190,12 @@ enum Backing {
 const NOT_MADE: &str = "The recording's names could not be read";
 const NO_KEY: &str = "This name was not recorded";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grouping {
+    pub name: TextValue,
+    pub note: TextValue,
+}
+
 impl fmt::Debug for Backing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -275,6 +281,17 @@ impl Names {
 
     pub fn text(&self, key: &str) -> TextValue {
         self.text_with(key, &[])
+    }
+
+    pub fn grouping(&self, key: &str, own: &str, what: &str) -> Grouping {
+        let named = || TextValue::NotApplicable(Reason::new("The game names this").expect("a fixed reason"));
+        match self.format(key, &[]) {
+            Ok(None) => Grouping {
+                name: Text::new(own).map_or_else(|_| missing(NO_KEY), TextValue::Known),
+                note: Text::new(format!("The game has no name for this {what}; its key is {key}")).map_or_else(|_| named(), TextValue::Known),
+            },
+            _ => Grouping { name: self.text(key), note: named() },
+        }
     }
 
     pub fn text_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> TextValue {
