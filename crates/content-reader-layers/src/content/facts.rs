@@ -683,11 +683,14 @@ impl Pack {
             return Err(invalid("a fact pack chunk is damaged"));
         }
         let raw = Arc::new(raw);
-        let keeps = self.keeps.load(Ordering::Acquire);
-        if !keep || keeps == 0 {
+        if !keep {
             return Ok(raw);
         }
         let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+        let keeps = self.keeps.load(Ordering::Acquire);
+        if keeps == 0 {
+            return Ok(raw);
+        }
         if !kept.iter().any(|(kept, _)| *kept == index) {
             while kept.len() >= keeps {
                 kept.remove(0);
