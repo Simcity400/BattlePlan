@@ -3513,10 +3513,6 @@ impl Viewer {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        let workers = self
-            .shared_pool
-            .as_ref()
-            .map_or_else(Default::default, |pool| pool.workers());
         let result = self.loading.as_ref().map(content_load::Load::try_recv);
         if self.options.replay.is_none()
             && result
