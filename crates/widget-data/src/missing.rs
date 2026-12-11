@@ -16,6 +16,10 @@ pub const AT_HOUR_NOT_AVAILABLE: &str = "not available at this hour";
 pub const HOUR_NOT_RECORDED: &str = "This hour was not recorded";
 pub const NAME_NOT_HELD: &str = "This recording does not hold this name";
 
+pub fn made_before(what: &str) -> String {
+    format!("This recording was made before BattlePlan recorded {what}")
+}
+
 pub fn named(name: crate::format::Formatted) -> crate::format::Formatted {
     if name.drawn != DASH && !name.drawn.trim().is_empty() {
         return name;

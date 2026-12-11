@@ -321,6 +321,10 @@ impl<'a> In<'a> {
         self.src.status() == Status::Complete
     }
 
+    pub fn unrecorded(&self) -> bool {
+        self.src.status() == Status::NotRecorded
+    }
+
     pub fn witnessed(&self, slot: u32) -> bool {
         match self.src.status() {
             Status::Complete => self.src.view().key(slot).is_some(),
