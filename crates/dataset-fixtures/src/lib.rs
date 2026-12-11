@@ -52,6 +52,40 @@ impl SeriesHours {
     }
 }
 
+pub struct AtLoad {
+    pub state: Option<State>,
+    pub series: BTreeMap<u64, Held>,
+}
+
+pub fn across_a_load(campaign: &Campaign, registration: Registration, instance: &Instance, (parent, first): (u32, i32), (child, load, last): (u32, i32, i32), handed: i32) -> AtLoad {
+    let mut parent_fold = feed::Folding::open(registration, instance, campaign);
+    let mut holders = dataset::fold::Holders::default();
+    let mut cursor = campaign.recording.cursor(parent, registration.inputs());
+    for hour in first..=handed {
+        let read = cursor.at(hour, hour == first);
+        parent_fold.hour(&read, &mut holders, registration, &campaign.facts.identities, hour);
+    }
+    let mut records = Vec::new();
+    assert!(parent_fold.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "{instance} hands its state over whole");
+    let mut fold = feed::Folding::open(registration, instance, campaign);
+    fold.import(&records).unwrap_or_else(|why| panic!("{instance} takes the hand-over: {why}"));
+    fold.joined(dataset::fold::Seam { last: load, first: load, handed });
+    let mut holders = dataset::fold::Holders::default();
+    let mut cursor = campaign.recording.cursor(child, registration.inputs());
+    for hour in load..=last {
+        let read = cursor.at(hour, hour == load);
+        fold.hour(&read, &mut holders, registration, &campaign.facts.identities, hour);
+    }
+    let bytes = fold.seeded();
+    let mut decoder = Decoder::default();
+    let mut population = dataset::level::Population::default();
+    if let Some(bytes) = bytes {
+        let records = decoder.hour(last, &bytes).unwrap_or_else(|error| panic!("{instance}'s series does not decode: {error}"));
+        population.hour(last, &records);
+    }
+    AtLoad { state: fold.table(), series: population.state.into_iter().filter(|(key, held)| *key != RECORDED && *held != Held::Absent).collect() }
+}
+
 pub fn folded(campaign: &Campaign, registration: Registration, instance: &Instance) -> shapes::Hours {
     shapes::fold(campaign, registration, instance, &campaign.stretches, campaign.hours())
 }

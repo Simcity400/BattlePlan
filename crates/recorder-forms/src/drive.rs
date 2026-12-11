@@ -64,7 +64,8 @@ impl Folding {
     pub(crate) fn takes_up_load_hour(&self) -> bool {
         match self {
             Folding::Chain(fold) => fold.takes_up_load_hour(),
-            Folding::Stream(_) | Folding::Off => false,
+            Folding::Stream(stream) => stream.takes_up_load_hour(),
+            Folding::Off => false,
         }
     }
 
