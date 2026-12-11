@@ -85,6 +85,7 @@ A fold takes up the hour only when every total it sums starts empty at a load. A
 | `land.division-choices` | Kills count again from the damage rows the run reads at its first hour | No |
 | `wars.casualty-totals`, `wars.casualty-pairs`, `wars.casualty-breakdown` | The game's own cumulative war counters, read again | No |
 | `economy.trade-totals`, `economy.licence-totals`, `production.repairs` | Deliveries and rates read again each hour | No |
+| `politics.event-choices` | No total: a carried log whose open events the loaded game's first full read of its pending events decides ([0308](0308-event-identity-and-feed.md)) | No. Its rows born in the hour of the load are not on the main history, which leaves the parent at the hour before, so the run could not amend them |
 
 Where the mark stays, the bound says what it may miss and when. Each fold keeps the hours it could not count in its branch (`dataset::uncounted`) as runs of like hours, handed over with its state, with one of three causes:
 - a load whose run starts at its parent's last hour and was handed the parent's reading of that hour: anything done while the game sat paused there, before or after the load;

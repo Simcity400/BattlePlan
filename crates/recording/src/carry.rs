@@ -85,7 +85,7 @@ pub(crate) fn log_walk(ctx: &Ctx<'_>, placed: &Placed, info: &TableInfo) -> Resu
             let Some(join) = line.joins.iter().find(|join| join.child == run) else { break };
             let goes_on = match info.carry {
                 Carry::Local => false,
-                Carry::None => seeded(ctx, join, &info.title, AMENDED)?.is_some(),
+                Carry::None => seeded(ctx, join, dataset_of(&info.title), AMENDED)?.is_some(),
                 Carry::Union | Carry::Add | Carry::Continue | Carry::Concatenate => true,
             };
             if !goes_on {
