@@ -263,9 +263,7 @@
   "hiddenInk": "text-tertiary",
   "sideWidth": 132,
   "wideMin": 460,
-  "missingSwatchMark": "missing",
-  "artWidth": 20,
-  "artHeight": 14
+  "missingSwatchMark": "missing"
  },
  "missing": {
   "stubWidth": 10,
@@ -998,8 +996,6 @@
   "swatchGap": 7,
   "flagW": 20,
   "flagH": 13,
-  "artW": 40,
-  "artH": 20,
   "artGap": 6,
   "valueGap": 14,
   "shareWidth": 34,
