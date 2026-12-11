@@ -4827,8 +4827,7 @@ impl<S: Sink> FileWriter<S> {
                 let (col_count, live) = {
                     let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_end_hour"), engine_allocation::labels::Kind::Seal);
                     let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
-                    for col in table.dirty_cols.drain(..) {
-                        table.col_dirty[col] = false;
+                    for &col in &table.dirty_cols {
                         table.columns[col].apply(hour, keys, tight);
                     }
                     (table.columns.len(), table.live())
@@ -4838,8 +4837,10 @@ impl<S: Sink> FileWriter<S> {
                     let piece = {
                         let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_end_hour"), engine_allocation::labels::Kind::Seal);
                         let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
+                        let was_col_dirty = std::mem::take(&mut table.col_dirty[col]);
                         let column = &mut table.columns[col];
-                        let should = hour >= table.col_next_settle[col]
+                        let should = was_col_dirty
+                            || hour >= table.col_next_settle[col]
                             || (live_shrank && column.kind == ColumnKind::Number && column.open.as_ref().is_none_or(|o| o.applied != 0));
                         let piece = if should {
                             let p = column.settle(hour, live, keys);
@@ -4857,6 +4858,7 @@ impl<S: Sink> FileWriter<S> {
                     }
                 }
                 if let TableWriter::State(table) = &mut self.runs[at].tables[tidx] {
+                    table.dirty_cols.clear();
                     table.next_settle = next_settle;
                 }
             }

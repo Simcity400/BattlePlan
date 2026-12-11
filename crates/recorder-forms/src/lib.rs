@@ -1409,7 +1409,7 @@ impl Forms for RecordedForms {
 
         let run_job = |mut active: Vec<Recorded>,
                        mut lane: recording_format::TableLane,
-                       job_keys: &mut rebuild::SparseKeyCache|
+                       job_keys: &rebuild::SparseKeyCache|
          -> JobDone {
             let result = (|| -> io::Result<()> {
                 let regs: Vec<Registration> = active.iter().map(|ds| ds.registration).collect();
@@ -1556,35 +1556,99 @@ impl Forms for RecordedForms {
 
         let mut first_err: Option<io::Error> = None;
         let next_spill = SpillStore::new().ok().map(Arc::new);
-        let mut held_keys = rebuild::SparseKeyCache::default();
-        for (job_pos, job) in jobs.iter().enumerate() {
-            let lane = match target.checkout_lane(run, &job.tables, Arc::clone(&shared_lex)) {
-                Ok(lane) => lane,
-                Err(err) => {
+        let held_keys = rebuild::SparseKeyCache::default();
+        let allow_parallel = !job_priority::is_background_thread()
+            && std::thread::available_parallelism().map_or(1, usize::from) >= 2;
+        let mut job_pos = 0usize;
+        while job_pos < jobs.len() {
+            let pair = allow_parallel
+                && job_pos + 1 < jobs.len()
+                && jobs[job_pos].weight <= 2
+                && jobs[job_pos + 1].weight <= 2;
+            if pair {
+                let job_a = &jobs[job_pos];
+                let job_b = &jobs[job_pos + 1];
+                let lane_a = match target.checkout_lane(run, &job_a.tables, Arc::clone(&shared_lex)) {
+                    Ok(lane) => lane,
+                    Err(err) => {
+                        first_err = Some(err);
+                        break;
+                    }
+                };
+                let lane_b = match target.checkout_lane(run, &job_b.tables, Arc::clone(&shared_lex)) {
+                    Ok(lane) => lane,
+                    Err(err) => {
+                        let _ = target.checkin_lane(run, through, lane_a);
+                        first_err = Some(err);
+                        break;
+                    }
+                };
+                let active_a: Vec<Recorded> = job_a
+                    .indices
+                    .iter()
+                    .map(|&idx| slots[idx].take().expect("dataset slot"))
+                    .collect();
+                let active_b: Vec<Recorded> = job_b
+                    .indices
+                    .iter()
+                    .map(|&idx| slots[idx].take().expect("dataset slot"))
+                    .collect();
+                let ctx = job_priority::context();
+                let (mut done_a, mut done_b) = std::thread::scope(|s| {
+                    let h = s.spawn(|| job_priority::with_context(ctx, || run_job(active_b, lane_b, &held_keys)));
+                    let a = run_job(active_a, lane_a, &held_keys);
+                    let b = h.join().expect("fold_batch helper thread");
+                    (a, b)
+                });
+                freeze_active(&mut done_a.active, next_spill.as_ref());
+                freeze_active(&mut done_b.active, next_spill.as_ref());
+                for (&idx, ds) in job_a.indices.iter().zip(done_a.active) {
+                    slots[idx] = Some(ds);
+                }
+                for (&idx, ds) in job_b.indices.iter().zip(done_b.active) {
+                    slots[idx] = Some(ds);
+                }
+                let remaining = &jobs[job_pos + 2..];
+                held_keys.retain_tables(|t| remaining.iter().any(|later| later.raw_tables.contains(&t)));
+                let chk_a = target.checkin_lane(run, through, done_a.lane);
+                let chk_b = target.checkin_lane(run, through, done_b.lane);
+                self.facts.definitions.shed_caches(false);
+                if let Err(err) = done_a.result.and(chk_a).and(done_b.result).and(chk_b) {
                     first_err = Some(err);
                     break;
                 }
-            };
-            let active: Vec<Recorded> = job
-                .indices
-                .iter()
-                .map(|&idx| slots[idx].take().expect("dataset slot"))
-                .collect();
-            let mut done = run_job(active, lane, &mut held_keys);
-            freeze_active(&mut done.active, next_spill.as_ref());
-            for (&idx, ds) in job.indices.iter().zip(done.active) {
-                slots[idx] = Some(ds);
-            }
-            let remaining = &jobs[job_pos + 1..];
-            held_keys.retain_tables(|t| remaining.iter().any(|later| later.raw_tables.contains(&t)));
-            let chk_res = target.checkin_lane(run, through, done.lane);
-            self.facts.definitions.shed_caches(false);
-            if job.weight >= 3 {
-                engine_allocation::collect_now();
-            }
-            if let Err(err) = done.result.and(chk_res) {
-                first_err = Some(err);
-                break;
+                job_pos += 2;
+            } else {
+                let job = &jobs[job_pos];
+                let lane = match target.checkout_lane(run, &job.tables, Arc::clone(&shared_lex)) {
+                    Ok(lane) => lane,
+                    Err(err) => {
+                        first_err = Some(err);
+                        break;
+                    }
+                };
+                let active: Vec<Recorded> = job
+                    .indices
+                    .iter()
+                    .map(|&idx| slots[idx].take().expect("dataset slot"))
+                    .collect();
+                let mut done = run_job(active, lane, &held_keys);
+                freeze_active(&mut done.active, next_spill.as_ref());
+                for (&idx, ds) in job.indices.iter().zip(done.active) {
+                    slots[idx] = Some(ds);
+                }
+                let remaining = &jobs[job_pos + 1..];
+                held_keys.retain_tables(|t| remaining.iter().any(|later| later.raw_tables.contains(&t)));
+                let chk_res = target.checkin_lane(run, through, done.lane);
+                self.facts.definitions.shed_caches(false);
+                if job.weight >= 3 {
+                    engine_allocation::collect_now();
+                }
+                if let Err(err) = done.result.and(chk_res) {
+                    first_err = Some(err);
+                    break;
+                }
+                job_pos += 1;
             }
         }
 
@@ -1795,10 +1859,10 @@ fn batch_jobs(datasets: &[Recorded]) -> Vec<BatchJob> {
         }
         jobs.push(make_batch_job(datasets, group, 2));
     }
-    for chunk in medium.chunks(2) {
+    for chunk in medium.chunks(4) {
         jobs.push(make_batch_job(datasets, chunk.to_vec(), 2));
     }
-    for chunk in light.chunks(2) {
+    for chunk in light.chunks(8) {
         jobs.push(make_batch_job(datasets, chunk.to_vec(), 1));
     }
     jobs

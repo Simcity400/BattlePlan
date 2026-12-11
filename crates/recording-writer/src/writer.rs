@@ -27,11 +27,11 @@ impl Cadence {
 
 const TIGHT_MEMORY_ENTER_BYTES: usize = 200 << 20;
 const TIGHT_MEMORY_EXIT_BYTES: usize = 160 << 20;
-const TIGHT_CADENCE_HOURS: Hour = 480;
-const TIGHT_CADENCE_BYTES: u64 = 128 << 20;
-const TIGHT_TRIM_HOURS: Hour = 48;
-const TIGHT_TRIM_BYTES: u64 = 24 << 20;
-const DEFAULT_BATCH_HOURS: Hour = 480;
+const TIGHT_CADENCE_HOURS: Hour = 240;
+const TIGHT_CADENCE_BYTES: u64 = 64 << 20;
+const TIGHT_TRIM_HOURS: Hour = 24;
+const TIGHT_TRIM_BYTES: u64 = 12 << 20;
+const DEFAULT_BATCH_HOURS: Hour = 240;
 
 #[derive(Clone, Debug)]
 pub struct Settings {

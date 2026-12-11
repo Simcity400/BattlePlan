@@ -430,8 +430,6 @@ pub(crate) struct Driver {
     held: Option<(Listings, Vec<Option<Status>>)>,
     tick: u64,
     parallel: bool,
-    pool: Option<rayon::ThreadPool>,
-    pool_threads: usize,
     live_lanes: Vec<rayon::ThreadPool>,
 }
 
@@ -487,8 +485,6 @@ impl Driver {
             held: None,
             tick: 0,
             parallel: parallel && registrations.len() >= 16,
-            pool: None,
-            pool_threads: 0,
             live_lanes: Vec::new(),
         }
     }
@@ -506,7 +502,7 @@ impl Driver {
             for item in items.iter_mut() {
                 shed_one(item);
             }
-            if let Some(pool) = self.pool.as_ref() {
+            if let Some(pool) = fold_pool() {
                 pool.broadcast(|_| collect());
             }
             collect();
@@ -551,7 +547,7 @@ impl Driver {
             }
         }
         spawn_lanes(&self.live_lanes, 1, &run_lane);
-        if let Some(pool) = self.pool.as_ref() {
+        if let Some(pool) = fold_pool() {
             pool.broadcast(|_| collect());
         }
     }
@@ -569,21 +565,6 @@ impl Driver {
             }
         }
         !self.live_lanes.is_empty()
-    }
-
-    pub(crate) fn use_parallel(&mut self, first: bool) -> bool {
-        if !self.parallel || first || job_priority::is_background_thread() || self.maps.len() < 16 {
-            return false;
-        }
-        let desired = std::thread::available_parallelism().map_or(1, usize::from).min(4);
-        if desired <= 1 {
-            return false;
-        }
-        if self.pool_threads < desired {
-            self.pool = rayon::ThreadPoolBuilder::new().num_threads(desired).build().ok();
-            self.pool_threads = if self.pool.is_some() { desired } else { 0 };
-        }
-        self.pool.is_some()
     }
 
     pub(crate) fn begin_run(&mut self) {
@@ -728,7 +709,6 @@ impl Driver {
                 inputs.hour(store, rebuilt)?;
             }
         }
-        let _ = self.use_parallel(fresh);
         let inputs = self.inputs.as_ref().expect("inputs initialized");
         if let Some(map) = self.holder_tables {
             let at = resuming(Hour::stored(hour, fresh, inputs.inputs(), store, &map, &self.before).projecting_with_masks(&self.holder_fields, &self.holder_field_masks), resumed);

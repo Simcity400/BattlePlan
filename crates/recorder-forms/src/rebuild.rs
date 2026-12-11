@@ -687,16 +687,19 @@ impl KeyLookup {
 
 #[derive(Default)]
 pub(crate) struct SparseKeyCache {
-    blocks: HashMap<(RecordedTable, u32), Arc<Vec<u128>>>,
+    blocks: std::sync::Mutex<HashMap<(RecordedTable, u32), Arc<Vec<u128>>>>,
 }
 
 impl SparseKeyCache {
-    pub(crate) fn retain_tables(&mut self, keep: impl Fn(RecordedTable) -> bool) {
-        self.blocks.retain(|&(table, _), _| keep(table));
+    pub(crate) fn retain_tables(&self, keep: impl Fn(RecordedTable) -> bool) {
+        self.blocks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|&(table, _), _| keep(table));
     }
 
     fn resolve(
-        &mut self,
+        &self,
         src: &RecordingFile,
         tdir: &TableDir,
         table: RecordedTable,
@@ -718,8 +721,14 @@ impl SparseKeyCache {
         let mut resolved = Vec::with_capacity(needed.len());
         for idx in needed {
             let block = &tdir.key_blocks[idx];
-            let entry = match self.blocks.get(&(table, block.first)) {
-                Some(cached) => Arc::clone(cached),
+            let cached = self
+                .blocks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&(table, block.first))
+                .cloned();
+            let entry = match cached {
+                Some(cached) => cached,
                 None => {
                     let raw = src.section(&block.extent).map_err(io::Error::from)?;
                     let (first, keys) = recording_format::keys::decode_keys(&raw).map_err(io::Error::from)?;
@@ -730,8 +739,11 @@ impl SparseKeyCache {
                         ));
                     }
                     let arc = Arc::new(keys);
-                    self.blocks.insert((table, block.first), Arc::clone(&arc));
-                    arc
+                    let mut guard = self
+                        .blocks
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    Arc::clone(guard.entry((table, block.first)).or_insert(arc))
                 }
             };
             resolved.push((block.first, entry));
@@ -977,7 +989,7 @@ impl TableStream {
         from: Hour,
         through: Hour,
         need_prev: bool,
-        keys_cache: &mut SparseKeyCache,
+        keys_cache: &SparseKeyCache,
     ) -> io::Result<(Option<TableChunk>, TableChunk)> {
         match self {
             TableStream::Missing => Ok((need_prev.then_some(TableChunk::Missing), TableChunk::Missing)),
@@ -2099,7 +2111,7 @@ pub(crate) fn extract_batch_with_prev(
     run_first: Hour,
     from: Hour,
     through: Hour,
-    keys_cache: &mut SparseKeyCache,
+    keys_cache: &SparseKeyCache,
     lex: &Lexicon,
     bs: &mut BatchStore,
 ) -> io::Result<Vec<TableChunk>> {
