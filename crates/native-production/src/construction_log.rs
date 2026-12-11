@@ -15,10 +15,10 @@ use widget_data::{Text, TextValue, Value};
 
 pub static LOG: Descriptor = Descriptor {
     name: "production.construction-log",
-    version: 2,
+    version: 3,
     title: "Construction log",
     shape: Shape::Log,
-    key: "One occurrence for every construction project (a building or railway line in a construction queue, or one seen only through its output) the recording saw in a stretch, born at the hour it was first seen in the stretch and amended as it changes",
+    key: "One occurrence for every construction project (a building or railway line in a construction queue, or one seen only through its output) the recording saw in a stretch, born at the hour it was first seen and amended as it changes, across a load too, by the game's construction line",
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour the project was created, else the hour the recording first read it").label("Date"),
         ColumnSpec::new("building", CellKind::Text, "The building the project builds or repairs, from the recording's own building definitions and localisation").label("Building"),
@@ -32,7 +32,7 @@ pub static LOG: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour whose ConstructionProjects is not complete, or whose holders are not known, is dark: the log places it as a gap and the count becomes a lower bound; a project that left the record while construction was not recorded keeps its figures and its status becomes not recorded. A project open when a stretch begins is logged again in that stretch. A building, state or owner the recording does not name is not recorded with its reason; levels and factories the recording does not hold are not recorded",
+    missing: "An hour whose ConstructionProjects is not complete, or whose holders are not known, is dark: the log places it as a gap and the count becomes a lower bound; a project that left the record while construction was not recorded keeps its figures and its status becomes not recorded. A project open when a session joins the one before it goes on in its own occurrence when the joining session reads the same construction line, whose id the game keeps across a save, and ends with its status not recorded when the joining session does not; a project open across hours no session recorded is logged again after them. A building, state or owner the recording does not name is not recorded with its reason; levels and factories the recording does not hold are not recorded",
 };
 
 pub const DATE: usize = 0;
@@ -95,7 +95,7 @@ const INPUTS: [Input; 4] = [
     Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
 ];
 
-pub static DATASET: StreamDataset = StreamDataset { descriptor: &LOG, inputs: &INPUTS, kind: Kind::Log, seed: Seed::RunStart, open };
+pub static DATASET: StreamDataset = StreamDataset { descriptor: &LOG, inputs: &INPUTS, kind: Kind::Log, seed: Seed::BranchStart, open };
 
 fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
     Box::new(ConstructionLog::new(facts))
@@ -361,7 +361,8 @@ impl Stream for ConstructionLog {
         self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
-            self.reset();
+            self.holding = Holding::default();
+            self.stale = true;
         }
         self.holding.update(&at.input(0), &at.input(1));
         let rows = at.input(PROJECTS);

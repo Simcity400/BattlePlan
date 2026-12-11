@@ -214,6 +214,42 @@ fn the_construction_log_logs_each_project_once_and_amends_its_levels_factories_a
     assert_eq!((by(0), by(1), by(2)), (1, 1, 0), "the filter is the owner's slot");
 }
 
+#[test]
+fn a_project_open_at_a_load_goes_on_in_its_own_occurrence_when_the_loaded_game_keeps_its_line() {
+    let recording = dataset::testing::recording_runs(&[(0, 6), (6, 6)], |s, run, ordinal| {
+        let h = i32::try_from(ordinal).unwrap() + if run == 0 { 0 } else { 6 };
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..Default::default() }, CountryAppearanceRow { country: MNN, ..Default::default() }]);
+        let literal = |token: u32, text: &str| LexicalTokenRow { token, literal: text.as_bytes().to_vec() };
+        snapshot(s, TableId::LexicalTokens, &[literal(11, "zq_plant"), literal(12, "zq_track")]);
+        let works = P { line: PLANT, kind: P::BUILDING, country: KRR, building_type: Some(11), target_state: Some(5), created_hour: Some(1), first_read: 1, factories: Recorded::Value(5), remaining: Recorded::Value(3), repair_levels: Recorded::Value(0), ..Default::default() };
+        let rows: Vec<P> = match h {
+            0 => Vec::new(),
+            1..=5 => [Some(works.clone()), rail(h)].into_iter().flatten().collect(),
+            6..=7 => vec![P { first_read: 6, ..works.clone() }],
+            _ => vec![P { first_read: 6, built: 1, remaining: Recorded::Value(2), ..works.clone() }],
+        };
+        snapshot(s, TableId::ConstructionProjects, &rows);
+    });
+    let campaign = Campaign {
+        recording,
+        stretches: vec![(0, 0, 5), (1, 6, 11)],
+        span: Span::new(0, 11).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Places))), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    };
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
+    let page = baked.page(9, all());
+    assert_eq!(page.total, 2, "the factory the loaded game still builds under the same line is not logged again: {:?}", page.rows.iter().map(|r| (r.occurrence.born, r.occurrence.id)).collect::<Vec<_>>());
+    let works = row(&page, PLANT);
+    assert_eq!(page.rows.iter().find(|r| r.occurrence.id == PLANT).unwrap().occurrence.born, 1, "it keeps the hour it was first seen");
+    assert_eq!(said(&works[log::LEVELS]), Some("1 / 3 levels"), "and is amended by the session that loaded the game");
+    let track = row(&page, RAIL);
+    assert!(why(&track[log::STATUS]).is_some_and(|w| w.contains("not recorded")), "the railway the loaded game no longer holds ended while construction was not recorded: {:?}", track[log::STATUS]);
+}
+
 fn labels(campaign: &Campaign, hour: i32) -> State {
     let countries = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
     dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
