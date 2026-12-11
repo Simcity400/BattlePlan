@@ -153,7 +153,7 @@ pub fn page_scale(app: &App, job: &Job) -> Option<f32> {
         return None;
     }
     let placements = app.pages().placements_of(page)?;
-    let arrangement = app_state::layout::arranged(placements, job.config.width, app_base::export_meta::grid());
+    let arrangement = app_state::layout::arranged(placements, job.config.width, app_base::export_meta::grid(), |placement| app.pages().catalogue().least_rows(&placement.view));
     (arrangement.height > job.config.height as f32).then(|| job.config.height as f32 / arrangement.height)
 }
 

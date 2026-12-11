@@ -1498,6 +1498,12 @@ impl HeadRow<'_, '_> {
         }
     }
 
+    fn drawn(&self, head: Option<Head>, label: &str, swatch: bool, short: bool) -> f32 {
+        let (cx, st) = (self.cx, &self.cx.styles.bars);
+        let fixed = self.arrow(head).map_or(0.0, |_| cx.styles.table.sort_arrow_width) + if swatch { self.swatch(short) + st.swatch_gap } else { 0.0 };
+        fixed + cx.text.width(label, &cx.ty(st.head_font))
+    }
+
     #[expect(clippy::too_many_arguments, reason = "one head places its label, swatch and sort arrow inside its own span")]
     fn place(&mut self, head: Option<Head>, label: Option<&str>, name: &str, span: (f32, f32), end: bool, swatch: Option<(Paint, bool)>, swatch_first: bool) {
         let cx = self.cx;
@@ -1540,13 +1546,21 @@ fn heads(model: &BarsModel, cols: &Cols, state: &BarsState, rect: Rect, g: &Geo,
     match spec.form {
         Form::Paired => {
             let name = spec.name_header.as_deref().unwrap_or_default();
-            row.place(Some(Head::Name), (!g.short && !name.is_empty()).then_some(name), name, (g.name_x, g.name_x + g.name_w), false, None, false);
+            let named = !g.short && !name.is_empty();
             let left = spec.left_header.as_deref().unwrap_or_default();
             let right = spec.right_header.as_deref().unwrap_or_default();
             let (left_word, right_word) = apart(left, right);
             let lv = g.plot_left - g.gap - g.gutter_left;
-            let (left_span, right_span) = ((lv, g.centre - g.gap), (g.centre + g.gap, g.pair_x + g.gutter_right));
-            let (left_said, left_swatch) = row.fitting(Some(Head::Left), &[left, &left_word], left_span, g.short);
+            let (mut left_span, right_span) = ((lv, g.centre - g.gap), (g.centre + g.gap, g.pair_x + g.gutter_right));
+            let (mut left_said, mut left_swatch) = row.fitting(Some(Head::Left), &[left, &left_word], left_span, g.short);
+            if left_said.is_none() && !named {
+                let (said, swatch) = row.fitting(Some(Head::Left), &[left, &left_word], (g.name_x, left_span.1), g.short);
+                if let Some(label) = said {
+                    left_span.0 = left_span.0.min(left_span.1 - row.drawn(Some(Head::Left), label, swatch, g.short)).floor();
+                    (left_said, left_swatch) = (said, swatch);
+                }
+            }
+            row.place(Some(Head::Name), named.then_some(name), name, (g.name_x, (g.name_x + g.name_w).min(left_span.0).max(g.name_x)), false, None, false);
             let (right_said, right_swatch) = row.fitting(Some(Head::Right), &[right, &right_word], right_span, g.short);
             row.place(Some(Head::Left), left_said, left, left_span, true, left_swatch.then_some((SWATCH_LEFT, g.short)), true);
             row.place(Some(Head::Right), right_said, right, right_span, false, right_swatch.then_some((SWATCH_RIGHT, g.short)), false);
@@ -1556,14 +1570,22 @@ fn heads(model: &BarsModel, cols: &Cols, state: &BarsState, rect: Rect, g: &Geo,
         }
         Form::Net => {
             let name = spec.name_header.as_deref().unwrap_or_default();
-            row.place(None, (!name.is_empty()).then_some(name), name, (g.name_x - g.media_w - if g.media_w > 0.0 { cx.styles.bars.flag_gap } else { 0.0 }, g.name_x + g.name_w), false, None, false);
+            let name_x0 = g.name_x - g.media_w - if g.media_w > 0.0 { cx.styles.bars.flag_gap } else { 0.0 };
+            row.place(None, (!name.is_empty()).then_some(name), name, (name_x0, g.name_x + g.name_w), false, None, false);
+            let net = label(cols.value);
             if let Some((full, short)) = &spec.bar_header {
-                let said = if g.short { short } else { full };
-                let shaped = cx.shape(said, cx.styles.bars.head_font, Some((g.plot_right - g.plot_left).max(0.0)));
-                let x = (f32::midpoint(g.plot_left, g.plot_right) - f32::midpoint(shaped.width, 0.0)).round();
-                row.out.push(HeadPlace { head: None, text: Some(shaped), x, swatch: None, arrow: None, ink: row.ink(None), rect: Rect::new(g.plot_left, rect.y0, g.plot_right, rect.y1), name: full.to_string(), whole: said == full });
+                let style = cx.ty(cx.styles.bars.head_font);
+                let gap = cx.styles.bars.name_gap;
+                let after = row.out.last().and_then(|h| h.text.as_ref().map(|t| h.x + t.width + gap)).unwrap_or(g.plot_left);
+                let before = net.as_deref().map_or(g.plot_right, |n| g.readout_x + g.readout_w - cx.text.width(n, &style) - gap);
+                let (from, to) = (after.min(g.plot_left), before.max(g.plot_right));
+                let tried: &[&str] = if g.short { &[short] } else { &[full, short] };
+                let said = tried.iter().copied().find(|s| cx.text.width(s, &style) <= to - from);
+                let shaped = said.map_or_else(|| cx.shape("", cx.styles.bars.head_font, Some(0.0)), |s| cx.shape(s, cx.styles.bars.head_font, None));
+                let x = (f32::midpoint(g.plot_left, g.plot_right) - f32::midpoint(shaped.width, 0.0)).clamp(from, (to - shaped.width).max(from)).round();
+                row.out.push(HeadPlace { head: None, text: Some(shaped), x, swatch: None, arrow: None, ink: row.ink(None), rect: Rect::new(g.plot_left, rect.y0, g.plot_right, rect.y1), name: full.to_string(), whole: said == Some(&**full) });
             }
-            if let Some(net) = label(cols.value) {
+            if let Some(net) = net {
                 row.place(None, Some(&net), &net, (g.readout_x, g.readout_x + g.readout_w), true, None, false);
             }
             if g.show_pair {

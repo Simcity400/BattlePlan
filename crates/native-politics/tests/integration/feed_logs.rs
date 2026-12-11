@@ -700,6 +700,7 @@ fn omens(hour: u32) -> Vec<FeedEventRow> {
             FeedEventRow { window: verdict(replay_data::event_feed_rows::WindowVerdict::AiControlled), instance: Some(90), ..edge(1, h, feed_logs::SCRIPT_EVENT, MNN, MNN, "synth_event_omen") },
             FeedEventRow { window: verdict(replay_data::event_feed_rows::WindowVerdict::Requested), instance: Some(91), ..edge(2, h, feed_logs::SCRIPT_EVENT, KRR, KRR, "synth_event_omen") },
             FeedEventRow { window: Recorded::NotRecorded, instance: Some(92), ..edge(3, h, feed_logs::SCRIPT_EVENT, KRR, KRR, "synth_event_omen") },
+            FeedEventRow { window: verdict(replay_data::event_feed_rows::WindowVerdict::ExistingInstance), instance: Some(93), ..edge(4, h, feed_logs::SCRIPT_EVENT, KRR, KRR, "synth_event_omen") },
         ],
         2 => vec![FeedEventRow {
             generation: FeedEventRow::DERIVED,
@@ -740,6 +741,7 @@ fn a_description_the_game_picks_by_triggers_is_the_shown_window_or_was_never_wri
     assert!(matches!(&ai, Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == feed_logs::NOT_WRITTEN), "a country the game runs never had this text written: {ai:?}");
     assert_eq!(words(&described(1)).as_deref(), Some("The omen is read aloud in the Korran court."), "the player's window shows the text the game picked");
     assert!(matches!(described(2), Cell::Text(TextValue::NotRecorded(_))), "without the firing's window decision the text stays not recorded");
+    assert!(!matches!(described(3), Cell::Text(TextValue::NotApplicable(_))), "a firing whose window the player already has is not a text the game never wrote");
     let model = table(&CHOICES_VIEW, choices_table, &page, labels(&campaign, 3), None);
     let row = (0..model.rows().len()).find(|&row| widget_models::table::exact_text(&model, row, model.column("description").unwrap()) == feed_logs::NOT_WRITTEN_WORD);
     assert!(row.is_some(), "the table says the column's word for a description never written");

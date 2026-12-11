@@ -147,6 +147,16 @@ fn picks_four_or_five_value_ticks_at_default_size_and_labels_dates_from_the_firs
     let small = draw(&kit, &m, None, &ChartState::default(), 476.0, 186.0);
     assert_eq!(y_ticks(&small.layout), vec![0.0, 100.0, 200.0]);
     assert!(small.layout.axis.lo < 0.0, "room below zero for a negative reading");
+    let line = kit.cx().ty(kit.styles.time_chart.tick_font).line_height;
+    for h in (60..=220).step_by(10).map(|h| h as f32) {
+        let l = draw(&kit, &m, None, &ChartState::default(), 272.0, h).layout;
+        let span = (l.axis.hi - l.axis.lo) as f32;
+        let ys: Vec<f32> = l.y_ticks.iter().map(|(d, _)| (l.scale.y(d.to_f64() as f32) - l.axis.lo as f32) / span * l.plot.height()).collect();
+        assert!(!ys.is_empty(), "at {h} px tall the axis keeps a labelled tick");
+        for pair in ys.windows(2) {
+            assert!((pair[1] - pair[0]).abs() >= line, "at {h} px tall two tick labels print over each other: {:?} in a plot {} tall", y_ticks(&l), l.plot.height());
+        }
+    }
 }
 
 #[test]

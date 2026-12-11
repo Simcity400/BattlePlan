@@ -191,6 +191,20 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
             rank_cues(out, base.child("cues"), keys, mark, cx);
         }
     }
+    if l.stacked {
+        let titled = l.titled();
+        for p in l.panes.iter().filter(|p| p.title.is_some()) {
+            let top = p.geo.lead - titled;
+            if top + titled < l.scroll || top > l.scroll + l.whole {
+                continue;
+            }
+            let key = Key::of(("table", "pane-title-line", p.index));
+            let slot = out.moving(Moving { key, x: 0.0, y: top, offset, glide: true, axis: None, opacity: 1.0 });
+            out.b.set_slot(slot);
+            out.b.set_clip(clip);
+            out.group(key.child("group"), l.chrome, |out| pane_title(model, p, (0.0, titled), None, cx, out));
+        }
+    }
     out.b.set_clip(clip);
     for (p, &slot) in l.placed.iter().zip(&slots).filter(|(p, _)| !p.ghost) {
         let base = Key::of(("table", "line", &p.id));
@@ -218,7 +232,6 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
 
 fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
     let st = &cx.styles.table;
-    let spec = model.spec();
     if let Some((r, text, name)) = &l.notice {
         let key = Key::of(("table", "notice"));
         let band = Rect::new(r.x0 + st.row_margin_x, r.y0 + cx.hairline(), r.x1 - st.row_margin_x, r.y1 - cx.hairline());
@@ -227,22 +240,11 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
         out.b.node_in(Node::new(key, Role::Status, *r).name(name.clone()), table_key());
     }
 
-    let title_top = crate::layout::titles_top(l) - if l.panes.iter().any(|p| p.title.is_some()) { st.pane_title_height } else { 0.0 };
-    for p in &l.panes {
-        if let Some((text, flag, ink)) = &p.title {
-            let row = (title_top, st.pane_title_height);
-            let mut x = p.x;
-            if let Some(f) = flag {
-                let r = Rect::from_size(x, (title_top + f32::midpoint(row.1, -st.flag_h)).round(), st.flag_w, st.flag_h);
-                art(out, Key::of(("table", "pane-flag", p.index)), r, f, cx.radius(RadiusRole::Mark), cx);
-                x += st.flag_w + st.flag_gap;
-            }
-            let key = Key::of(("table", "pane-title", p.index));
-            out.b.text(key, Point::new(x.round(), baseline(row.0, row.1, text)), text, *ink);
-            let name: String = spec.panes.get(p.index).map_or_else(String::new, |pane| crate::cells::name_of(&pane.title).spoken);
-            let beside = l.more.as_ref().filter(|m| p.index + 1 == l.panes.len() && m.rect.y1 <= row.0 + row.1);
-            let x1 = beside.map_or(p.x + p.width, |m| m.rect.x0);
-            out.b.node_in(Node::new(key, Role::Label, Rect::new(p.x, row.0, x1, row.0 + row.1)).name(name), table_key());
+    if !l.stacked {
+        let title_top = crate::layout::titles_top(l) - if l.panes.iter().any(|p| p.title.is_some()) { st.pane_title_height } else { 0.0 };
+        for p in &l.panes {
+            let beside = l.more.as_ref().filter(|m| p.index + 1 == l.panes.len() && m.rect.y1 <= title_top + st.pane_title_height);
+            pane_title(model, p, (title_top, st.pane_title_height), beside.map(|m| m.rect.x0), cx, out);
         }
     }
 
@@ -319,6 +321,22 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
         }
     }
 
+}
+
+fn pane_title(model: &TableModel, p: &crate::layout::PaneGeo, row: (f32, f32), end: Option<f32>, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
+    let st = &cx.styles.table;
+    let Some((text, flag, ink)) = &p.title else { return };
+    let mut x = p.x;
+    if let Some(f) = flag {
+        let r = Rect::from_size(x, (row.0 + f32::midpoint(row.1, -st.flag_h)).round(), st.flag_w, st.flag_h);
+        art(out, Key::of(("table", "pane-flag", p.index)), r, f, cx.radius(RadiusRole::Mark), cx);
+        x += st.flag_w + st.flag_gap;
+    }
+    let key = Key::of(("table", "pane-title", p.index));
+    out.b.text(key, Point::new(x.round(), baseline(row.0, row.1, text)), text, *ink);
+    let name: String = model.spec().panes.get(p.index).map_or_else(String::new, |pane| crate::cells::name_of(&pane.title).spoken);
+    let x1 = end.unwrap_or(p.x + p.width);
+    out.b.node_in(Node::new(key, Role::Label, Rect::new(p.x, row.0, x1, row.0 + row.1)).name(name), table_key());
 }
 
 fn shown_part(rect: Rect, clip: Rect) -> Rect {

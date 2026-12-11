@@ -541,6 +541,7 @@ pub struct TableLayout {
     pub more: Option<More>,
     pub kept: Vec<Option<(usize, usize, f32)>>,
     pub natural: Natural,
+    pub stacked: bool,
 }
 
 impl Placed {
@@ -555,6 +556,10 @@ impl Placed {
 }
 
 impl TableLayout {
+    pub fn titled(&self) -> f32 {
+        if self.stacked { self.panes.first().map_or(0.0, |p| p.geo.lead) } else { 0.0 }
+    }
+
     pub fn placed(&self, key: &RowKey) -> Option<&Placed> {
         self.placed.iter().find(|p| &p.key == key)
     }
@@ -651,15 +656,48 @@ impl Rows<TableTarget> for TableRows<'_> {
     }
 
     fn band(&self, y: f32) -> (f32, f32) {
-        ruler_band(&self.layout.panes, self.layout.extent, y)
+        ruler_band(&self.layout.panes, self.layout.titled(), self.layout.extent, y)
     }
 }
 
-fn ruler_band(panes: &[PaneGeo], extent: f32, y: f32) -> (f32, f32) {
+fn ruler_band(panes: &[PaneGeo], titled: f32, extent: f32, y: f32) -> (f32, f32) {
+    if titled > 0.0 && extent > 0.0 {
+        let y = y.clamp(0.0, extent);
+        if let Some(p) = panes.iter().find(|p| y < p.geo.extent()).or(panes.last()) {
+            let title = p.geo.lead - titled;
+            return if y < p.geo.lead { (title, titled) } else { p.geo.band(y, extent) };
+        }
+    }
     match panes.iter().max_by(|a, b| a.geo.extent().total_cmp(&b.geo.extent())) {
         Some(p) if extent > 0.0 => p.geo.band(y.clamp(0.0, extent), extent),
         _ => (0.0, extent.max(0.0)),
     }
+}
+
+fn stack(panes: &mut [PaneGeo], titled: f32) {
+    if titled <= 0.0 {
+        return;
+    }
+    let mut top = 0.0;
+    for p in panes {
+        p.geo.lead = top + titled;
+        top = p.geo.extent();
+    }
+}
+
+fn heads_whole(model: &TableModel, fit: &Fit, sorted: Option<usize>, cx: &Ctx<'_>) -> bool {
+    let st = &cx.styles.table;
+    let font = cx.ty(st.head_font);
+    let headed = |c: &Col| !matches!(model.look(c.column).kind, Kind::Icons | Kind::Mark | Kind::Action) && (c.names || model.look(c.column).kind != Kind::Who);
+    fit.content <= fit.room
+        && fit.cols.iter().filter(|c| headed(c)).all(|c| {
+            let (x0, x1) = c.inner(st.cell_pad_x);
+            let arrow = if sorted == Some(c.column) { st.sort_arrow_width } else { 0.0 };
+            let room = (x1 - x0 - arrow).max(0.0);
+            let label = fit::head_label(model, c.column, room, cx);
+            let unit = head_unit(&model.columns()[c.column].label, model.look(c.column).unit.as_deref()).map_or(0.0, |u| cx.text.width(u, &cx.ty(TypeRole::Label)));
+            cx.text.width(label, &font).max(unit) <= room
+        })
 }
 
 pub fn row_height(model: &TableModel, choices: &Choices, st: &TableStyle) -> f32 {
@@ -871,10 +909,40 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let sorted = sort.map(|(c, _)| usize::from(c));
     let pane_count = spec.panes.len().max(1);
     let gutter = if pane_count > 1 { st.pane_gutter } else { 0.0 };
-    let pane_w = ((body.width() - gutter * (pane_count - 1) as f32) / pane_count as f32).floor().max(1.0);
-    let pane_w = if feed.is_some() { pane_w.min(cx.styles.card.row_max_width) } else { pane_w };
+    let side_w = ((body.width() - gutter * (pane_count - 1) as f32) / pane_count as f32).floor().max(1.0);
+    let side_w = if feed.is_some() { side_w.min(cx.styles.card.row_max_width) } else { side_w };
     let same_model = before.as_ref().is_some_and(|b| std::ptr::eq(b.model, model));
     let top_n = state.top.or(spec.top);
+    let kept_panes: Vec<(std::ops::Range<usize>, order::Retained)> = (0..pane_count)
+        .map(|p| {
+            let range = order.panes.get(p).map_or(0..0, |r| r.start as usize..r.end as usize);
+            let retained = order::retained(model, &order, range.clone(), top_n);
+            (range, retained)
+        })
+        .collect();
+    let measured: Vec<usize> = kept_panes
+        .iter()
+        .flat_map(|(range, r)| -> Box<dyn Iterator<Item = usize> + '_> {
+            match &r.pick {
+                Some(pick) => Box::new(pick.iter().map(|&l| l as usize)),
+                None => Box::new(range.clone()),
+            }
+        })
+        .filter_map(|line| order.lines.get(line).filter(|l| l.is_row()).map(|l| l.row as usize))
+        .collect();
+    let fit_reused = same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.measured == measured);
+    let mut side_fit = None;
+    let stacked = match old.as_ref() {
+        Some(o) if fit_reused => o.stacked,
+        _ if pane_count > 1 && feed.is_none() && spec.head && spec.narrow == crate::model::NarrowMode::Hide => {
+            let beside = fit::fit(model, (side_w, (0.0, 0.0)), sorted, &measured, &state.choices, cx);
+            let whole = heads_whole(model, &beside, sorted, cx);
+            side_fit = whole.then_some(beside);
+            !whole
+        }
+        _ => false,
+    };
+    let (pane_w, gutter) = if stacked { (body.width().floor().max(1.0), 0.0) } else { (side_w, gutter) };
 
     let noticed = notice(model, &order);
     widget_core::states::withhold(&spec.warnings, Some(model.hour));
@@ -885,7 +953,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         let room = (body.width() - st.row_margin_x - st.row_margin_x - st.cell_pad_x - st.cell_pad_x).max(0.0);
         (r, cx.fit_whole(&words, st.missing_font, room), words)
     });
-    let title_row = (!spec.panes.is_empty()).then(|| {
+    let title_row = (!spec.panes.is_empty() && !stacked).then(|| {
         let r = Rect::new(body.x0, y, body.x1, y + st.pane_title_height);
         y += st.pane_title_height;
         r
@@ -908,23 +976,24 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let base = widget_core::list::whole(row_height(model, &state.choices, st));
     let heights = crate::feed::heights(model, &order, pane_w, state.choices.density(model), cx);
     let mut panes = Vec::with_capacity(pane_count);
-    for p in 0..pane_count {
-        let range = order.panes.get(p).map_or(0..0, |r| r.start as usize..r.end as usize);
-        let order::Retained { pick, ghost, nothing } = order::retained(model, &order, range.clone(), top_n);
+    for (p, (range, order::Retained { pick, ghost, nothing })) in kept_panes.into_iter().enumerate() {
         let geo = geometry(model, &order, range.clone(), pick.as_deref(), st, (base, 0.0), &heights);
-        let x = body.x0 + p as f32 * (pane_w + gutter);
+        let x = if stacked { body.x0 } else { body.x0 + p as f32 * (pane_w + gutter) };
         panes.push(PaneGeo { index: p, x, width: pane_w, lines: range, pick, geo, ghost, nothing, title: None });
     }
+    let titled = if stacked { st.pane_title_height } else { 0.0 };
+    stack(&mut panes, titled);
     let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
     let tall = rows_top - body.y0 + extent;
     let frame = &cx.styles.frame;
-    let trim = if feed.is_some() { 0.0 } else { widget_core::Track::new(extent, viewport, |y| ruler_band(&panes, extent, y)).tighten(0.0, frame.row_tighten) };
-    let lines = panes.iter().map(|p| p.geo.count).max().unwrap_or(0);
+    let trim = if feed.is_some() { 0.0 } else { widget_core::Track::new(extent, viewport, |y| ruler_band(&panes, titled, extent, y)).tighten(0.0, frame.row_tighten) };
+    let lines = if stacked { panes.iter().map(|p| p.geo.count).sum() } else { panes.iter().map(|p| p.geo.count).max().unwrap_or(0) };
     let trim = if trim > 0.0 || feed.is_some() || spec.paged.is_some() { trim } else { -widget_core::natural::Rules::of(frame).grow(base, extent, lines, viewport) };
     if trim != 0.0 {
         for p in &mut panes {
             p.geo = geometry(model, &order, p.lines.clone(), p.pick.as_deref(), st, (base, trim), &heights);
         }
+        stack(&mut panes, titled);
     }
     let base = base - trim;
     let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
@@ -934,7 +1003,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         panes.iter().find_map(|p| p.local(line).map(|i| p.geo.top(i))).map(|top| at + (top - a.top))
     });
     let (scroll, whole) = {
-        let track = widget_core::Track::new(extent, viewport, |y| ruler_band(&panes, extent, y));
+        let track = widget_core::Track::new(extent, viewport, |y| ruler_band(&panes, titled, extent, y));
         let scroll = track.clamp(held.unwrap_or(at));
         (scroll, if feed.is_some() { viewport } else { track.window(scroll) })
     };
@@ -952,10 +1021,9 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
             covered.filter(|&(at, _)| focused != Some(p.line(at))).map(|(at, top)| (at, f, top))
         })
         .collect();
-    let measured: Vec<usize> = panes.iter().flat_map(|p| (0..p.geo.count).map(|i| p.line(i))).filter_map(|line| order.lines.get(line).filter(|l| l.is_row()).map(|l| l.row as usize)).collect();
-    let fit_reused = same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.measured == measured);
-    let fit = match old.as_mut() {
-        Some(o) if fit_reused => std::mem::take(&mut o.fit),
+    let fit = match (old.as_mut(), side_fit) {
+        (Some(o), _) if fit_reused => std::mem::take(&mut o.fit),
+        (_, Some(beside)) => beside,
         _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &measured, &state.choices, cx),
     };
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
@@ -989,7 +1057,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
             let last = panes.len().saturating_sub(1);
             let mut terse = fit.terse;
             for p in &mut panes {
-                let beside = |terse: bool| pane_title(model, p.index, pane_w - if chip_row.is_some() && p.index == last { chip_room(hidden, terse, cx) } else { 0.0 }, cx);
+                let beside = |terse: bool| pane_title(model, p.index, pane_w - if chip_row.is_some() && title_row.is_some() && p.index == last { chip_room(hidden, terse, cx) } else { 0.0 }, cx);
                 p.title = beside(false);
                 if chip_row.is_some() && title_row.is_some() && p.index == last {
                     let shorter = beside(true);
@@ -1002,7 +1070,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
             }
             let mut heads = Vec::new();
             if let Some(h) = head {
-                for p in &panes {
+                for p in panes.iter().take(if stacked { 1 } else { panes.len() }) {
                     for c in &fit.cols {
                         heads.push(head_cell(model, c, p.x, h, sort, scroll_x, cx));
                     }
@@ -1148,6 +1216,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         more,
         kept,
         natural,
+        stacked,
     }
 }
 

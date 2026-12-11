@@ -1065,12 +1065,13 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
     }
     let tick_format = if spec.form == Form::Share { widget_core::Format::Share } else { spec.format.clone() };
-    let ticks_kept = prior.as_ref().is_some_and(|p| p.extends && p.layout.y_ticks.iter().map(|t| t.0).eq(axis.ticks.iter().copied()));
+    let shown_ticks = apart(&axis.ticks, |v| scale.y(v), (axis.lo, axis.hi), bottom.max(top + 1.0) - top, cx.ty(st.tick_font).line_height);
+    let ticks_kept = prior.as_ref().is_some_and(|p| p.extends && p.layout.y_ticks.iter().map(|t| t.0).eq(shown_ticks.iter().copied()));
     let y_ticks: Vec<(Decimal, ShapedText)> = match prior.as_mut().filter(|_| ticks_kept) {
         Some(p) => std::mem::take(&mut p.layout.y_ticks),
         None => {
-            let labels = tick_labels(&axis.ticks, &tick_format);
-            axis.ticks.iter().zip(labels).map(|(d, label)| (*d, cx.shape(&label, st.tick_font, None))).collect()
+            let labels = tick_labels(&shown_ticks, &tick_format);
+            shown_ticks.iter().zip(labels).map(|(d, label)| (*d, cx.shape(&label, st.tick_font, None))).collect()
         }
     };
     let widest = y_ticks.iter().map(|(_, t)| t.width).fold(0.0f32, f32::max);
@@ -1614,4 +1615,19 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
     let chip = Some(date_chip(hour, px, l, prior, cx));
     let held = HoverPlace::held(model, state, hour);
     Some(HoverPlace { hour, at, px, nearest, dots, chip, exact, held })
+}
+
+fn apart(ticks: &[Decimal], at: impl Fn(f32) -> f32, (lo, hi): (f64, f64), height: f32, line: f32) -> Vec<Decimal> {
+    let span = (hi - lo) as f32;
+    if span <= 0.0 {
+        return ticks.to_vec();
+    }
+    let y = |d: &Decimal| (at(d.to_f64() as f32) - lo as f32) / span * height;
+    let mut kept: Vec<Decimal> = Vec::with_capacity(ticks.len());
+    for d in ticks {
+        if kept.last().is_none_or(|last| (y(d) - y(last)).abs() >= line) {
+            kept.push(*d);
+        }
+    }
+    kept
 }

@@ -1017,10 +1017,15 @@ pub fn drawn(placements: &[Placement], width: u32, metrics: GridMetrics) -> Arra
     laid(placements.iter().map(|placement| (placement.id, placement.cell)).collect(), false, Room::new(width as f32, metrics))
 }
 
-pub fn arranged(placements: &[Placement], width: u32, metrics: GridMetrics) -> Arrangement {
+pub fn arranged(placements: &[Placement], width: u32, metrics: GridMetrics, least: impl Fn(&Placement) -> u16) -> Arrangement {
     let page = Room::new(width as f32, metrics);
+    let tall = |placement: &Placement| placement.cell.h.max(least(placement));
     if placements.iter().all(|placement| page.holds(placement.cell.w)) {
-        return drawn(placements, width, metrics);
+        if placements.iter().all(|placement| placement.cell.h >= tall(placement)) {
+            return drawn(placements, width, metrics);
+        }
+        let lifted = placements.iter().map(|placement| Placement { cell: Cell { h: tall(placement), ..placement.cell }, ..placement.clone() }).collect();
+        return laid(pushed(lifted).into_iter().map(|placement| (placement.id, placement.cell)).collect(), true, page);
     }
     let across = page.across();
     let mut order: Vec<&Placement> = placements.iter().collect();
@@ -1033,7 +1038,8 @@ pub fn arranged(placements: &[Placement], width: u32, metrics: GridMetrics) -> A
             if x + units > across {
                 (x, top) = (0, floor);
             }
-            let cell = Cell { x: Share::new(x, across), y: placed_at(top, placement.cell.h), w: Share::new(units, across), h: placement.cell.h };
+            let h = tall(placement);
+            let cell = Cell { x: Share::new(x, across), y: placed_at(top, h), w: Share::new(units, across), h };
             floor = floor.max(bottom(cell));
             x += units;
             Placement { cell, ..placement.clone() }
@@ -1074,6 +1080,22 @@ pub fn compact(mut placements: Vec<Placement>) -> Vec<Placement> {
     let mut placed: Vec<Placement> = Vec::with_capacity(placements.len());
     for mut placement in placements {
         placement.cell.y = placed_at(placed.iter().filter(|above| columns_meet(above.cell, placement.cell)).map(|above| bottom(above.cell)).max().unwrap_or(0), placement.cell.h);
+        placed.push(placement);
+    }
+    placed
+}
+
+fn pushed(mut placements: Vec<Placement>) -> Vec<Placement> {
+    placements.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
+    let mut placed: Vec<Placement> = Vec::with_capacity(placements.len());
+    for mut placement in placements {
+        while let Some(below) = placed.iter().filter(|above| overlaps(above.cell, placement.cell)).map(|above| bottom(above.cell)).max() {
+            let next = placed_at(below, placement.cell.h);
+            if next == placement.cell.y {
+                break;
+            }
+            placement.cell.y = next;
+        }
         placed.push(placement);
     }
     placed

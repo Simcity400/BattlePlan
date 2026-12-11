@@ -393,6 +393,13 @@ fn shown_text(text: &TextValue) -> Result<String, String> {
     }
 }
 
+fn described_text(text: &TextValue) -> Result<String, String> {
+    match text {
+        TextValue::NotApplicable(why) => Ok(why.as_str().to_owned()),
+        other => shown_text(other),
+    }
+}
+
 fn named_title(m: &Moment<'_>) -> TextValue {
     m.item.clone()
 }
@@ -585,7 +592,7 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
                 news: m.class == Class::News,
                 offered: !m.offered.is_empty(),
                 title: shown_text(&named_title(m)),
-                description: m.description.as_ref().map_or_else(|| Err(NO_DESCRIPTION.to_owned()), shown_text),
+                description: m.description.as_ref().map_or_else(|| Err(NO_DESCRIPTION.to_owned()), described_text),
                 picture: picture_of(m.art.as_ref()),
                 options: offered_options(m).iter().map(|(option, picked)| (shown_text(option), *picked)).collect(),
                 seen: m.seen.iter().map(|&s| name(&labels, s).0).collect(),
