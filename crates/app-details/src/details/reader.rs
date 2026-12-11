@@ -495,7 +495,7 @@ fn event(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, Strin
     let row = occurrence(source, &CHOICES, subject, hour)?;
     let labels = countries(source, hour);
     let cells = &row.occurrence.cells;
-    let state = choice_state(cells);
+    let state = choice_state(cells, hour);
     let choice_value = match &state {
         ChoiceState::Awaiting { .. } => TipValue::Text(native_politics::feed_logs::AWAITING.to_owned()),
         ChoiceState::Expired { .. } => TipValue::Text(native_politics::feed_logs::EXPIRED.to_owned()),
