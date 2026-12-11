@@ -1026,9 +1026,10 @@ fn lay_size(
                         } else {
                             let swatch = styles.chrome.tooltip_swatch_size;
                             let bar_h = tokens.space.get(SpaceRole::Xs);
+                            let dealt = widget_data::series::SeriesColours::new(tokens).deal(detail.parts.iter().filter_map(|p| p.paint.map(|paint| (p.key.as_str(), paint))).collect::<Vec<_>>());
                             for (idx, part) in detail.parts.iter().enumerate() {
                                 let sw_y = y + half(row_h - swatch);
-                                let swatch_color = part.paint.map_or_else(|| ink(ColourRole::Accent), |p| p.resolve(tokens));
+                                let swatch_color = part.paint.map(|p| dealt.paint(&part.key.as_str(), p)).map_or_else(|| ink(ColourRole::Accent), |p| p.map_or_else(|| ink(ColourRole::TextTertiary), |p| p.resolve(tokens)));
                                 b.rect(
                                     Key::of(("army size swatch", idx)),
                                     Rect::new(pad, sw_y, pad + swatch, sw_y + swatch),
