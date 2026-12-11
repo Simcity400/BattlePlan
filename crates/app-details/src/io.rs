@@ -288,16 +288,80 @@ pub fn reopen_with(path: &Path, joins: &app_state::session::Joins, control: &rep
     once().or_else(|_| once())
 }
 
+pub fn open_watched_immediate(
+    path: &Path,
+    joins: &app_state::session::Joins,
+    between: impl FnOnce() -> Result<(), String>,
+) -> Result<(Recording, Reader), String> {
+    off_frame();
+    if !replay_files::recording_files::is_recording(path) {
+        return Err(NOT_A_RECORDING.into());
+    }
+    if !path.exists() {
+        return Err(format!("The recording {} {GONE}.", path.display()));
+    }
+    let before = revision_of(path).ok_or_else(|| format!("Couldn’t read the recording {}.", path.display()))?;
+    let id = dashboard_base::stamps::span("open: recording id", || recording_id(path)).map_err(|error| error.to_string())?;
+    between()?;
+    if revision_of(path).as_ref() != Some(&before) {
+        return Err(CHANGED_WHILE_OPENING.to_owned());
+    }
+    let read = open_native_immediate(path, id, joins)?;
+    if revision_of(path).as_ref() != Some(&before) {
+        return Err(CHANGED_WHILE_OPENING.to_owned());
+    }
+    Ok(read)
+}
+
+pub fn reopen_immediate(path: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
+    off_frame();
+    let once = || -> Result<(Recording, Reader), String> {
+        if !path.exists() {
+            return Err(format!("The recording {} {GONE}.", path.display()));
+        }
+        let id = recording_id(path).map_err(|error| error.to_string())?;
+        open_native_immediate(path, id, joins)
+    };
+    once().or_else(|_| once())
+}
+
+pub fn refresh_analytics(
+    path: &Path,
+    id: RecordingId,
+    joins: &app_state::session::Joins,
+    control: &replay::campaign::recorded::OpenControl,
+    on_waiting: impl Fn(),
+) -> io::Result<Result<(Recording, Reader), replay::campaign::recorded::Views>> {
+    off_frame();
+    match crate::native::Native::refresh_analytics(path, id, joins, control, on_waiting)? {
+        Ok((opened, _)) => Ok(Ok(wrap_opened(path, opened))),
+        Err(views) => Ok(Err(views)),
+    }
+}
+
+fn wrap_opened(path: &Path, crate::native::Opened { native, mut recording, identity, choices }: crate::native::Opened) -> (Recording, Reader) {
+    recording.map_levels = Box::new(dashboard_base::stamps::span("open: map levels", || map_levels(&native, &recording)));
+    let reader = Reader { id: recording.id.clone(), path: std::sync::RwLock::new(path.to_owned()), identity, choices, countries: Mutex::default(), idea_presets: Mutex::default(), feed_counts: Mutex::default(), unheld: Arc::default(), native };
+    (recording, reader)
+}
+
+fn open_native_immediate(
+    path: &Path,
+    id: RecordingId,
+    joins: &app_state::session::Joins,
+) -> Result<(Recording, Reader), String> {
+    let opened = crate::native::Native::open_immediate(path, id, joins)?;
+    Ok(wrap_opened(path, opened))
+}
+
 fn open_native_with(
     path: &Path,
     id: RecordingId,
     joins: &app_state::session::Joins,
     control: &replay::campaign::recorded::OpenControl,
 ) -> Result<((Recording, Reader), bool), String> {
-    let (crate::native::Opened { native, mut recording, identity, choices }, replaced_in_place) = crate::native::Native::open_with(path, id, joins, control)?;
-    recording.map_levels = Box::new(dashboard_base::stamps::span("open: map levels", || map_levels(&native, &recording)));
-    let reader = Reader { id: recording.id.clone(), path: std::sync::RwLock::new(path.to_owned()), identity, choices, countries: Mutex::default(), idea_presets: Mutex::default(), feed_counts: Mutex::default(), unheld: Arc::default(), native };
-    Ok(((recording, reader), replaced_in_place))
+    let (opened, replaced_in_place) = crate::native::Native::open_with(path, id, joins, control)?;
+    Ok((wrap_opened(path, opened), replaced_in_place))
 }
 
 pub fn map_levels(native: &crate::native::Native, recording: &Recording) -> app_state::speeds::MapLevels {

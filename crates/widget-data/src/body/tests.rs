@@ -366,4 +366,24 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     ] {
         assert_eq!(scope.message(), super::NO_GROUP_MEMBERS);
     }
+
+    let updating = Body::UpdatingAnalytics {
+        progress: Some("12,340 Of 65,107 Hours · about 45 s left".into()),
+        reason: "Bringing this recording's analytics up to date.".into(),
+        quiet: false,
+    };
+    assert_eq!(updating.kind(), BodyKind::UpdatingAnalytics);
+    assert_eq!(updating.kind().name(), "updating-analytics");
+    let said = updating.text(&plain);
+    assert_eq!(said.title.as_deref(), Some(super::UPDATING_ANALYTICS));
+    assert_eq!(said.detail.as_deref(), Some("12,340 Of 65,107 Hours · about 45 s left"));
+    assert_eq!(said.why.as_deref(), Some("Bringing this recording's analytics up to date."));
+    assert_eq!(updating.reason(), Some("Bringing this recording's analytics up to date."));
+
+    let quiet = Body::UpdatingAnalytics {
+        progress: Some("12,340 Of 65,107 Hours · about 45 s left".into()),
+        reason: "Bringing this recording's analytics up to date.".into(),
+        quiet: true,
+    };
+    assert_eq!(quiet.text(&plain), super::StateText::default());
 }
