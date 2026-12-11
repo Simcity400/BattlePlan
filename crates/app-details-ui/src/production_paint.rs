@@ -5,7 +5,7 @@ use game_model::production_detail::{
     FACTORS, MEASURES, ProducedCount, ProducedDetailView, ProducedMeasure, ProductionLineBreakdown, evaluate_line_breakdown, evaluate_produced, format_fixed5_exact, sort_produced_models,
 };
 use scene_marks::{ClipId, Color, Key, Point, Rect, RectStyle, SceneBuilder, TextMeasure};
-use scene_style::{ChromeStyle, ColourRole, SpaceRole, Tokens, TypeRole};
+use scene_style::{ChromeStyle, ColourRole, FamilyStyles, SpaceRole, Tokens, TypeRole};
 
 use crate::parts::half;
 
@@ -51,7 +51,8 @@ fn draw_chip(
     });
 }
 
-pub fn lay(held: &Paint<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, chrome: &ChromeStyle, text: &dyn TextMeasure) -> Laid {
+pub fn lay(held: &Paint<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, styles: &FamilyStyles, text: &dyn TextMeasure) -> Laid {
+    let chrome = &styles.chrome;
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let (w, h) = size;
     let header = HEADER * ppp;

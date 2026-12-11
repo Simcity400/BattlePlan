@@ -5,7 +5,7 @@ use app_capture::capture::{ReadbackSlot, RenderTarget};
 use app_state::map::{Camera, Kept, ViewerOptions};
 use scene_marks::{Fades, Rect, Scene};
 use scene_render::{GlassTier, Placement, Renderer, RendererOptions, WidgetId};
-use scene_style::{ColourRole, FamilyStyles, Scale, Tokens};
+use scene_style::{FamilyStyles, Scale, Tokens};
 use scene_text::TextSystem;
 use video_export::readiness::{Missing, Readiness, Waiting};
 use video_export::schedule::frame_plan::{Absence, PlacementKey, PlannedFrame};
@@ -300,7 +300,7 @@ impl Map {
     pub(super) fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>, stamp: Option<&mut Stamp>, widgets: Option<&mut super::Page>) -> Result<(), String> {
         let texture = self.target.texture().clone();
         let target = DrawTarget { texture: &texture, layout: self.layout, frame: key };
-        let canvas_clear = Some(self.tokens.colour(ColourRole::SurfaceCanvas));
+        let canvas_clear = Some(scene_controls::paint::canvas(&self.tokens));
         let clip = self.region.map(|region| PixelClip { x: region.x0 as u32, y: region.y0 as u32, width: region.width() as u32, height: region.height() as u32 });
         let mut passes = DrawPasses { canvas_clear, renderers: Vec::new(), layers: Vec::new() };
         match self.shown {

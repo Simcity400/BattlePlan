@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::parts::{NAME, OWNER, PAINT, PARENT, PART, VALUE};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::definitions::{self, DefinitionSource, Definitions};
-use dataset::{Arg, COMPOSITION, Facts, Identities, Identity, NameSource, Names, Registration, State};
+use dataset::{Arg, COMPOSITION, Facts, Holds, Identities, Identity, NameSource, Names, Registration, Scope, ScriptedSource, State};
 use native_politics::power_spending::{DATASET, GAINED, LAST, LOST_AT_CAP, POWER_SPENDING};
 use native_politics::{power_spending_breakdown, power_spending_table};
 use replay_data::rows::{
@@ -101,7 +101,7 @@ impl DefinitionSource for Content {
     }
 
     fn decision(&self, token: &str) -> Result<Option<definitions::Decision>, String> {
-        Ok(matches!(token, "synth_dec_bridge" | "synth_dec_border").then(|| definitions::Decision { category: "synth_cat_works".to_owned(), state_in_title: false }))
+        Ok(matches!(token, "synth_dec_bridge" | "synth_dec_border" | "synth_dec_rally" | "synth_dec_toll" | "synth_dec_sweep").then(|| definitions::Decision { category: "synth_cat_works".to_owned(), state_in_title: false }))
     }
 
     fn focus(&self, token: &str) -> Result<Option<definitions::Focus>, String> {
@@ -151,7 +151,7 @@ impl DefinitionSource for Content {
                 }
                 .to_owned(),
             ),
-            "synth_dec_border" => Some("synth_dec_border".to_owned()),
+            "synth_dec_border" | "synth_dec_rally" | "synth_dec_toll" | "synth_dec_sweep" => Some(token.to_owned()),
             _ => None,
         })
     }
@@ -585,6 +585,119 @@ fn loaded_spending(missed: bool) -> Campaign {
         snapshot(s, TableId::PowerSpendGains, &Vec::<PowerSpendGainRow>::new());
     });
     Campaign { facts: facts(), recording, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, 5, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() }
+}
+
+struct Decrees;
+
+impl Decrees {
+    fn text(key: &str) -> Option<&'static str> {
+        match key {
+            "synth_dec_rally" => Some("Rally the [ROOT.GetAdjective] Youth"),
+            "synth_dec_toll" => Some("Levy a Toll on [FROM.GetNameDef]"),
+            "synth_dec_sweep" => Some("Sweep [FROM.GetName]"),
+            _ => None,
+        }
+    }
+}
+
+impl NameSource for Decrees {
+    fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+        match Self::text(key) {
+            Some(text) => Err(format!("localisation {key} holds the scripted expression \"{text}\"")),
+            None => Ok(None),
+        }
+    }
+
+    fn format(&self, key: &str, _: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
+        self.lookup(key)
+    }
+
+    fn elided(&self, key: &str, _: &[(&str, Arg<'_>)]) -> Option<String> {
+        Self::text(key).and_then(content_reader_localisation::localisation::elide_scripted)
+    }
+
+    fn scripted(&self, key: &str, _: &[(&str, Arg<'_>)]) -> Option<String> {
+        Self::text(key).map(str::to_owned)
+    }
+
+    fn digest(&self, _: &mut dataset::definitions::Hasher) {}
+}
+
+struct InScopes;
+
+impl ScriptedSource for InScopes {
+    fn expand(&self, scope: Scope<'_>, hour: i32, key: &str, text: &str) -> Result<String, String> {
+        let Scope::Occurrence(fired) = scope else { return Err(format!("{key} was not given an occurrence")) };
+        let name = |link: u32| match &fired.scopes.get(link as usize).ok_or("a link outside the graph")?.holds {
+            Holds::Country(slot) => Ok(format!("slot {slot} at hour {hour}")),
+            other => Err(format!("{key}: {other:?}")),
+        };
+        let this = &fired.scopes[0];
+        let mut shown = text.to_owned();
+        for (expression, link) in [("[ROOT.GetAdjective]", this.root), ("[FROM.GetNameDef]", this.from), ("[FROM.GetName]", this.from)] {
+            if shown.contains(expression) {
+                shown = shown.replace(expression, &name(link)?);
+            }
+        }
+        Ok(shown)
+    }
+}
+
+#[test]
+fn a_decision_paid_for_is_named_in_its_country_and_recorded_target() {
+    let recording = recording(1, |s, ordinal| {
+        snapshot(s, TableId::TagNames, &[tag_name(0, "KRR"), tag_name(1, "ZYY")]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("ZYY", 1, 1, 200)]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 200, canonical_slot: 1 }]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: 100, ..CountryAppearanceRow::default() }, CountryAppearanceRow { country: 200, ..CountryAppearanceRow::default() }]);
+        snapshot(s, TableId::PoliticalParties, &[PoliticalPartyRow { country: 100, id: 1, is_ruling: 1, token: b"zz_solar".to_vec(), ..PoliticalPartyRow::default() }]);
+        snapshot(
+            s,
+            TableId::PowerItems,
+            &[
+                PowerItemRow { item_key: b"synth_dec_rally".to_vec(), ..item(0, 1, PowerCurrency::Political, PowerCause::Decision) },
+                PowerItemRow { item_key: b"synth_dec_toll".to_vec(), target_country: Some(200), ..item(0, 2, PowerCurrency::Political, PowerCause::TargetedDecision) },
+                PowerItemRow { item_key: b"synth_dec_sweep".to_vec(), ..item(0, 3, PowerCurrency::Political, PowerCause::TargetedDecision) },
+            ],
+        );
+        snapshot(s, TableId::PowerSpendCoverage, &[cov(0, true, true, PowerSpendCoverageRow::KNOWN)]);
+        let hour = i32::try_from(ordinal).unwrap();
+        let paid = |ordinal: u32| PowerSpendPaymentRow {
+            holder: 0,
+            hour,
+            currency: PowerCurrency::Political as u8,
+            entry: ordinal,
+            ordinal,
+            known: Recorded::Value(100_000),
+            payments: 1,
+            unknown: 0,
+            uncovered: 0,
+            latest_hour: Some(hour),
+            latest_sequence: Some(u64::from(ordinal)),
+            latest_ordinal: Some(0),
+        };
+        snapshot(s, TableId::PowerSpendPayments, &if ordinal == 1 { vec![paid(1), paid(2), paid(3)] } else { Vec::new() });
+        snapshot(s, TableId::PowerSpendDays, &Vec::<PowerSpendDayRow>::new());
+        snapshot(s, TableId::PowerSpendGains, &Vec::<PowerSpendGainRow>::new());
+    });
+    let facts = Facts { names: Arc::new(Names::with_source(Arc::new(Decrees))), scripted: Arc::new(dataset::Scripted::with_source(Arc::new(InScopes))), ..facts() };
+    let campaign = Campaign { facts, recording, stretches: vec![(0, 0, 2)], span: Span::new(0, 2).unwrap(), witnessed: BTreeMap::new() };
+    let spent = capture(&campaign, "political");
+    let names: Vec<TextValue> = rows_of_owner(&spent[&2], "KRR#0")
+        .into_iter()
+        .filter(|key| key.starts_with("KRR#0/decision:synth_cat_works/"))
+        .filter_map(|key| match cell(&spent[&2], key, NAME.key) {
+            Cell::Text(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    let shown = |text: &str| names.iter().any(|name| name.text().is_some_and(|name| name.as_str() == text));
+    assert!(shown("Rally the slot 0 at hour 1 Youth"), "a decision is named for the country that took it: {names:?}");
+    assert!(shown("Levy a Toll on slot 1 at hour 1: Zeyy Federation"), "a targeted decision's FROM is its recorded target: {names:?}");
+    assert!(
+        names.iter().any(|name| matches!(name, TextValue::Partial { text, .. } if text.as_str() == "Sweep \u{2039}name\u{203a}")),
+        "a target this record does not keep stays a part not recorded: {names:?}"
+    );
 }
 
 #[test]

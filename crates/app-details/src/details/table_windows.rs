@@ -3,7 +3,7 @@ use std::sync::Arc;
 use app_state::details::{DetailId, Details, Window};
 use scene_marks::{Key, Rect, TextMeasure};
 use scene_render::{Renderer, WidgetId};
-use scene_style::{ChromeStyle, Tokens};
+use scene_style::{FamilyStyles, Tokens};
 use widget_data::ArtAtlas;
 
 use super::Census;
@@ -120,10 +120,10 @@ impl TableWindows {
         self.research.wanted_art()
     }
 
-    #[expect(clippy::too_many_arguments, reason = "one pass over every window that reads tables at its hour: state, viewport, renderer, tokens, chrome, text and art")]
-    pub fn sync(&mut self, details: &Details, viewport: Rect, renderer: &mut Renderer, tokens: &Tokens, chrome: &ChromeStyle, text: &dyn TextMeasure, art: &dyn ArtAtlas, ppp: f32, revision: u64) -> Result<(), String> {
+    #[expect(clippy::too_many_arguments, reason = "one pass over every window that reads tables at its hour: state, viewport, renderer, tokens, styles, text and art")]
+    pub fn sync(&mut self, details: &Details, viewport: Rect, renderer: &mut Renderer, tokens: &Tokens, styles: &FamilyStyles, text: &dyn TextMeasure, art: &dyn ArtAtlas, ppp: f32, revision: u64) -> Result<(), String> {
         self.research.sync(details, viewport, renderer, tokens, text, art, ppp, revision)?;
-        self.production.sync(details, viewport, renderer, tokens, chrome, text, ppp, revision)
+        self.production.sync(details, viewport, renderer, tokens, styles, text, ppp, revision)
     }
 
     pub fn order(&self, details: &Details, size: [u32; 2]) -> Vec<(DetailId, WidgetId, PixelClip)> {

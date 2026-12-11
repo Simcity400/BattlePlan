@@ -926,6 +926,10 @@ impl app_base::chrome_host::ChromeHost for Chrome {
         self.kit.c
     }
 
+    fn pop_out(&self, device: &wgpu::Device, format: wgpu::TextureFormat) -> Box<dyn app_base::chrome_host::ChromeHost> {
+        Box::new(Chrome::new(device, format, &self.tokens(), &scene_style::FamilyStyles::at(scene_style::Scale::ONE), self.reduced()))
+    }
+
     fn tokens(&self) -> Tokens {
         self.kit.tokens.clone()
     }

@@ -13,7 +13,8 @@ use widget_core::{Art, ArtAtlas, Body, Clock, CountryChip, Ctx, Fixed, Format, F
 use widget_time_chart::TimeChart;
 
 pub use crate::family_charts::{CAMPAIGN_END, CHARTS, Chart, Feed};
-pub use app_capture::{fades, look};
+pub use app_capture::look;
+pub use scene_controls::runtime::fades;
 use crate::Look;
 use crate::table_page::{TABLES, TableLive};
 use crate::page::{PageConfig, StepStats, flag_pixels};

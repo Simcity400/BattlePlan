@@ -84,7 +84,7 @@ impl Bench {
     fn sync(&mut self) {
         let view = self.details.viewport().expect("viewport");
         let px = Rect::new(view.x * self.ppp, view.y * self.ppp, view.right() * self.ppp, view.bottom() * self.ppp);
-        self.host.sync(&self.details, px, &mut self.renderer, &self.tokens, &self.styles.chrome, &*self.text, self.ppp, 1).expect("production details sync");
+        self.host.sync(&self.details, px, &mut self.renderer, &self.tokens, &self.styles, &*self.text, self.ppp, 1).expect("production details sync");
     }
 }
 

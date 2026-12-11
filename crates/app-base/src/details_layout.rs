@@ -1,5 +1,5 @@
 use scene_marks::{Build, Key, Rect, TextMeasure};
-use scene_style::{ChromeStyle, Tokens};
+use scene_style::{FamilyStyles, Tokens};
 use widget_data::tooltip::{TipValue, Tooltip};
 
 pub const HEADER: f32 = app_state::details::HEADER;
@@ -43,8 +43,8 @@ pub fn dated(facts: &Tooltip) -> Option<String> {
     facts.hour.map(widget_data::date::format_date_time)
 }
 
-pub type LayFn = fn(&str, &Tooltip, (f32, f32), f32, Option<Part>, f32, &Tokens, &ChromeStyle, &dyn TextMeasure) -> Laid;
-pub type HeightFn = fn(&Tooltip, f32, &Tokens, &ChromeStyle, &dyn TextMeasure) -> f32;
+pub type LayFn = fn(&str, &Tooltip, (f32, f32), f32, Option<Part>, f32, &Tokens, &FamilyStyles, &dyn TextMeasure) -> Laid;
+pub type HeightFn = fn(&Tooltip, f32, &Tokens, &FamilyStyles, &dyn TextMeasure) -> f32;
 
 pub struct Painter {
     pub lay: LayFn,
@@ -61,11 +61,11 @@ fn painter() -> &'static Painter {
     PAINTER.get().expect("detail facts painter was not registered; call app_details_ui::install()")
 }
 
-pub fn content_height(facts: &Tooltip, w: f32, tokens: &Tokens, c: &ChromeStyle, text: &dyn TextMeasure) -> f32 {
-    (painter().content_height)(facts, w, tokens, c, text)
+pub fn content_height(facts: &Tooltip, w: f32, tokens: &Tokens, styles: &FamilyStyles, text: &dyn TextMeasure) -> f32 {
+    (painter().content_height)(facts, w, tokens, styles, text)
 }
 
 #[expect(clippy::too_many_arguments, reason = "one window's whole picture: its size, scroll, focus, facts and the shared style")]
-pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused: Option<Part>, ppp: f32, tokens: &Tokens, c: &ChromeStyle, text: &dyn TextMeasure) -> Laid {
-    (painter().lay)(title, facts, size, scroll, focused, ppp, tokens, c, text)
+pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused: Option<Part>, ppp: f32, tokens: &Tokens, styles: &FamilyStyles, text: &dyn TextMeasure) -> Laid {
+    (painter().lay)(title, facts, size, scroll, focused, ppp, tokens, styles, text)
 }

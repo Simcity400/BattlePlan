@@ -139,9 +139,9 @@ KEY_HOMES = {
     "crates/viewer/src/keys.rs": "the map's bindings, as the host hands them",
     "crates/viewer/src/controls/walker.rs": "a scripted walk names held keys in its start file",
 }
-BINDABLE = re.compile(r"Key::(?:F1|F3|F4|F5|F6|F7|F8|F9|F11|F12|F13|Slash|Plus|Minus|Equals)|Key::Char\('/'\)")
+BINDABLE = re.compile(r"\bKey::(?:F1|F3|F4|F5|F7|F8|F9|F11|F12|F13|Slash|Plus|Minus|Equals)\b|\bKey::Char\('/'\)")
 DEFINES_CRATES = ("app-state", "app-base", "app-details", "app-runtime", "app-ui")
-INSTALLED_DEFINES = re.compile(r"GameSpeeds|Loader::defines|loader\.defines\(\)")
+INSTALLED_DEFINES = re.compile(r"\bGameSpeeds\b|Loader::defines|loader\.defines\(\)")
 
 
 def test_source(relative):
@@ -378,12 +378,13 @@ def main(argv=None):
     problems = []
     _, lines = scan(root, problems)
     control_scan(root, problems)
+    key_scan(root, problems)
     errors = problems + [f"{line}: {HELP}" for line in lines]
     for error in errors:
         print(error)
     if errors:
         return 1
-    print("widget-literals: OK (no literal in the drawing crates; no control outside the kit)")
+    print("widget-literals: OK (no literal in the drawing crates; no control outside the kit; no bindable key or installed speed in code)")
     return 0
 
 

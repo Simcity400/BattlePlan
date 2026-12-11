@@ -193,7 +193,7 @@ fn zoomed_pair(cx: &Ctx<'_>, zoom: f32, factor: f32) -> Option<(scene_style::Tok
 }
 
 fn fit_rules(cx: &Ctx<'_>) -> crate::natural::Rules {
-    crate::natural::Rules::of(&cx.styles.frame)
+    crate::natural::Rules::of(&cx.styles.frame).typed_by(&cx.tokens.type_scale)
 }
 
 fn within<'a>(zoomed: &'a Option<Arc<Zoomed>>, cx: &Ctx<'a>) -> Ctx<'a> {

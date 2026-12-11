@@ -16,6 +16,7 @@ const EMPTY: &str = "it holds no country or state";
 const DECISION_STATE: &str = "a state can join this decision's title scope, and the recording does not hold which";
 const NO_ACTOR: &str = "no country held the deciding country at this hour";
 const NO_TARGET: &str = "no country held the decision's target at this hour";
+const NO_AIM: &str = "this record does not keep what the decision was taken on";
 
 pub(crate) fn scopes(rows: &In<'_>, column: usize, at: u32) -> Option<Vec<EventFeedScope>> {
     if !rows.recorded(column, at) {
@@ -80,22 +81,35 @@ pub(crate) fn event_key(hour: i32, recorded: Option<&[EventFeedScope]>, holding:
     key(hour, &Occurrence { scopes })
 }
 
+pub(crate) enum Aim {
+    Untargeted,
+    Unkept,
+    Country(Option<u32>),
+    State(u32),
+}
+
 pub(crate) struct DecisionScope {
     pub(crate) actor: Option<u32>,
-    pub(crate) target: Option<Option<u32>>,
-    pub(crate) state_in_title: bool,
+    pub(crate) aim: Aim,
+    pub(crate) highlights: bool,
 }
 
 pub(crate) fn decision_key(hour: i32, decision: DecisionScope) -> NameKey {
     let country = |slot: Option<u32>, why: &str| slot.map_or_else(|| Holds::Unproven(Arc::from(why)), Holds::Country);
-    let owner = if decision.state_in_title { Holds::Unproven(Arc::from(DECISION_STATE)) } else { country(decision.actor, NO_ACTOR) };
-    let scopes = match decision.target {
-        None => vec![OccurrenceScope { holds: owner, root: 0, from: 0, prev: 0, names: None }],
-        Some(target) => vec![
-            OccurrenceScope { holds: owner, root: 0, from: 1, prev: 0, names: None },
-            OccurrenceScope { holds: country(target, NO_TARGET), root: 1, from: 1, prev: 1, names: None },
-        ],
+    let scope = |holds: Holds, at: u32, from: u32| OccurrenceScope { holds, root: at, from, prev: at, names: None };
+    let highlighted = || scope(Holds::Unproven(Arc::from(DECISION_STATE)), 2, 2);
+    let owner = country(decision.actor, NO_ACTOR);
+    let target = match decision.aim {
+        Aim::Untargeted if decision.highlights => {
+            let state = OccurrenceScope { holds: Holds::Unproven(Arc::from(DECISION_STATE)), root: 1, from: 1, prev: 1, names: None };
+            return key(hour, &Occurrence { scopes: vec![scope(owner, 0, 1), state] });
+        }
+        Aim::Untargeted => return key(hour, &Occurrence { scopes: vec![scope(owner, 0, 0)] }),
+        Aim::Unkept => Holds::Unproven(Arc::from(NO_AIM)),
+        Aim::Country(target) => country(target, NO_TARGET),
+        Aim::State(state) => Holds::State(state),
     };
+    let scopes = if decision.highlights { vec![scope(owner, 0, 1), scope(target, 1, 2), highlighted()] } else { vec![scope(owner, 0, 1), scope(target, 1, 1)] };
     key(hour, &Occurrence { scopes })
 }
 

@@ -13,7 +13,7 @@ use dashboard_engine::live::Generation;
 use dashboard_engine::{Live, Question, Reply};
 use scene_marks::Rect;
 use scene_render::{GlassTier, Renderer, RendererOptions};
-use scene_style::{ColourRole, FamilyStyles, Mode, Scale, Theme, Tokens};
+use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use video_export::readiness::{Readiness, Waiting};
 use video_export::schedule::frame_plan::{
@@ -830,7 +830,7 @@ impl Page {
     fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>, stamp: Option<&mut stamp::Stamp>) -> Result<(), String> {
         let texture = self.target.texture().clone();
         let target = DrawTarget { texture: &texture, layout: self.layout, frame: key };
-        let mut passes = DrawPasses { canvas_clear: Some(self.tokens.colour(ColourRole::SurfaceCanvas)), renderers: vec![&mut self.renderer], layers: vec![Layer::Scene { renderer: 0, backdrop: true, only: None, clip: None }] };
+        let mut passes = DrawPasses { canvas_clear: Some(scene_controls::paint::canvas(&self.tokens)), renderers: vec![&mut self.renderer], layers: vec![Layer::Scene { renderer: 0, backdrop: true, only: None, clip: None }] };
         if let Some(stamp) = stamp {
             passes.layers.push(stamp::Stamp::layer(passes.renderers.len()));
             passes.renderers.push(stamp.renderer());

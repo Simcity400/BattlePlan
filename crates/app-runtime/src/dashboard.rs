@@ -12,39 +12,7 @@ use dataset::Instance;
 use playback_clock::{Extent, Sample};
 use scene_marks::{Fades, Patch, Rect};
 use scene_render::{Layer, Renderer, WidgetId};
-#[derive(Clone, Default, PartialEq, Debug)]
-struct EmptyModel;
-
-impl widget_core::model::Codec for EmptyModel {
-    fn encode(&self, _: &mut widget_core::model::Writer) {}
-    fn decode(_: &mut widget_core::model::Reader<'_>) -> Result<Self, widget_core::model::CodecError> {
-        Ok(Self)
-    }
-}
-
-impl widget_core::Model for EmptyModel {
-    type Delta = EmptyModel;
-    fn diff(&self, _: &Self) -> Self::Delta { EmptyModel }
-    fn change(&mut self, _: &Self::Delta) -> Result<(), widget_core::model::DeltaError> { Ok(()) }
-    fn check(&self) -> Result<(), widget_core::Refusal> { Ok(()) }
-    fn admits(&self, _: &Self::Delta) -> Result<(), widget_core::Refusal> { Ok(()) }
-}
-
-struct EmptyFamily;
-
-impl widget_core::Family for EmptyFamily {
-    type Model = EmptyModel;
-    type State = ();
-    type Layout = ();
-    type Target = ();
-    type Hover = ();
-    fn layout(_: &Self::Model, _: Option<&Self::Model>, _: &(), _: Rect, _: &Ctx<'_>) {}
-    fn marks(_: &Self::Model, _: &(), _: &(), _: &Ctx<'_>, _: &mut widget_core::Out<()>) {}
-    fn reduce(_: &Self::Model, _: &(), _: &(), _: &widget_core::Input<()>, _: &Ctx<'_>) -> ((), Vec<Intent>) { ((), Vec::new()) }
-    fn pointed(_: &Self::Model, _: &(), _: &()) -> Option<()> { None }
-    fn drawn(_: &Self::Model, _: &()) -> Vec<widget_core::Drawn> { Vec::new() }
-    fn tooltip(_: &Self::Model, _: &(), _: &(), _: Option<Rect>) -> Option<widget_core::Tooltip> { None }
-}
+use widget_core::empty::Family as EmptyFamily;
 use widget_core::body::Subject;
 use widget_core::{Body, Ctx, FrameContent, Intent, Panel};
 

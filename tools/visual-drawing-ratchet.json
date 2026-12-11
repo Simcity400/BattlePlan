@@ -1,28 +1,4 @@
 {
-  "crates/app-base/src/usage.rs": {
-    "tokens.colour": 1
-  },
-  "crates/app-capture/src/lib.rs": {
-    "tokens.motion": 2
-  },
-  "crates/app-runtime/src/dashboard.rs": {
-    "implwidget_core::Familyfor": 1
-  },
-  "crates/app-runtime/src/export.rs": {
-    "tokens.colour": 1
-  },
-  "crates/app-runtime/src/export/map.rs": {
-    "tokens.colour": 1
-  },
-  "crates/app-runtime/src/shell.rs": {
-    "FamilyStyles::at": 2,
-    "styles.chrome": 10,
-    "styles.frame": 5,
-    "styles.table": 1,
-    "tokens.colour": 3,
-    "tokens.motion": 2,
-    "tokens.space": 2
-  },
   "crates/viewer-playback/src/render.rs": {
     ".painter(": 1,
     ".rect_filled(": 1
@@ -51,14 +27,8 @@
   "crates/viewer/src/app/hud.rs": {
     ".circle_filled(": 2,
     ".painter(": 1,
-    "FamilyStyles::at": 1,
     "egui::Painter": 4,
-    "egui::Ui": 1,
-    "styles.chrome": 1,
-    "tokens.colour": 1,
-    "tokens.motion": 2,
-    "tokens.radius": 1,
-    "tokens.type_scale": 3
+    "egui::Ui": 1
   },
   "crates/viewer/src/app/minimap.rs": {
     "egui::Ui": 1
