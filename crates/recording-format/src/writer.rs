@@ -1375,7 +1375,7 @@ pub struct ShardWriter {
 
 impl ShardWriter {
     pub fn new(run_id: RunId, start: RunStart, shared_lexicon: std::sync::Arc<std::sync::Mutex<LexiconWriter>>) -> ShardWriter {
-        let mut run = RunWriter::new(run_id, start, CloseRules::START);
+        let mut run = RunWriter::new(run_id, start, CloseRules::LIVE);
         run.lexicon = LexiconWriter::shared_view(shared_lexicon);
         ShardWriter { sink: Vec::new(), codec: CHOSEN, forms: Vec::new(), run }
     }
