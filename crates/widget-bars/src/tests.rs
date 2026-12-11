@@ -411,6 +411,23 @@ fn a_balance_bar_is_green_above_zero_and_red_below_with_net_in_and_out_heads() {
     assert_eq!(heads, ["Resource", "Surplus Or Shortage", "Net"], "In and Out drop below the columns width");
     let short = layout_of(&kit, &m, None, st.short_below - 20.0, 260.0);
     assert!(short.heads.iter().filter_map(|h| h.text.as_ref().map(glyph_string)).any(|t| t == "Balance"), "a short head when small");
+    let mut b = BarsBuilder::net(1, "Net", Format::Number(NumberFormat::new(2).signed()), ("In", "Out"), Format::Number(NumberFormat::new(2)));
+    b.name_header("Resource").bar_header("Surplus Or Shortage", "Balance").balance().unit("Units Per Day");
+    b.row("steel", who("Steel", 0), known(-11)).in_out(known(10), known(21));
+    b.row("aluminium", who("Aluminium", 1), known(-1)).in_out(known(4), known(5));
+    let few = b.build().unwrap();
+    for w in (200..=320).step_by(10).map(|w| w as f32) {
+        let l = layout_of(&kit, &few, None, w, 260.0);
+        let drawn: Vec<(String, f32, f32)> = l.heads.iter().filter_map(|h| h.text.as_ref().filter(|t| !t.glyphs.is_empty()).map(|t| (glyph_string(t), h.x, h.x + t.width))).collect();
+        let bar = drawn.iter().find(|(t, ..)| !["Resource", "Net"].contains(&t.as_str()));
+        assert!(bar.is_none_or(|(t, ..)| ["Surplus Or Shortage", "Balance"].contains(&t.as_str())), "at {w} px the bars' heading is whole or not drawn: {drawn:?}");
+        assert!(bar.is_some(), "at {w} px the bars' heading is dropped while it fits between its neighbours: {drawn:?}");
+        for (i, a) in drawn.iter().enumerate() {
+            for b in &drawn[i + 1..] {
+                assert!(a.2 <= b.1 || b.2 <= a.1, "at {w} px the headings {a:?} and {b:?} overlap");
+            }
+        }
+    }
 }
 
 #[test]
@@ -3387,11 +3404,25 @@ fn a_narrow_butterfly_keeps_its_side_headings_before_their_swatches() {
     b.sides_row("JAP", who("Imperial Japan", 0), known(103_415), known(988_152));
     b.sides_row("SPA", who("Nationalist Spain", 1), known(92_493), known(278_235));
     let m = b.build().unwrap();
-    for w in [300.0, 270.0, 250.0] {
-        let l = layout_of(&kit, &m, None, w, 200.0);
+    let mut b = BarsBuilder::butterfly(1, "Industry Received", "Industry Sent", Format::Number(NumberFormat::new(2).fixed()));
+    b.name_header("Country").ordered_by(Head::Left);
+    b.sides_row("GER", who("Duchy of Marrowfen", 0), known(24_659), known(8_000));
+    b.sides_row("SPA", who("Vessin", 1), known(0), known(0));
+    let sorted_left = b.build().unwrap();
+    for (m, w) in [(&m, 300.0), (&m, 270.0), (&m, 250.0), (&sorted_left, 300.0), (&sorted_left, 270.0), (&sorted_left, 250.0), (&sorted_left, 230.0)] {
+        let l = layout_of(&kit, m, None, w, 200.0);
         for side in [Head::Left, Head::Right] {
             let head = l.heads.iter().find(|h| h.head == Some(side)).unwrap();
             assert!(head.text.as_ref().is_some_and(|t| !t.glyphs.is_empty()), "at {w} px the {side:?} side shows its colour but not its name");
+        }
+        for (i, a) in l.heads.iter().enumerate() {
+            for b in &l.heads[i + 1..] {
+                let apart = a.rect.x1 <= b.rect.x0 || b.rect.x1 <= a.rect.x0;
+                assert!(apart, "at {w} px the headings {:?} and {:?} share pixels: {:?} and {:?}", a.head, b.head, a.rect, b.rect);
+            }
+            if let Some(t) = &a.text {
+                assert!(a.x >= a.rect.x0 && a.x + t.width <= a.rect.x1 + 0.5, "at {w} px the {:?} heading is drawn outside its own place", a.head);
+            }
         }
     }
 }
