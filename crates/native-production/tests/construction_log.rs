@@ -227,9 +227,9 @@ fn a_project_open_at_a_load_goes_on_in_its_own_occurrence_when_the_loaded_game_k
         let works = P { line: PLANT, kind: P::BUILDING, country: KRR, building_type: Some(11), target_state: Some(5), created_hour: Some(1), first_read: 1, factories: Recorded::Value(5), remaining: Recorded::Value(3), repair_levels: Recorded::Value(0), ..Default::default() };
         let rows: Vec<P> = match h {
             0 => Vec::new(),
-            1..=5 => [Some(works.clone()), rail(h)].into_iter().flatten().collect(),
-            6..=7 => vec![P { first_read: 6, ..works.clone() }],
-            _ => vec![P { first_read: 6, built: 1, remaining: Recorded::Value(2), ..works.clone() }],
+            1..=5 => [Some(works), rail(h)].into_iter().flatten().collect(),
+            6..=7 => vec![P { first_read: 6, ..works }],
+            _ => vec![P { first_read: 6, built: 1, remaining: Recorded::Value(2), ..works }],
         };
         snapshot(s, TableId::ConstructionProjects, &rows);
     });
