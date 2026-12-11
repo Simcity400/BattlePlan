@@ -602,7 +602,8 @@ fn a_battle_read_live_keeps_the_side_its_end_no_longer_lists() {
         let live = hour < 2;
         snapshot(synthetic, TableId::LandBattles, &if live { vec![LandBattleRow { combat: 1, start_hour: 0, peak_attackers: Recorded::Value(1), peak_defenders: Recorded::Value(2), ..LandBattleRow::default() }] } else { Vec::new() });
         snapshot(synthetic, TableId::LandCombats, &if live { vec![LandCombatRow { id: 1, province: 10, attackers: vec![1], defenders: vec![3, 4], ..LandCombatRow::default() }] } else { Vec::new() });
-        snapshot(synthetic, TableId::LandCombatSides, &if live { vec![LandCombatSideRow { combat: 1, attacker_primary: vec![100], defender_primary: vec![101], ..LandCombatSideRow::default() }] } else { Vec::new() });
+        let attackers = if hour == 0 { vec![100] } else { Vec::new() };
+        snapshot(synthetic, TableId::LandCombatSides, &if live { vec![LandCombatSideRow { combat: 1, attacker_primary: attackers, defender_primary: vec![101], ..LandCombatSideRow::default() }] } else { Vec::new() });
         snapshot(synthetic, TableId::LandCombatProgress, &[] as &[LandCombatProgressRow]);
         let end = LandBattleEndRow {
             combat: 1,
@@ -627,7 +628,8 @@ fn a_battle_read_live_keeps_the_side_its_end_no_longer_lists() {
     let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&battles_log::DATASET), &BATTLES_LOG.instance(BATTLES_LOG.defaults()));
     let mut side = |hour: i32, column: usize| baked.page(hour, Ask { offset: 0, limit: 10, filter: None }).rows[0].occurrence.cells[column].clone();
     let known = |text: &str| Cell::Text(TextValue::Known(Text::new(text).unwrap()));
-    assert_eq!(side(1, battles_log::ATTACKERS), known("0"), "read live, the attacker is known");
+    assert_eq!(side(0, battles_log::ATTACKERS), known("0"), "read live, the attacker is known");
+    assert_eq!(side(1, battles_log::ATTACKERS), known("0"), "a later read that lists no attacker, its divisions gone, keeps the one read before");
     assert_eq!(side(3, battles_log::ATTACKERS), known("0"), "an end that lists no attacker leaves the one read while the battle was live");
     assert_eq!(side(3, battles_log::DEFENDERS), known("1"), "a side the end lists is the end's");
 }

@@ -536,6 +536,17 @@ impl BattlesLog {
         }
     }
 
+    fn keep_sides(&self, tracked: &TrackedKey, sides: [(&mut Vec<u32>, &mut bool); 2]) {
+        let Some(held) = self.tracked.get(tracked) else { return };
+        for ((slots, unknown), column) in sides.into_iter().zip([ATTACKERS, DEFENDERS]) {
+            if slots.is_empty()
+                && let Some((read, partial)) = held_slots(&held.cells[column])
+            {
+                (*slots, *unknown) = (read, partial);
+            }
+        }
+    }
+
     fn country_index(attackers: &[u32], defenders: &[u32]) -> Vec<(u8, u64)> {
         let mut unique = BTreeSet::new();
         for &slot in attackers.iter().chain(defenders.iter()) {
@@ -737,7 +748,7 @@ impl Stream for BattlesLog {
                 let link_row = links.find(u128::from(id))?;
                 links.number(self.fields.link, link_row).and_then(|v| u32::try_from(v).ok())
             };
-            let (att_slots, att_unk, def_slots, def_unk) = if sides.complete()
+            let (mut att_slots, mut att_unk, mut def_slots, mut def_unk) = if sides.complete()
                 && let Some(sr) = sides.find(u128::from(combat))
             {
                 let ap = sides.u32s(self.fields.sides_ap, sr).and_then(Result::ok).unwrap_or_default();
@@ -750,6 +761,7 @@ impl Stream for BattlesLog {
             } else {
                 (Vec::new(), true, Vec::new(), true)
             };
+            self.keep_sides(&tracked, [(&mut att_slots, &mut att_unk), (&mut def_slots, &mut def_unk)]);
 
             let (mp_a, mp_d, ic_a, ic_d) = if progress.complete()
                 && let Some(pr) = progress.find(u128::from(combat))
@@ -917,15 +929,7 @@ impl Stream for BattlesLog {
                 result_only_hour: result_only.then_some(at.hour),
             };
             let tracked = tracked_key(battle_key);
-            if let Some(held) = self.tracked.get(&tracked) {
-                for (slots, unknown, column) in [(&mut att_slots, &mut att_unk, ATTACKERS), (&mut def_slots, &mut def_unk, DEFENDERS)] {
-                    if slots.is_empty()
-                        && let Some((live, partial)) = held_slots(&held.cells[column])
-                    {
-                        (*slots, *unknown) = (live, partial);
-                    }
-                }
-            }
+            self.keep_sides(&tracked, [(&mut att_slots, &mut att_unk), (&mut def_slots, &mut def_unk)]);
             let naming = self.naming(&tracked, query.as_ref());
             let cells = vec![
                 Cell::Int(i64::from(start)),

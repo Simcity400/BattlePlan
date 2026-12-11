@@ -173,6 +173,10 @@ fn decode_end_key(key: u128) -> (u64, bool, i32) {
     ((key >> 33) as u64, ((key >> 32) & 1) == 1, key as u32 as i32)
 }
 
+fn read_side(cell: &Cell) -> bool {
+    matches!(cell, Cell::Text(TextValue::Known(_) | TextValue::Partial { .. }))
+}
+
 fn slots_cell(slots: &[u32], unknown: bool) -> Cell {
     if slots.is_empty() {
         return Cell::Text(TextValue::NotRecorded(reason(SIDES_NOT_RECORDED)));
@@ -1097,8 +1101,12 @@ impl Stream for LandBattleDetailsFold {
             if peak_d.is_some() {
                 state.peak_divisions[1] = peak_d;
             }
-            state.attackers = slots_cell(&att_slots, att_unk);
-            state.defenders = slots_cell(&def_slots, def_unk);
+            if !att_slots.is_empty() || !read_side(&state.attackers) {
+                state.attackers = slots_cell(&att_slots, att_unk);
+            }
+            if !def_slots.is_empty() || !read_side(&state.defenders) {
+                state.defenders = slots_cell(&def_slots, def_unk);
+            }
             if !land_inputs.complete() {
                 state.men_missing = Some(format!("{MEN_UNREAD}: {}", land_inputs.refusal()));
             }
@@ -1306,11 +1314,10 @@ impl Stream for LandBattleDetailsFold {
             state.end_seen = true;
             state.end_cell = end_cell;
             state.result = result_text;
-            let read_live = |cell: &Cell| matches!(cell, Cell::Text(TextValue::Known(_) | TextValue::Partial { .. }));
-            if !att_slots.is_empty() || !read_live(&state.attackers) {
+            if !att_slots.is_empty() || !read_side(&state.attackers) {
                 state.attackers = slots_cell(&att_slots, att_unk);
             }
-            if !def_slots.is_empty() || !read_live(&state.defenders) {
+            if !def_slots.is_empty() || !read_side(&state.defenders) {
                 state.defenders = slots_cell(&def_slots, def_unk);
             }
             if province.is_some() || created {
