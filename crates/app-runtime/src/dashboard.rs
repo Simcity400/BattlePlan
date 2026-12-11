@@ -343,7 +343,7 @@ fn time_chip(time: app_state::layout::TimeMode) -> widget_core::TimeChip {
 }
 
 fn held(title: &str, presentation: &dashboard_engine::Presentation, body: Body, rect: Rect) -> Panel<EmptyFamily> {
-    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), editing: presentation.editing, expand: presentation.expand.filter(|_| !presentation.editing), expand_key: presentation.expand_key.clone(), expand_note: presentation.expand_note.clone(), ..FrameContent::default() };
+    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), editing: presentation.editing, expand: presentation.expand.filter(|_| !presentation.editing), expand_key: presentation.expand_key.clone(), expand_note: presentation.expand_note.clone(), counted: presentation.counted.clone(), ..FrameContent::default() };
     let mut panel = Panel::new(frame, subject(title), (rect.width(), rect.height()));
     panel.set_zoom(f32::from(presentation.zoom) / 100.0);
     panel.set_body(body);
@@ -1239,7 +1239,7 @@ impl Dashboard {
         }
         let Drawn::Alone(panel) = &widget.drawn else { return None };
         let shown = self.scrolled(widget.rect);
-        let body = panel.body_rect()?;
+        let body = panel.picture_rect()?;
         Some(Rect::new(shown.x0 + body.x0, shown.y0 + body.y0, shown.x0 + body.x1, shown.y0 + body.y1))
     }
 

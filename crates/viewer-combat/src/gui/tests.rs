@@ -1365,7 +1365,7 @@ fn below_the_floor_the_window_is_not_drawn_and_its_name_is_reported() {
     assert!(drawn.batch.quads.is_empty(), "so nothing of it is drawn in the tile");
     assert!(!drawn.contains([20.0, 20.0]) && !drawn.closes([104.0, 9.0]), "and nothing of it takes the pointer");
     let mut bindings = Bindings::default();
-    bindings.values.insert("state_name".into(), crate::Widget { text: Some("Fixture State".into()), ..Default::default() });
+    bindings.values.insert("state_info_window/state_name".into(), crate::Widget { text: Some("Fixture State".into()), ..Default::default() });
     assert_eq!(bindings.title().as_deref(), Some("Fixture State"), "the name the window would show");
     assert_eq!(Bindings::default().title(), None);
 }

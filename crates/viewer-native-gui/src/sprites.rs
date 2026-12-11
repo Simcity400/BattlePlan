@@ -211,6 +211,10 @@ impl Quad {
         let bounds = match &self.exact {
             Some(exact) => {
                 let [x0, y0, x1, y1] = exact.corners.iter().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |[a, b, c, d], [x, y]| [a.min(*x), b.min(*y), c.max(*x), d.max(*y)]);
+                let [x0, y0, x1, y1] = exact.scissor.map_or([x0, y0, x1, y1], |clip| {
+                    let [c0, c1, c2, c3] = clip.map(|value| value as f32);
+                    [x0.max(c0), y0.max(c1), x1.min(c2), y1.min(c3)]
+                });
                 [x0, y0, x1 - x0, y1 - y0]
             }
             None => self.unzoomed_bounds(),
