@@ -125,6 +125,16 @@ impl UpdateProgress {
         u64::try_from(est_ms).ok().map(Duration::from_millis)
     }
 
+    pub fn fraction(&self) -> Option<f32> {
+        if self.hours_total > 0 {
+            Some((self.hours_done.min(self.hours_total) as f32) / (self.hours_total as f32))
+        } else if self.forms_total > 0 {
+            Some((self.forms_done.min(self.forms_total) as f32) / (self.forms_total as f32))
+        } else {
+            None
+        }
+    }
+
     pub fn quantity(&self) -> String {
         let base = if self.hours_total > 0 {
             format!("{} / {} Hours", grouped_count(self.hours_done.min(self.hours_total)), grouped_count(self.hours_total))
@@ -259,9 +269,16 @@ pub struct Recorded {
 pub enum Views {
     #[default]
     Current,
+    Updating,
+    Stale { stale_groups: usize, total_groups: usize },
     ThisSession,
     StillRecording,
     NotUpdated(String),
+}
+
+pub enum Refreshed {
+    Updated { recorded: Recorded, replaced_in_place: bool },
+    Kept(Views),
 }
 
 impl Recorded {
@@ -275,6 +292,100 @@ impl Recorded {
 
     pub fn open_path_reporting(path: &Path, control: &OpenControl) -> io::Result<(Self, bool)> {
         Self::open_with_control(path, Which::Saved, Threads::bounded(), control)
+    }
+
+    pub fn open_path_immediate(path: &Path, threads: Threads) -> io::Result<Self> {
+        let recorded = Self::open_saved_from(path, None, threads, Views::Current)?;
+        let views = Self::classify_views(path, &recorded);
+        Ok(Self { views, ..recorded })
+    }
+
+    pub fn is_refresh_active(path: &Path) -> bool {
+        refresh_lock::is_active(path)
+    }
+
+    #[cfg(feature = "recording")]
+    pub fn refresh_in_background(
+        path: &Path,
+        threads: Threads,
+        control: &OpenControl,
+        on_waiting: impl Fn(),
+    ) -> io::Result<Refreshed> {
+        check_cancelled(control.cancel.as_deref())?;
+        let _guard = refresh_lock::acquire(path, control.cancel.as_deref(), on_waiting)?;
+        match refresh_locked(path, control)? {
+            RefreshOutcome::Unchanged => {
+                let recorded = Self::open_saved_from(path, None, threads, Views::Current)?;
+                Ok(Refreshed::Updated { recorded, replaced_in_place: false })
+            }
+            RefreshOutcome::ReplacedInPlace => {
+                let recorded = Self::open_saved_from(path, None, threads, Views::Current)?;
+                Ok(Refreshed::Updated { recorded, replaced_in_place: true })
+            }
+            RefreshOutcome::TempFallback(temp) => {
+                let recorded = Self::open_saved_from(path, Some(temp), threads, Views::ThisSession)?;
+                Ok(Refreshed::Updated { recorded, replaced_in_place: false })
+            }
+            RefreshOutcome::Kept(views) => Ok(Refreshed::Kept(views)),
+        }
+    }
+
+    #[cfg(not(feature = "recording"))]
+    pub fn refresh_in_background(
+        path: &Path,
+        threads: Threads,
+        control: &OpenControl,
+        _on_waiting: impl Fn(),
+    ) -> io::Result<Refreshed> {
+        check_cancelled(control.cancel.as_deref())?;
+        let recorded = Self::open_saved_from(path, None, threads, Views::Current)?;
+        Ok(Refreshed::Updated { recorded, replaced_in_place: false })
+    }
+
+    fn classify_views(path: &Path, recorded: &Self) -> Views {
+        #[cfg(feature = "recording")]
+        {
+            let Some(file) = recorded.reader.file() else {
+                return Views::Current;
+            };
+            if file.runs().is_empty() || !file.root().forms.iter().any(|decl| decl.derived) {
+                return Views::Current;
+            }
+            let stale = recorder_forms::cache::stale_forms(file);
+            if stale.is_empty() {
+                return Views::Current;
+            }
+            if !file.root().open.is_empty() {
+                return Views::StillRecording;
+            }
+            if refresh_lock::is_active(path) {
+                return Views::Updating;
+            }
+            Views::Stale { stale_groups: stale.groups.len(), total_groups: stale.total_groups }
+        }
+        #[cfg(not(feature = "recording"))]
+        {
+            let _ = (path, recorded);
+            Views::Current
+        }
+    }
+
+    fn open_saved_from(path: &Path, fallback: Option<PathBuf>, threads: Threads, views: Views) -> io::Result<Self> {
+        let read_path = fallback.as_deref().unwrap_or(path);
+        let newest = file::newest(read_path)?;
+        let revision = newest.saved.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NotSaved))?;
+        let file: Arc<dyn ReadAt + Send + Sync> = match fallback {
+            Some(temp) => Arc::new(TempReadFile::open(temp)?),
+            None => Arc::new(file::reading(path)?),
+        };
+        let held: Arc<dyn ReadAt + Send + Sync> = Arc::new(Upto { file, length: revision.length });
+        let mut recorded = Self::read(held, newest.campaign.unwrap_or_default(), threads)?;
+        if recorded.revision != revision {
+            return Err(invalid_static("the recording changed while it was opened"));
+        }
+        recorded.path = Some(path.to_path_buf());
+        recorded.views = views;
+        Ok(recorded)
     }
 
     pub fn open_path_cli(path: &Path) -> io::Result<Self> {
@@ -367,7 +478,7 @@ impl Recorded {
         };
         let file: Arc<dyn ReadAt + Send + Sync> = match fallback {
             Some(temp) => Arc::new(TempReadFile::open(temp)?),
-            None => Arc::new(File::open(path)?),
+            None => Arc::new(file::reading(path)?),
         };
         let held: Arc<dyn ReadAt + Send + Sync> = Arc::new(Upto { file, length: revision.length });
         let mut recorded = Self::read(held, newest.campaign.unwrap_or_default(), threads)?;
@@ -686,7 +797,17 @@ fn rebuild_options_from(control: &OpenControl) -> recorder_forms::rebuild::Rebui
 #[cfg(feature = "recording")]
 fn refresh_for_open(path: &Path, control: &OpenControl) -> io::Result<RefreshOutcome> {
     check_cancelled(control.cancel.as_deref())?;
-    let src = file::open_reading(path)?;
+    let _guard = refresh_lock::acquire(path, control.cancel.as_deref(), || {})?;
+    refresh_locked(path, control)
+}
+
+#[cfg(feature = "recording")]
+fn refresh_locked(path: &Path, control: &OpenControl) -> io::Result<RefreshOutcome> {
+    check_cancelled(control.cancel.as_deref())?;
+    let src = match file::open_reading(path) {
+        Ok(src) => src,
+        Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
+    };
     if src.runs().is_empty() || !src.root().forms.iter().any(|decl| decl.derived) {
         return Ok(RefreshOutcome::Unchanged);
     }
@@ -701,27 +822,40 @@ fn refresh_for_open(path: &Path, control: &OpenControl) -> io::Result<RefreshOut
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let stem = path.file_name().and_then(|name| name.to_str()).unwrap_or("recording");
-    let beside = path.with_file_name(format!(".{stem}.{}.{seq}.refresh.tmp", std::process::id()));
-    let result = match rebuild_opened(&src, &beside, &options) {
-        Ok(_) => Ok((beside, true)),
-        Err(error) if is_cancelled(&error) => {
-            let _ = std::fs::remove_file(&beside);
-            Err(error)
-        }
-        Err(error) if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => {
-            let _ = std::fs::remove_file(&beside);
-            let fallback = std::env::temp_dir().join(format!("battleplan-refresh-{stem}-{}-{seq}.battleplan", std::process::id()));
-            match rebuild_opened(&src, &fallback, &options) {
-                Ok(_) => Ok((fallback, false)),
-                Err(err) => {
-                    let _ = std::fs::remove_file(&fallback);
-                    Err(err)
-                }
+    let read_only = std::fs::metadata(path).is_ok_and(|held| held.permissions().readonly());
+    let fallback_path = || std::env::temp_dir().join(format!("battleplan-refresh-{stem}-{}-{seq}.battleplan", std::process::id()));
+    let result = if read_only {
+        let fallback = fallback_path();
+        match rebuild_opened(&src, &fallback, &options) {
+            Ok(_) => Ok((fallback, false)),
+            Err(err) => {
+                let _ = std::fs::remove_file(&fallback);
+                Err(err)
             }
         }
-        Err(error) => {
-            let _ = std::fs::remove_file(&beside);
-            Err(error)
+    } else {
+        let beside = path.with_file_name(format!(".{stem}.{}.{seq}.refresh.tmp", std::process::id()));
+        match rebuild_opened(&src, &beside, &options) {
+            Ok(_) => Ok((beside, true)),
+            Err(error) if is_cancelled(&error) => {
+                let _ = std::fs::remove_file(&beside);
+                Err(error)
+            }
+            Err(error) if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => {
+                let _ = std::fs::remove_file(&beside);
+                let fallback = fallback_path();
+                match rebuild_opened(&src, &fallback, &options) {
+                    Ok(_) => Ok((fallback, false)),
+                    Err(err) => {
+                        let _ = std::fs::remove_file(&fallback);
+                        Err(err)
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&beside);
+                Err(error)
+            }
         }
     };
     recording_format::codec::release_encoder();
@@ -740,6 +874,12 @@ fn refresh_for_open(path: &Path, control: &OpenControl) -> io::Result<RefreshOut
     let read_only = std::fs::metadata(path).is_ok_and(|held| held.permissions().readonly());
     if in_place && !read_only && std::fs::rename(&tmp, path).is_ok() {
         return Ok(RefreshOutcome::ReplacedInPlace);
+    }
+    if in_place {
+        let fallback = fallback_path();
+        if std::fs::rename(&tmp, &fallback).is_ok() {
+            return Ok(RefreshOutcome::TempFallback(fallback));
+        }
     }
     Ok(RefreshOutcome::TempFallback(tmp))
 }
@@ -777,6 +917,263 @@ pub fn refresh_if_stale(path: &Path) -> io::Result<Option<recorder_forms::rebuil
 pub fn rebuild_forms_file(src_path: &Path, dst_path: &Path, options: &recorder_forms::rebuild::RebuildOptions) -> io::Result<recorder_forms::rebuild::RebuildReport> {
     let src = file::open_reading(src_path)?;
     rebuild_opened(&src, dst_path, options)
+}
+
+mod refresh_lock {
+    use std::collections::HashSet;
+    use std::io;
+    use std::marker::PhantomData;
+    use std::path::Path;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
+    use std::time::Duration;
+
+    use super::check_cancelled;
+
+    static ACTIVE: LazyLock<(Mutex<HashSet<String>>, Condvar)> = LazyLock::new(|| (Mutex::new(HashSet::new()), Condvar::new()));
+
+    fn fnv1a_128(bytes: &[u8]) -> u128 {
+        const OFFSET: u128 = 0x6c62272e07bb0142_62b821756295c58d;
+        const PRIME: u128 = 0x0000000001000000_000000000000013b;
+        let mut hash = OFFSET;
+        for &byte in bytes {
+            hash ^= u128::from(byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+        hash
+    }
+
+    fn key_of(path: &Path) -> String {
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let text = canonical.to_string_lossy();
+        let normalised = if cfg!(windows) { text.to_lowercase() } else { text.into_owned() };
+        format!("{:032x}", fnv1a_128(normalised.as_bytes()))
+    }
+
+    pub(super) struct Guard {
+        key: String,
+        #[cfg(windows)]
+        os: windows::OsGuard,
+        #[cfg(not(windows))]
+        _os: std::fs::File,
+        _not_send: PhantomData<*mut ()>,
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            #[cfg(windows)]
+            self.os.release();
+            let (lock, cv) = &*ACTIVE;
+            lock.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.key);
+            cv.notify_all();
+        }
+    }
+
+    pub(super) fn is_active(path: &Path) -> bool {
+        let key = key_of(path);
+        let (lock, _) = &*ACTIVE;
+        if lock.lock().unwrap_or_else(PoisonError::into_inner).contains(&key) {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            windows::is_locked(&key)
+        }
+        #[cfg(not(windows))]
+        {
+            unix::is_locked(&key)
+        }
+    }
+
+    pub(super) fn acquire(path: &Path, cancel: Option<&AtomicBool>, on_waiting: impl Fn()) -> io::Result<Guard> {
+        let key = key_of(path);
+        let mut notified = false;
+        let mut notify = || {
+            if !notified {
+                notified = true;
+                on_waiting();
+            }
+        };
+
+        let (lock, cv) = &*ACTIVE;
+        loop {
+            check_cancelled(cancel)?;
+            let mut active = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            if active.insert(key.clone()) {
+                drop(active);
+                break;
+            }
+            notify();
+            let _ = cv.wait_timeout(active, Duration::from_millis(50));
+        }
+
+        let release_local = || {
+            let mut active = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            active.remove(&key);
+            cv.notify_all();
+        };
+
+        #[cfg(windows)]
+        let os = match windows::acquire(&key, cancel, &mut notify) {
+            Ok(guard) => guard,
+            Err(err) => {
+                release_local();
+                return Err(err);
+            }
+        };
+
+        #[cfg(not(windows))]
+        let _os = match unix::acquire(&key, cancel, &mut notify) {
+            Ok(file) => file,
+            Err(err) => {
+                release_local();
+                return Err(err);
+            }
+        };
+
+        Ok(Guard {
+            key,
+            #[cfg(windows)]
+            os,
+            #[cfg(not(windows))]
+            _os,
+            _not_send: PhantomData,
+        })
+    }
+
+    #[cfg(windows)]
+    mod windows {
+        use std::io;
+        use std::sync::atomic::AtomicBool;
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+        use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW, ReleaseMutex, WaitForSingleObject};
+
+        use super::super::check_cancelled;
+
+        pub(super) struct OsGuard {
+            handle: HANDLE,
+            released: bool,
+        }
+
+        impl OsGuard {
+            pub(super) fn release(&mut self) {
+                if !self.released && !self.handle.is_null() {
+                    self.released = true;
+                    // SAFETY: `self.handle` is a valid mutex handle owned and held by this thread.
+                    unsafe {
+                        ReleaseMutex(self.handle);
+                        CloseHandle(self.handle);
+                    }
+                }
+            }
+        }
+
+        impl Drop for OsGuard {
+            fn drop(&mut self) {
+                self.release();
+            }
+        }
+
+        fn mutex_name(key: &str) -> Vec<u16> {
+            format!("Local\\BattlePlan.Refresh.{key}").encode_utf16().chain([0]).collect()
+        }
+
+        pub(super) fn is_locked(key: &str) -> bool {
+            let name = mutex_name(key);
+            // SAFETY: `name` is a NUL-terminated UTF-16 string; the returned handle is closed below when non-null.
+            let handle = unsafe { OpenMutexW(SYNCHRONIZE, 0, name.as_ptr()) };
+            if handle.is_null() {
+                return false;
+            }
+            // SAFETY: `handle` is a valid mutex handle opened with `SYNCHRONIZE`; zero-timeout wait only probes ownership.
+            let wait = unsafe { WaitForSingleObject(handle, 0) };
+            if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
+                // SAFETY: this thread acquired the mutex above and immediately releases and closes it.
+                unsafe {
+                    ReleaseMutex(handle);
+                    CloseHandle(handle);
+                }
+                false
+            } else {
+                // SAFETY: `handle` is not owned by this thread and is closed here.
+                unsafe { CloseHandle(handle) };
+                wait == WAIT_TIMEOUT
+            }
+        }
+
+        pub(super) fn acquire(key: &str, cancel: Option<&AtomicBool>, notify: &mut impl FnMut()) -> io::Result<OsGuard> {
+            let name = mutex_name(key);
+            // SAFETY: `name` is a NUL-terminated UTF-16 string; `bInitialOwner` is 0 so ownership is acquired via wait below.
+            let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: `handle` is a valid mutex handle created above.
+            let first = unsafe { WaitForSingleObject(handle, 0) };
+            if first == WAIT_OBJECT_0 || first == WAIT_ABANDONED {
+                return Ok(OsGuard { handle, released: false });
+            }
+            notify();
+            loop {
+                if let Err(err) = check_cancelled(cancel) {
+                    // SAFETY: this thread does not own the mutex and closes the handle before returning.
+                    unsafe { CloseHandle(handle) };
+                    return Err(err);
+                }
+                // SAFETY: `handle` is a valid mutex handle created above.
+                let wait = unsafe { WaitForSingleObject(handle, 50) };
+                if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
+                    return Ok(OsGuard { handle, released: false });
+                }
+                if wait != WAIT_TIMEOUT {
+                    let err = io::Error::last_os_error();
+                    // SAFETY: this thread does not own the mutex and closes the handle before returning.
+                    unsafe { CloseHandle(handle) };
+                    return Err(err);
+                }
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    mod unix {
+        use std::fs::{File, OpenOptions};
+        use std::io;
+        use std::path::PathBuf;
+        use std::sync::atomic::AtomicBool;
+        use std::time::Duration;
+
+        use super::super::check_cancelled;
+
+        fn lock_path(key: &str) -> PathBuf {
+            std::env::temp_dir().join(format!("battleplan-refresh-{key}.lock"))
+        }
+
+        pub(super) fn is_locked(key: &str) -> bool {
+            let path = lock_path(key);
+            let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else {
+                return false;
+            };
+            matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+        }
+
+        pub(super) fn acquire(key: &str, cancel: Option<&AtomicBool>, notify: &mut impl FnMut()) -> io::Result<File> {
+            let path = lock_path(key);
+            let file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
+            loop {
+                check_cancelled(cancel)?;
+                match file.try_lock() {
+                    Ok(()) => return Ok(file),
+                    Err(std::fs::TryLockError::WouldBlock) => {
+                        notify();
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(std::fs::TryLockError::Error(err)) => return Err(err),
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1037,6 +1434,304 @@ mod open_refresh_tests {
         assert!(!updates.is_empty(), "temp fallback must still deliver progress updates");
         assert!(updates.iter().any(|u| u.stale_names.iter().any(|n| n == &stale_name)));
         drop(recorded);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn immediate_open_returns_stale_and_background_refresh_replaces_in_place_while_open() {
+        let dir = scratch_dir("bg-replace");
+        let path = dir.join("campaign.battleplan");
+        let stale_name = write_stale_recording(&path);
+
+        let opened_now = Recorded::open_path_immediate(&path, Threads::Global).expect("immediate open succeeds");
+        assert!(
+            matches!(opened_now.views, Views::Stale { stale_groups, total_groups } if stale_groups >= 1 && total_groups >= stale_groups),
+            "expected Stale views, got {:?}",
+            opened_now.views
+        );
+        assert_eq!(opened_now.hour_span(), Some((10, 13)));
+
+        let (tx, rx) = mpsc::channel();
+        let control = OpenControl {
+            cancel: None,
+            progress: Some(Arc::new(move |update| {
+                let _ = tx.send(update);
+            })),
+        };
+        let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &control, || {}).expect("background refresh succeeds while initial handle is open");
+        drop(control);
+
+        let (updated, replaced) = match refreshed {
+            Refreshed::Updated { recorded, replaced_in_place } => (recorded, replaced_in_place),
+            Refreshed::Kept(views) => panic!("expected Updated, got Kept({views:?})"),
+        };
+        assert!(replaced, "background refresh must replace writable file in place even while opened_now is held");
+        assert_eq!(updated.views, Views::Current);
+        assert_eq!(opened_now.hour_span(), Some((10, 13)));
+        assert!(opened_now.seek(opened_now.index[0].branch, 10).is_ok(), "initial handle remains readable until dropped");
+
+        let updates: Vec<_> = rx.try_iter().collect();
+        assert!(updates.iter().any(|u| u.stale_names.iter().any(|n| n == &stale_name)));
+        assert!(!Recorded::is_refresh_active(&path));
+
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["campaign.battleplan".to_owned()], "no temp file may outlive the update");
+
+        drop(updated);
+        drop(opened_now);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn readonly_background_refresh_uses_temp_fallback_with_nothing_beside_recording() {
+        let dir = scratch_dir("bg-readonly");
+        let path = dir.join("campaign.battleplan");
+        let _ = write_stale_recording(&path);
+        let original_bytes = std::fs::read(&path).expect("read original bytes");
+
+        let original_perms = std::fs::metadata(&path).expect("metadata").permissions();
+        let mut perms = original_perms.clone();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms).expect("set readonly");
+
+        let opened_now = Recorded::open_path_immediate(&path, Threads::Global).expect("readonly opens immediately");
+        assert!(matches!(opened_now.views, Views::Stale { .. }));
+
+        let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &OpenControl::default(), || {});
+        let entries_during: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let _ = std::fs::set_permissions(&path, original_perms);
+
+        let (updated, replaced) = match refreshed.expect("readonly refresh succeeds") {
+            Refreshed::Updated { recorded, replaced_in_place } => (recorded, replaced_in_place),
+            Refreshed::Kept(views) => panic!("expected Updated, got Kept({views:?})"),
+        };
+        assert!(!replaced);
+        assert_eq!(updated.views, Views::ThisSession);
+        assert_eq!(entries_during, vec!["campaign.battleplan".to_owned()], "nothing beside a read-only recording");
+        assert_eq!(std::fs::read(&path).expect("read after"), original_bytes);
+        drop(updated);
+        drop(opened_now);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn still_recording_immediate_open_and_background_refresh_leave_file_untouched() {
+        let dir = scratch_dir("bg-still-recording");
+        let path = dir.join("campaign.battleplan");
+        write_root_changing(&path, |root, runs| {
+            let decl = root.forms.iter_mut().find(|form| form.derived).expect("derived form");
+            decl.version = 0;
+            let stale_name = decl.name.clone();
+            root.open = runs.to_vec();
+            root.finished = None;
+            stale_name
+        });
+        let original_bytes = std::fs::read(&path).expect("read original bytes");
+
+        let opened_now = Recorded::open_path_immediate(&path, Threads::Global).expect("still recording opens immediately");
+        assert_eq!(opened_now.views, Views::StillRecording);
+
+        let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &OpenControl::default(), || {}).expect("refresh returns kept");
+        assert!(matches!(refreshed, Refreshed::Kept(Views::StillRecording)));
+        drop(opened_now);
+        assert_eq!(std::fs::read(&path).expect("read after"), original_bytes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_refresh_cancel_aborts_cleans_temp_and_keeps_original_intact() {
+        let dir = scratch_dir("bg-cancel");
+        let path = dir.join("campaign.battleplan");
+        let _ = write_stale_recording(&path);
+        let original_bytes = std::fs::read(&path).expect("read original bytes");
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&cancel);
+        let control = OpenControl {
+            cancel: Some(cancel),
+            progress: Some(Arc::new(move |_| {
+                trigger.store(true, Ordering::Release);
+            })),
+        };
+        let err = match Recorded::refresh_in_background(&path, Threads::Global, &control, || {}) {
+            Ok(_) => panic!("cancelled background refresh must return Interrupted"),
+            Err(err) => err,
+        };
+        assert!(is_cancelled(&err), "expected cancellation error, got {err}");
+        assert!(!Recorded::is_refresh_active(&path));
+        assert_eq!(std::fs::read(&path).expect("read after cancel"), original_bytes);
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["campaign.battleplan".to_owned()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_windows_on_one_recording_serialize_and_second_reuses_first_rebuild() {
+        let dir = scratch_dir("bg-two-windows");
+        let path = dir.join("campaign.battleplan");
+        let _ = write_stale_recording(&path);
+
+        let win1_open = Recorded::open_path_immediate(&path, Threads::Global).expect("window 1 opens immediately");
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let entered_tx = std::sync::Mutex::new(Some(entered_tx));
+        let release_rx = std::sync::Mutex::new(Some(release_rx));
+
+        let path1 = path.clone();
+        let first = std::thread::spawn(move || {
+            let control = OpenControl {
+                cancel: None,
+                progress: Some(Arc::new(move |_| {
+                    if let Some(tx) = entered_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = release_rx.lock().unwrap().take() {
+                        let _ = rx.recv();
+                    }
+                })),
+            };
+            Recorded::refresh_in_background(&path1, Threads::Global, &control, || {})
+        });
+
+        entered_rx.recv().expect("window 1 entered rebuild");
+        assert!(Recorded::is_refresh_active(&path), "refresh lock must be visible while window 1 rebuilds");
+        let win2_open = Recorded::open_path_immediate(&path, Threads::Global).expect("window 2 opens immediately while window 1 updates");
+        assert_eq!(win2_open.views, Views::Updating, "window 2 sees that an update is already running");
+
+        let waited = Arc::new(AtomicBool::new(false));
+        let waited_flag = Arc::clone(&waited);
+        let (wait_tx, wait_rx) = mpsc::channel();
+        let wait_tx = std::sync::Mutex::new(Some(wait_tx));
+        let win2_progress = Arc::new(AtomicU64::new(0));
+        let win2_progress_cb = Arc::clone(&win2_progress);
+        let path2 = path.clone();
+        let second = std::thread::spawn(move || {
+            let control = OpenControl {
+                cancel: None,
+                progress: Some(Arc::new(move |_| {
+                    win2_progress_cb.fetch_add(1, Ordering::Relaxed);
+                })),
+            };
+            Recorded::refresh_in_background(&path2, Threads::Global, &control, move || {
+                waited_flag.store(true, Ordering::Release);
+                if let Some(tx) = wait_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+            })
+        });
+
+        wait_rx.recv().expect("window 2 waited for window 1's lock");
+        assert!(waited.load(Ordering::Acquire));
+        let _ = release_tx.send(());
+
+        let r1 = first.join().expect("thread 1").expect("window 1 refresh");
+        let r2 = second.join().expect("thread 2").expect("window 2 refresh");
+        assert!(matches!(r1, Refreshed::Updated { ref recorded, replaced_in_place: true } if recorded.views == Views::Current));
+        assert!(matches!(r2, Refreshed::Updated { ref recorded, replaced_in_place: false } if recorded.views == Views::Current));
+        assert_eq!(win2_progress.load(Ordering::Relaxed), 0, "window 2 must reuse window 1's rebuilt file without rebuilding again");
+        assert!(!Recorded::is_refresh_active(&path));
+        drop(r1);
+        drop(r2);
+        drop(win2_open);
+        drop(win1_open);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_windows_second_takes_over_when_first_cancels() {
+        let dir = scratch_dir("bg-two-windows-takeover");
+        let path = dir.join("campaign.battleplan");
+        let _ = write_stale_recording(&path);
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let entered_tx = std::sync::Mutex::new(Some(entered_tx));
+        let release_rx = std::sync::Mutex::new(Some(release_rx));
+        let cancel1 = Arc::new(AtomicBool::new(false));
+        let cancel1_cb = Arc::clone(&cancel1);
+
+        let path1 = path.clone();
+        let first = std::thread::spawn(move || {
+            let control = OpenControl {
+                cancel: Some(cancel1_cb),
+                progress: Some(Arc::new(move |_| {
+                    if let Some(tx) = entered_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = release_rx.lock().unwrap().take() {
+                        let _ = rx.recv();
+                    }
+                })),
+            };
+            Recorded::refresh_in_background(&path1, Threads::Global, &control, || {})
+        });
+
+        entered_rx.recv().expect("window 1 entered rebuild");
+        let (wait_tx, wait_rx) = mpsc::channel();
+        let wait_tx = std::sync::Mutex::new(Some(wait_tx));
+        let path2 = path.clone();
+        let second = std::thread::spawn(move || {
+            Recorded::refresh_in_background(&path2, Threads::Global, &OpenControl::default(), move || {
+                if let Some(tx) = wait_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+            })
+        });
+
+        wait_rx.recv().expect("window 2 waiting on window 1");
+        cancel1.store(true, Ordering::Release);
+        let _ = release_tx.send(());
+
+        let r1 = first.join().expect("thread 1");
+        assert!(r1.err().is_some_and(|e| is_cancelled(&e)), "window 1 cancelled cleanly");
+        let r2 = second.join().expect("thread 2").expect("window 2 takes over and completes");
+        assert!(matches!(r2, Refreshed::Updated { ref recorded, replaced_in_place: true } if recorded.views == Views::Current));
+        assert!(!Recorded::is_refresh_active(&path));
+        drop(r2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_background_refresh_keeps_original_intact_cleans_temp_and_reports_not_updated() {
+        let dir = scratch_dir("bg-failed");
+        let path = dir.join("campaign.battleplan");
+        write_root_changing(&path, |root, _| {
+            let decl = root.forms.iter_mut().find(|form| form.derived).expect("derived form");
+            decl.version = 0;
+            if let Some(named) = root.named.first_mut() {
+                named.1.offset = u64::MAX / 2;
+            } else {
+                panic!("fixture has named records");
+            }
+            decl.name.clone()
+        });
+        let original_bytes = std::fs::read(&path).expect("read original bytes");
+
+        let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &OpenControl::default(), || {}).expect("failed refresh returns Kept(NotUpdated)");
+        match refreshed {
+            Refreshed::Kept(Views::NotUpdated(why)) => assert!(!why.is_empty()),
+            other => panic!("expected Kept(NotUpdated), got {}", match other { Refreshed::Updated { .. } => "Updated".to_owned(), Refreshed::Kept(v) => format!("Kept({v:?})") }),
+        }
+        assert!(!Recorded::is_refresh_active(&path));
+        assert_eq!(std::fs::read(&path).expect("read after failed"), original_bytes);
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["campaign.battleplan".to_owned()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

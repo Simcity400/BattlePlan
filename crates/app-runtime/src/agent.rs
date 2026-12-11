@@ -160,9 +160,9 @@ fn recording_of(request: &Request) -> Result<PathBuf, Failure> {
 }
 
 fn recording_info(request: &Request) -> Result<Value, Failure> {
-    use replay::campaign::recorded::Recorded;
+    use replay::campaign::recorded::{Recorded, Threads};
     let path = recording_of(request)?;
-    let recorded = Recorded::open_path(&path).map_err(|error| data::open_failure(&path, &error.to_string()))?;
+    let recorded = Recorded::open_path_immediate(&path, Threads::Global).map_err(|error| data::open_failure(&path, &error.to_string()))?;
     let reader = recorded.reader();
     let choices = data::reader::chosen(&reader.branches().runs, &BTreeMap::new()).unwrap_or_default();
     let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(&path, &why))?;
@@ -196,10 +196,12 @@ fn recording_info(request: &Request) -> Result<Value, Failure> {
 }
 
 fn analytics(views: &replay::campaign::recorded::Views) -> Value {
-    use app_details::native::{ANALYTICS_NOT_UPDATED, ANALYTICS_STILL_RECORDING, ANALYTICS_THIS_SESSION};
+    use app_details::native::{ANALYTICS_NOT_UPDATED, ANALYTICS_STALE, ANALYTICS_STILL_RECORDING, ANALYTICS_THIS_SESSION, ANALYTICS_UPDATING};
     use replay::campaign::recorded::Views;
     match views {
         Views::Current => json!({ "state": "current" }),
+        Views::Updating => json!({ "state": "updating", "reason": ANALYTICS_UPDATING }),
+        Views::Stale { stale_groups, total_groups } => json!({ "state": "stale", "staleGroups": stale_groups, "totalGroups": total_groups, "reason": ANALYTICS_STALE }),
         Views::ThisSession => json!({ "state": "thisSessionOnly", "reason": ANALYTICS_THIS_SESSION }),
         Views::StillRecording => json!({ "state": "stillRecording", "reason": ANALYTICS_STILL_RECORDING }),
         Views::NotUpdated(error) => json!({ "state": "notUpdated", "reason": ANALYTICS_NOT_UPDATED, "error": error }),
@@ -209,9 +211,9 @@ fn analytics(views: &replay::campaign::recorded::Views) -> Value {
 const LOAD_GAP: &str = "The game wasn't recorded between these hours (a load, a new session or a jump in time).";
 
 fn recording_branches(request: &Request) -> Result<Value, Failure> {
-    use replay::campaign::recorded::Recorded;
+    use replay::campaign::recorded::{Recorded, Threads};
     let path = recording_of(request)?;
-    let recorded = Recorded::open_path(&path).map_err(|error| data::open_failure(&path, &error.to_string()))?;
+    let recorded = Recorded::open_path_immediate(&path, Threads::Global).map_err(|error| data::open_failure(&path, &error.to_string()))?;
     let reader = recorded.reader();
     let runs = &reader.branches().runs;
     let choices = data::reader::chosen(runs, &joins(request)?).map_err(|why| Failure::usage("join.invalid", why).hint("Use the child and parent run ids listed under joins."))?;
@@ -287,12 +289,13 @@ fn data_run(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
     let key = (path.clone(), std::fs::metadata(&path).ok().and_then(|meta| meta.modified().ok()), branch, joins.clone(), show_hidden);
     let held = {
         let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
-        readers.held.iter().position(|(held, _)| *held == key).map(|at| readers.held.remove(at).1)
+        readers.held.iter().position(|(held, opened)| *held == key && !opened.needs_refresh(&instance)).map(|at| readers.held.remove(at).1)
     };
     let mut opened = match held {
         Some(opened) => opened,
-        None => data::reader::open(&path, branch, &joins, show_hidden).map_err(|why| if why.contains(data::reader::NO_SUCH_BRANCH) { Failure::usage("branch.unknown", why).hint("`recording branches` lists the history numbers.") } else if why.contains(data::reader::NO_JOIN) { Failure::usage("join.invalid", why) } else { data::open_failure(&path, &why) })?,
+        None => data::reader::open_for(&path, branch, &joins, show_hidden, Some(&instance)).map_err(|why| if why.contains(data::reader::NO_SUCH_BRANCH) { Failure::usage("branch.unknown", why).hint("`recording branches` lists the history numbers.") } else if why.contains(data::reader::NO_JOIN) { Failure::usage("join.invalid", why) } else { data::open_failure(&path, &why) })?,
     };
+    let key = (path.clone(), std::fs::metadata(&path).ok().and_then(|meta| meta.modified().ok()), branch, joins.clone(), show_hidden);
     let checked = [from, to].into_iter().find(|hour| !(opened.span.first()..=opened.span.last()).contains(hour)).map(|hour| data::outside(hour, opened.branch, opened.span));
     let ask = data::Ask { from, to, every: request.int("every").map(|every| u32::try_from(every.max(1)).unwrap_or(1)), columns: request.list("columns"), keys: request.list("keys"), sort: request.str("sort").map(str::to_owned), desc: request.flag("desc") };
     let head = data::Header { recording: path.display().to_string(), branch: opened.branch };
@@ -1101,12 +1104,163 @@ mod tests {
     fn recording_info_says_how_the_stored_analytics_stand_and_why_they_were_not_brought_up_to_date() {
         use replay::campaign::recorded::Views;
         assert_eq!(analytics(&Views::Current), json!({ "state": "current" }));
+        assert_eq!(analytics(&Views::Updating), json!({ "state": "updating", "reason": app_details::native::ANALYTICS_UPDATING }));
+        assert_eq!(
+            analytics(&Views::Stale { stale_groups: 5, total_groups: 211 }),
+            json!({ "state": "stale", "staleGroups": 5, "totalGroups": 211, "reason": app_details::native::ANALYTICS_STALE })
+        );
         assert_eq!(analytics(&Views::ThisSession), json!({ "state": "thisSessionOnly", "reason": app_details::native::ANALYTICS_THIS_SESSION }));
         assert_eq!(analytics(&Views::StillRecording), json!({ "state": "stillRecording", "reason": app_details::native::ANALYTICS_STILL_RECORDING }));
         assert_eq!(
             analytics(&Views::NotUpdated("the disk is full".to_owned())),
             json!({ "state": "notUpdated", "reason": app_details::native::ANALYTICS_NOT_UPDATED, "error": "the disk is full" })
         );
+    }
+
+    #[test]
+    fn cli_recording_info_and_branches_open_immediately_without_rewriting_and_data_read_refreshes_or_refuses() {
+        use std::io::Write;
+        let root = Scratch(std::env::temp_dir().join(format!("battleplan-agent-stale-{}", std::process::id())));
+        std::fs::create_dir_all(&root.0).unwrap();
+        let path = root.0.join("stale.battleplan");
+        dashboard_base::test_fixtures::fixture_recording(&path, b"agent-stale", 4);
+
+        let src = replay::campaign::recorded::Recorded::open_path_immediate(&path, replay::campaign::recorded::Threads::Global).unwrap();
+        let mut root_dir = src.reader().file().unwrap().root().clone();
+        let stale_decl = root_dir.forms.iter_mut().find(|decl| decl.derived).expect("fixture has derived form");
+        stale_decl.version = 0;
+        let stale_form_name = stale_decl.name.clone();
+        root_dir.revision += 1;
+        drop(src);
+        let encoded = root_dir.encode();
+        let mut out = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let offset = out.metadata().unwrap().len();
+        let foot = recording_format::envelope::footer(offset, encoded.len() as u64, &recording_format::envelope::root_digest(&encoded));
+        out.write_all(&encoded).unwrap();
+        out.write_all(&foot).unwrap();
+        drop(out);
+        let stale_bytes = std::fs::read(&path).unwrap();
+
+        let info_req = request(&["recording", "info", path.to_str().unwrap()]);
+        let info = execute(&info_req, &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None });
+        let info_val = info.result.expect("recording info succeeds");
+        assert_eq!(info_val["analytics"]["state"], "stale", "recording info reports stale without rewriting: {info_val}");
+        assert!(info_val["analytics"]["staleGroups"].as_u64().unwrap_or(0) >= 1);
+        assert_eq!(std::fs::read(&path).unwrap(), stale_bytes, "recording info must not rewrite the file");
+
+        let br_req = request(&["recording", "branches", path.to_str().unwrap()]);
+        let br = execute(&br_req, &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None });
+        assert!(br.result.is_ok(), "recording branches succeeds immediately");
+        assert_eq!(std::fs::read(&path).unwrap(), stale_bytes, "recording branches must not rewrite the file");
+
+        let ds_name = stale_form_name
+            .split('?')
+            .next()
+            .unwrap()
+            .split('#')
+            .next()
+            .unwrap();
+        if crate::details::reading::registered(ds_name).is_some() {
+            let read_req = request(&["data", "read", path.to_str().unwrap(), ds_name, "--hour", "0"]);
+            let read = execute(&read_req, &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None });
+            assert!(read.result.is_ok(), "data read brings stale form up to date before answering: {:?}", read.result);
+            let after_info = execute(&info_req, &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None }).result.unwrap();
+            assert_eq!(after_info["analytics"]["state"], "current", "recording is current after data read refreshed it");
+        }
+
+        let open_path = root.0.join("still-recording.battleplan");
+        dashboard_base::test_fixtures::fixture_recording(&open_path, b"agent-open", 4);
+        let src = replay::campaign::recorded::Recorded::open_path_immediate(&open_path, replay::campaign::recorded::Threads::Global).unwrap();
+        let file = src.reader().file().unwrap();
+        let mut root_dir = file.root().clone();
+        let stale_decl = root_dir.forms.iter_mut().find(|decl| decl.derived).expect("derived form");
+        stale_decl.version = 0;
+        let open_ds_name = stale_decl.name.split('?').next().unwrap().split('#').next().unwrap().to_owned();
+        root_dir.open = file.runs().to_vec();
+        root_dir.finished = None;
+        root_dir.revision += 1;
+        drop(src);
+        let encoded = root_dir.encode();
+        let mut out = std::fs::OpenOptions::new().append(true).open(&open_path).unwrap();
+        let offset = out.metadata().unwrap().len();
+        let foot = recording_format::envelope::footer(offset, encoded.len() as u64, &recording_format::envelope::root_digest(&encoded));
+        out.write_all(&encoded).unwrap();
+        out.write_all(&foot).unwrap();
+        drop(out);
+
+        let open_info = execute(&request(&["recording", "info", open_path.to_str().unwrap()]), &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None }).result.unwrap();
+        assert_eq!(open_info["analytics"]["state"], "stillRecording");
+        if crate::details::reading::registered(&open_ds_name).is_some() {
+            let refused = execute(&request(&["data", "read", open_path.to_str().unwrap(), &open_ds_name, "--hour", "0"]), &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None });
+            assert_eq!(refused.result.unwrap_err().code, "data.notUpToDate", "still-recording stale form refuses by name, never prints stale data");
+        }
+    }
+
+    #[test]
+    fn cli_recording_info_reports_updating_and_data_read_waits_while_background_refresh_runs() {
+        use std::io::Write;
+        use std::sync::mpsc;
+        let root = Scratch(std::env::temp_dir().join(format!("battleplan-agent-updating-{}", std::process::id())));
+        std::fs::create_dir_all(&root.0).unwrap();
+        let path = root.0.join("updating.battleplan");
+        dashboard_base::test_fixtures::fixture_recording(&path, b"agent-updating", 4);
+
+        let src = replay::campaign::recorded::Recorded::open_path_immediate(&path, replay::campaign::recorded::Threads::Global).unwrap();
+        let mut root_dir = src.reader().file().unwrap().root().clone();
+        let stale_decl = root_dir.forms.iter_mut().find(|decl| decl.derived).expect("fixture has derived form");
+        stale_decl.version = 0;
+        let ds_name = stale_decl.name.split('?').next().unwrap().split('#').next().unwrap().to_owned();
+        root_dir.revision += 1;
+        drop(src);
+        let encoded = root_dir.encode();
+        let mut out = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let offset = out.metadata().unwrap().len();
+        let foot = recording_format::envelope::footer(offset, encoded.len() as u64, &recording_format::envelope::root_digest(&encoded));
+        out.write_all(&encoded).unwrap();
+        out.write_all(&foot).unwrap();
+        drop(out);
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let entered_tx = Mutex::new(Some(entered_tx));
+        let release_rx = Mutex::new(Some(release_rx));
+        let bg_path = path.clone();
+        let bg = std::thread::spawn(move || {
+            let control = replay::campaign::recorded::OpenControl {
+                cancel: None,
+                progress: Some(Arc::new(move |_| {
+                    if let Some(tx) = entered_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = release_rx.lock().unwrap().take() {
+                        let _ = rx.recv();
+                    }
+                })),
+            };
+            replay::campaign::recorded::Recorded::refresh_in_background(&bg_path, replay::campaign::recorded::Threads::Global, &control, || {})
+        });
+
+        entered_rx.recv().expect("background refresh entered rebuild");
+        let info_req = request(&["recording", "info", path.to_str().unwrap()]);
+        let info = execute(&info_req, &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None }).result.unwrap();
+        assert_eq!(info["analytics"]["state"], "updating", "recording info reports updating while background refresh holds the lock: {info}");
+
+        let cli_path = path.clone();
+        let cli_ds = ds_name.clone();
+        let reader_thread = std::thread::spawn(move || {
+            let req = request(&["data", "read", cli_path.to_str().unwrap(), &cli_ds, "--hour", "0"]);
+            execute(&req, &mut Ctx { progress: &quiet(), cancel: &AtomicBool::new(false), local: None, started: None })
+        });
+        std::thread::sleep(Duration::from_millis(80));
+        let _ = release_tx.send(());
+
+        bg.join().expect("bg join").expect("bg refresh succeeds");
+        if crate::details::reading::registered(&ds_name).is_some() {
+            let reply = reader_thread.join().expect("reader join");
+            assert!(reply.result.is_ok(), "data read waited for the running update and answered with current data: {:?}", reply.result);
+        } else {
+            let _ = reader_thread.join();
+        }
     }
 
     #[test]

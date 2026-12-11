@@ -1,5 +1,5 @@
 use crate::{model::Reply, panel::Area, recordings::Library, snapshot::Snapshot, tray, worker::Recorder};
-use replay::campaign::recorded::{OpenControl, Recorded};
+use replay::campaign::recorded::Recorded;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -106,20 +106,7 @@ impl Host {
     }
 
     pub fn open_recorded(&self, path: &Path) -> io::Result<Recorded> {
-        let host = self.clone();
-        let control = OpenControl {
-            cancel: Some(Arc::clone(&self.0.cancel_updates)),
-            progress: Some(Arc::new(move |update| {
-                host.set_updating(Some(UpdatingRecording {
-                    quantity: update.quantity(),
-                    hover: update.hover_stale_names(),
-                }));
-            })),
-        };
-        let result = Recorded::open_path_with(path, &control);
-        if self.updating().is_some() {
-            self.set_updating(None);
-        }
-        result
+        let _ = &self.0.cancel_updates;
+        Recorded::open_path_immediate(path, replay::campaign::recorded::Threads::bounded())
     }
 }

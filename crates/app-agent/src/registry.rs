@@ -570,7 +570,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 ("game", obj(&[("build", s()), ("language", s())])), ("modStack", arr(obj(&[("id", s()), ("name", s()), ("version", s())]))),
                 ("dlc", strings()), ("captureMode", s()), ("sessions", arr(obj(&[("id", int()), ("build", s())]))),
                 ("span", opt(obj(&[("first", time()), ("last", time())]))), ("branches", int()), ("mainBranch", opt(int())), ("contentVerified", boolean()),
-                ("analytics", obj(&[("state", json!({ "enum": ["current", "thisSessionOnly", "stillRecording", "notUpdated"] })), ("reason?", s()), ("error?", s())])),
+                ("analytics", obj(&[("state", json!({ "enum": ["current", "updating", "stale", "thisSessionOnly", "stillRecording", "notUpdated"] })), ("staleGroups?", int()), ("totalGroups?", int()), ("reason?", s()), ("error?", s())])),
             ]),
             errors: errors!(RECORDING_ERRORS, SESSION_ERRORS),
             notes: "",
