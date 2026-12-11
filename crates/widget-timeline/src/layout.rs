@@ -842,6 +842,37 @@ fn words(marks: &mut Vec<Mark>, (x, width, mid): (f32, f32, f32), t: &TextValue,
     (end, shown)
 }
 
+/// A line too long for its column, wrapped into at most `most` lines, the last cut after a whole word if it still
+/// runs over; empty when the line fits as it is or the room holds one line only.
+fn wrapped(cx: &Ctx<'_>, text: &str, role: scene_style::TypeRole, width: f32, most: usize) -> Vec<ShapedText> {
+    let style = cx.ty(role);
+    if most < 2 || cx.text.width(text, &style) <= width {
+        return Vec::new();
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let (mut lines, mut line, mut at) = (Vec::new(), String::new(), 0);
+    while at < words.len() && lines.len() + 1 < most {
+        let longer = if line.is_empty() { words[at].to_owned() } else { format!("{line} {}", words[at]) };
+        if !line.is_empty() && cx.text.width(&longer, &style) > width {
+            lines.push(std::mem::take(&mut line));
+        } else {
+            line = longer;
+            at += 1;
+        }
+    }
+    let rest = std::iter::once(line.as_str()).chain(words[at..].iter().copied()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let out: Vec<ShapedText> = lines.iter().map(String::as_str).chain(std::iter::once(rest.as_str())).filter_map(|l| cx.fit_words(l, role, width)).collect();
+    if out.len() < 2 { Vec::new() } else { out }
+}
+
+fn stacked_text(marks: &mut Vec<Mark>, x: f32, (first_mid, line): (f32, f32), lines: Vec<ShapedText>, ink: Color, bar: f32) {
+    for (i, text) in lines.into_iter().enumerate() {
+        let mid = first_mid + line * i as f32;
+        let y = baseline(mid - bar, bar + bar, &text);
+        marks.push(Mark::Text { origin: Tween::from(Point::new(x.round(), y)), text, ink });
+    }
+}
+
 fn alone(marks: &mut [Mark], at: Option<usize>) {
     if let Some(Mark::Art { alone, .. }) = at.and_then(|at| marks.get_mut(at)) {
         *alone = true;
@@ -920,8 +951,19 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     }
     let heading = lane.kind == Kind::Heading;
     let two = !heading && lane.sub.is_some() && !geo.compact && h > st.lane_height_compact;
-    let (name_mid, sub_mid) = if two { (mid - st.name_rise, mid + st.sub_drop) } else { (mid, mid) };
     let (font, ink) = if heading { (st.heading_font, cx.ink(st.heading_ink)) } else { (st.name_font, cx.ink(st.name_ink)) };
+    let sub_said = lane.sub.filter(|_| two).map(|s| said(s, facts::DETAIL)).filter(|f| !f.look.is_missing());
+    let sub_x = x + if lane.sub_icon.is_some() && x + st.sub_icon_size <= right { st.sub_icon_size + st.pair_gap } else { 0.0 };
+    let (name_line, sub_line) = (cx.ty(font).line_height, cx.ty(st.sub_font).line_height);
+    let sub_lines = sub_said.as_ref().map(|f| wrapped(cx, &f.drawn, st.sub_font, (right - sub_x).max(0.0), ((h - name_line) / sub_line).floor().max(0.0) as usize)).unwrap_or_default();
+    let (name_mid, sub_mid) = match sub_lines.len() {
+        0 | 1 if two => (mid - st.name_rise, mid + st.sub_drop),
+        0 | 1 => (mid, mid),
+        n => {
+            let top = mid - f32::midpoint(name_line + sub_line * n as f32, 0.0);
+            (top + f32::midpoint(name_line, 0.0), top + name_line + f32::midpoint(sub_line, 0.0))
+        }
+    };
     let room = (right - x).max(0.0);
     let sep_font = cx.ty(st.sub_font);
     let sep_w = cx.text.width("\u{2013}", &sep_font);
@@ -981,12 +1023,26 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
                 sx += size + st.pair_gap;
             }
         }
-        let (_, shown) = words(&mut m, (sx, (right - sx).max(0.0), sub_mid), s, facts::DETAIL, st.sub_font, cx.ink(st.sub_ink), c);
-        shows(&mut m, "sub", shown);
+        if sub_lines.is_empty() {
+            let (_, shown) = words(&mut m, (sx, (right - sx).max(0.0), sub_mid), s, facts::DETAIL, st.sub_font, cx.ink(st.sub_ink), c);
+            shows(&mut m, "sub", shown);
+        } else {
+            stacked_text(&mut m, sx, (sub_mid, sub_line), sub_lines, cx.ink(st.sub_ink), st.bar_height);
+            shows(&mut m, "sub", Shown::of(said(s, facts::DETAIL).look));
+        }
     }
     if let (Some(o), Some(t)) = (geo.outcome, lane.outcome) {
-        let (_, shown) = words(&mut m, (o.0, o.1 - o.0, mid), t, facts::OUTCOME, st.outcome_font, cx.ink(st.outcome_ink), c);
-        shows(&mut m, "outcome", shown);
+        let f = said(t, facts::OUTCOME);
+        let line = cx.ty(st.outcome_font).line_height;
+        let lines = if f.look.is_missing() { Vec::new() } else { wrapped(cx, &f.drawn, st.outcome_font, o.1 - o.0, (h / line).floor().max(0.0) as usize) };
+        if lines.is_empty() {
+            let (_, shown) = words(&mut m, (o.0, o.1 - o.0, mid), t, facts::OUTCOME, st.outcome_font, cx.ink(st.outcome_ink), c);
+            shows(&mut m, "outcome", shown);
+        } else {
+            let first = mid - f32::midpoint(line * (lines.len() - 1) as f32, 0.0);
+            stacked_text(&mut m, o.0, (first, line), lines, cx.ink(st.outcome_ink), st.bar_height);
+            shows(&mut m, "outcome", Shown::of(f.look));
+        }
     }
     lane.unshown = names.clone();
     let band = Rect::new(x0, 0.0, x1, h);
