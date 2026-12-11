@@ -607,6 +607,7 @@
   "wheelZoomRatio": 1.25,
   "minZoomCount": 24,
   "dimOpacity": 0.3,
+  "followRestOpacity": 0.45,
   "stackFillOpacity": 1,
   "stackEdge": 0.75,
   "stackRule": "mark-ring",

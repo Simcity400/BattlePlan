@@ -3880,6 +3880,7 @@ pub struct TimeChartStyle {
     pub wheel_zoom_ratio: f32,
     pub min_zoom_count: u32,
     pub dim_opacity: f32,
+    pub follow_rest_opacity: f32,
     pub stack_fill_opacity: f32,
     pub stack_edge: f32,
     pub stack_rule: ColourRole,
@@ -4026,6 +4027,7 @@ impl TimeChartStyle {
         wheel_zoom_ratio: 1.25,
         min_zoom_count: 24,
         dim_opacity: 0.3,
+        follow_rest_opacity: 0.45,
         stack_fill_opacity: 1.0,
         stack_edge: 0.75,
         stack_rule: ColourRole::MarkRing,
@@ -4172,6 +4174,7 @@ impl TimeChartStyle {
             wheel_zoom_ratio: d.wheel_zoom_ratio,
             min_zoom_count: d.min_zoom_count,
             dim_opacity: d.dim_opacity,
+            follow_rest_opacity: d.follow_rest_opacity,
             stack_fill_opacity: d.stack_fill_opacity,
             stack_edge: scale.px(d.stack_edge),
             stack_rule: d.stack_rule,
@@ -4265,7 +4268,7 @@ impl TimeChartStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("timeChart", &["yAxisWidth", "xAxisHeight", "plotPadTop", "plotGap", "yTickCount", "tickFont", "tickInk", "grid", "baseline", "seriesStroke", "focusStroke", "endDotRadius", "endDotRing", "endLabelWidth", "endLabelHeight", "endLabelGap", "edgeFadePx", "focusAreaTopOpacity", "smallWidth", "smallHeight", "wideTickCount", "smallTickCount", "fixedTickCount", "fixedSmallTickCount", "yAxisMinWidth", "markerLane", "markerLaneSmall", "markerIcon", "markerTick", "markerTickSmall", "markerIconGap", "plotRightPad", "endLabelMinColumn", "endLabelMaxColumn", "endLabelColumnRatio", "endLabelNarrowRatio", "endLabelOffset", "endLabelOverhang", "endLabelArt", "endLabelInnerGap", "endLabelPad", "endLabelSample", "endLabelNamedWidth", "padTopRatio", "padBelowRatio", "minGapWidth", "gapLabelGap", "logStepRatios", "historyChunkCount", "sparsePointCount", "wheelZoomRatio", "minZoomCount", "dimOpacity", "stackFillOpacity", "stackEdge", "stackRule", "reuseDash", "reuseGap", "pairedDash", "pairedGap", "hoverHalo", "tickFade", "majorTickInk", "valueInk", "negativeValueInk", "nameInk", "missingInk", "tailMark", "markerMark", "markerLabelInk", "markRing", "crosshair", "endLabelFont", "playheadRule", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "bandOpacity", "bandAltOpacity", "bandTint", "bandRule", "thresholdRule", "thresholdStroke", "bandLabelFont", "bandLabelInk", "bandLabelPadX", "bandLabelPadY", "bandLabelMinHeight", "overlayStroke", "monthBarRatio", "monthBarMax", "monthBarMin", "monthPartialOpacity", "monthFoldCount", "monthFoldWidth", "monthFoldMin", "monthFoldRatio", "monthLabelGap", "monthHoverOpacity", "monthYearBarMax", "monthSoFarMin", "monthSoFarGap", "monthSoFarFont", "monthSoFarInk", "monthLegendNarrowCount", "monthYearFoldCount", "monthAxisRowCount", "leaderLine", "leaderMinGap", "leaderInset", "futureTint", "playbackRule", "playbackStroke", "otherPartMark", "partCount", "panelGap", "panelRowGap", "panelHeadHeight", "panelAxisHeight", "panelColumnCount", "panelNarrowCount", "panelNarrowWidth", "panelNameInk", "panelSampleGap", "leaderBendRatio", "leaderGap", "softTint", "softRatio", "ruleStroke", "ruleLabelGap", "fillInkDark", "fillInkLight", "showGrid", "showEndDots", "showEndLabels"])?;
+        let t = r.family("timeChart", &["yAxisWidth", "xAxisHeight", "plotPadTop", "plotGap", "yTickCount", "tickFont", "tickInk", "grid", "baseline", "seriesStroke", "focusStroke", "endDotRadius", "endDotRing", "endLabelWidth", "endLabelHeight", "endLabelGap", "edgeFadePx", "focusAreaTopOpacity", "smallWidth", "smallHeight", "wideTickCount", "smallTickCount", "fixedTickCount", "fixedSmallTickCount", "yAxisMinWidth", "markerLane", "markerLaneSmall", "markerIcon", "markerTick", "markerTickSmall", "markerIconGap", "plotRightPad", "endLabelMinColumn", "endLabelMaxColumn", "endLabelColumnRatio", "endLabelNarrowRatio", "endLabelOffset", "endLabelOverhang", "endLabelArt", "endLabelInnerGap", "endLabelPad", "endLabelSample", "endLabelNamedWidth", "padTopRatio", "padBelowRatio", "minGapWidth", "gapLabelGap", "logStepRatios", "historyChunkCount", "sparsePointCount", "wheelZoomRatio", "minZoomCount", "dimOpacity", "followRestOpacity", "stackFillOpacity", "stackEdge", "stackRule", "reuseDash", "reuseGap", "pairedDash", "pairedGap", "hoverHalo", "tickFade", "majorTickInk", "valueInk", "negativeValueInk", "nameInk", "missingInk", "tailMark", "markerMark", "markerLabelInk", "markRing", "crosshair", "endLabelFont", "playheadRule", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "bandOpacity", "bandAltOpacity", "bandTint", "bandRule", "thresholdRule", "thresholdStroke", "bandLabelFont", "bandLabelInk", "bandLabelPadX", "bandLabelPadY", "bandLabelMinHeight", "overlayStroke", "monthBarRatio", "monthBarMax", "monthBarMin", "monthPartialOpacity", "monthFoldCount", "monthFoldWidth", "monthFoldMin", "monthFoldRatio", "monthLabelGap", "monthHoverOpacity", "monthYearBarMax", "monthSoFarMin", "monthSoFarGap", "monthSoFarFont", "monthSoFarInk", "monthLegendNarrowCount", "monthYearFoldCount", "monthAxisRowCount", "leaderLine", "leaderMinGap", "leaderInset", "futureTint", "playbackRule", "playbackStroke", "otherPartMark", "partCount", "panelGap", "panelRowGap", "panelHeadHeight", "panelAxisHeight", "panelColumnCount", "panelNarrowCount", "panelNarrowWidth", "panelNameInk", "panelSampleGap", "leaderBendRatio", "leaderGap", "softTint", "softRatio", "ruleStroke", "ruleLabelGap", "fillInkDark", "fillInkLight", "showGrid", "showEndDots", "showEndLabels"])?;
         Ok(Self {
             y_axis_width: t.real("yAxisWidth")?,
             x_axis_height: t.real("xAxisHeight")?,
@@ -4320,6 +4323,7 @@ impl TimeChartStyle {
             wheel_zoom_ratio: t.real("wheelZoomRatio")?,
             min_zoom_count: t.whole("minZoomCount")?,
             dim_opacity: t.real("dimOpacity")?,
+            follow_rest_opacity: t.real("followRestOpacity")?,
             stack_fill_opacity: t.real("stackFillOpacity")?,
             stack_edge: t.real("stackEdge")?,
             stack_rule: t.colour("stackRule")?,

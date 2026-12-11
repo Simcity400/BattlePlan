@@ -607,7 +607,33 @@ fn clicking_a_marker_seeks_to_its_hour_and_an_end_label_focuses_its_series() {
     let followed = b.build().unwrap().into_model();
     let l = draw(&kit, &followed, None, &ChartState::default(), 800.0, 260.0).layout;
     let esp = l.line(&RowKey::from("ESP")).unwrap();
-    assert!(esp.top && esp.width == focus && l.lines.iter().all(|x| x.opacity == 1.0), "the followed country is on top with the focus stroke, and nothing else is muted");
+    let rest = kit.styles.time_chart.follow_rest_opacity;
+    assert!(rest < 1.0 && esp.top && esp.width == focus && esp.opacity == 1.0, "the followed country is on top at full strength with the focus stroke");
+    assert!(l.lines.iter().filter(|x| x.key.as_str() != "ESP").all(|x| x.opacity == rest), "and every other line is muted, so one line always reads");
+    let l = hovered_in(&kit, &followed, ChartTarget::Label(RowKey::from("GER")));
+    assert!(l.line(&RowKey::from("GER")).unwrap().opacity == 1.0 && l.line(&RowKey::from("ESP")).unwrap().opacity < 1.0, "a hovered series takes the full strength from the followed one");
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Air Kills & Losses", Format::Integer);
+    b.line("ESP~0", who("Spain · Enemy Losses", 0)).reading(H1936, known(5));
+    b.line("ESP~1", who("Spain · Own Losses", 0).role(crate::Role::Comparison)).reading(H1936, known(3));
+    b.line("GER~0", who("German Reich · Enemy Losses", 1)).reading(H1936, known(9));
+    b.line("GER~1", who("German Reich · Own Losses", 1).role(crate::Role::Comparison)).reading(H1936, known(2));
+    b.follow("ESP~0");
+    let l = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 260.0).layout;
+    let strength: Vec<(&str, bool)> = l.lines.iter().map(|x| (x.key.as_str(), x.opacity == 1.0)).collect();
+    assert_eq!(strength, [("ESP~0", true), ("ESP~1", true), ("GER~0", false), ("GER~1", false)], "both measures of the followed country keep full strength");
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "V", Format::Integer);
+    b.line("ESP", who("Spain", 0)).reading(H1936, known(5));
+    b.line("GER", who("German Reich", 1)).reading(H1936, known(9));
+    b.follow("ESP");
+    let l = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 260.0).layout;
+    assert!(l.lines.iter().all(|x| x.opacity == 1.0), "a stack mutes no layer, for its layers are read against each other");
+}
+
+fn hovered_in(kit: &Kit, m: &TimeChartModel, target: ChartTarget) -> ChartLayout {
+    let d = draw(kit, m, None, &ChartState::default(), 800.0, 260.0);
+    let hit = widget_core::Hit { target, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() };
+    let (s, _) = TimeChart::reduce(m, &d.layout, &ChartState::default(), &Input::Move { at: Point::new(0.0, 0.0), over: Some(hit) }, &kit.cx());
+    draw(kit, m, None, &s, 800.0, 260.0).layout
 }
 
 #[test]
@@ -1489,8 +1515,10 @@ fn paired_measures_of_one_country_are_a_solid_and_a_dashed_line_in_its_hue_on_th
     assert_eq!(look, [("K~0", None, 1.0), ("K~1", Some(paired), 1.0)], "the pair differs by stroke, never by opacity");
     assert_eq!(d.layout.lines[0].colour, d.layout.lines[1].colour, "both lines keep the country's hue");
     let (_, entries, _) = d.layout.legend.as_ref().unwrap();
-    let keyed: Vec<(widget_core::paint::Pattern, Option<(f32, f32)>)> = entries.iter().map(|e| (e.pattern, e.dash)).collect();
+    let keyed: Vec<(widget_core::paint::Pattern, Option<(f32, f32)>)> = entries.iter().filter(|e| e.id.is_some()).map(|e| (e.pattern, e.dash)).collect();
     assert_eq!(keyed, [(widget_core::paint::Pattern::Stroke, None), (widget_core::paint::Pattern::Solid, Some(paired))], "the key draws a solid and a dashed line");
+    let said: Vec<(&str, Option<(f32, f32)>)> = entries.iter().filter(|e| e.id.is_none()).map(|e| (e.label.as_str(), e.dash)).collect();
+    assert_eq!(said, [("Enemy Losses", None), ("Own Losses", Some(paired))], "and says what the solid and the dashed line each mean");
     let samples: Vec<Option<crate::layout::Sample>> = d.layout.labels.iter().map(|e| e.sample).collect();
     assert_eq!(samples, [Some(crate::layout::Sample::Solid), Some(crate::layout::Sample::Dashed(paired))], "each end label carries its line's stroke");
 
@@ -3701,4 +3729,41 @@ fn crowded_event_markers_never_overlap_their_tags_and_fold_into_one_that_names_t
         let i: usize = k.as_str()[1..].parse().unwrap();
         assert!(named.iter().any(|n| n.starts_with(tags[i])), "the folded marker's hover names {}: {named:?}", tags[i]);
     }
+}
+
+#[test]
+fn a_chart_of_paired_lines_says_what_its_dash_means_even_when_its_legend_folds_and_its_end_labels_have_room() {
+    let kit = Kit::new();
+    let st = &kit.styles.time_chart;
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Raids", Format::Integer);
+    for (k, name) in ["Arvenia", "Belmar", "Cordia", "Dravia", "Estrel", "Falkmark", "Galdor", "Hesper", "Ilvany", "Jorrin", "Kessa", "Lunmark"].iter().enumerate() {
+        let slot = u8::try_from(k).unwrap();
+        b.line(&format!("{k}~0"), who(&format!("{name} \u{b7} Raids Made"), slot)).readings([(H1936, known(1)), (H1936 + 100, known(i64::from(slot) + 2))]);
+        b.line(&format!("{k}~1"), who(&format!("{name} \u{b7} Raids Suffered"), slot).role(crate::Role::Comparison)).readings([(H1936, known(0)), (H1936 + 100, known(i64::from(slot)))]);
+    }
+    let m = b.build().unwrap().into_model();
+    for (w, h) in [(560.0, 300.0), (1180.0, 640.0)] {
+        let d = draw(&kit, &m, None, &ChartState::default(), w, h);
+        let (_, entries, _) = d.layout.legend.as_ref().expect("a chart of paired lines shows its key");
+        let said: Vec<(&str, Option<(f32, f32)>)> = entries.iter().filter(|e| e.id.is_none()).map(|e| (e.label.as_str(), e.dash)).collect();
+        assert_eq!(said, [("Raids Made", None), ("Raids Suffered", Some((st.paired_dash, st.paired_gap)))], "at {w}x{h}: {entries:?}");
+    }
+}
+
+#[test]
+fn two_countries_the_game_paints_alike_are_told_apart_by_a_dash_on_the_line_the_key_and_the_end_label() {
+    let kit = Kit::new();
+    let recorded = |name: &str, rgb: u32| Who::named(name, Paint::Recorded(scene_marks::Color::hex(rgb)));
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "States", Format::Integer);
+    b.legend(true);
+    b.line("SOV", recorded("Soviet Union", 0x9b3a55)).readings([(H1936, known(150)), (H1936 + 100, known(200))]);
+    b.line("RAJ", recorded("British Raj", 0x993c58)).readings([(H1936, known(40)), (H1936 + 100, known(45))]);
+    b.line("BRA", recorded("Brazil", 0x2f8a3c)).readings([(H1936, known(44)), (H1936 + 100, known(44))]);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 300.0);
+    let dash = |k: &str| d.layout.line(&RowKey::from(k)).unwrap().dash;
+    assert_eq!((dash("SOV").is_none(), dash("RAJ").is_some(), dash("BRA").is_none()), (true, true, true), "the second of two look-alike colours takes a dash, and a colour unlike both stays solid");
+    let (_, entries, _) = d.layout.legend.as_ref().unwrap();
+    assert!(entries.iter().any(|e| e.label == "British Raj" && e.dash == dash("RAJ")), "its key draws the dash: {entries:?}");
+    let raj = d.layout.labels.iter().find(|e| e.key.as_str() == "RAJ").unwrap();
+    assert_eq!(raj.sample, dash("RAJ").map(crate::layout::Sample::Dashed), "and so does its end label");
 }

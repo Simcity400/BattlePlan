@@ -576,9 +576,35 @@ fn line_look(model: &TimeChartModel, paints: &Paints, key: &RowKey, state: &Char
     let mut opacity = 1.0;
     if lit.is_some_and(|f| f != key) {
         opacity *= st.dim_opacity;
+    } else if lit.is_none() && spec.emphasis && spec.form == Form::Lines && spec.followed.as_ref().is_some_and(|f| model.has_line(f) && !follows(model, f, key)) {
+        opacity *= st.follow_rest_opacity;
     }
     let area = spec.area && (spec.followed.is_none() || followed);
     (colour, width, opacity, area)
+}
+
+fn follows(model: &TimeChartModel, followed: &RowKey, key: &RowKey) -> bool {
+    key == followed || matches!(model.role(key), Role::Comparison | Role::Ceiling) && model.paint(key) == model.paint(followed)
+}
+
+fn stroke_key(model: &TimeChartModel, cx: &Ctx<'_>) -> Vec<LegendEntry> {
+    if !paired(model) {
+        return Vec::new();
+    }
+    let st = &cx.styles.time_chart;
+    let ink = cx.ink(cx.styles.legend.ink);
+    let meaning = |second: bool| {
+        let mut ends = model.keys().filter(|k| !matches!(model.role(k), Role::Tail | Role::Part) && matches!(model.role(k), Role::Comparison | Role::Ceiling) == second).map(|k| name_of(model.name(k)).drawn.rsplit_once(" \u{b7} ").map(|(_, end)| end.to_owned()));
+        let first = ends.next().flatten()?;
+        ends.all(|e| e.as_deref() == Some(first.as_str())).then_some(first)
+    };
+    let solid = meaning(false).unwrap_or_else(|| model.spec().measure.to_string());
+    let Some(dashed) = meaning(true) else { return Vec::new() };
+    vec![LegendEntry { pattern: widget_core::paint::Pattern::Stroke, ..LegendEntry::new(solid, ink) }, LegendEntry { dash: Some((st.paired_dash, st.paired_gap)), ..LegendEntry::new(dashed, ink) }]
+}
+
+fn stroked(model: &TimeChartModel, paints: &Paints) -> bool {
+    paired(model) || model.spec().form == Form::Lines && model.keys().any(|k| model.role(k) != Role::Tail && paints.stroke(model, k) > 0)
 }
 
 fn paired(model: &TimeChartModel) -> bool {
@@ -798,7 +824,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             };
             let art = model.art(k).cloned();
             let unshown = art.as_ref().and_then(|a| widget_core::art::unshown(a, cx));
-            let sample = paired(model).then(|| line_dash(model, &paints, k, cx).map_or(Sample::Solid, Sample::Dashed));
+            let sample = stroked(model, &paints).then(|| line_dash(model, &paints, k, cx).map_or(Sample::Solid, Sample::Dashed));
             let art_w = if art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap } + if sample.is_some() { st.end_label_sample + st.end_label_inner_gap } else { 0.0 };
             let show_name = art.is_none() || if spec.form == Form::Lines { body.width() >= st.end_label_named_width } else { !small };
             let full_name = before.map_or_else(|| name_of(model.name(k)).drawn, |e| e.full_name.clone());
@@ -867,14 +893,14 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             .collect();
         let row_h = cx.styles.legend.row_height;
         let rows = |e: &[LegendEntry]| legend_rows_at(e, legend_space.0, None, placed, cx).len();
-        let keyed = unread_key.then(|| months::unread_entry(cx));
-        let (fold_w, fold_h) = match (&keyed, placed) {
-            (Some(_), LegendAt::Side) => (legend_space.0, legend_space.1 - row_h),
-            (Some(k), _) => {
-                let one = legend_places(std::slice::from_ref(k), Rect::new(0.0, 0.0, f32::MAX, row_h), None, LegendAt::Top, cx);
-                (legend_space.0 - one.first().map_or(0.0, Rect::width) - cx.styles.legend.entry_gap, legend_space.1)
+        let keyed: Vec<LegendEntry> = unread_key.then(|| months::unread_entry(cx)).into_iter().chain(stroke_key(model, cx)).collect();
+        let (fold_w, fold_h) = match (keyed.is_empty(), placed) {
+            (false, LegendAt::Side) => (legend_space.0, legend_space.1 - row_h * keyed.len() as f32),
+            (false, _) => {
+                let taken: f32 = legend_places(&keyed, Rect::new(0.0, 0.0, f32::MAX, row_h), None, LegendAt::Top, cx).iter().map(|r| r.width() + cx.styles.legend.entry_gap).sum();
+                (legend_space.0 - taken, legend_space.1)
             }
-            (None, _) => legend_space,
+            (true, _) => legend_space,
         };
         let most = widget_core::paint::legend_lines(placed, fold_h, cx);
         let short = (spec.months.is_some() && narrow).then(|| usize::try_from(st.month_legend_narrow_count).unwrap_or(usize::MAX).max(1));
@@ -886,14 +912,14 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let shown = if folds { entries.len() - 1 } else { n };
         let hidden = (shown < n).then(|| Shown::of(crate::facts::hidden(n - shown).look));
         let targets: Vec<ChartTarget> = entries.iter().take(shown).filter_map(|e| e.id.clone()).map(|id| ChartTarget::Legend(RowKey(id))).chain(folds.then_some(ChartTarget::LegendMore)).chain(unread_key.then_some(ChartTarget::Unread)).collect();
-        let side_key = usize::from(keyed.is_some() && placed == LegendAt::Side);
+        let side_key = if placed == LegendAt::Side { keyed.len() } else { 0 };
         entries.extend(keyed);
         let cap = if state.legend_open { ((legend_space.1 / row_h).floor() as usize).max(1) } else { most + side_key };
         let h = rows(&entries).min(cap) as f32 * row_h;
         (targets, entries, h, hidden)
     };
     let lead = st.plot_pad_top;
-    let shows_legend = spec.legend || unread_key || (!spec.end_labels && spec.months.is_none()) || labels.len() > fit(body.y0 + lead);
+    let shows_legend = spec.legend || unread_key || paired(model) || (!spec.end_labels && spec.months.is_none()) || labels.len() > fit(body.y0 + lead);
     let legend_inputs = |s: &ChartState| (s.focus.clone(), s.line.clone(), s.legend_open);
     let carried = prior
         .as_mut()

@@ -260,6 +260,21 @@ fn a_categorical_lane_takes_its_legend_from_the_model() {
         assert!(at >= scene_style::mark_floor(), "{mode:?}: the contested fill clears only {at:.2} against the panel");
         assert!(matches!(d.layout.legend.entries[0].look, crate::legend::Sample::Fill(c) if c == colour), "{mode:?}: its swatch is the same colour");
     }
+    for mode in [scene_style::Mode::Dark, scene_style::Mode::Light] {
+        let kit = Kit::of(mode);
+        let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer));
+        let ramp = |k: &str, label: &str, ramp: crate::Ramp, per_mille: i64| Category::on_ramp(k, label, ramp, Fixed::from_i64(per_mille, 3).unwrap());
+        b.category(ramp("clear", "Clear", crate::Ramp::Diverging, 500)).category(ramp("drizzle", "Drizzle", crate::Ramp::Sequential, 350));
+        for (k, slot) in [("downpour", 9), ("flurry", 14), ("floe", 16), ("dust", 3), ("whiteout", 7), ("other", 0)] {
+            b.category(Category::new(k, k, Some(Paint::Series(slot))));
+        }
+        b.lane("r", LaneHead::named("North Sea")).run("r", s, None, Tile::Category("clear".into()));
+        let d = draw::<HeatLanes>(&kit, &b.build().unwrap(), None, &LanesState::default(), body(900.0, 200.0));
+        let keyed: Vec<(&str, Color)> = d.layout.legend.entries.iter().filter_map(|e| if let crate::legend::Sample::Fill(c) = e.look { Some((e.label.as_str(), c)) } else { None }).collect();
+        for (n, (a, ca)) in keyed.iter().enumerate() {
+            assert!(keyed[n + 1..].iter().all(|(_, cb)| apart(*ca, *cb)), "{mode:?}: {a} looks like another category, a ramp's included: {keyed:?}");
+        }
+    }
 }
 
 #[test]
