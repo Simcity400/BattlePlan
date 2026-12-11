@@ -660,7 +660,8 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
         (true, Some((x0, _))) => x0 - st.pad,
         _ => name_band.x1 - st.pad,
     };
-    let shaped = cx.fit_whole(&name.drawn, TypeRole::Body, fits(value_room - x - st.remove_size));
+    let flag = art.as_ref().is_some_and(|(_, a)| a.is_flag());
+    let shaped = cx.fit_name(&name.drawn, TypeRole::Body, fits(value_room - x - st.remove_size), flag);
     let x_after = (x + shaped.width + st.flag_gap).round();
     let remove = if m.spec.0.drilled() { Rect::default() } else { Rect::from_size(x_after, f32::midpoint(band_h, -st.remove_size).round(), st.remove_size, st.remove_size) };
     let track = Rect::new(g.plot.x0, if g.stacked { g.label_h } else { st.track_inset }, g.plot.x1, height - st.track_inset);

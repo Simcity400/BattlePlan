@@ -9,6 +9,8 @@ pub struct Art {
 }
 
 pub const MISSING_PREFIX: &str = "missing/1/";
+pub const FLAG_PREFIX: &str = "flag-chain/1/";
+pub const FLAG_NOT_RECORDED: &str = "Flag Not Recorded";
 
 impl Art {
     pub fn new(handle: impl Into<Arc<str>>, short: impl Into<Arc<str>>) -> Self {
@@ -21,6 +23,10 @@ impl Art {
 
     pub fn why_missing(&self) -> Option<&str> {
         self.handle.strip_prefix(MISSING_PREFIX)
+    }
+
+    pub fn is_flag(&self) -> bool {
+        self.handle.contains(FLAG_PREFIX) || self.why_missing() == Some(FLAG_NOT_RECORDED)
     }
 }
 
@@ -108,7 +114,7 @@ impl ArtAtlas for NoArt {
 mod tests {
     use scene_marks::Rect;
 
-    use super::{contained, lift, luminance_of};
+    use super::{Art, FLAG_NOT_RECORDED, FLAG_PREFIX, contained, lift, luminance_of};
 
     fn contrast(a: f32, b: f32) -> f32 {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
@@ -129,6 +135,17 @@ mod tests {
         assert!(k < 1.0 && contrast(lifted(0.85, k), light) >= 2.9, "lowered to about the floor: {k}");
         assert_eq!(luminance_of(&[0, 0, 0, 0, 255, 255, 255, 255]), Some(1.0), "transparent pixels are not measured");
         assert_eq!(luminance_of(&[9, 9, 9, 0]), None);
+    }
+
+    #[test]
+    fn a_countrys_flag_is_known_as_one_however_it_is_drawn() {
+        let flag = Art::new(format!("{FLAG_PREFIX}GER_fascism/GER"), "GER");
+        assert!(flag.is_flag());
+        assert!(Art::new(format!("badge/1/{}", flag.handle), "GER").is_flag(), "a flag drawn as a badge is still a flag");
+        assert!(Art::new(format!("alpha/1/400/{}", flag.handle), "GER").is_flag(), "a faded flag is still a flag");
+        assert!(Art::missing("GER", FLAG_NOT_RECORDED).is_flag(), "a country whose flag was not recorded keeps its place as a flag");
+        assert!(!Art::new("equipment/1/sprite/GFX_infantry", "INF").is_flag());
+        assert!(!Art::missing("Portrait", "No single character is linked").is_flag());
     }
 
     #[test]

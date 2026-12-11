@@ -527,7 +527,8 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     let role = if cc.strong && status.is_none() { TypeRole::BodyStrong } else { st.name_font };
     cc.shown(Field::Value, facts::shown(f));
     let tag = country.filter(|_| !f.look.is_missing());
-    let flag_only = tag.is_some() && !cc.col.names && who.is_some_and(|w| w.art.is_some());
+    let flagged = who.and_then(|w| w.art.as_ref()).is_some_and(|a| a.is_flag() || tag.is_some());
+    let flag_only = flagged && (!cc.col.names || cc.cx.text.width(&f.drawn, &cc.cx.ty(role)) > right - x);
     let sub = who.and_then(|w| w.sub.as_ref()).map(crate::facts::name_of).filter(|s| s.drawn != f.drawn);
     let sub_style = cc.cx.ty(st.sub_font);
     let name_h = cc.cx.ty(role).line_height;
@@ -547,12 +548,14 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     if let Some(n) = note.filter(|_| who.is_none()) {
         return status_note(cc, f, n, x, right, role, ink);
     }
+    let whole = !flag_only && cc.cx.text.width(&f.drawn, &cc.cx.ty(role)) <= right - x;
     let end = if flag_only { x } else { cc.left_text(x, &f.drawn, role, ink, right - x) };
     let mut printed = f.drawn.clone();
     if let Some(n) = note {
         let ink = cc.secondary();
         let s = if who.is_some() { format!(" \u{b7} {}", n.text().drawn) } else { format!(" {}", n.text().drawn) };
-        if !flag_only {
+        cc.partial |= !whole;
+        if whole {
             cc.left_text(end, &s, st.note_font, ink, right - end);
             cc.shown(Field::Note, Shown::Exact);
         }

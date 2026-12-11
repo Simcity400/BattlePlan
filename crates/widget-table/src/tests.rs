@@ -397,6 +397,10 @@ fn sides(country: bool) -> TableModel {
             r.country(tag);
         }
     }
+    let mut r = t.row("total").pane(right).total().who(name, Who::named("Share of the war"));
+    for c in &cols {
+        r = r.value(*c, Value::NotApplicable(reason("Already a share")));
+    }
     t.build().unwrap().into_model()
 }
 
@@ -404,9 +408,10 @@ fn sides(country: bool) -> TableModel {
 fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_scale() {
     let tagged = sides(true);
     let untagged = sides(false);
+    let read = scoreboard(1, &[("GER", "German Reich", known(293), known(120)), ("FRA", "France", known(180), known(90)), ("LUX", "Luxembourg", known(3), known(1))]);
     for scale in [1.0f32, 1.5, 1.75] {
         let kit = Kit::at(Scale::new(scale).unwrap());
-        for (m, w) in [(&tagged, 380.0), (&tagged, 400.0), (&tagged, 540.0), (&tagged, 600.0), (&untagged, 380.0), (&untagged, 600.0), (&five(), 220.0), (&five(), 250.0), (&five(), 300.0), (&five(), 360.0)] {
+        for (m, w) in [(&tagged, 380.0), (&tagged, 400.0), (&tagged, 540.0), (&tagged, 600.0), (&untagged, 380.0), (&untagged, 600.0), (&read, 170.0), (&five(), 170.0), (&five(), 190.0), (&five(), 220.0), (&five(), 250.0), (&five(), 300.0), (&five(), 360.0)] {
             let w = w * scale;
             let d = draw(&kit, m, None, &TableState::default(), body(w, 300.0));
             let l = &d.layout;
@@ -432,7 +437,18 @@ fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_sca
             for n in d.scene.semantics().iter().filter(|n| matches!(n.role, Role::ColumnHeader | Role::Label)) {
                 assert!(!meets(n.bounds), "at {scale}x and {w} px the box {:?} of {:?} for assistive technology meets the chip at {:?}", n.bounds, n.name, more.rect);
             }
-            if m.rows.len() == 3 && m.rows.info(0).country.is_some() {
+            if l.fit.rank_folded {
+                let first = l.placed.iter().find(|p| p.kind == PlacedKind::Row && !p.ghost).expect("a row");
+                let tip = tooltip(m, l, &TableTarget::Row(first.key.clone())).expect("a row whose rank folded has a card");
+                assert!(tip.rows.iter().any(|r| r.label == "Rank"), "at {scale}x and {w} px a folded rank, or why it is withheld, is not on the row's card: {:?}", tip.rows);
+            }
+            if m.rows.info(0).country.is_some() {
+                assert_eq!(l.max_scroll_x, 0.0, "at {scale}x and {w} px a table of countries scrolls while its rank or names can still give way");
+            }
+            if let Some(total) = l.placed(&RowKey::from("total")) {
+                assert!(texts(total).iter().any(|t| t.starts_with("Share")), "at {scale}x and {w} px the total row loses its label: {:?}", texts(total));
+            }
+            if m.rows.len() == 4 && m.rows.info(0).country.is_some() {
                 let sorted = l.heads.iter().find(|h| h.sorted.is_some()).unwrap();
                 assert_eq!(glyphs(&sorted.text), "Participation", "at {scale}x and {w} px the sorted heading is cut while the names can still fold to their flags");
                 assert_eq!(l.max_scroll_x, 0.0, "at {scale}x and {w} px the shown columns scroll while the names can still fold");
@@ -890,7 +906,7 @@ fn the_tooltip_and_the_mirror_share_one_date_presenter() {
 }
 
 #[test]
-fn a_narrow_table_cuts_names_after_a_whole_word_then_shows_flags_alone_and_keeps_its_figures_in_view() {
+fn a_narrow_table_shows_a_countrys_name_whole_or_its_flag_alone_and_keeps_its_figures_in_view() {
     let kit = Kit::new();
     let names = ["Federation of Northern Coastal Provinces", "Grand Duchy of the Western Marches", "Kingdom of the Upper Valleys"];
     let rows = [("SOV", names[0], known(30_000_000), known(1)), ("GER", names[1], known(20_000_000), known(2)), ("YUG", names[2], known(10_000_000), known(3))];
@@ -900,7 +916,7 @@ fn a_narrow_table_cuts_names_after_a_whole_word_then_shows_flags_alone_and_keeps
     every.extend(unplaced.iter().map(|tag| (tag.as_str(), "Reichskommissariatsverwaltungsgebiet Ost", known(1), known(1))));
     let topped = scoreboard(1, &every);
     let top = TableState { top: Some(3), ..TableState::default() };
-    let (mut cut, mut flags) = (0, 0);
+    let (mut alone, mut flags) = (0, 0);
     for w in [420.0, 300.0, 240.0, 200.0] {
         let d = draw(&kit, &m, None, &TableState::default(), body(w, 220.0));
         let country = d.layout.fit.cols.iter().find(|c| c.column == 1).unwrap();
@@ -913,15 +929,9 @@ fn a_narrow_table_cuts_names_after_a_whole_word_then_shows_flags_alone_and_keeps
                 assert!(named.is_empty(), "at {w} px a flag-only row still draws a name: {named:?}");
                 continue;
             }
-            assert!(!named.is_empty(), "at {w} px a row draws its flag without its name: {:?}", texts(p));
+            alone += usize::from(named.is_empty());
             for t in named {
-                match t.strip_suffix('\u{2026}') {
-                    Some(kept) => {
-                        cut += 1;
-                        assert!(names.iter().any(|n| n.starts_with(&format!("{kept} "))), "at {w} px {t:?} is cut inside a word");
-                    }
-                    None => assert!(names.contains(&t.as_str()) || !names.iter().any(|n| n.starts_with(&t) && n.len() > t.len()), "at {w} px {t:?} is a name cut without saying so"),
-                }
+                assert!(names.contains(&t.as_str()), "at {w} px a country's name {t:?} is cut where its flag could stand alone");
             }
         }
         let t = draw(&kit, &topped, None, &top, body(w, 220.0));
@@ -967,7 +977,7 @@ fn a_narrow_table_cuts_names_after_a_whole_word_then_shows_flags_alone_and_keeps
         let head = l.heads.iter().find(|h| h.column == amount.index()).unwrap();
         assert_eq!(glyphs(&head.text), "On Market", "at {w} px the sorted heading is cut while the names beside it can still fold to a whole word");
     }
-    assert!(cut > 0, "some width is narrow enough to shorten a name");
+    assert!(alone > 0, "some width is too narrow for a whole name, so that row shows its flag alone");
     assert!(flags > 0, "some width is too narrow for any whole word, so the names give way to the figures");
 }
 
@@ -3144,6 +3154,23 @@ fn a_kept_table_refits_its_columns_to_the_rows_it_draws_after_a_reorder() {
 }
 
 #[test]
+fn a_kept_row_redraws_when_the_rows_around_it_deal_its_series_colour_again() {
+    let spec = KSpec{rows: vec![KRow { id:0,a:Value::known(Fixed::new(1534, 0).unwrap()),b:Value::NotApplicable(reason("No navy")),t:Value::Zero,name:"QL Rv ".into(),parent:None,group:Some(0),total:false,reveal:None,open:true,hour:Some(997),alias:0,pane:1,bar:None},KRow { id:1,a:Value::partial(Fixed::new(544, 0).unwrap(), reason("2 days unread"), Bound::AtLeast),b:Value::Zero,t:Value::known(Fixed::new(3975111, 0).unwrap()),name:"Ae bp".into(),parent:None,group:Some(0),total:false,reveal:None,open:true,hour:None,alias:2,pane:0,bar:None},KRow { id:2,a:Value::Pending(reason("Reading")),b:Value::NotRecorded(reason("Not recorded here")),t:Value::NotRecorded(reason("Not recorded here")),name:"".into(),parent:None,group:None,total:false,reveal:None,open:false,hour:None,alias:2,pane:0,bar:Some(93)},KRow { id:3,a:Value::Zero,b:Value::Pending(reason("Reading")),t:Value::known(Fixed::new(-3172506, 0).unwrap()),name:"Mk".into(),parent:None,group:None,total:false,reveal:None,open:true,hour:None,alias:0,pane:1,bar:None},KRow { id:4,a:Value::known(Fixed::new(852234, 0).unwrap()),b:Value::partial(Fixed::new(48, 0).unwrap(), reason("2 days unread"), Bound::AtLeast),t:Value::known(Fixed::new(4831046, 0).unwrap()),name:" UMkbErc H ".into(),parent:None,group:Some(0),total:false,reveal:None,open:false,hour:Some(999),alias:2,pane:0,bar:None},KRow { id:5,a:Value::known(Fixed::new(-167905, 0).unwrap()),b:Value::known(Fixed::new(2492093, 0).unwrap()),t:Value::Zero,name:"L".into(),parent:None,group:Some(2),total:false,reveal:None,open:false,hour:None,alias:0,pane:0,bar:None},KRow { id:6,a:Value::known(Fixed::new(4802735, 0).unwrap()),b:Value::known(Fixed::new(1514809, 0).unwrap()),t:Value::known(Fixed::new(-2888395, 0).unwrap()),name:"L".into(),parent:None,group:None,total:true,reveal:None,open:true,hour:None,alias:2,pane:1,bar:None},KRow { id:7,a:Value::NotRecorded(reason("Not recorded here")),b:Value::Pending(reason("Reading")),t:Value::Pending(reason("Reading")),name:"Y".into(),parent:None,group:Some(0),total:false,reveal:None,open:false,hour:Some(1004),alias:0,pane:0,bar:None},KRow { id:8,a:Value::known(Fixed::new(-2897295, 0).unwrap()),b:Value::Pending(reason("Reading")),t:Value::NotRecorded(reason("Not recorded here")),name:"ro boh".into(),parent:None,group:None,total:false,reveal:None,open:false,hour:Some(1019),alias:0,pane:1,bar:None},KRow { id:9,a:Value::NotApplicable(reason("No navy")),b:Value::NotRecorded(reason("Not recorded here")),t:Value::NotApplicable(reason("No navy")),name:"EA  Urr".into(),parent:None,group:Some(0),total:false,reveal:None,open:true,hour:Some(1029),alias:0,pane:1,bar:None}],hour:1000,gaps:vec![],sorted:Some(true),grouped:false,ranks:2,top:None,shape:5,paned:false,followed:Some(15),track_b:false,cols: vec!['a','b','t']};
+    let changes = vec![(KStep::Repane(7620394650296442511),vec![]),(KStep::Cells(vec![(14813099472188926526,Value::known(Fixed::new(931271, 0).unwrap())),(11623309434492659946,Value::known(Fixed::new(4907592, 0).unwrap())),(10909802960351409371,Value::Zero)]),vec![KPoke::Click(0.57357234,0.038483936)]),(KStep::Grow,vec![KPoke::Move(0.47815675,0.46146244)]),(KStep::Remove(11697893730090305784),vec![KPoke::Wheel(94.397934,83.55243)]),(KStep::Repane(13497449590381001141),vec![]),(KStep::Open(1894385491903200993),vec![KPoke::Key(8)]),(KStep::HourCells(7,10094088586409081227,Value::known(Fixed::new(4096109, 0).unwrap())),vec![]),(KStep::Shrink,vec![KPoke::Wheel(-1000000.0,1000000.0)]),(KStep::Hour(29),vec![])];
+    kept_case(spec, &changes, true, (607.02264, 464.66095), 16514947177382116531).unwrap();
+}
+
+#[test]
+fn a_free_wheel_on_a_log_lands_exactly_where_it_was_sent() {
+    let spec = KSpec {
+        rows: vec![KRow { id: 0, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: Some(0), total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None }],
+        hour: 1000, gaps: vec![], sorted: None, grouped: true, ranks: 0, top: None, shape: 0, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't'],
+    };
+    let changes = vec![(KStep::Flip, vec![]), (KStep::Repane(0), vec![KPoke::Wheel(0.0, 3.325_694_8)])];
+    kept_case(spec, &changes, false, (280.0, 120.0), 0).unwrap();
+}
+
+#[test]
 fn an_unchanged_step_after_a_wheel_past_the_end_rebuilds_nothing() {
     let spec = KSpec { rows: vec![], hour: 1000, gaps: vec![], sorted: None, grouped: false, ranks: 0, top: None, shape: 4, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't'] };
     let changes = vec![
@@ -3957,7 +3984,7 @@ fn name_column_reclaims_slack_from_short_text_and_date_columns_and_ellipsizes_ov
 }
 
 #[test]
-fn country_who_column_keeps_every_country_name_when_one_overflows_and_keeps_full_accessible_name() {
+fn a_country_too_long_for_its_cell_shows_its_flag_alone_and_keeps_its_full_accessible_name() {
     let kit = Kit::new();
     let long = "Democratic Republic of the Very Long Federation Name";
     let mut t = TableBuilder::new(1);
@@ -3970,21 +3997,17 @@ fn country_who_column_keeps_every_country_name_when_one_overflows_and_keeps_full
     let m = t.build().unwrap().into_model();
 
     let d = draw(&kit, &m, None, &TableState::default(), body(240.0, 200.0));
-    let drawn_of = |key: &str| -> String {
+    let drawn_of = |key: &str| -> Option<String> {
         let row = d.layout.placed(&RowKey::from(key)).unwrap();
         let out = row.outs.iter().find(|o| o.column == who.index()).unwrap();
-        out.marks
-            .iter()
-            .find_map(|mk| match mk {
-                crate::layout::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
-                _ => None,
-            })
-            .expect("country cell drawn")
+        out.marks.iter().find_map(|mk| match mk {
+            crate::layout::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+            _ => None,
+        })
     };
-    assert_eq!(drawn_of("ITA"), "Italy", "a country that fits keeps its name beside one that overflows");
-    let shortened = drawn_of("DRC");
-    assert!(shortened.ends_with('\u{2026}') && long.starts_with(shortened.trim_end_matches('\u{2026}')), "an overflowing country keeps the start of its name, never its tag: {shortened}");
-    assert!(drawn_of("gun").starts_with("Infan") && drawn_of("gun") != "ITA", "a row that belongs to a country but names something else keeps its own label: {}", drawn_of("gun"));
+    assert_eq!(drawn_of("ITA").as_deref(), Some("Italy"), "a country that fits keeps its name beside one that overflows");
+    assert_eq!(drawn_of("DRC"), None, "a country whose name does not fit whole shows its flag alone, never a cut name or its tag");
+    assert!(drawn_of("gun").is_some_and(|g| g.starts_with("Infan") && g != "ITA"), "a row that belongs to a country but names something else keeps its own label, shortened: {:?}", drawn_of("gun"));
     let row_node = d.scene.semantics().into_iter().find(|n| n.role == Role::Row && n.name == long).expect("full country name is accessible row name");
     assert_eq!(row_node.name, long);
     let tip = crate::family::tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("DRC"))).unwrap();
@@ -4084,6 +4107,70 @@ fn a_categorys_dot_is_its_slots_colour_and_no_two_rows_show_colours_alike() {
     let drawn: Vec<usize> = rows.iter().map(|(k, ..)| (0..kit.tokens.series.len()).find(|&s| slot(s) == dot(k)).expect("a ramp colour")).collect();
     for (n, &a) in drawn.iter().enumerate() {
         assert!(drawn[n + 1..].iter().all(|&b| kit.tokens.series.apart(a, b)), "two rows of one table show colours alike: {drawn:?}");
+    }
+}
+
+
+#[test]
+fn a_pictures_column_gives_way_before_a_sorted_heading_is_clipped() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let art = t.icons("art", "Artwork").pinned().unsortable().fixed().id();
+    let item = t.who("item", "Spent On").pinned().id();
+    let spent = t.figure("spent", "Spent", Format::Integer).unit("PP").bars().id();
+    let share = t.figure_as("share", "Share", Format::Share, Kind::Share).id();
+    t.sort(spent, Direction::Descending);
+    let icon = |n: &str| vec![crate::model::Icon { art: Art::new(format!("icon:{n}"), n), name: Text::new(n).unwrap(), count: None }];
+    for (k, n, v, parent) in [("daily", "Daily Costs", 1618, None), ("dec", "Decisions", 800, None), ("d1", "Eliminate the Opposition", 300, Some("dec"))] {
+        let r = t.row(k).icons(art, icon(n)).who(item, Who::named(n).paint(Paint::Series(1))).value(spent, known(v)).value(share, Value::known(Fixed::new(3900, 4).unwrap()));
+        if let Some(p) = parent {
+            r.parent(p);
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    for w in [280.0, 240.0, 220.0] {
+        let l = draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout;
+        assert_eq!(l.max_scroll_x, 0.0, "at {w} px the table scrolls while its pictures could give way");
+        let head = l.heads.iter().find(|h| h.column == spent.index()).unwrap();
+        assert_eq!(glyphs(&head.text), "Spent", "at {w} px the sorted heading is cut");
+        assert!(l.fit.cols.iter().any(|c| c.column == item.index()), "at {w} px the names are kept");
+    }
+}
+
+#[test]
+fn a_log_keeps_what_each_row_is_beside_its_date() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::log(1000, Some(64));
+    let date = t.date("date", "Date").id();
+    let battle = t.who("battle", "Battle").id();
+    let province = t.text("province", "Province").id();
+    let lost = t.figure("lost", "Losses", Format::Integer).id();
+    for (k, at, name) in [("a", 900, "17th Battle of Cataluña"), ("b", 880, "16th Battle of Cataluña")] {
+        t.row(k).at(date, at).who(battle, Who::named(name)).label(province, "Lleida").value(lost, known(1200));
+    }
+    let m = t.build().unwrap().into_model();
+    for w in [400.0, 300.0, 240.0, 200.0] {
+        let l = draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout;
+        assert!(l.fit.cols.iter().any(|c| c.column == battle.index()), "at {w} px the log shows its dates without what happened: {:?}", l.fit.cols.iter().map(|c| c.column).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn a_name_cut_for_room_drops_its_note_first() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let division = t.who("division", "Division").pinned().id();
+    let medals = t.figure("medals", "Medals", Format::Integer).id();
+    t.sort(medals, Direction::Descending);
+    t.row("a").who(division, Who::named("6. Kavallerie-Division").note(".REAL")).value(medals, known(2));
+    let m = t.build().unwrap().into_model();
+    for w in [420.0, 260.0, 200.0, 160.0] {
+        let l = draw(&kit, &m, None, &TableState::default(), body(w, 200.0)).layout;
+        let drawn = texts(l.placed(&RowKey::from("a")).unwrap());
+        let name = drawn.iter().find(|t| t.starts_with('6'));
+        if name.is_some_and(|n| n.ends_with('\u{2026}')) {
+            assert!(!drawn.iter().any(|t| t.contains("REAL")), "at {w} px the name is cut but its note is drawn: {drawn:?}");
+        }
     }
 }
 

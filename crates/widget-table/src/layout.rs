@@ -129,7 +129,7 @@ fn pane_title(model: &TableModel, index: usize, room: f32, cx: &Ctx<'_>) -> Opti
     model.spec().panes.get(index).map(|pane| {
         let f = cells::name_of(&pane.title);
         let ink = if f.look.is_missing() { cx.ink(st.secondary_ink) } else { cx.ink(st.primary_ink) };
-        (cx.fit_whole(&f.drawn, TypeRole::BodyStrong, room - st.flag_w - st.flag_gap), pane.art.clone(), ink)
+        (cx.fit_name(&f.drawn, TypeRole::BodyStrong, room - st.flag_w - st.flag_gap, pane.art.as_ref().is_some_and(Art::is_flag)), pane.art.clone(), ink)
     })
 }
 
@@ -177,7 +177,7 @@ pub struct TableState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Anchor {
     pub key: RowKey,
-    pub offset: f32,
+    pub top: f32,
     pub scroll: f32,
     pub newest: Option<i32>,
 }
@@ -302,6 +302,7 @@ pub struct RowCx {
     pub cell_focus: Option<usize>,
     pub show_date: bool,
     pub rule: bool,
+    pub series: Option<Option<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -931,7 +932,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let at = state.list.scroll.at();
     let held = spec.log.and(state.anchor.as_ref()).filter(|a| a.scroll == at && at > 0.0).and_then(|a| {
         let line = order.position(&LineId::Row(a.key.clone()))?;
-        panes.iter().find_map(|p| p.local(line).map(|i| p.geo.top(i))).map(|top| top + a.offset)
+        panes.iter().find_map(|p| p.local(line).map(|i| p.geo.top(i))).map(|top| at + (top - a.top))
     });
     let (scroll, whole) = {
         let track = widget_core::Track::new(extent, viewport, |y| ruler_band(&panes, extent, y));
@@ -1630,6 +1631,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         cell_focus,
         show_date,
         rule,
+        series: g.series.get(key),
     }
 }
 
@@ -1701,6 +1703,19 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     }
 }
 
+fn label_reach(g: &Step<'_, '_>, row: usize, ci: usize, x0: f32) -> f32 {
+    let st = &g.cx.styles.table;
+    let Some(n) = g.fit.cols.get(ci + 1) else { return x0 + g.fit.room };
+    let shift = if n.pinned { 0.0 } else { g.scroll_x };
+    let (a, b) = n.inner(st.cell_pad_x);
+    if !n.end {
+        return x0 + a - shift;
+    }
+    let facts = crate::facts::compose(g.model, row, n.column, None);
+    let drawn = facts.item(Field::Value).map_or(0.0, |v| g.cx.text.width(&v.text().drawn, &g.cx.ty(TypeRole::FigureStrong)));
+    x0 + b - shift - drawn
+}
+
 fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> CellOut {
     let cx = g.cx;
     let st = &cx.styles.table;
@@ -1767,6 +1782,9 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     let kind = model.look(c.column).kind;
     if info.band.is_some() && kind != Kind::Who {
         return CellOut { column: c.column, pinned: c.pinned, marks: Vec::new(), areas: vec![(TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect)], spoken: None, art: Vec::new(), partial: true };
+    }
+    if kind == Kind::Who && info.total && !c.names {
+        cc.x1 = cc.x1.max(label_reach(g, row, ci, x0) - st.cell_pad_x);
     }
     if kind == Kind::Who && (r.hovered || r.focused) {
         cc.x1 = (cc.x1 - actions_width(model, row, cx)).max(cc.x0);

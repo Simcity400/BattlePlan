@@ -678,7 +678,7 @@ fn place_row(f: &Frame<'_>, i: usize, y: f32, cx: &Ctx<'_>) -> PlacedRow {
     let name_look = rf.head.name.look;
     let ink = if name_look.is_missing() { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
     let room = fits(g.grid.x0 - st.pad - x);
-    let shaped = cx.fit_label(&rf.head.name.drawn, st.name_font, room);
+    let shaped = if art.as_ref().is_some_and(|(_, a)| a.is_flag()) { cx.fit_name(&rf.head.name.drawn, st.name_font, room, true) } else { cx.fit_label(&rf.head.name.drawn, st.name_font, room) };
     let name_end = x + shaped.width;
     let name = Some((x, shaped, ink));
     let remove = {

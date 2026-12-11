@@ -841,7 +841,8 @@ fn place(c: &Context<'_, '_>, line: &Line, prior: Option<&Prior<'_>>, before: Op
     p
 }
 
-fn words(marks: &mut Vec<Mark>, (x, width, mid): (f32, f32, f32), t: &TextValue, label: &str, font: scene_style::TypeRole, ink: Color, c: &Context<'_, '_>) -> (f32, Shown) {
+#[expect(clippy::too_many_arguments, reason = "a lane's words are placed in one span, beside a flag or not")]
+fn words(marks: &mut Vec<Mark>, (x, width, mid): (f32, f32, f32), t: &TextValue, label: &str, font: scene_style::TypeRole, ink: Color, flag: bool, c: &Context<'_, '_>) -> (f32, Shown) {
     let cx = c.cx;
     let st = &cx.styles.timeline;
     let f = said(t, label);
@@ -855,7 +856,7 @@ fn words(marks: &mut Vec<Mark>, (x, width, mid): (f32, f32, f32), t: &TextValue,
         }
         return (stub.extent.x1, shown);
     }
-    let Some(text) = cx.fit_words(&f.drawn, font, width.max(0.0)) else { return (x, shown) };
+    let Some(text) = cx.fit_beside(&f.drawn, font, width.max(0.0), flag) else { return (x, shown) };
     let end = x + text.width;
     let y = baseline(mid - st.bar_height, st.bar_height + st.bar_height, &text);
     marks.push(Mark::Text { origin: Tween::from(Point::new(x.round(), y)), text, ink });
@@ -981,7 +982,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         }
         None => (room, false),
     };
-    let (end, shown) = words(&mut m, (x, name_room, name_mid), lane.name, facts::NAME, font, ink, c);
+    let (end, shown) = words(&mut m, (x, name_room, name_mid), lane.name, facts::NAME, font, ink, lane.flag.is_some_and(widget_core::Art::is_flag), c);
     shows(&mut m, "name", shown);
     if end <= x {
         alone(&mut m, flag_at);
@@ -1002,7 +1003,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
                 }
             }
             if pair_named {
-                let (_, shown) = words(&mut m, (px, (right - px).max(0.0), name_mid), p, facts::NAME, font, ink, c);
+                let (_, shown) = words(&mut m, (px, (right - px).max(0.0), name_mid), p, facts::NAME, font, ink, lane.pair_flag.is_some_and(widget_core::Art::is_flag), c);
                 shows(&mut m, "pair", shown);
             }
         }
@@ -1021,7 +1022,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
             }
         }
         if sub_lines.is_empty() {
-            let (_, shown) = words(&mut m, (sx, (right - sx).max(0.0), sub_mid), s, facts::DETAIL, st.sub_font, cx.ink(st.sub_ink), c);
+            let (_, shown) = words(&mut m, (sx, (right - sx).max(0.0), sub_mid), s, facts::DETAIL, st.sub_font, cx.ink(st.sub_ink), false, c);
             shows(&mut m, "sub", shown);
         } else {
             stacked_text(&mut m, sx, (sub_mid, sub_line), sub_lines, cx.ink(st.sub_ink), st.bar_height);
@@ -1033,7 +1034,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         let line = cx.ty(st.outcome_font).line_height;
         let lines = if f.look.is_missing() { Vec::new() } else { cx.wrap_within(&f.drawn, st.outcome_font, o.1 - o.0, (h / line).floor() as usize) };
         if lines.is_empty() {
-            let (_, shown) = words(&mut m, (o.0, o.1 - o.0, mid), t, facts::OUTCOME, st.outcome_font, cx.ink(st.outcome_ink), c);
+            let (_, shown) = words(&mut m, (o.0, o.1 - o.0, mid), t, facts::OUTCOME, st.outcome_font, cx.ink(st.outcome_ink), false, c);
             shows(&mut m, "outcome", shown);
         } else {
             let first = mid - f32::midpoint(line * (lines.len() - 1) as f32, 0.0);

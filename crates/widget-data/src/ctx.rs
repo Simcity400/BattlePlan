@@ -92,6 +92,14 @@ impl<'a> Ctx<'a> {
         fits.checked_sub(1).and_then(|n| whole(&format!("{}\u{2026}", words(ends[n]))))
     }
 
+    pub fn fit_beside(&self, text: &str, role: TypeRole, max_width: f32, flag: bool) -> Option<ShapedText> {
+        if flag { self.fit_entire(text, role, max_width) } else { self.fit_words(text, role, max_width) }
+    }
+
+    pub fn fit_name(&self, text: &str, role: TypeRole, max_width: f32, flag: bool) -> ShapedText {
+        self.fit_beside(text, role, max_width, flag).unwrap_or_else(|| self.text.shape("", &self.ty(role), Some(0.0)))
+    }
+
     pub fn fit_whole(&self, text: &str, role: TypeRole, max_width: f32) -> ShapedText {
         self.fit_words(text, role, max_width).unwrap_or_else(|| self.text.shape("", &self.ty(role), Some(0.0)))
     }
@@ -101,7 +109,23 @@ impl<'a> Ctx<'a> {
             return Vec::new();
         }
         if max_lines == 1 {
-            return self.fit_words(text, role, max_width).into_iter().collect();
+            return self.fit_words(&text.split_whitespace().collect::<Vec<_>>().join(" "), role, max_width).into_iter().collect();
+        }
+        let paragraphs: Vec<&str> = text.lines().filter(|p| !p.trim().is_empty()).collect();
+        if paragraphs.len() > 1 {
+            let mut out = Vec::new();
+            for (k, p) in paragraphs.iter().enumerate() {
+                let left = max_lines - out.len();
+                if left == 0 {
+                    break;
+                }
+                let more = if left == 1 { paragraphs[k..].join(" ") } else { (*p).to_owned() };
+                out.extend(self.wrap_clamped(&more, role, max_width, left));
+                if left == 1 {
+                    break;
+                }
+            }
+            return out;
         }
         let style = self.ty(role);
         let mut lines = Vec::new();
@@ -164,7 +188,7 @@ impl<'a> Ctx<'a> {
         self.stroke(StrokeRole::Hairline)
     }
 
-    pub fn wrap_within(&self, text: &str, role: TypeRole, width: f32, most: usize) -> Vec<ShapedText> {
+    fn wrap_lines(&self, text: &str, role: TypeRole, width: f32, most: usize) -> Vec<String> {
         let style = self.ty(role);
         if most <= 1 || self.text.width(text, &style) <= width {
             return Vec::new();
@@ -181,8 +205,23 @@ impl<'a> Ctx<'a> {
             }
         }
         let rest = std::iter::once(line.as_str()).chain(words[at..].iter().copied()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
-        let out: Vec<ShapedText> = lines.iter().map(String::as_str).chain(std::iter::once(rest.as_str())).filter_map(|l| self.fit_words(l, role, width)).collect();
+        lines.push(rest);
+        lines.retain(|l| !l.is_empty());
+        lines
+    }
+
+    pub fn wrap_within(&self, text: &str, role: TypeRole, width: f32, most: usize) -> Vec<ShapedText> {
+        let out: Vec<ShapedText> = self.wrap_lines(text, role, width, most).iter().filter_map(|l| self.fit_words(l, role, width)).collect();
         if out.len() <= 1 { Vec::new() } else { out }
+    }
+
+    pub fn wrap_beside(&self, text: &str, role: TypeRole, width: f32, most: usize, flag: bool) -> Vec<ShapedText> {
+        if !flag {
+            return self.wrap_within(text, role, width, most);
+        }
+        let lines = self.wrap_lines(text, role, width, most);
+        let out: Option<Vec<ShapedText>> = lines.iter().map(|l| self.fit_entire(l, role, width)).collect();
+        out.filter(|o| o.len() > 1).unwrap_or_default()
     }
 
     pub fn wrap(&self, text: &str, role: TypeRole, max_width: f32) -> Vec<ShapedText> {

@@ -491,7 +491,7 @@ fn nodes(l: &TableLayout, p: &Placed, index: Option<u32>, base: Key, out: &mut O
     match p.kind {
         PlacedKind::Row => {
             let mut parts = Vec::new();
-            if p.rank > 0 && l.fit.rank_w > 0.0 {
+            if p.rank > 0 && (l.fit.rank_w > 0.0 || l.fit.rank_folded) {
                 parts.push(format!("rank {}", p.rank));
                 if let Some(next) = p.cx.as_ref().and_then(|c| c.next_rank).filter(|&n| n > 0 && n != p.rank) {
                     let by = p.rank.abs_diff(next);

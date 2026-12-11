@@ -679,13 +679,14 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         let partial = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::partial_name).is_some();
         let dot_room = if partial { st.dot_size + st.dot_gap } else { 0.0 };
         let font = if s.bold { st.open_name_font } else { st.name_font };
+        let flagged = flag_of(c, s.shown).is_some();
         if let Some(art) = flag_of(c, s.shown) {
             let ar = Rect::from_size(x.round(), (f32::midpoint(h, 0.0) - f32::midpoint(st.flag_h, 0.0)).round(), st.flag_w, st.flag_h);
             marks.push(Mark::Art { key: key("art", p), rect: ar, art, radius: widget_core::art::flag_radius(c.cx) });
             x = ar.x1 + st.art_gap;
         }
         let name_room = (right_edge - st.value_gap - x).max(0.0);
-        let t = cx.fit_label(&s.shown.name, font, (name_room - dot_room).max(0.0));
+        let t = if flagged { cx.fit_name(&s.shown.name, font, (name_room - dot_room).max(0.0), true) } else { cx.fit_label(&s.shown.name, font, (name_room - dot_room).max(0.0)) };
         let unnamed = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::unnamed).is_some();
         let name_ink = if unnamed { ink.tertiary } else if s.sub { ink.secondary } else { ink.primary };
         let nw = t.width;

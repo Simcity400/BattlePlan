@@ -174,7 +174,7 @@ fn settled(model: &TableModel, l: &TableLayout, state: &TableState) -> TableStat
         let in_place = |p: &crate::layout::Placed| l.nav_of(p.line).is_some_and(|i| l.span(i).0 == p.top);
         let top = l.placed.iter().filter(|p| !p.ghost && p.kind == crate::layout::PlacedKind::Row && p.top + p.height > at && in_place(p)).min_by(|a, b| a.top.total_cmp(&b.top));
         s.anchor = match top.filter(|_| at > 0.0) {
-            Some(p) => Some(crate::layout::Anchor { key: p.key.clone(), offset: at - p.top, scroll: at, newest: state.anchor.as_ref().map_or_else(|| crate::layout::newest(model), |a| a.newest) }),
+            Some(p) => Some(crate::layout::Anchor { key: p.key.clone(), top: p.top, scroll: at, newest: state.anchor.as_ref().map_or_else(|| crate::layout::newest(model), |a| a.newest) }),
             None => None,
         };
     }
@@ -467,8 +467,10 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     let title = info.tip_title.as_ref().map_or_else(|| name.drawn.clone(), ToString::to_string);
     let mut rows = Vec::new();
     let placed = l.placed(key);
-    if l.fit.rank_w > 0.0 && info.parent.is_none() && !info.total && let Some(why) = l.order.unranked.as_deref() {
+    if (l.fit.rank_w > 0.0 || l.fit.rank_folded) && info.parent.is_none() && !info.total && let Some(why) = l.order.unranked.as_deref() {
         rows.extend(facts::rank_row(0, Some(why)));
+    } else if l.fit.rank_folded {
+        rows.extend(placed.and_then(|p| facts::rank_row(p.rank, None)));
     }
     let out = |column: usize| placed.and_then(|p| p.outs.iter().find(|o| o.column == column));
     let mut adds = info.hour.is_some() || !matches!(out(crate::model::INFO + 1), Some(o) if !o.partial);

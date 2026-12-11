@@ -3341,6 +3341,95 @@ fn a_resized_race_lands_every_row_on_its_new_place_in_the_same_frame_rather_than
 }
 
 #[test]
+fn a_two_sided_row_keeps_its_names_values_and_bars_apart_at_every_width() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::opponents(1, "Equipment Destroyed", Format::Share);
+    let share = |permyriad: i128| Value::known(Fixed::new(permyriad, 4).unwrap());
+    b.pair_row("ARA", Some((Who::named("Regional Defense Council of Aragon", Paint::Series(1)).art(Art::new("flag:ARA", "ARA")), share(100))), Some(("SPA", Who::named("Nationalist Spain", Paint::Series(2)).art(Art::new("flag:SPA", "SPA")), share(9_800))));
+    let m = b.build().unwrap();
+    for w in [520.0, 420.0, 360.0, 300.0, 260.0, 220.0, 200.0] {
+        let l = layout_of(&kit, &m, None, w, 160.0);
+        let g = &l.geo;
+        assert!(g.plot_left <= g.plot_right && g.right_plot_left <= g.right_plot_right, "at {w} px a plot runs backwards: {g:?}");
+        assert!(g.plot_right <= g.centre && g.right_plot_left >= g.centre, "at {w} px a side's bars cross the centre: {g:?}");
+        let p = l.placed(&RowKey::from("ARA")).unwrap();
+        let mut spans: Vec<(String, f32, f32)> = p.marks.iter().filter_map(|m| match m {
+            Mark::Text { origin, text, .. } => Some((glyph_string(text), origin.from.x, origin.from.x + text.width)),
+            _ => None,
+        }).collect();
+        spans.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for pair in spans.windows(2) {
+            assert!(pair[0].2 <= pair[1].1 + 0.5, "at {w} px {:?} runs into {:?}", pair[0], pair[1]);
+        }
+        let values: Vec<&(String, f32, f32)> = spans.iter().filter(|s| s.0.ends_with('%')).collect();
+        assert_eq!(values.len(), 2, "at {w} px both sides keep their figure: {spans:?}");
+        assert!(values[0].1 >= g.plot_right - 0.5 && values[1].2 <= g.right_plot_left + 0.5, "at {w} px a figure sits over its bars: {values:?} against {g:?}");
+    }
+}
+
+#[test]
+fn a_narrow_butterfly_keeps_its_side_headings_before_their_swatches() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::butterfly(1, "Casualties Taken", "Casualties Dealt", Format::Integer);
+    b.name_header("Country").ordered_by(Head::Right);
+    b.sides_row("JAP", who("Imperial Japan", 0), known(103_415), known(988_152));
+    b.sides_row("SPA", who("Nationalist Spain", 1), known(92_493), known(278_235));
+    let m = b.build().unwrap();
+    for w in [300.0, 270.0, 250.0] {
+        let l = layout_of(&kit, &m, None, w, 200.0);
+        for side in [Head::Left, Head::Right] {
+            let head = l.heads.iter().find(|h| h.head == Some(side)).unwrap();
+            assert!(head.text.as_ref().is_some_and(|t| !t.glyphs.is_empty()), "at {w} px the {side:?} side shows its colour but not its name");
+        }
+    }
+}
+
+fn flag_of(tag: &str) -> Art {
+    Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag)
+}
+
+#[test]
+fn a_bar_row_shows_a_countrys_name_whole_or_its_flag_alone() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Factories", Format::Integer);
+    b.row("SPA", Who::named("Nationalist Spain", Paint::Series(1)).art(flag_of("SPA")), known(94));
+    b.row("ITA", Who::named("Italy", Paint::Series(2)).art(flag_of("ITA")), known(257));
+    b.row("INF", Who::named("Infantry Equipment", Paint::Series(3)).art(Art::new("equipment/1/sprite/x", "INF")), known(40));
+    let m = b.build().unwrap();
+    for w in [420.0, 300.0, 240.0, 200.0] {
+        let l = layout_of(&kit, &m, None, w, 200.0);
+        for key in ["SPA", "ITA"] {
+            let named = texts(&l, key).into_iter().filter(|t| t.chars().any(char::is_alphabetic)).collect::<Vec<_>>().join(" ");
+            assert!(named.is_empty() || ["Nationalist Spain", "Italy"].contains(&named.as_str()), "at {w} px a country's name {named:?} is cut where its flag could stand alone");
+        }
+    }
+    let narrow = layout_of(&kit, &m, None, 200.0, 200.0);
+    assert!(texts(&narrow, "INF").iter().any(|t| t.starts_with("Inf")), "a row with no flag keeps a shortened name: {:?}", texts(&narrow, "INF"));
+}
+
+#[test]
+fn a_race_on_a_fixed_scale_keeps_a_larger_value_and_its_figure_inside_the_plot() {
+    let kit = Kit::new();
+    let signed = Format::Number(NumberFormat::new(2).signed().percent(widget_core::format::Percent::Points));
+    let mut b = BarsBuilder::race(1, "World Tension", signed);
+    b.scale_max(Fixed::integer(100));
+    b.row("GER", who("German Reich", 0), Value::known(Fixed::new(14_153, 2).unwrap()));
+    b.row("ITA", who("Greater Italy", 1), Value::known(Fixed::new(2_844, 2).unwrap()));
+    let m = b.build().unwrap();
+    for w in [360.0, 300.0, 260.0] {
+        let l = layout_of(&kit, &m, None, w, 200.0);
+        let p = l.placed(&RowKey::from("GER")).unwrap();
+        let shift = p.marks.iter().find_map(|m| match m {
+            Mark::Text { text, .. } if glyph_string(text).contains("141") => text.glyphs.first().map(|g| g.x),
+            _ => None,
+        }).expect("the figure is drawn");
+        assert!(shift >= 0, "at {w} px the longest bar's figure is pushed back over its bar: its glyphs start at {shift}");
+        let end = bar_rects(p).iter().map(|r| l.axes[0].px(r.from.x1)).fold(0.0, f32::max);
+        assert!(end <= l.geo.plot_right + 0.5, "at {w} px a value above the scale's maximum runs its bar to {end}, past the plot's end at {}", l.geo.plot_right);
+    }
+}
+
+#[test]
 fn a_mix_and_a_race_draw_no_two_series_alike_and_each_part_in_its_legend_colour() {
     let kit = Kit::new();
     let cx = kit.cx();
@@ -3396,4 +3485,19 @@ fn an_opponent_flag_whose_name_has_no_room_carries_its_tag_when_its_picture_fail
     };
     assert_eq!(tagged("Rival", 640.0), (true, false), "an opponent named beside its flag keeps the plain hatch");
     assert_eq!(tagged("Unpronounceablerepublicofthenorthernmarches", 320.0), (false, true), "an opponent whose name has no room leaves its flag alone, so the failed picture carries the tag");
+}
+
+#[test]
+fn a_signed_race_never_runs_its_bars_into_its_figures() {
+    let kit = Kit::new();
+    let signed = Format::Number(NumberFormat::new(2).signed().percent(widget_core::format::Percent::Points));
+    let mut b = BarsBuilder::net(1, "Contribution To World Tension", signed, ("In", "Out"), Format::Integer);
+    for (k, n, v) in [("GER", "German Reich", 14_153), ("ITA", "Greater Italy", 2_844), ("SOV", "Soviet Union", -1_869)] {
+        b.row(k, who(n, 0), Value::known(Fixed::new(v, 2).unwrap()));
+    }
+    let m = b.build().unwrap();
+    for w in [420.0, 300.0, 267.0, 240.0] {
+        let g = layout_of(&kit, &m, None, w, 200.0).geo;
+        assert!(g.plot_right <= g.readout_x - g.gap + 0.5, "at {w} px the bars reach {} into the figures starting at {}", g.plot_right, g.readout_x);
+    }
 }

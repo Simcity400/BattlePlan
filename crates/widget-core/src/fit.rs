@@ -179,6 +179,29 @@ mod tests {
     }
 
     #[test]
+    fn a_name_beside_a_flag_is_whole_or_not_drawn_and_any_other_name_shortens_by_words() {
+        let (tokens, styles, text) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE), MonoMeasure { em: 0.55 });
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let name = "Nationalist Spain";
+        let whole = cx.text.width(name, &cx.ty(TypeRole::Body));
+        assert_eq!(cx.fit_beside(name, TypeRole::Body, whole, true).map(|t| glyph_text(&t)).as_deref(), Some(name), "a name that fits is drawn whole beside its flag");
+        assert!(cx.fit_beside(name, TypeRole::Body, whole - 1.0, true).is_none(), "a name a point too long leaves its flag alone");
+        assert!(cx.fit_name(name, TypeRole::Body, whole - 1.0, true).glyphs.is_empty());
+        assert_eq!(cx.fit_beside(name, TypeRole::Body, whole - 1.0, false).map(|t| glyph_text(&t)).as_deref(), Some("Nationalist\u{2026}"), "a name with no flag beside it shortens after a whole word");
+    }
+
+    #[test]
+    fn wrapped_text_keeps_each_of_its_lines_apart() {
+        let (tokens, styles, text) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE), MonoMeasure { em: 0.55 });
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let note = "Played time was not recorded before 16 Oct 1940\nA share of the spending counted only part of the month";
+        let lines: Vec<String> = cx.wrap_clamped(note, TypeRole::Label, 2000.0, usize::MAX).iter().map(glyph_text).collect();
+        assert_eq!(lines, note.lines().collect::<Vec<_>>(), "two reasons stay on two lines even where one line has room for both");
+        let narrow: Vec<String> = cx.wrap_clamped(note, TypeRole::Label, 200.0, usize::MAX).iter().map(glyph_text).collect();
+        assert!(narrow.iter().all(|l| !(l.contains("1940") && l.contains("share"))), "a wrapped line never runs one reason into the next: {narrow:?}");
+    }
+
+    #[test]
     fn name_slot_takes_spare_width_before_other_slots() {
         let slots = [
             Slot { min: 100.0, desired: 210.0, max: 260.0, priority: Priority::Primary, grow: false },

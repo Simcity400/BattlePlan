@@ -1027,7 +1027,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         {
             l.width -= n.width + st.end_label_inner_gap;
             let room = (budget - l.width - st.end_label_inner_gap).max(0.0);
-            l.name = cx.fit_words(&l.full_name, st.end_label_font, room);
+            l.name = cx.fit_beside(&l.full_name, st.end_label_font, room, l.art.as_ref().is_some_and(widget_core::Art::is_flag));
             l.name_room = if l.name.is_some() { room } else { 0.0 };
             l.width += l.name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap);
         }

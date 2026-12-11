@@ -431,7 +431,9 @@ where
             }
             let kept_list = self.kept.scene().draw_list();
             if draw_words(kept_list.iter().copied(), false) != draw_words(self.full.scene().draw_list(), false) {
-                return Err(fail("the kept scene differs from a full rebuild".into()));
+                let (k, f): (Vec<_>, Vec<_>) = (kept_list.iter().copied().collect(), self.full.scene().draw_list().into_iter().collect());
+                let at = k.iter().zip(&f).position(|(a, b)| draw_words([*a], false) != draw_words([*b], false)).unwrap_or(k.len().min(f.len()));
+                return Err(fail(format!("the kept scene differs from a full rebuild: {} against {} records, first at {at}: kept {:?} full {:?}; kept before {:?}", k.len(), f.len(), k.get(at).map(|r| r.0), f.get(at).map(|r| r.0), at.checked_sub(1).and_then(|i| k.get(i)).map(|r| r.0))));
             }
             if draw_words(self.kept_shown.draw_list(), true) != draw_words(kept_list, true) {
                 return Err(fail("the presented copy differs from the scene".into()));
