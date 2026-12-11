@@ -740,7 +740,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
             spare -= give;
         }
     }
-    if spare > 0.0 && !sized.is_empty() {
+    if spare > 0.0 && !sized.is_empty() && !widget_core::natural::held(cx) {
         let weight = |c: usize, w: f32| if grows(c) && !model.look(c).kind.text_like() { w } else { 0.0 };
         let sum: f32 = sized.iter().map(|&(c, w)| weight(c, w)).sum();
         if sum > 0.0 {

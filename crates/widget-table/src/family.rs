@@ -66,10 +66,11 @@ impl Family for TableFamily {
     }
 
     fn in_view(model: &TableModel, state: &TableState, layout: &TableLayout) -> Option<widget_core::frame::Foot> {
-        let view = layout::in_view(model, state, layout);
+        let view = layout::in_view(model, layout);
+        let grown = layout.top != state.top.or(model.spec().top);
         match layout::part_in_top(model, state, layout) {
-            Some((part, dash)) => Some(widget_core::frame::Foot { part, dash, ..layout::foot_in_view(model, state, view) }),
-            None => view.map(|view| layout::foot_in_view(model, state, Some(view))),
+            Some((part, dash)) => Some(widget_core::frame::Foot { part, dash, ..layout::foot_in_view(model, state, layout.top, view) }),
+            None => (view.is_some() || grown).then(|| layout::foot_in_view(model, state, layout.top, view)),
         }
     }
 
