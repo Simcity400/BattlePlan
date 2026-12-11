@@ -3521,9 +3521,9 @@ impl Shell {
                 presentation.expand_key = app_state::keys::expand_key(self.app.keymap(), expand == widget_core::Expand::Restore).map(|chord| chord.to_string());
                 presentation.expand_note = (cut == Some(*id)).then(|| crate::map::PANE_CUT.to_owned());
             }
-            let first = branch.extent.first.floor() as i32;
+            let first = branch.extent.first;
             let counted = self.readers.get(&role).and_then(|reader| reader.game_start(branch.id)).filter(|&start| first > start).map(|_| {
-                let (text, note) = dataset::counted::since_words(&widget_data::date::format_day(first));
+                let (text, note) = dataset::counted::since_words(&widget_core::date::format_day(first));
                 widget_core::frame::Scope { text, note: Some(note) }
             });
             for placement in placements.iter() {
