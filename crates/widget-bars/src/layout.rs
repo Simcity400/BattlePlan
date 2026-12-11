@@ -1716,8 +1716,8 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
             let side = if narrow { st.split_name_narrow } else { clamp(ratio(st.split_name_ratio), st.split_name_min, st.split_name_max) };
             let val = if narrow { st.split_value_narrow } else { st.split_value };
             let half = f32::midpoint(st.centre_gap, 0.0).round();
-            let standard = 2.0 * (media_w + media_gap + side + st.split_gap + val) + st.centre_gap;
-            let mut spare = widget_core::fit::Spare::beside(right - left - rank_w, standard, cx).shared(2);
+            let one_side = media_w + media_gap + side + st.split_gap + val + half;
+            let mut spare = widget_core::fit::Spare::beside(f32::midpoint(right - left - rank_w, 0.0), one_side, f32::midpoint(cx.styles.frame.plot_keep_width, 0.0));
             let side = if narrow {
                 side
             } else {

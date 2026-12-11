@@ -655,8 +655,6 @@ fn valued(answer: Option<Answer>, scale: Scale) -> Option<(i32, f32)> {
     }
 }
 
-/// Where a line was last drawn, for the label of a series read only at isolated hours whose reading at the chart's
-/// hour is not recorded: the label sits at its last mark and says the hour's reading, never that mark's figure.
 fn last_drawn(model: &TimeChartModel, key: &RowKey) -> Option<f32> {
     let held = model.trace(key)?.scaled(Scale::Linear).range(0, model.covered(), 0);
     held.has_value().then_some(held.last)

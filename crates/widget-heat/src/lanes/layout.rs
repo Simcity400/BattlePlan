@@ -440,7 +440,7 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let flags = model.lanes.column(col::ART).is_some_and(|a| model.lanes.rows().iter().any(|r| r.cells[a].art().is_some()));
     let name_w = match size {
         Size::Wide => {
-            widget_core::fit::Spare::beside(plot_area.width(), st.name_width + value_w + st.pad + st.pad, cx).grow(st.name_width, Some(wanted_name(model, flags, cx)), plot_area.width())
+            widget_core::fit::Spare::beside(plot_area.width(), st.name_width + value_w + st.pad + st.pad, cx.styles.frame.plot_keep_width).grow(st.name_width, Some(wanted_name(model, flags, cx)), plot_area.width())
         }
         Size::Medium => st.name_width_compact,
         Size::Compressed | Size::Tiny => 0.0,

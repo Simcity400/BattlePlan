@@ -60,9 +60,6 @@ impl Rules {
         if ideal.is_finite() { ideal.max(1.0) } else { 1.0 }
     }
 
-    /// The width a frame lays its header, body and foot in: the whole frame, or, for a frame wider than `column`
-    /// whose content has a width of its own, a centred column of `column`, so the content is not stranded at one
-    /// edge of an empty frame with its header controls a screen's width away.
     pub fn column(&self, width: f32, natural: Option<Natural>) -> Option<f32> {
         (width > self.column && natural.is_some_and(|n| n.width.is_some())).then_some(self.column)
     }

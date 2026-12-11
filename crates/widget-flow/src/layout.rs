@@ -264,7 +264,7 @@ impl Columns {
         let total = (body.width() - st.node_bar_width - st.node_bar_width).max(0.0);
         let ribbon_min = if centred { st.ribbon_centred_min_span } else { st.ribbon_min_span }.max((body.width() * st.ribbon_min_ratio).round());
         let sides = usize::from(!left_indices.is_empty()) + usize::from(!right_indices.is_empty());
-        let spare = widget_core::fit::Spare::beside(total, st.label_width_max * sides as f32, cx).shared(sides);
+        let spare = widget_core::fit::Spare::beside(total, st.label_width_max * sides as f32, cx.styles.frame.plot_keep_width).shared(sides);
         let side_slot = |has: bool, want: f32| {
             if has {
                 let max = { let mut spare = spare; spare.grow(st.label_width_max, Some(want), total) };

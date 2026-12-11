@@ -339,8 +339,6 @@ pub fn register(frame: FrameImpl) {
     let _ = FRAME_IMPL.set(frame);
 }
 
-/// The frame laid out in a centred column of `column` inside a wider panel: its header, body and foot are placed for
-/// the column, the panel's plate and header rule keep the whole width.
 pub fn layout_in(content: &FrameContent, (width, height): (f32, f32), show_summary: bool, column: Option<f32>, cx: &Ctx<'_>) -> FrameLayout {
     match column.filter(|c| *c < width) {
         Some(c) => FrameLayout { width, ..layout(content, c, height, show_summary, cx).shifted(f32::midpoint(width - c, 0.0).round()) },

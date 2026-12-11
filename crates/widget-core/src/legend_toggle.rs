@@ -36,9 +36,6 @@ pub fn targets<T: Hash + Clone>(out: &mut Out<T>, key: Key, entries: &[LegendEnt
     }
 }
 
-/// A drawn legend's keyboard stops (ADR 1423), in reading order after the panel and its header controls: every key
-/// that hides or shows a series and the "+N More" that names and opens the folded rest. Enter acts as a click and the
-/// stop shows the entry's hover, so the folded series are named and toggled without a pointer.
 pub fn stops<T>(entries: &[LegendEntry], places: &[Rect], target: impl Fn(Arc<str>) -> T) -> Vec<(T, Rect)> {
     entries.iter().zip(places).filter_map(|(e, rect)| e.id.clone().map(|id| (target(id), *rect))).collect()
 }
