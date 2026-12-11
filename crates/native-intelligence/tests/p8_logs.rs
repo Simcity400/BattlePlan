@@ -416,6 +416,41 @@ fn raid_log_records_phases_outcomes_targets_places_victims_restarts_blind_and_ga
 }
 
 #[test]
+fn a_raid_open_at_a_load_goes_on_in_its_own_episode_when_the_loaded_game_keeps_its_id() {
+    let recording = dataset::testing::recording_runs(&[(0, 4), (4, 4)], |synthetic, run, ordinal| {
+        let hour = ordinal + if run == 0 { 0 } else { 4 };
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
+        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 801, literal: b"zz_raid_pier".to_vec() }]);
+        snapshot(synthetic, TableId::Provinces, &[ProvinceRow { id: 500, state: 50, controller: 101, ..Default::default() }]);
+        snapshot(synthetic, TableId::States, &[StateRow { id: 50, controller: 101, ..Default::default() }]);
+        let target = |id| RaidTargetRow { reference_type: 1, id, scope: RaidScope { province: 500, ..Default::default() }, raid_type: 801, detected: 0 };
+        snapshot(synthetic, TableId::RaidTargets, &[target(1), target(2)]);
+        let raids: Vec<RaidRow> = match hour {
+            1..=3 => vec![
+                RaidRow { reference_type: 1, id: 1, parent_slot: 0, phase: PHASE_PREPARING, outcome: 0, preparation_hours: 48, ..Default::default() },
+                RaidRow { reference_type: 1, id: 2, parent_slot: 0, phase: PHASE_ASSEMBLING, outcome: 0, ..Default::default() },
+            ],
+            4..=5 => vec![RaidRow { reference_type: 1, id: 1, parent_slot: 0, phase: PHASE_PREPARING, outcome: 0, preparation_hours: 24, ..Default::default() }],
+            6.. => vec![RaidRow { reference_type: 1, id: 1, parent_slot: 0, phase: PHASE_PREPARED, outcome: 0, preparation_hours: 0, ..Default::default() }],
+            _ => Vec::new(),
+        };
+        snapshot(synthetic, TableId::Raids, &raids);
+    });
+    let campaign = Campaign { facts: facts(), recording, stretches: vec![(0, 0, 3), (1, 4, 7)], span: Span::new(0, 7).unwrap(), witnessed: BTreeMap::new() };
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&raid_log::DATASET), &RAID_LOG.instance(RAID_LOG.defaults()));
+    let page = baked.page(7, all());
+    assert_eq!(page.total, 2, "the raid the loaded game keeps under the same id is not logged again: {:?}", page.rows.iter().map(|r| (r.occurrence.born, r.occurrence.id)).collect::<Vec<_>>());
+    let pier = page.rows.iter().find(|r| r.occurrence.born == 1 && named(&r.occurrence.cells[raid_log::STATUS]) == Some(STATUS_PREPARED));
+    assert!(pier.is_some(), "the raid first seen before the load is prepared in its own episode: {:?}", page.rows.iter().map(|r| (r.occurrence.born, r.occurrence.cells[raid_log::STATUS].clone())).collect::<Vec<_>>());
+    assert!(
+        page.rows.iter().any(|r| matches!(&r.occurrence.cells[raid_log::STATUS], Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == raid_log::OUTCOME_NOT_RECORDED)),
+        "the raid the loaded game no longer holds ended unseen"
+    );
+}
+
+#[test]
 fn raid_log_view_projects_dates_flags_type_place_preparation_status_and_filter() {
     let campaign = raid_campaign();
     let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&raid_log::DATASET), &RAID_LOG.instance(RAID_LOG.defaults()));

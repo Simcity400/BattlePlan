@@ -16,10 +16,10 @@ use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 pub static RAID_LOG: Descriptor = Descriptor {
     name: "intelligence.raid-log",
-    version: 2,
+    version: 3,
     title: "Raid log",
     shape: Shape::Log,
-    key: "One occurrence for every raid episode observed in Raids within a stretch; a change of raider or backwards phase starts a new episode",
+    key: "One occurrence for every raid episode observed in Raids, across a load too by the game's raid id, which the save keeps; a change of raider or backwards phase starts a new episode",
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The raid's current milestone game hour: first seen while active, end hour when ended, or disappearance hour when no longer seen").label("Date"),
         ColumnSpec::new("raid-type", CellKind::Text, "The raid type's localised name from RaidTargets.raid_type, LexicalTokens and raid_type_<spelling> in recorded names; partial or not recorded naming why").label("Raid"),
@@ -33,7 +33,7 @@ pub static RAID_LOG: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour where Raids is not complete, or that no session recorded, is dark and placed as a gap; raids open while Raids is blind become not recorded until seen again or closed as outcome not recorded; raids open when a session ends keep their last state beside the gap and begin again in the next session",
+    missing: "An hour where Raids is not complete, or that no session recorded, is dark and placed as a gap; raids open while Raids is blind become not recorded until seen again or closed as outcome not recorded; a raid open when a session joins the one before it goes on in its own episode when the joining session reads the same raid, and ends with its outcome not recorded when it does not; raids open across hours no session recorded begin again after them",
 };
 
 pub const DATE: usize = 0;
@@ -102,7 +102,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     descriptor: &RAID_LOG,
     inputs: &INPUTS,
     kind: Kind::Log,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     open: |_, facts| Box::new(RaidLog::new(facts)),
 };
 
@@ -328,12 +328,16 @@ impl RaidLog {
         handover::bytes(|w| w.u64(self.next_id))
     }
 
-    fn reset(&mut self) {
+    fn forget_world(&mut self) {
         self.lexicon.forget();
         self.links.clear();
         self.links_complete = false;
         self.live_raids.clear();
         self.raids_complete = false;
+    }
+
+    fn reset(&mut self) {
+        self.forget_world();
         for (_, ep) in self.open.iter() {
             self.out.close(ep.born, ep.log_id);
         }
@@ -611,7 +615,7 @@ impl Stream for RaidLog {
         self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
-            self.reset();
+            self.forget_world();
         }
         let holding = at.holders().holding();
         let links_in = at.input(2);
