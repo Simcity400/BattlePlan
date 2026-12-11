@@ -1357,14 +1357,15 @@ fn a_pair_flag_with_no_name_beside_it_carries_its_tag_when_its_picture_fails() {
 }
 
 #[test]
-fn meter_rows_show_every_countrys_name_whole_or_every_flag_alone() {
+fn meter_rows_show_a_name_whole_or_cut_after_whole_words_beside_its_flag() {
     let kit = Kit::new();
     let flag = |tag: &str, name: &str| Who::named(name).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag));
+    let long = "Grand Duchy of the Western Marches and Isles";
     let mut b = MeterBuilder::new(10, "Progress", Format::Integer);
-    b.meter("ITA", flag("ITA", "Vessin"), Value::known(Fixed::integer(4)), Value::known(Fixed::integer(10)));
-    b.meter("BOH", flag("BOH", "Grand Duchy of the Western Marches and Isles"), Value::known(Fixed::integer(6)), Value::known(Fixed::integer(10)));
+    b.meter("VES", flag("VES", "Vessin"), Value::known(Fixed::integer(4)), Value::known(Fixed::integer(10)));
+    b.meter("GDW", flag("GDW", long), Value::known(Fixed::integer(6)), Value::known(Fixed::integer(10)));
     let m = b.build().unwrap().into_model();
-    let mut bare = 0;
+    let mut cut = 0;
     for w in [900.0, 600.0, 420.0, 330.0] {
         let d = draw(&kit, &m, w, 300.0);
         let said = |k: &str| -> String {
@@ -1373,11 +1374,16 @@ fn meter_rows_show_every_countrys_name_whole_or_every_flag_alone() {
                 _ => None,
             }).filter(|t| t.chars().any(char::is_alphabetic)).collect()
         };
-        let (ita, boh) = (said("ITA"), said("BOH"));
-        assert_eq!(ita.is_empty(), boh.is_empty(), "at {w} px one row is named and another shows its flag alone: {ita:?} {boh:?}");
-        assert!(boh.is_empty() || boh == "Grand Duchy of the Western Marches and Isles", "at {w} px a name beside a flag is whole: {boh:?}");
-        assert_eq!(placed(&d.layout, "ITA").row.spoken.name, "Vessin", "at {w} px a flag shown alone still names its country to a screen reader");
-        bare += usize::from(ita.is_empty());
+        let (ves, gdw) = (said("VES"), said("GDW"));
+        if d.layout.columns.names.named() {
+            assert_eq!(ves, "Vessin", "at {w} px a name that fits stays whole beside a long one");
+            let kept = gdw.trim_end_matches('\u{2026}');
+            assert!(gdw == long || (gdw.ends_with('\u{2026}') && long.starts_with(&format!("{kept} "))), "at {w} px the long name is whole or cut after a whole word: {gdw:?}");
+            cut += usize::from(gdw.ends_with('\u{2026}'));
+        } else {
+            assert!(ves.is_empty() && gdw.is_empty(), "at {w} px a list too narrow for a first word shows every flag alone");
+        }
+        assert_eq!(placed(&d.layout, "GDW").row.spoken.name, long, "at {w} px the whole name is spoken");
     }
-    assert!(bare > 0, "a name column too narrow for the long name shows Vessin's flag alone too");
+    assert!(cut > 0, "some width shortens the long name rather than dropping it");
 }

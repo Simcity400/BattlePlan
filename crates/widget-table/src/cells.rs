@@ -532,7 +532,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     cc.shown(Field::Value, facts::shown(f));
     let tag = country.filter(|_| !f.look.is_missing());
     let flagged = who.and_then(|w| w.art.as_ref()).is_some_and(|a| a.is_flag() || tag.is_some());
-    let flag_only = flagged && (!cc.col.names || cc.cx.text.width(&f.drawn, &cc.cx.ty(role)) > right - x);
+    let flag_only = flagged && (!cc.col.names || !cc.cx.shows_a_word(&f.drawn, role, right - x));
     let sub = who.and_then(|w| w.sub.as_ref()).map(crate::facts::name_of).filter(|s| s.drawn != f.drawn);
     let sub_style = cc.cx.ty(st.sub_font);
     let name_h = cc.cx.ty(role).line_height;

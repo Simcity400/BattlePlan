@@ -1826,22 +1826,31 @@ fn flow_expands_label_columns_and_keeps_every_country_name_when_one_overflows_wi
     b3.node("r:sa", Side::Right, Who::named("Saudi Arabia")).country(text("SAU"));
     b3.edge("l:ru", "r:sa", known(248048));
     b3.edge("l:long", "r:sa", known(50));
+    let m3 = b3.build().unwrap();
     let mut p3 = panel((390.0, 220.0));
-    p3.set_model(b3.build().unwrap(), None);
+    p3.set_model(m3.clone(), None);
     p3.rebuild(&cx, Fades::NONE);
     let l3 = p3.layout().unwrap();
     let named: Vec<String> = placed(l3, &node("l:long")).marks.iter().filter_map(|mk| match mk {
         Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
         _ => None,
     }).filter(|s| s.chars().any(char::is_alphabetic)).collect();
-    assert!(named.is_empty(), "a country whose name does not fit whole beside its flag shows the flag alone: {named:?}");
+    assert!(named.len() == 1 && named[0].ends_with('\u{2026}') && long.starts_with(&format!("{} ", named[0].trim_end_matches('\u{2026}'))), "a country whose name does not fit whole beside its flag keeps its whole words that fit, with the ellipsis: {named:?}");
     assert_eq!(placed(l3, &node("l:long")).sem.name, long, "and still names itself");
     let russia: Vec<String> = placed(l3, &node("l:ru")).marks.iter().filter_map(|mk| match mk {
         Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
         _ => None,
     }).filter(|s| s.chars().any(char::is_alphabetic)).collect();
-    assert!(russia.is_empty(), "a short name on the same side shows its flag alone too, so no name looks missing: {russia:?}");
-    assert_eq!(placed(l3, &node("l:ru")).sem.name, "Russia", "and names itself to a screen reader");
+    assert_eq!(russia, ["Russia"], "a short name on the same side stays whole beside it");
+    let mut p4 = panel((900.0, 220.0));
+    p4.set_model(m3, None);
+    p4.rebuild(&cx, Fades::NONE);
+    let l4 = p4.layout().unwrap();
+    let wide: Vec<String> = placed(l4, &node("l:long")).marks.iter().filter_map(|mk| match mk {
+        Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+        _ => None,
+    }).filter(|s| s.chars().any(char::is_alphabetic)).collect();
+    assert_eq!(wide, [long], "at 900 px the label side takes the ribbon's spare room, so the long name is whole");
 }
 
 #[test]

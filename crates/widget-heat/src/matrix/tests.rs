@@ -931,7 +931,7 @@ fn matrix_row_headers_expand_gutter_first_and_keep_country_names_on_overflow() {
     let over_m = over_b.build().unwrap();
     let over_d = draw::<HeatMatrix>(&kit, &over_m, None, &MatrixState::default(), body(640.0, 260.0));
     let cog = glyphs(&over_d.layout.placed(&RowKey::from("COG")).unwrap().name.as_ref().unwrap().1);
-    assert!(cog.ends_with('\u{2026}') && long_country.starts_with(cog.trim_end_matches('\u{2026}')), "an overflowing row keeps the start of its name, never its tag: {cog:?}");
+    assert!(cog == long_country || (cog.ends_with('\u{2026}') && long_country.starts_with(cog.trim_end_matches('\u{2026}'))), "a long row name takes the gutter's free room, and is otherwise cut after whole words, never its tag: {cog:?}");
     assert_eq!(glyphs(&over_d.layout.placed(&RowKey::from("PER")).unwrap().name.as_ref().unwrap().1), "Iran", "a name that fits is drawn whole");
     let nodes = over_d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == Role::Row && n.name == long_country));
@@ -943,7 +943,7 @@ fn matrix_row_headers_expand_gutter_first_and_keep_country_names_on_overflow() {
     let flagged_m = flagged_b.build().unwrap();
     let flagged_d = draw::<HeatMatrix>(&kit, &flagged_m, None, &MatrixState::default(), body(640.0, 260.0));
     let drawn = flagged_d.layout.placed(&RowKey::from("COG")).unwrap().name.as_ref().map(|n| glyphs(&n.1)).unwrap_or_default();
-    assert!(drawn.is_empty(), "a country whose name does not fit whole beside its flag shows the flag alone: {drawn:?}");
+    assert!(drawn == long_country || (drawn.ends_with('\u{2026}') && long_country.starts_with(&format!("{} ", drawn.trim_end_matches('\u{2026}')))), "a long country name beside its flag is whole or cut after whole words, never dropped while a word fits: {drawn:?}");
     assert!(flagged_d.scene.semantics().iter().any(|n| n.role == Role::Row && n.name == long_country), "and still names itself");
 }
 
@@ -1411,24 +1411,33 @@ fn every_ramp_cell_drawn_carries_its_figure_however_narrow_the_matrix() {
 }
 
 #[test]
-fn row_heads_show_every_countrys_name_whole_or_every_flag_alone() {
+fn row_heads_keep_a_word_of_every_country_name_and_show_flags_alone_only_when_a_first_word_cannot_fit() {
     let kit = Kit::new();
+    let long = "Grand Duchy of the Western Marches and Isles";
     let flagged = |name: &str, tag: &str| Head::named(name).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag));
     let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
-    b.column("ITA", flagged("Vessin", "ITA"));
-    b.column("BOH", flagged("Grand Duchy of the Western Marches and Isles", "BOH"));
-    b.row("ITA", flagged("Vessin", "ITA")).cell("BOH", Entry::value(known(12)));
-    b.row("BOH", flagged("Grand Duchy of the Western Marches and Isles", "BOH")).cell("ITA", Entry::value(known(3)));
+    let tags: Vec<String> = (0..10).map(|i| format!("C{i}")).collect();
+    for t in &tags {
+        b.column(t, flagged("Vessin", t));
+    }
+    b.row("VES", flagged("Vessin", "VES")).cell("C0", Entry::value(known(12)));
+    b.row("GDW", flagged(long, "GDW")).cell("C1", Entry::value(known(3)));
     let m = b.build().unwrap();
-    let mut bare = 0;
+    let mut cut = 0;
     for w in [900.0, 600.0, 420.0, 330.0] {
         let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(w, 220.0));
-        let named: Vec<String> = d.layout.visible.iter().filter_map(|r| r.name.as_ref()).map(|(_, t, _)| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()).collect();
-        assert!(named.iter().all(String::is_empty) || named.iter().all(|t| !t.is_empty()), "at {w} px one row head is named and another shows its flag alone: {named:?}");
-        assert!(named.iter().all(|t| t.is_empty() || t == "Vessin" || t == "Grand Duchy of the Western Marches and Isles"), "at {w} px a name beside a flag is whole: {named:?}");
-        bare += usize::from(named.iter().all(String::is_empty));
+        let named = |k: &str| d.layout.placed(&RowKey::from(k)).and_then(|r| r.name.as_ref()).map(|(_, t, _)| glyphs(t)).unwrap_or_default();
+        let (ves, gdw) = (named("VES"), named("GDW"));
+        if d.layout.geo.names.named() {
+            assert_eq!(ves, "Vessin", "at {w} px a name that fits stays whole beside a long one");
+            let kept = gdw.trim_end_matches('\u{2026}');
+            assert!(gdw == long || (gdw.ends_with('\u{2026}') && long.starts_with(&format!("{kept} "))), "at {w} px the long name is whole or cut after a whole word: {gdw:?}");
+            cut += usize::from(gdw.ends_with('\u{2026}'));
+        } else {
+            assert!(ves.is_empty() && gdw.is_empty(), "at {w} px a gutter too narrow for a first word shows every flag alone");
+        }
     }
-    assert!(bare > 0, "a gutter too narrow for the long name shows Vessin's flag alone too");
+    assert!(cut > 0, "some width shortens the long name rather than dropping every name");
 }
 
 #[test]

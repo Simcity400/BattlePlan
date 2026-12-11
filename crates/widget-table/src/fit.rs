@@ -640,16 +640,11 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
     let mut bare = Vec::new();
     if model.spec().narrow == NarrowMode::Hide {
         let country = crate::choices::country_column(model);
-        let flagged = |c: usize| placed.iter().any(|&i| matches!(model.rows.cell(i, c), TableCell::Who(w) if w.art.as_ref().is_some_and(widget_core::Art::is_flag)));
         let names_least: Vec<Option<f32>> = sized
             .iter()
             .map(|&(c, _)| {
                 let named = names(c) || model.look(c).kind != Kind::Who;
-                let name = match () {
-                    () if !named => 0.0,
-                    () if Some(c) == country && flagged(c) => whole_names_width(model, c, placed, true, lane(c), cx),
-                    () => least_name_width(model, c, placed, cx) + lane(c),
-                };
+                let name = if named { least_name_width(model, c, placed, cx) + lane(c) } else { 0.0 };
                 shrinks(c).then_some(st.slim_width.max(name).max(least_head(model, c, sorted, cx)))
             })
             .collect();

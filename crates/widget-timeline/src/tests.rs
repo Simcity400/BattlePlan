@@ -107,7 +107,7 @@ fn a_wide_frame_gives_long_lane_labels_and_outcomes_the_room_they_need_while_a_t
     assert!(wide.outcome.is_some_and(|o| o.1 - o.0 >= outcome_w), "and its whole outcome: {:?} for {outcome_w}", wide.outcome);
     assert!(wide.plot.1 - wide.plot.0 >= kit.styles.frame.plot_keep_width, "while the plot keeps its reading width: {:?}", wide.plot);
     let tile = draw(&kit, &m, 540.0, 300.0).layout.geo;
-    assert!(tile.label.1 - tile.label.0 <= st.label_width, "a tile keeps its label column: {:?}", tile.label);
+    assert!(tile.label.1 - tile.label.0 <= (540.0 * st.label_max_ratio).floor() && tile.plot.1 - tile.plot.0 + tile.outcome.map_or(0.0, |o| o.1 - o.0 + st.outcome_gap) >= 540.0 * (1.0 - st.label_max_ratio) - st.plot_gap - 1.0, "a tile's label column grows toward its widest line but never past its share, so the plot keeps half: {:?} {:?}", tile.label, tile.plot);
 }
 
 #[test]
@@ -1975,7 +1975,7 @@ fn group_header_spans_plot_and_long_lane_labels_expand_or_ellipsize_with_full_ac
         crate::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
         _ => None,
     }).collect();
-    assert!(drawn.is_empty(), "a country lane whose name does not fit whole beside its flag shows the flag alone: {drawn:?}");
+    assert!(drawn.len() == 1 && drawn[0].ends_with('\u{2026}') && very_long.starts_with(&format!("{} ", drawn[0].trim_end_matches('\u{2026}'))), "a country lane whose name does not fit whole beside its flag keeps its whole words that fit and the ellipsis: {drawn:?}");
 }
 
 #[test]
@@ -2045,7 +2045,7 @@ fn no_two_keyed_colours_one_timeline_draws_look_alike_and_each_run_is_drawn_in_i
 }
 
 #[test]
-fn lane_names_and_pair_names_each_show_every_country_whole_or_every_flag_alone() {
+fn lane_names_and_pair_names_show_whole_or_cut_after_whole_words_and_flags_alone_only_when_no_word_fits() {
     let kit = Kit::new();
     let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
     let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
@@ -2055,28 +2055,29 @@ fn lane_names_and_pair_names_each_show_every_country_whole_or_every_flag_alone()
         b.run(k, "r", FIRST + 10 * DAY, Some(FIRST + 100 * DAY)).label(text("War"));
     }
     let m = b.build().unwrap().into_model();
-    let names = ["Civil war in Arvenia", "Civil war in the Grand Duchy of the Western Marches"];
-    let pairs = ["Arvenia", "Grand Duchy of the Western Marches"];
-    let (mut bare, mut pairs_bare) = (0, 0);
+    let whole = ["Civil war in Arvenia", "Civil war in the Grand Duchy of the Western Marches", "Arvenia", "Grand Duchy of the Western Marches"];
     let cx = kit.cx();
-    for w in [1400.0, 900.0, 640.0, 480.0, 360.0] {
+    let mut cut = 0;
+    for w in [1400.0, 900.0, 640.0, 480.0] {
         let d = draw_with(&kit, &cx, &m, None, &TimelineState::default(), Rect::new(0.0, 0.0, w, 200.0));
-        let said = |k: &str| -> Vec<String> {
-            d.layout.placed(&RowKey::from(k)).unwrap().head.iter().filter_map(|mk| match mk {
+        for k in ["a", "b"] {
+            let said: Vec<String> = d.layout.placed(&RowKey::from(k)).unwrap().head.iter().filter_map(|mk| match mk {
                 Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
                 _ => None,
-            }).filter(|t| t.chars().any(char::is_alphabetic)).collect()
-        };
-        let (a, b) = (said("a"), said("b"));
-        let named = |s: &[String]| s.iter().any(|t| names.contains(&t.as_str()));
-        let paired = |s: &[String]| s.iter().any(|t| pairs.contains(&t.as_str()));
-        assert_eq!(named(&a), named(&b), "at {w} px one lane is named and another shows its flag alone: {a:?} {b:?}");
-        assert_eq!(paired(&a), paired(&b), "at {w} px one pair is named and another shows its flag alone: {a:?} {b:?}");
-        assert!(a.iter().chain(&b).all(|t| names.contains(&t.as_str()) || pairs.contains(&t.as_str())), "at {w} px a name beside a flag is whole: {a:?} {b:?}");
-        bare += usize::from(!named(&a));
-        pairs_bare += usize::from(named(&a) && !paired(&a));
+            }).filter(|t| t.chars().any(char::is_alphabetic)).collect();
+            assert!(!said.is_empty(), "at {w} px lane {k} keeps a word of its name beside its flag: {said:?}");
+            for t in &said {
+                let kept = t.trim_end_matches('\u{2026}');
+                assert!(whole.contains(&t.as_str()) || (t.ends_with('\u{2026}') && whole.iter().any(|n| n.starts_with(&format!("{kept} ")))), "at {w} px {t:?} is whole or cut after a whole word with the ellipsis");
+                cut += usize::from(t.ends_with('\u{2026}'));
+            }
+        }
+        if w >= 1400.0 {
+            let a: Vec<String> = d.layout.placed(&RowKey::from("a")).unwrap().head.iter().filter_map(|mk| match mk { Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()), _ => None }).collect();
+            assert!(a.contains(&"Civil war in Arvenia".to_owned()), "a short title stays whole beside a long one: {a:?}");
+        }
     }
-    assert!(bare + pairs_bare > 0, "some width is too narrow for the long names, so the short one's flag stands alone too");
+    assert!(cut > 0, "some width shortens the long names after whole words");
 }
 
 #[test]
@@ -2100,4 +2101,27 @@ fn two_sides_the_game_paints_alike_are_told_apart_by_stripes_on_the_later_ones_r
     let keys = crate::layout::legend_entries(&m, &d.layout.series, &d.layout.alike, &kit.cx());
     let pattern = |label: &str| keys.iter().find(|e| e.label == label).map(|e| e.pattern);
     assert_eq!((pattern("Arvenia"), pattern("Belmont"), pattern("Cordia")), (Some(widget_core::paint::Pattern::Solid), Some(widget_core::paint::Pattern::Hatched), Some(widget_core::paint::Pattern::Solid)), "the key shows the stripes beside the later side's name");
+}
+
+#[test]
+fn war_titles_beside_their_flags_take_the_plots_spare_room_and_show_whole_at_the_default_size() {
+    let kit = Kit::new();
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let titles = ["Civil war in Arvenia", "Civil war in Free Belmont", "Civil war in Cordian Lands"];
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    for (i, t) in titles.iter().enumerate() {
+        let k = i.to_string();
+        b.lane(&k, text(t)).flag(flag(&format!("A{i}"))).pair(text("Rebels"), Some(flag(&format!("B{i}")))).sub(text("Won by Arvenia · 2 sides"));
+        b.run(&k, "r", FIRST + 10 * DAY, Some(FIRST + 100 * DAY)).label(text("War"));
+    }
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 540.0, 300.0);
+    for (i, t) in titles.iter().enumerate() {
+        let said: Vec<String> = d.layout.placed(&RowKey::from(i.to_string().as_str())).unwrap().head.iter().filter_map(|mk| match mk {
+            Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+            _ => None,
+        }).collect();
+        assert!(said.iter().any(|s| s == t), "at the default size {t:?} shows whole: {said:?}");
+    }
+    assert!(d.layout.geo.plot.1 - d.layout.geo.plot.0 > 200.0, "and the plot keeps room to read: {:?}", d.layout.geo.plot);
 }
