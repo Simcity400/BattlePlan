@@ -635,6 +635,7 @@ fn part_rows(model: &TimeChartModel, paints: &crate::paints::Paints, key: &RowKe
 
 pub const YEAR_PART_UNREAD: &str = "Not recorded in some months of this year.";
 pub const OUTSIDE: &str = "Not a country in this time.";
+pub const MARKERS: &str = "Events";
 
 fn at_least(row: TipRow) -> TipRow {
     match row.value {
@@ -833,7 +834,18 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
                     }
                 })
             };
-            Some(Tooltip::new(shown(col::TITLE).unwrap_or_default(), hour, Vec::new(), anchor).note(shown(col::DETAIL)))
+            let folded = placed.map_or(&[][..], |m| m.folded.as_slice());
+            if folded.is_empty() {
+                return Some(Tooltip::new(shown(col::TITLE).unwrap_or_default(), hour, Vec::new(), anchor).note(shown(col::DETAIL)));
+            }
+            let row_of = |key: &RowKey| {
+                let i = t.position(key)?;
+                let title = crate::facts::name_of(t.column(col::TITLE).and_then(|c| t.get(i, c)).and_then(|cell| cell.text())).drawn;
+                let at = t.column(col::HOUR).and_then(|c| t.get(i, c)).and_then(|cell| cell.int()).and_then(|h| i32::try_from(h).ok())?;
+                Some(TipRow::new(title, TipValue::Text(widget_core::date::format_day(at))).at(at))
+            };
+            let rows: Vec<TipRow> = std::iter::once(k).chain(folded).filter_map(row_of).collect();
+            Some(Tooltip::new(format!("{} {}", rows.len(), MARKERS), hour, rows, anchor))
         }
     }
 }

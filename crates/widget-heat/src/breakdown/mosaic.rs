@@ -93,7 +93,7 @@ pub fn ordered<'a>(parts: &'a [Shown]) -> Vec<&'a Shown> {
     out
 }
 
-fn tile_label(c: &Cx<'_, '_>, s: &Shown, rect: Rect, fill: scene_marks::Color, marks: &mut Vec<Mark>) {
+fn tile_label(c: &Cx<'_, '_>, s: &Shown, rect: Rect, fill: scene_marks::Color, marks: &mut Vec<Mark>) -> bool {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let ink = on_fill(fill, cx);
@@ -101,14 +101,14 @@ fn tile_label(c: &Cx<'_, '_>, s: &Shown, rect: Rect, fill: scene_marks::Color, m
     let room = rect.width() - pad - pad;
     let name_h = cx.ty(st.tile_name_font).line_height;
     if room <= 0.0 || rect.height() < name_h + pad {
-        return;
+        return false;
     }
-    let Some(t) = fitted(cx, &s.name, st.tile_name_font, room) else { return };
+    let Some(t) = fitted(cx, &s.name, st.tile_name_font, room) else { return false };
     let p = &s.piece;
     marks.push(text_mark(key("tile name", p), rect.x0 + pad, rect.y0 + pad * st.tile_top_ratio, name_h, t, dimmed(ink, c.dim(p), cx)));
     let value_h = cx.ty(st.tile_value_font).line_height;
     if c.size == Size::Tiny || rect.height() < name_h + value_h + pad + pad {
-        return;
+        return true;
     }
     let amount = c.amount_text(s).drawn;
     let line = match layout::share_drawn(s) {
@@ -119,6 +119,7 @@ fn tile_label(c: &Cx<'_, '_>, s: &Shown, rect: Rect, fill: scene_marks::Color, m
     if v.width <= room {
         marks.push(text_mark(key("tile value", p), rect.x0 + pad, rect.y0 + pad * st.tile_top_ratio + name_h + st.tile_line_gap, value_h, v, dimmed(ink, c.dim(p), cx)));
     }
+    true
 }
 
 fn fitted(cx: &Ctx<'_>, text: &str, font: scene_style::TypeRole, room: f32) -> Option<scene_marks::ShapedText> {
@@ -130,14 +131,19 @@ fn fitted(cx: &Ctx<'_>, text: &str, font: scene_style::TypeRole, room: f32) -> O
     (kept >= cx.styles.breakdown.tile_name_min_count as usize).then_some(t)
 }
 
-fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMap<Piece, Rect>) {
+fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMap<Piece, Rect>) -> bool {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let parts = ordered(&c.level.parts);
     let weights: Vec<f64> = parts.iter().map(|s| if hidden(c.model, s) { 0.0 } else { s.amount.unwrap_or(0.0) }).collect();
     let rects = squarify(&weights, area, st.mosaic_gap, st.tile_min);
+    let named = |s: &Shown| matches!(s.piece, Piece::Row(_) | Piece::Other { .. });
+    let mut cut = false;
     for (s, r) in parts.iter().zip(rects) {
-        let Some(r) = r else { continue };
+        let Some(r) = r else {
+            cut |= named(s);
+            continue;
+        };
         let p = &s.piece;
         anchors.insert(p.clone(), r);
         marks.push(Mark::Own(Some(p.clone())));
@@ -153,7 +159,7 @@ fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMa
         marks.push(Mark::Area { piece: p.clone(), rect: r });
         let grouped = !s.own.is_empty() && r.width() > st.group_min_w && r.height() > st.group_min_h;
         if !grouped {
-            tile_label(c, s, r, fill, marks);
+            cut |= !tile_label(c, s, r, fill, marks) && named(s);
             continue;
         }
         let head = Rect::new(r.x0, r.y0, r.x1, r.y0 + st.group_height);
@@ -161,8 +167,9 @@ fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMa
             Some(sh) => format!("{} \u{b7} {sh}", s.name),
             None => s.name.clone(),
         };
-        if let Some(t) = fitted(cx, &text, st.group_font, head.width() - st.tile_pad - st.tile_pad) {
-            marks.push(text_mark(key("group name", p), head.x0 + st.tile_pad, head.y0, head.height(), t, dimmed(on_fill(fill, cx), c.dim(p), cx)));
+        match fitted(cx, &text, st.group_font, head.width() - st.tile_pad - st.tile_pad) {
+            Some(t) => marks.push(text_mark(key("group name", p), head.x0 + st.tile_pad, head.y0, head.height(), t, dimmed(on_fill(fill, cx), c.dim(p), cx))),
+            None => cut |= named(s),
         }
         let inner = Rect::new(r.x0 + st.mosaic_gap, head.y1, r.x1 - st.mosaic_gap, r.y1 - st.mosaic_gap);
         let own = ordered(&s.own);
@@ -179,13 +186,14 @@ fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMa
                 marks.push(Mark::Fill { key: key("tile", q), rect: rr, colour: dimmed(f, c.dim(q), cx), radius: st.mosaic_child_radius, corners: Corners::ROUND });
                 marks.push(Mark::Own(None));
                 marks.push(Mark::Area { piece: q.clone(), rect: rr });
-                tile_label(c, o, rr, f, marks);
+                cut |= !tile_label(c, o, rr, f, marks) && named(o);
                 continue;
             }
             marks.push(Mark::Own(None));
             marks.push(Mark::Area { piece: q.clone(), rect: rr });
         }
     }
+    cut
 }
 
 fn toggle_id(piece: &Piece) -> Option<std::sync::Arc<str>> {
@@ -295,7 +303,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
                 Rect::new(upper.x0, upper.y0, (upper.x1 - side - st_gap(cx)).max(upper.x0), upper.y1)
             }
         };
-        tiles(c, area, &mut marks, &mut anchors);
+        l.cut = tiles(c, area, &mut marks, &mut anchors);
         l.entries = c.level.parts.iter().flat_map(|p| std::iter::once(p).chain(p.own.iter())).filter(|s| anchors.contains_key(&s.piece)).map(|s| Entry { piece: s.piece.clone(), name: s.name.clone(), span: (0.0, 0.0) }).collect();
     }
     let _ = cx;

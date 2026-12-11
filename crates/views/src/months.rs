@@ -197,9 +197,9 @@ pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, besid
         return b.build().map_err(crate::not_built);
     }
     let keys: Vec<u64> = (0..parts.len() as u64).collect();
-    for (part, (paint, stroke)) in parts.iter().zip(series::strokes(&keys)) {
+    for (part, key) in parts.iter().zip(keys) {
         let readings: Vec<(i32, Value)> = months.iter().filter_map(|m| Some((month_last_hour(*m).min(hour), part.months.get(m)?.clone()))).collect();
-        b.line(&part.key, Who::new(part.name.clone(), paint).stroke(stroke)).readings(readings);
+        b.line(&part.key, Who::new(part.name.clone(), widget_data::series::slot_of(key))).readings(readings);
     }
     b.build().map_err(crate::not_built)
 }

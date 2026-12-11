@@ -204,14 +204,14 @@ fn crowded() -> TimeChartModel {
 }
 
 #[test]
-fn crowded_markers_fall_back_to_ticks_gaps_band_and_close_end_labels_part() {
+fn crowded_markers_fold_into_one_gaps_band_and_close_end_labels_part() {
     let kit = Kit::new();
     let m = crowded();
     let d = draw(&kit, &m, None, &ChartState::default(), 800.0, 260.0);
     let l = &d.layout;
     assert!(l.axis.lo < 0.0 && l.axis.hi < 200.0);
-    assert_eq!(l.markers.len(), 2);
-    assert!(l.markers[0].icon.is_some() && l.markers[1].icon.is_none(), "the second marker is too close for an icon");
+    assert_eq!(l.markers.len(), 1);
+    assert!(l.markers[0].icon.is_some() && l.markers[0].folded == [RowKey::from("m2")] && l.markers[0].count.is_some(), "the second marker is too close for its own icon and folds into the first, which counts it");
     assert_eq!(l.gaps.len(), 1);
     assert_eq!(l.labels.len(), 2);
     let stack = &d.picture.stacks[0];
@@ -699,22 +699,20 @@ fn chart_panel(size: (f32, f32)) -> widget_core::Panel<TimeChart> {
 }
 
 #[test]
-fn clicking_an_icon_over_a_nearby_tick_seeks_to_the_icon() {
+fn clicking_a_marker_that_others_fold_into_seeks_to_its_own_event() {
     let kit = Kit::new();
     let cx = kit.cx().with_art(&reading::Placed);
     let mut panel = chart_panel((800.0, 320.0));
     panel.set_model(widget_core::model::Valid::new(crowded()).unwrap(), None);
     panel.rebuild(&cx, Fades::NONE);
     let l = panel.layout().unwrap().clone();
-    let (icon, tick) = (&l.markers[0], &l.markers[1]);
-    assert!(icon.icon.is_some() && tick.icon.is_none());
-    let at = Point::new(icon.hit.centre().x, l.marker_lane.centre().y);
-    let tick_x = icon.hit.centre().x + (tick.at - icon.at) * l.px_per_hour;
-    assert!((tick_x - at.x).abs() < f32::midpoint(tick.hit.width(), 0.0), "the tick's hit reaches under the icon's centre");
+    let icon = &l.markers[0];
+    assert!(icon.icon.is_some() && !icon.folded.is_empty());
+    let at = Point::new(l.to_px(icon.at), l.marker_lane.centre().y);
     let _ = panel.pointer_move(&cx, at);
     let mut intents = panel.press(&cx, at, widget_core::Button::Primary);
     intents.extend(panel.release(&cx, at, widget_core::Button::Primary));
-    assert_eq!(intents, vec![Intent::Seek { hour: H1936 + 50 * 24 }], "the icon painted over the tick takes the click");
+    assert_eq!(intents, vec![Intent::Seek { hour: H1936 + 50 * 24 }], "the marker seeks to its own event; the ones folded into it are named on hover");
 }
 
 #[test]
@@ -3619,6 +3617,17 @@ fn no_two_lines_or_layers_one_chart_draws_look_alike_and_each_hover_swatch_is_it
         assert_eq!(row.swatch.map(|p| p.resolve(cx.tokens)), Some(*colour), "{key}'s hover swatch is its line's colour");
     }
 
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Many", Format::Integer);
+    for k in 0..25i64 {
+        b.line(&format!("l{k}"), who(&format!("Line {k}"), u8::try_from(k % 20).unwrap())).readings([(H1936, known(k)), (H1936 + 100, known(k + 1))]);
+    }
+    let many = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 900.0, 400.0);
+    let looks: Vec<(scene_marks::Color, Option<(f32, f32)>)> = many.layout.lines.iter().map(|l| (l.colour, l.dash)).collect();
+    assert_eq!(looks.len(), 25);
+    for (n, (ca, da)) in looks.iter().enumerate() {
+        assert!(looks[n + 1..].iter().all(|(cb, db)| da != db || apart(*ca, *cb)), "twenty-five lines past the colours apart are each told apart by colour or stroke: {looks:?}");
+    }
+
     let end = H1936 + 30 * 24;
     let mut b = TimeChartBuilder::lines(H1936, end, "Available", Format::Integer);
     b.step().split(true);
@@ -3645,4 +3654,37 @@ fn an_event_marker_flag_stands_alone_on_the_axis_so_a_failed_one_carries_its_tag
     assert!(d.layout.markers.iter().any(|m| m.icon.is_some()), "the marker draws its picture: {:?}", d.layout.markers);
     let tag = scene_marks::Key::of(("tc", "marker-icon", "war")).child("art").child("tag");
     assert!(d.scene.painted_bounds(tag).is_some(), "a marker's flag has no name beside it, so its failed picture carries the tag");
+}
+
+#[test]
+fn crowded_event_markers_never_overlap_their_tags_and_fold_into_one_that_names_them_all() {
+    let kit = Kit::new();
+    let tags = ["GER", "ITA", "FRA", "SOV", "CUB", "MEX"];
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 24 * 60, "Tension", Format::Integer);
+    b.line("A", who("A", 0)).readings([(H1936, known(1)), (H1936 + 24 * 60, known(5))]);
+    for (i, tag) in tags.iter().enumerate() {
+        let day = i32::try_from(i).unwrap();
+        b.marker(&format!("m{i}"), H1936 + 24 * (20 + day), &format!("{tag} acts")).art(Art::missing(*tag, widget_core::flag::NOT_RECORDED));
+    }
+    b.marker("tick", H1936 + 24 * 21, "A plain event");
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 800.0, 320.0);
+    assert!(!d.layout.markers.iter().any(|p| p.key.as_str() == "tick"), "a bare event inside a marker's room folds into it, never drawn over its count");
+    let drawn: Vec<(usize, scene_marks::Rect)> = (0..tags.len()).filter_map(|i| d.scene.painted_bounds(scene_marks::Key::of(("tc", "marker-icon", format!("m{i}").as_str())).child("art").child("tag")).map(|(r, _)| (i, r))).collect();
+    assert!(!drawn.is_empty() && drawn.len() < tags.len(), "markers too close for their tags fold: {drawn:?}");
+    for (n, (a, ra)) in drawn.iter().enumerate() {
+        for (b, rb) in &drawn[n + 1..] {
+            assert!(ra.x1 <= rb.x0 || rb.x1 <= ra.x0, "the tags of markers {a} and {b} overlap: {ra:?} {rb:?}");
+        }
+    }
+    let shown: Vec<&crate::layout::MarkerPlace> = d.layout.markers.iter().filter(|p| p.icon.is_some()).collect();
+    let folded: usize = shown.iter().map(|p| p.folded.len()).sum();
+    assert_eq!(shown.len() + folded, tags.len() + 1, "every event is either shown or counted in the marker it folds into");
+    let crowded = shown.iter().find(|p| !p.folded.is_empty()).expect("a marker stands for the ones folded into it");
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Marker(crowded.key.clone())).unwrap();
+    let named: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).collect();
+    for k in std::iter::once(&crowded.key).chain(&crowded.folded).filter(|k| k.as_str() != "tick") {
+        let i: usize = k.as_str()[1..].parse().unwrap();
+        assert!(named.iter().any(|n| n.starts_with(tags[i])), "the folded marker's hover names {}: {named:?}", tags[i]);
+    }
 }

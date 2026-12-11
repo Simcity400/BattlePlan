@@ -676,7 +676,14 @@ fn markers(l: &ChartLayout, lane_slot: Key, icons: &[Key], cx: &Ctx<'_>, out: &m
         let Some(icon) = &m.icon else { continue };
         out.b.select_slot(*slot);
         let h = f32::midpoint(st.marker_icon, 0.0);
-        out.owned(ChartTarget::Marker(m.key.clone()), reach, |out| art_alone(out, Key::of(("tc", "marker-icon", m.key.as_str())).child("art"), Rect::new(-h, -h, h, h), icon, cx.radius(RadiusRole::Mark), cx));
+        let key = Key::of(("tc", "marker-icon", m.key.as_str()));
+        out.owned(ChartTarget::Marker(m.key.clone()), reach, |out| {
+            art_alone(out, key.child("art"), Rect::new(-h, -h, h, h), icon, cx.radius(RadiusRole::Mark), cx);
+            if let Some(count) = &m.count {
+                let gap = (st.marker_icon_gap - st.marker_icon).max(0.0);
+                out.b.text(key.child("count"), Point::new(h + gap, widget_core::ctx::baseline(-h, h + h, count)), count, cx.ink(st.marker_label_ink));
+            }
+        });
     }
 }
 

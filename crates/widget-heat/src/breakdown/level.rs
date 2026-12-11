@@ -11,6 +11,7 @@ use crate::breakdown::model::{BreakdownModel, Kind, col};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rules {
     pub colours: usize,
+    pub named: usize,
     pub opens: f32,
     pub closes: f32,
     pub small: usize,
@@ -22,6 +23,7 @@ impl Rules {
     pub fn of(st: &BreakdownStyle, tokens: &scene_style::Tokens) -> Self {
         Rules {
             colours: SeriesColours::room(tokens),
+            named: usize::MAX,
             opens: st.opens_ratio,
             closes: st.closes_ratio,
             small: st.small_level_count as usize,
@@ -31,7 +33,7 @@ impl Rules {
     }
 
     fn top(self) -> usize {
-        self.colours
+        self.colours.min(self.named)
     }
 }
 

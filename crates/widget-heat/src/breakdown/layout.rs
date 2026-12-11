@@ -10,7 +10,8 @@ use widget_core::{Art, ListState, Previous, Rows, Shown as Seen, Value};
 use crate::breakdown::facts;
 use crate::breakdown::family::Breakdown;
 use crate::breakdown::level::{self, Colour, Level, Memory, Piece, Room, Rules, Shade, Shown, Step, Tree};
-use crate::breakdown::model::{BreakdownModel, Detail, Form, col};
+use crate::breakdown::model::{BreakdownModel, BreakdownSpec, Detail, Form, col};
+use widget_core::model::Spec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Size {
@@ -139,11 +140,16 @@ pub struct BreakdownLayout {
     pub tip_parts: usize,
     pub more: Option<widget_core::paint::LegendEntry>,
     pub natural: widget_core::natural::Natural,
+    pub cut: bool,
 }
 
 pub const NOT_IN_RECORDING: &str = "Is Not In This Recording";
 
 impl BreakdownLayout {
+    pub fn names_cut(&self) -> bool {
+        self.cut || self.list.as_ref().is_some_and(|l| l.extent - l.rect.height() > f32::EPSILON)
+    }
+
     pub fn rows(&self) -> EntryRows<'_> {
         EntryRows { layout: self }
     }
@@ -343,15 +349,25 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
         Size::Tiny => false,
     };
     let st = &cx.styles.breakdown;
-    let level = level::level(model, &tree, &state.path, &memory, &Room { sub_rows: rows.max(st.min_sub_row_count as usize), small, rules: Rules::of(st, cx.tokens), tokens: cx.tokens });
-    let level = fit_small(level, rows, size);
-    let c = Cx { model, state, cx, size, level };
+    let rules = Rules::of(st, cx.tokens);
+    let room = |named: usize| Room { sub_rows: rows.max(st.min_sub_row_count as usize), small, rules: Rules { named, ..rules }, tokens: cx.tokens };
+    let unhidden = (!model.spec.0.hidden.is_empty()).then(|| BreakdownModel { spec: Spec(BreakdownSpec { hidden: Vec::new(), ..model.spec.0.clone() }), ..model.clone() });
+    let sizing = unhidden.as_ref().unwrap_or(model);
+    let mut named = rules.colours;
+    loop {
+        let level = level::level(sizing, &tree, &state.path, &memory, &room(named));
+        let shown = level.parts.iter().filter(|s| matches!(s.piece, Piece::Row(_))).count();
+        let c = Cx { model: sizing, state, cx, size, level: fit_small(level, rows, size) };
+        if shown > 1 && named > 1 && form_layout(&c, body).names_cut() {
+            named = named.min(shown) - 1;
+        } else {
+            break;
+        }
+    }
+    let level = level::level(model, &tree, &state.path, &memory, &room(named));
+    let c = Cx { model, state, cx, size, level: fit_small(level, rows, size) };
+    let mut l = form_layout(&c, body);
     let drilled = drilled(&c);
-    let mut l = match model.spec.0.form {
-        Form::Parts => crate::breakdown::parts::layout(&c, body),
-        Form::Ring => crate::breakdown::ring::layout(&c, body),
-        Form::Mosaic => crate::breakdown::mosaic::layout(&c, body),
-    };
     l.drilled = drilled;
     l.fresh = fresh;
     l.index = l.entries.iter().enumerate().map(|(i, e)| (e.piece.clone(), i)).collect();
@@ -367,6 +383,14 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
         }
     }
     l
+}
+
+fn form_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
+    match c.model.spec.0.form {
+        Form::Parts => crate::breakdown::parts::layout(c, body),
+        Form::Ring => crate::breakdown::ring::layout(c, body),
+        Form::Mosaic => crate::breakdown::mosaic::layout(c, body),
+    }
 }
 
 fn fit_small(mut level: Level, rows: usize, size: Size) -> Level {
@@ -424,14 +448,18 @@ pub(crate) fn drawn_whole(model: &BreakdownModel, level: &Level) -> Value {
 }
 
 pub fn foot_of(model: &BreakdownModel, state: &BreakdownState, cx: &Ctx<'_>) -> widget_core::frame::Foot {
-    use widget_core::frame::{Foot, Scope, Total};
-    let spec = &model.spec.0;
     let tree = Tree::of(&model.rows);
     if state.root > 0 && level::resolve(model, &tree, &state.path).depth < state.root {
-        return Foot::default();
+        return widget_core::frame::Foot::default();
     }
     let level = level::level(model, &tree, &state.path, &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown, cx.tokens), tokens: cx.tokens });
-    let total = Total { value: drawn_whole(model, &level), format: spec.format.clone(), unit: spec.unit.clone(), out: None };
+    foot_from(model, state, &level)
+}
+
+pub fn foot_from(model: &BreakdownModel, state: &BreakdownState, level: &Level) -> widget_core::frame::Foot {
+    use widget_core::frame::{Foot, Scope, Total};
+    let spec = &model.spec.0;
+    let total = Total { value: drawn_whole(model, level), format: spec.format.clone(), unit: spec.unit.clone(), out: None };
     let drilled = state.path.len() > state.root && level.depth > state.root;
     let scope = if drilled {
         None
@@ -440,7 +468,7 @@ pub fn foot_of(model: &BreakdownModel, state: &BreakdownState, cx: &Ctx<'_>) -> 
     } else {
         spec.since.as_ref().map(|(date, why)| Scope { text: format!("{SINCE} {date}"), note: Some(why.to_string()) })
     };
-    let share = drilled.then(|| drilled_share(model, &level)).flatten().map(facts::share_text);
+    let share = drilled.then(|| drilled_share(model, level)).flatten().map(facts::share_text);
     Foot { scope, total: Some(total), share, part: None }
 }
 
@@ -754,6 +782,7 @@ pub fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         tip_parts: c.cx.styles.breakdown.tip_parts_count as usize,
         more: None,
         natural: widget_core::natural::Natural::FILLS,
+        cut: false,
     }
 }
 
