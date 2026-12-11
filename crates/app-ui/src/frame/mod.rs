@@ -135,6 +135,7 @@ pub struct PageRow {
     pub icon: Icon,
     pub label: String,
     pub count: usize,
+    pub unsaved: bool,
     pub current: bool,
     pub renaming: bool,
 }

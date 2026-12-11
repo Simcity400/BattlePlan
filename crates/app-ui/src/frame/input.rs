@@ -163,7 +163,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
         Ctl::Page(at) => match side.and_then(|side| side.pages.get(at)) {
             Some(page) => Named::button(page.label.clone()).with(|n| {
                 n.selected = Some(page.current);
-                n.description = Some(format!("{} widgets", page.count));
+                n.description = Some(if page.unsaved { format!("{} widgets, {}", page.count, crate::chrome::PAGE_NOT_SAVED) } else { format!("{} widgets", page.count) });
             }),
             None => Named::button(String::new()),
         },

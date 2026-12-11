@@ -54,6 +54,10 @@ pub const USER_FOLDER_NOTICE: &str = "Mod flags and art aren’t drawn.";
 pub const SETTINGS_NOT_SAVED: &str = "Settings Not Saved";
 pub const PAGES_NOT_SAVED: &str = "Pages Not Saved";
 pub const NOTES_NOT_SAVED: &str = "Notes Not Saved";
+pub const SAVING_SETTINGS_AGAIN: &str = "Saving Settings Again";
+pub const SAVING_PAGES_AGAIN: &str = "Saving Pages Again";
+pub const SAVING_NOTES_AGAIN: &str = "Saving Notes Again";
+pub const PAGE_NOT_SAVED: &str = "Not Saved";
 pub const POPOUT_STOPPED: &str = "Pop-Out Map Stopped";
 pub const POPOUT_NOT_MOVED: &str = "Pop-Out Map Not Moved";
 pub const MAP_NOT_FOLLOWING: &str = "Map Not Following Playback";
@@ -1711,6 +1715,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
             icon: crate::catalogue::page_icon(&page.id),
             label: page.label.clone(),
             count: page.layouts.iter().find(|layout| layout.id == page.current).map_or(0, |layout| layout.placements.len()),
+            unsaved: unsaved_page(app, page),
             current: location == Location::Analytics && document.shown == page.id,
             renaming: renaming == Some(&page.id),
         })
@@ -2118,8 +2123,10 @@ pub(crate) fn notice_lines(app: &App) -> Vec<NoticeLine> {
     if let Some(why) = app.popout().refused() {
         lines.push(NoticeLine::failed(POPOUT_NOT_MOVED, why, retry_popout()));
     }
-    for (title, why, retry) in failed_saves(app) {
-        lines.push(NoticeLine::failed(title, why, Some((TRY_AGAIN, retry))));
+    for save in failed_saves(app) {
+        if let Some(why) = save.why {
+            lines.push(NoticeLine::failed(save.title, why, Some((TRY_AGAIN, save.retry))));
+        }
     }
     lines.sort_by_key(|line| line.tone != Severity::Error);
     lines
@@ -2160,23 +2167,54 @@ pub(crate) fn notices_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
     }
 }
 
-fn failed_write<T>(state: &app_state::document::Save<T>) -> Option<&str> {
-    match state {
-        app_state::document::Save::Failed { why, .. } => Some(why),
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FailedSave<'a> {
+    pub key: &'static str,
+    pub title: &'static str,
+    pub why: Option<&'a str>,
+    pub tries: Option<String>,
+    pub retry: AppEvent,
+}
+
+impl FailedSave<'_> {
+    pub(crate) fn status(&self) -> chrome_controls::status::Status<'_> {
+        match self.why {
+            Some(why) => {
+                let shown = chrome_controls::status::failure(self.title, TRY_AGAIN, why);
+                match &self.tries {
+                    Some(tries) => shown.quantity(tries),
+                    None => shown,
+                }
+            }
+            None => chrome_controls::status::Status { tone: chrome_controls::status::Tone::Busy, title: self.title, quantity: None, action: None, reason: None, details: None },
+        }
+    }
+}
+
+fn failed_save<'a, T: app_state::document::Document>(document: &'a app_state::document::Persisted<T>, (failed, again): (&'static str, &'static str), retry: AppEvent) -> Option<FailedSave<'a>> {
+    let tries = (document.failures() > 1).then(|| format!("{} Tries", document.failures()));
+    match document.state() {
+        app_state::document::Save::Failed { why, .. } => Some(FailedSave { key: failed, title: failed, why: Some(why), tries, retry }),
+        app_state::document::Save::Saving { .. } if document.retrying() => Some(FailedSave { key: failed, title: again, why: None, tries: None, retry }),
         _ => None,
     }
 }
 
-pub(crate) fn failed_saves(app: &App) -> Vec<(&'static str, &str, AppEvent)> {
+pub(crate) fn failed_saves(app: &App) -> Vec<FailedSave<'_>> {
     use app_state::document::SaveEvent::Retry;
     [
-        (SETTINGS_NOT_SAVED, failed_write(app.settings().state()), AppEvent::SettingsWrite(Retry)),
-        (PAGES_NOT_SAVED, failed_write(app.layouts().state()), AppEvent::LayoutsWrite(Retry)),
-        (NOTES_NOT_SAVED, failed_write(app.notes().state()), AppEvent::NotesWrite(Retry)),
+        failed_save(app.settings(), (SETTINGS_NOT_SAVED, SAVING_SETTINGS_AGAIN), AppEvent::SettingsWrite(Retry)),
+        failed_save(app.layouts(), (PAGES_NOT_SAVED, SAVING_PAGES_AGAIN), AppEvent::LayoutsWrite(Retry)),
+        failed_save(app.notes(), (NOTES_NOT_SAVED, SAVING_NOTES_AGAIN), AppEvent::NotesWrite(Retry)),
     ]
     .into_iter()
-    .filter_map(|(title, why, retry)| Some((title, why?, retry)))
+    .flatten()
     .collect()
+}
+
+pub(crate) fn unsaved_page(app: &App, page: &app_state::layout::Page) -> bool {
+    let layouts = app.layouts();
+    layouts.failures() > 0 && layouts.disk().pages.iter().find(|held| held.id == page.id) != Some(page)
 }
 
 pub(crate) fn failed_saves_over(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
@@ -2196,10 +2234,10 @@ pub(crate) fn failed_saves_over(ctx: &egui::Context, kit: &Kit, app: &App, acts:
         .show(ctx, |ui| {
             kit_ui::floating_plate(kit).inner_margin(Kit::margin(c.notice_pad_x, kit.menu.compact_pad)).show(ui, |ui| {
                 ui.set_max_width(c.modal_width);
-                for (title, why, retry) in failed {
-                    let shown = chrome_controls::status::failure(title, TRY_AGAIN, why);
-                    let press = kit_ui::status(ui, kit, egui::Id::new(("failed save", title)), &shown, kit_ui::StatusLayout::Inline, kit_ui::Disclosure::Host);
-                    acts.extend(kit_ui::status_act(press, &shown, || Some(Act::app(retry))));
+                for save in &failed {
+                    let shown = save.status();
+                    let press = kit_ui::status(ui, kit, egui::Id::new(("failed save", save.key)), &shown, kit_ui::StatusLayout::Inline, kit_ui::Disclosure::Host);
+                    acts.extend(kit_ui::status_act(press, &shown, || Some(Act::app(save.retry.clone()))));
                 }
             });
         });
@@ -2923,6 +2961,40 @@ mod tests {
         let details = centre_of(&open, chrome_controls::status::DETAILS).expect("the row offers Details");
         let acts = drive.click(&shown, details);
         assert!(acts.contains(&Act::ShowDetail(FailureDetail { title: SETTINGS_NOT_SAVED.into(), detail: why.into() })), "Details opens the copyable failure details: {acts:?}");
+    }
+
+    #[test]
+    fn a_page_whose_save_failed_is_marked_until_a_retry_lands_and_each_retry_shows_while_it_runs_and_counts_when_it_fails() {
+        use app_state::document::{SaveEffect, SaveEvent};
+        let mut app = listed_app(&["alpha"], &["alpha"]);
+        assert!(app.step(AppEvent::Go(Location::Analytics)).applied());
+        let written = |effects: &[app_state::app::AppEffect]| effects.iter().find_map(|effect| match effect {
+            app_state::app::AppEffect::Layouts(SaveEffect::Write { token, .. }) => Some(*token),
+            _ => None,
+        }).expect("the pages are written");
+        app.step(AppEvent::Pages(PagesEvent::Edit));
+        app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
+        let first = written(&app.step(AppEvent::Pages(PagesEvent::Done)).effects());
+        let edited = app.pages().document().pages.iter().find(|page| page.id == app.pages().document().shown).expect("the shown page").label.clone();
+        let marked = |nodes: &[Node]| nodes.iter().any(|(label, description, ..)| *label == edited && description.as_deref().is_some_and(|text| text.contains(PAGE_NOT_SAVED)));
+        app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(first, "The drive is full.".into())));
+        let mut drive = Drive::new((1400.0, 900.0));
+        let failed = { shown_for!(&app, shown); drive.settle(&shown) };
+        assert!(has(&failed, PAGES_NOT_SAVED) && has(&failed, TRY_AGAIN), "the failure shows by name with Try Again");
+        assert!(marked(&failed), "the edited page says it is not saved");
+        let retry = { shown_for!(&app, shown); let again = centre_of(&failed, TRY_AGAIN).expect("Try Again"); drive.click(&shown, again) };
+        assert!(retry.contains(&Act::app(AppEvent::LayoutsWrite(SaveEvent::Retry))), "Try Again writes the pages again");
+        let second = written(&app.step(AppEvent::LayoutsWrite(SaveEvent::Retry)).effects());
+        let retrying = { shown_for!(&app, shown); drive.settle(&shown) };
+        assert!(has(&retrying, SAVING_PAGES_AGAIN) && !has(&retrying, TRY_AGAIN), "a retry in flight says so in the same place");
+        assert!(marked(&retrying), "and the page stays marked until the write lands");
+        app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(second, "The drive is full.".into())));
+        let again = { shown_for!(&app, shown); drive.settle(&shown) };
+        assert!(has(&again, PAGES_NOT_SAVED) && again.iter().any(|(label, ..)| label.contains("2 Tries")), "a retry that fails counts its tries: {again:?}");
+        let third = written(&app.step(AppEvent::LayoutsWrite(SaveEvent::Retry)).effects());
+        app.step(AppEvent::LayoutsWrite(SaveEvent::Written(third)));
+        let saved = { shown_for!(&app, shown); drive.settle(&shown) };
+        assert!(!has(&saved, PAGES_NOT_SAVED) && !has(&saved, SAVING_PAGES_AGAIN) && !marked(&saved), "a write that lands clears the line and the mark");
     }
 
     #[test]
