@@ -621,6 +621,10 @@ fn spirit_history_follows_the_chosen_country_through_its_slot_and_names_ended_sp
     assert_eq!(lane_cell(&bare, &rain, L::Icon), lane_cell(&model, &rain, L::Icon), "and keeps the lane's icon");
     assert_eq!(words(lane_cell(&model, &rain, L::Blank)).as_deref(), Some(native_politics::idea_timelines::NOT_HELD), "an hour with no holding of the spirit answers Not held; an unrecorded one is a recording gap");
     let (resumed, ..) = timeline(&campaign, &SPIRIT_HISTORY, "KRR", [], 11);
+    let order: Vec<&str> = resumed.lanes.rows().iter().map(|r| r.key.as_str()).collect();
+    let in_force = |key: &str| resumed.runs.rows().filter(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from(key))).last().is_some_and(|row| row.cells[R::End.at()] == Cell::Empty);
+    let first_ended = order.iter().position(|k| !in_force(k)).unwrap_or(order.len());
+    assert!(first_ended > 0 && order[first_ended..].iter().all(|k| !in_force(k)) && order.contains(&rain.as_str()), "the spirits in force at the hour come first, so a list that cannot show every lane opens on them: {order:?}");
     let mill_sub = words(lane_cell(&resumed, &mill, L::Sub));
     assert!(mill_sub.as_deref().is_some_and(|s| s.starts_with("First seen") && s.ends_with("after a gap")), "a spirit first read after the session gap inside the recording says so, not \"Active since\": {mill_sub:?}");
     assert!(model.spec.0.gaps.iter().any(|g| g.first == 12 && g.reason.as_str().contains("KRR held no slot")), "the hours the country held no slot are a named gap");
