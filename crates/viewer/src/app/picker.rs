@@ -274,16 +274,16 @@ fn localised(document: &Document, key: &str) -> String {
 }
 
 pub const RESOURCES_HIDDEN: &str = "Zoom in to see resources";
-pub const OCCUPIES_NONE: &str = "This country occupies no states";
-pub const NO_NETWORKS: &str = "This country has no intelligence networks";
 pub const NO_RAIDS: &str = "No raids are under way";
+pub const RAIDS_FAR: &str = "Zoom in to see raids";
+pub const RAIDS_NEAR: &str = "Zoom out to see raids";
 
-pub fn quiet_hint(mode: &MapMode, quiet: map_display_data::landscape::Quiet) -> (String, String) {
+pub fn quiet_hint(mode: &MapMode, quiet: map_display_data::landscape::Quiet, country: &str) -> (String, String) {
     let words = match quiet {
-        map_display_data::landscape::Quiet::Occupies {} => OCCUPIES_NONE,
-        map_display_data::landscape::Quiet::Networks {} => NO_NETWORKS,
+        map_display_data::landscape::Quiet::Occupies { .. } => format!("{country} occupies no states"),
+        map_display_data::landscape::Quiet::Networks { .. } => format!("{country} has no intelligence networks"),
     };
-    (mode.token(), words.to_owned())
+    (mode.token(), words)
 }
 
 pub fn zoom_hints(document: &Document, camera: Option<viewer_gpu::camera::Placement>) -> Vec<(String, String)> {
@@ -722,10 +722,21 @@ impl Viewer {
         self.settle_stack();
         self.picker.hints = zoom_hints(document, self.camera);
         let shown = self.hour_on_screen(document).1;
-        self.picker.hints.extend(self.live_map().and_then(|side| side.quiet_on_screen()).filter(|(mode, _, hour)| *mode == self.map_mode && *hour == shown).map(|(mode, quiet, _)| quiet_hint(mode, *quiet)));
+        self.picker.hints.extend(self.live_map().and_then(|side| side.quiet_on_screen()).filter(|(mode, _, _, hour)| *mode == self.map_mode && *hour == shown).map(|(mode, quiet, country, _)| quiet_hint(mode, *quiet, country)));
         let raids = MapMode::Stock(Stock::Raids);
-        if self.map_mode == raids && self.live_map().and_then(|side| side.raids_on_screen()).is_some_and(|(icons, hour)| hour == shown && icons.none_under_way()) {
-            self.picker.hints.push((raids.token(), NO_RAIDS.to_owned()));
+        if self.map_mode == raids
+            && let Some((icons, _)) = self.live_map().and_then(|side| side.raids_on_screen()).filter(|(_, hour)| *hour == shown)
+        {
+            let height = self.last_view.as_ref().filter(|view| view.camera.pose == viewer_gpu::camera::Pose::Map).map(|view| view.camera.height);
+            let span = viewer_raids::map::raids::windows::reach(&document.map_defines, Some(viewer_foundation::mode_visibility::RaidReach::RaidMode));
+            let words = if icons.none_under_way() {
+                Some(NO_RAIDS)
+            } else if !icons.icons.is_empty() && let (Some(height), Some(span)) = (height, span) && !span.contains(&height) {
+                Some(if height > *span.end() { RAIDS_FAR } else { RAIDS_NEAR })
+            } else {
+                None
+            };
+            self.picker.hints.extend(words.map(|words| (raids.token(), words.to_owned())));
         }
         self.picker.shortcuts = (0..DEFAULT_SLOTS.len()).filter_map(|slot| self.keys.given(&crate::keys::slot_id(slot)).map(|chords| (slot, chords.first().map(|chord| chord.game.clone())))).collect();
         let idle_input = input.as_ref().is_none_or(|input| {

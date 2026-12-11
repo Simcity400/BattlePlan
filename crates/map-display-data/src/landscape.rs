@@ -31,7 +31,7 @@ product! {
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct ColourState { pub mode: String, pub layers: [LayerState; 2] }
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Quiet { 0 => Occupies {}, 1 => Networks {} }
+    pub enum Quiet { 0 => Occupies { country: u32 }, 1 => Networks { country: u32 } }
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     pub struct ModeFill {
         pub draw: Option<Draw>, pub warnings: Vec<String>, pub colour: Option<Arc<ColourState>>, pub quiet: Option<Quiet>

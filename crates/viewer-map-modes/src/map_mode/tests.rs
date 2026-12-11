@@ -603,7 +603,7 @@ fn operatives_colour_the_selected_countrys_network_states_its_targets_control() 
     assert_eq!(german.quiet, None, "a country with a network paints it");
     let german = german.draw.unwrap().layer.unwrap();
     assert_eq!(german.styles.keys().copied().collect::<Vec<_>>(), [3]);
-    assert_eq!(run(&frame, Some(2)).quiet, Some(Quiet::Networks {}), "a country that holds no network has nothing for the mode to paint, and the recording says so");
+    assert_eq!(run(&frame, Some(2)).quiet, Some(Quiet::Networks { country: 2 }), "a country that holds no network has nothing for the mode to paint, and the recording says so");
     let refused = run(&frame, None);
     assert_eq!(
         refused.draw.unwrap().channels,
@@ -649,11 +649,11 @@ fn resistance_and_compliance_say_when_the_viewing_country_occupies_no_states() {
     };
     frame.tables[TableId::StateResistance.index()] = resistance(vec![row(1, 0), row(2, 300), row(3, 0)]);
     for stock in [Stock::Resistance, Stock::Compliance] {
-        assert_eq!(run(&frame, stock, Some(0)), Some(Quiet::Occupies {}), "{stock:?}: a country whose states are all its own has nothing for the mode to paint");
+        assert_eq!(run(&frame, stock, Some(0)), Some(Quiet::Occupies { country: 0 }), "{stock:?}: a country whose states are all its own has nothing for the mode to paint");
         assert_eq!(run(&frame, stock, Some(1)), None, "{stock:?}: a country holding an occupied state paints it");
     }
     frame.tables[TableId::StateResistance.index()] = resistance(vec![row(2, 300)]);
-    assert_eq!(run(&frame, Stock::Resistance, Some(0)), Some(Quiet::Occupies {}), "a state with no occupation row in a table read whole is not occupied, as the recorder's occupation totals read it");
+    assert_eq!(run(&frame, Stock::Resistance, Some(0)), Some(Quiet::Occupies { country: 0 }), "a state with no occupation row in a table read whole is not occupied, as the recorder's occupation totals read it");
     assert_eq!(run(&frame, Stock::Resistance, Some(1)), None);
     frame.tables[TableId::StateResistance.index()] = TableView::Unavailable { reason: "not recorded".into() }.into();
     assert_eq!(run(&frame, Stock::Resistance, Some(0)), None, "occupation not recorded never reads as none");

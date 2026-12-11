@@ -1145,6 +1145,11 @@ fn the_map_mode_decides_whether_and_how_far_raid_icons_show() {
     assert_eq!(drawn_in(raids, cutoff + 0.01, viewport, 1.0).0, 0);
     assert_eq!(drawn_in(raids, 9.99, viewport, 1.0).0, 0);
     assert_eq!(drawn(cutoff, viewport, 1.0).0, 0);
+    let span = super::windows::reach(&MapDefines::test(), raids).unwrap();
+    for height in [9.99, 10.0, cutoff, cutoff + 0.01] {
+        assert_eq!(span.contains(&height), drawn_in(raids, height, viewport, 1.0).0 > 0, "the reach the picker reads is the one the icons are drawn by, at {height}");
+    }
+    assert!(super::windows::reach(&MapDefines::test(), None).is_none());
     let outside = drawn(500.01, viewport, 1.0);
     for height in [10.0, 300.0, 500.0] {
         let hidden = drawn_in(None, height, viewport, 1.0);
