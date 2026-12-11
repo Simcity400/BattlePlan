@@ -1845,7 +1845,7 @@ pub(crate) struct Replayer {
     dir: recording_format::RunDir,
 }
 
-fn settle_replayed(fold: &mut Folding, bytes: &mut Vec<u8>) {
+pub(crate) fn settle_replayed(fold: &mut Folding, bytes: &mut Vec<u8>) {
     match fold {
         Folding::Chain(fold) => {
             fold.settle();

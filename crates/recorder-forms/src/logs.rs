@@ -170,10 +170,13 @@ struct Held {
     index: Vec<(u8, u64)>,
 }
 
-struct Origin {
-    run: RunId,
-    row: u64,
+#[derive(Clone, Copy)]
+pub(crate) struct Origin {
+    pub(crate) run: RunId,
+    pub(crate) row: u64,
 }
+
+pub(crate) type KnownLogs = BTreeMap<(i32, u64), (Origin, Vec<(u8, u64)>)>;
 
 pub(crate) struct Inherited {
     pub(crate) parent: RunId,
@@ -185,6 +188,7 @@ pub(crate) struct Inherited {
 struct Inherit {
     given: Inherited,
     line: Option<(LineReader, Line)>,
+    known: Option<KnownLogs>,
     amended: BTreeMap<(i32, u64), (Origin, Held)>,
 }
 
@@ -208,6 +212,9 @@ fn number(cell: Option<&recording::Cell<'static>>) -> Option<i64> {
 
 impl Inherit {
     fn find(&self, born: i32, id: u64) -> Result<Option<(Origin, Vec<(u8, u64)>)>, String> {
+        if let Some(known) = &self.known {
+            return Ok(known.get(&(born, id)).cloned());
+        }
         let Some((reader, line)) = &self.line else { return Err("the earlier session's recording is not open".to_owned()) };
         let at = At { revision: reader.revision(), line: line.id, hour: self.given.read };
         let generation = Generation::new(0);
@@ -279,7 +286,24 @@ impl LogWriter {
     }
 
     pub(crate) fn inherit(&mut self, line: (LineReader, Line), given: Inherited) {
-        self.inherit = Some(Inherit { given, line: Some(line), amended: BTreeMap::new() });
+        self.inherit = Some(Inherit { given, line: Some(line), known: None, amended: BTreeMap::new() });
+    }
+
+    pub(crate) fn inherit_known(&mut self, parent: RunId, read: Hour, table: u32, known: KnownLogs) {
+        self.inherit = Some(Inherit { given: Inherited { parent, read, form: FormId(0), table }, line: None, known: Some(known), amended: BTreeMap::new() });
+    }
+
+    pub(crate) fn snapshot_open(&self, run: RunId) -> KnownLogs {
+        let mut out = self.inherit.as_ref().and_then(|inherit| inherit.known.clone()).unwrap_or_default();
+        if let Some(inherit) = &self.inherit {
+            for (&occurrence, (origin, held)) in &inherit.amended {
+                out.insert(occurrence, (*origin, held.index.clone()));
+            }
+        }
+        for (&occurrence, held) in &self.held {
+            out.insert(occurrence, (Origin { run, row: held.row }, held.index.clone()));
+        }
+        out
     }
 
     pub(crate) fn reopen(&mut self, file: &RecordingFile) -> Result<(), String> {
@@ -612,7 +636,7 @@ impl LogWriter {
                 let (occurrence, held) = take_held(r)?;
                 amended.insert(occurrence, (origin, held));
             }
-            Ok(Inherit { given: Inherited { parent, read, form, table }, line: None, amended })
+            Ok(Inherit { given: Inherited { parent, read, form, table }, line: None, known: None, amended })
         })?;
         self.counts = r.opt(Counts::load)?;
         Ok(())
