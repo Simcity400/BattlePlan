@@ -203,6 +203,7 @@ pub struct Spot {
     pub table: Option<widget_models::table::Menu>,
     pub drilled: Option<(Vec<String>, String)>,
     pub held: Vec<widget_data::HeldOption>,
+    pub drawn_view: Option<widget_data::ViewDrawn>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

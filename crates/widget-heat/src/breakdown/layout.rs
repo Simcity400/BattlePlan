@@ -138,6 +138,7 @@ pub struct BreakdownLayout {
     pub drilled: Option<Drilled>,
     pub fresh: bool,
     pub missing_root: Option<String>,
+    pub refused: Vec<Form>,
     pub tip_parts: usize,
     pub more: Option<widget_core::paint::LegendEntry>,
     pub natural: widget_core::natural::Natural,
@@ -363,12 +364,12 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
     let room = |named: usize| Room { sub_rows: rows.max(st.min_sub_row_count as usize), small, rules: Rules { named, ..rules }, tokens: cx.tokens };
     let unhidden = (!model.spec.0.hidden.is_empty()).then(|| BreakdownModel { spec: Spec(BreakdownSpec { hidden: Vec::new(), ..model.spec.0.clone() }), ..model.clone() });
     let sizing = unhidden.as_ref().unwrap_or(model);
-    let fit = |state: &BreakdownState| {
+    let fit = |state: &BreakdownState, form: Form| {
         let mut named = rules.colours;
         let mut given_up = None;
         loop {
             let level = level::level(sizing, &tree, &state.path, &memory, &room(named));
-            let c = Cx { model: sizing, state, cx, size, level: fit_small(level, rows, size), form: model.spec.0.form };
+            let c = Cx { model: sizing, state, cx, size, level: fit_small(level, rows, size), form };
             let laid = form_layout(&c, body);
             let folds = |s: &&Shown| match s.piece {
                 Piece::Other { .. } => true,
@@ -386,17 +387,22 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
             named = next;
         }
     };
-    let (named, given_up) = fit(state);
-    let shut = if state.legend_open { fit(&BreakdownState { legend_open: false, ..state.clone() }).0 } else { named };
+    let chosen = model.spec.0.form;
+    let (named, given_up) = fit(state, chosen);
+    let shut_state = BreakdownState { legend_open: false, ..state.clone() };
+    let outweighed = |shut: usize| outweighs(&level::level(model, &tree, &state.path, &memory, &room(shut)), model);
+    let listed = outweighed(if state.legend_open { fit(&shut_state, chosen).0 } else { named });
+    let refused: Vec<Form> = [Form::Ring, Form::Mosaic].into_iter().filter(|&form| if form == chosen { listed } else { outweighed(fit(&shut_state, form).0) }).collect();
     let level = level::level(model, &tree, &state.path, &memory, &room(named));
-    let c = match outweighs(&level::level(model, &tree, &state.path, &memory, &room(shut)), model) {
-        false => Cx { model, state, cx, size, level: fit_small(level, rows, size), form: model.spec.0.form },
+    let c = match listed {
+        false => Cx { model, state, cx, size, level: fit_small(level, rows, size), form: chosen },
         true => {
             let every = Room { rules: Rules { every: true, ..rules }, ..room(named) };
             Cx { model, state, cx, size, level: fit_small(level::level(model, &tree, &state.path, &memory, &every), rows, size), form: Form::Parts }
         }
     };
     let mut l = form_layout(&c, body);
+    l.refused = refused;
     l.natural = given_up.unwrap_or(l.natural);
     let drilled = drilled(&c);
     l.drilled = drilled;
@@ -833,6 +839,7 @@ pub fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         drilled: None,
         fresh: false,
         missing_root: None,
+        refused: Vec::new(),
         tip_parts: c.cx.styles.breakdown.tip_parts_count as usize,
         more: None,
         natural: widget_core::natural::Natural::FILLS,

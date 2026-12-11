@@ -385,8 +385,8 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement, entry), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand)))), acts, &set),
-            Popover::View => view_menu(m, placement, acts, &set),
+            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement, entry), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand))), spot.drawn_view.as_ref()), acts, &set),
+            Popover::View => view_menu(m, placement, spot.drawn_view.as_ref(), acts, &set),
             Popover::Countries => countries(m, app.pages().catalogue(), placement, entry, chooser, acts, &set),
             Popover::Time => time(m, app, placement, entry, acts, &set),
             Popover::Measure if crate::catalogue::measure(&placement.view).is_none() => header_rows_menu(m, placement, chooser, acts, &set),
@@ -676,19 +676,27 @@ fn row_entry<'a>(row: &'a views::choices::Listed, label: &'a str, selected: bool
     }
 }
 
-fn view_menu(m: &mut Menu<'_>, placement: &Placement, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn view_menu(m: &mut Menu<'_>, placement: &Placement, drawn: Option<&widget_core::ViewDrawn>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     m.caption(popover_name(Popover::View));
     let mut enabled_ids = Vec::new();
     let mut focus_target = None;
-    for (other, label, icon) in own_views(&placement.view.kind) {
-        let checked = other == placement.view;
-        let response = m.item(&MenuItem::new(&label).icon(icon).checked(checked));
+    let views = own_views(&placement.view.kind);
+    let shown = drawn.map(|d| d.view).filter(|id| views.iter().any(|(view, ..)| &*view.view == *id)).unwrap_or(&placement.view.view);
+    for (other, label, icon) in views {
+        let checked = &*other.view == shown;
+        let why = drawn.and_then(|d| d.refused(&other.view));
+        let response = m.item(&MenuItem::new(&label).icon(icon).checked(checked).disabled(why.is_some()));
+        if let Some(why) = why {
+            m.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
+            crate::components::reason_tip(response, &m.kit, why);
+            continue;
+        }
         enabled_ids.push(response.id);
         if focus_target.is_none() || checked {
             focus_target = Some(response.clone());
         }
         if response.clicked() {
-            if other != placement.view {
+            if !checked && other != placement.view {
                 acts.push(set(Change::View(other)));
             }
             m.scope.close();
@@ -801,11 +809,17 @@ pub fn expand_key(keymap: &app_state::keys::Keymap, expand: widget_core::Expand)
     app_state::keys::expand_key(keymap, expand == widget_core::Expand::Restore)
 }
 
-fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expand): (&[Popover], Option<&str>, Option<(widget_core::Expand, Option<app_state::keys::Chord>)>), acts: &mut Vec<Act>) {
+type Folded<'a> = (&'a [Popover], Option<&'a str>, Option<(widget_core::Expand, Option<app_state::keys::Chord>)>, Option<&'a widget_core::ViewDrawn>);
+
+fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expand, drawn): Folded<'_>, acts: &mut Vec<Act>) {
     for &popover in folded {
         let (current, icon) = match popover {
             Popover::Measure => (crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| measured.map(str::to_owned)), Icon::Sliders),
-            Popover::View => own_views(&placement.view.kind).into_iter().find(|(view, ..)| *view == placement.view).map_or((None, Icon::Layers), |(_, label, icon)| (Some(label), icon)),
+            Popover::View => {
+                let views = own_views(&placement.view.kind);
+                let drawn = drawn.and_then(|d| views.iter().position(|(view, ..)| &*view.view == d.view));
+                drawn.or_else(|| views.iter().position(|(view, ..)| *view == placement.view)).map_or((None, Icon::Layers), |at| (Some(views[at].1.clone()), views[at].2))
+            }
             Popover::Time => (None, Icon::Clock),
             Popover::Countries => (None, Icon::Flag),
             Popover::Settings => continue,
@@ -831,7 +845,7 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expan
 }
 
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
-fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: (&[Popover], Option<&str>, Option<(widget_core::Expand, Option<app_state::keys::Chord>)>), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: Folded<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let c = m.kit.c;
     let id = placement.id;
     let title = placement.title.clone().unwrap_or_else(|| entry.title.clone());
@@ -2231,6 +2245,7 @@ pub(crate) mod tests {
             rect: egui::Rect::from_min_size(egui::pos2(100.0, 100.0), Vec2::new(400.0, 300.0)),
             drilled: None,
             held: Vec::new(),
+            drawn_view: None,
             controls: SpotControls {
                 grip: None,
                 menu: Some(menu),

@@ -133,6 +133,10 @@ pub trait Hosted: Send {
 
     fn held(&self) -> Vec<widget_core::HeldOption>;
 
+    fn drawn_view(&self) -> Option<widget_core::ViewDrawn> {
+        None
+    }
+
     fn moved(&self) -> Option<&str>;
 
     fn drilling(&self) -> widget_core::Drilling;

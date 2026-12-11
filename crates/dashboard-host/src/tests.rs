@@ -1172,7 +1172,7 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
         icon: None,
         country: Some(CountryChip { label: "Following".into(), art: None, count: None }),
         folded: Vec::new(),
-        views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Frontline Force view".into(), choices: vec!["Race".into(), "Lines".into()], current: 0 }),
+        views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Frontline Force view".into(), choices: vec!["Race".into(), "Lines".into()], ids: Vec::new(), current: 0 }),
         measure: None,
         window: None,
         zoom: 150,

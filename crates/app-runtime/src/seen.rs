@@ -168,7 +168,7 @@ impl Seen {
             }
         }
         let open = match app.frames() {
-            app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::Settings, .. } => Some(*placement),
+            app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::Settings | app_state::frame::Popover::View, .. } => Some(*placement),
             _ => None,
         };
         let had_open = self.spots_open.is_some();
@@ -191,7 +191,8 @@ impl Seen {
                     });
                     let drilled = (open == Some(widget.placement)).then(|| dashboard.drilled(at)).flatten();
                     let kept = if open == Some(widget.placement) { dashboard.held(at) } else { Vec::new() };
-                    Some(Spot { placement: widget.placement, title: widget.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table, drilled, held: kept })
+                    let drawn_view = (open == Some(widget.placement)).then(|| dashboard.drawn_view(at)).flatten();
+                    Some(Spot { placement: widget.placement, title: widget.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table, drilled, held: kept, drawn_view })
                 })
                 .collect();
         }

@@ -1117,6 +1117,10 @@ impl Dashboard {
         self.hosted(at).map(|hosted| hosted.held()).unwrap_or_default()
     }
 
+    pub fn drawn_view(&self, at: usize) -> Option<widget_core::ViewDrawn> {
+        self.hosted(at)?.drawn_view()
+    }
+
     pub fn lanes_shown(&self, placement: PlacementId) -> Option<usize> {
         let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
         self.hosted(at)?.lanes_shown()

@@ -9,6 +9,8 @@ pub const UNSUMMED: &str = "The figures left after hiding parts could not be sum
 pub use widget_data::legend_toggle::{FEWER, MORE};
 pub const SHARE_OF_TOTAL: &str = "Share Of Total";
 pub const SHARE_OF: &str = "Share Of";
+pub const TOO_MANY_FOR_RING: &str = "Too many small parts to show as a ring at this size.";
+pub const TOO_MANY_FOR_MOSAIC: &str = "Too many small parts to show as a mosaic at this size.";
 
 pub fn name_of(t: &TextValue) -> Formatted {
     let f = format_text(t, &FormatOptions { figure: Some("Name"), ..FormatOptions::default() });

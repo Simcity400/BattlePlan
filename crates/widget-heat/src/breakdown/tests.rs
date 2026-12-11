@@ -1025,6 +1025,7 @@ fn spent_on(form: Form) -> Valid<BreakdownModel> {
 fn other_never_outweighs_the_smallest_part_named_beside_it_and_a_form_that_cannot_name_enough_lists_every_part() {
     let kit = Kit::new();
     let cx = kit.cx();
+    let mut fell = Vec::new();
     for form in [Form::Mosaic, Form::Ring, Form::Parts] {
         let m = spent_on(form);
         for (w, h) in [(1180.0, 620.0), (520.0, 240.0), (390.0, 220.0), (260.0, 150.0)] {
@@ -1037,8 +1038,39 @@ fn other_never_outweighs_the_smallest_part_named_beside_it_and_a_form_that_canno
             if l.form != form {
                 assert_eq!((l.form, named.len()), (Form::Parts, 10), "{form:?} at {w}x{h}: a form that cannot name enough parts falls back to the list of every part");
             }
+            let drawn = <crate::breakdown::Breakdown as widget_core::Family>::drawn_view(&m, &l).expect("a breakdown says the form it draws");
+            assert_eq!(drawn.view, l.form.view(), "{form:?} at {w}x{h}: the chip says the form drawn");
+            for other in [Form::Ring, Form::Mosaic] {
+                let falls = other == l.form || crate::breakdown::layout::layout(&spent_on(other), None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, h), &cx).form != other;
+                assert_eq!(drawn.refused(other.view()).is_some(), falls && other != l.form, "{form:?} at {w}x{h}: {other:?} is offered only where it can be drawn");
+            }
+            fell.push((form, w, l.form != form));
         }
     }
+    assert!(fell.iter().any(|&(form, _, fell)| form == Form::Ring && fell), "a ring falls back somewhere here: {fell:?}");
+    assert!(fell.iter().any(|&(form, _, fell)| form == Form::Ring && !fell), "and is drawn again where its parts allow, from the same saved choice: {fell:?}");
+}
+
+#[test]
+fn a_breakdowns_view_chip_says_the_form_it_draws_while_the_saved_choice_stays() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let views = widget_core::ViewSwitch { label: "Spending view".into(), choices: vec!["Parts".into(), "Ring".into(), "Mosaic".into()], ids: vec!["parts", "ring", "mosaic"], current: 1, icon: widget_core::Icon::Sunburst };
+    let mut said = Vec::new();
+    for (w, h) in [(1180.0, 660.0), (640.0, 300.0), (560.0, 280.0), (480.0, 260.0)] {
+        let mut p = Panel::<Breakdown>::new(FrameContent { title: "Spending".into(), views: Some(views.clone()), ..FrameContent::default() }, widget_core::body::Subject { subject: "spending".into(), things: "parts".into(), loading_label: None, pinned: false }, (w, h));
+        p.set_body(widget_core::Body::Picture);
+        p.set_model(spent_on(Form::Ring), None);
+        p.rebuild(&cx, Fades::NONE);
+        let drawn = p.layout().unwrap().form;
+        let chip = p.semantics().into_iter().find_map(|n| n.name.strip_prefix("Spending view: ").map(str::to_owned));
+        assert_eq!(p.frame().views.as_ref().map(|v| v.current), Some(1), "at {w}x{h}: the saved choice stays Ring");
+        if let Some(chip) = chip {
+            assert_eq!(chip, ["Parts", "Ring", "Mosaic"][usize::from(drawn != Form::Parts) + usize::from(drawn == Form::Mosaic)], "at {w}x{h}: the chip names the form drawn");
+            said.push((chip, drawn));
+        }
+    }
+    assert!(said.iter().any(|(_, drawn)| *drawn == Form::Parts) && said.iter().any(|(_, drawn)| *drawn == Form::Ring), "the chip is seen over a ring and over a ring that fell back: {said:?}");
 }
 
 #[test]

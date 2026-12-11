@@ -6,7 +6,7 @@ use widget_core::{Ctx, Drawn, Family, Format, HeldOption, Input, Intent, Nav, Ou
 use crate::breakdown::facts;
 use crate::breakdown::layout::{self, BreakdownLayout, BreakdownState, Mark, Seen2};
 use crate::breakdown::level::{self, Piece, Shown, Step, Tree};
-use crate::breakdown::model::{BreakdownDelta, BreakdownModel, col};
+use crate::breakdown::model::{BreakdownDelta, BreakdownModel, Form, col};
 use widget_core::model::RowKey;
 
 pub struct Breakdown;
@@ -233,6 +233,11 @@ impl Family for Breakdown {
 
     fn leave(state: &BreakdownState) -> BreakdownState {
         back(state)
+    }
+
+    fn drawn_view(_: &BreakdownModel, layout: &BreakdownLayout) -> Option<widget_core::ViewDrawn> {
+        let why = |form: Form| if form == Form::Ring { facts::TOO_MANY_FOR_RING } else { facts::TOO_MANY_FOR_MOSAIC };
+        Some(widget_core::ViewDrawn { view: layout.form.view(), refused: layout.refused.iter().map(|&form| (form.view(), why(form))).collect() })
     }
 
     fn held_options(model: &BreakdownModel, state: &BreakdownState) -> Vec<HeldOption> {
