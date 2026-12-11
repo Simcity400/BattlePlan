@@ -48,6 +48,7 @@ test-support = [
     "viewer-map-text/test-support",
     "viewer-models/test-support",
     "viewer-native-gui/test-support",
+    "viewer-playback-support/test-support",
     "viewer-raids/test-support",
     "viewer-rail/test-support",
     "viewer-runtime/test-support",
@@ -127,6 +128,7 @@ viewer-map-modes = { workspace = true }
 viewer-map-text = { workspace = true }
 viewer-models = { workspace = true }
 viewer-native-gui = { workspace = true }
+viewer-playback-support = { workspace = true }
 viewer-raids = { path = "../viewer-raids" }
 viewer-rail = { workspace = true }
 viewer-runtime = { workspace = true }

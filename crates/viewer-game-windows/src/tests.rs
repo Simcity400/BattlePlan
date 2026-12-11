@@ -2008,7 +2008,7 @@ fn each_game_window_reads_its_tables_through_the_reader_as_today_s_frame_at_rand
     use replay_frame::frame::TableView;
     use viewer_layer_core::playhead_host::views::view;
     use viewer_layer_core::test_support::dual::{Rng, campaign, plain, plain_campaign, state_tables};
-    use viewer_playback::reader_frames::Frames;
+    use viewer_playback_support::reader_frames::Frames;
     const HOURS: u32 = 120;
     let windows: [(&str, &[TableId]); 4] = [
         ("equipment designer", equipment_designer::REQUIRED_TABLES),
@@ -2059,7 +2059,7 @@ fn each_game_window_reads_its_tables_through_the_reader_as_today_s_frame_at_rand
 #[test]
 fn a_game_window_opened_at_an_hour_never_visited_asks_the_reader_once_and_then_reads_its_kept_frame() {
     use viewer_layer_core::test_support::dual::campaign;
-    use viewer_playback::reader_frames::Frames;
+    use viewer_playback_support::reader_frames::Frames;
     let tables = equipment_designer::REQUIRED_TABLES.iter().copied().filter(|table| viewer_layer_core::test_support::dual::state_tables().contains(table)).collect::<Vec<_>>();
     let written = campaign(331, &tables, 120);
     let frames = Frames::new(&written.reader, Default::default());
@@ -2086,7 +2086,7 @@ fn a_game_window_opened_at_an_hour_never_visited_asks_the_reader_once_and_then_r
 #[test]
 fn each_game_window_composed_through_the_reader_asks_it_once_and_withdraws_its_interest_when_closed() {
     use viewer_layer_core::test_support::dual::{campaign, state_tables};
-    use viewer_playback::reader_frames::Frames;
+    use viewer_playback_support::reader_frames::Frames;
     let recorded = state_tables();
     let mut tables: Vec<TableId> = equipment_designer::REQUIRED_TABLES
         .iter()

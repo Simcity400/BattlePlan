@@ -8,7 +8,7 @@ use views::common::COUNTRIES;
 use views::log::LogProgram;
 use views::series::{LABELS, Labels};
 use views::table::kinds;
-use views::{Base, Beside, Family, OptionKind, OptionSpec, Options, Param, Program, Read, View, WindowSide};
+use views::{Base, Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View, WindowSide};
 use widget_data::model::{Cell, Valid};
 use widget_data::{Art, Bound, Text, TextValue, Value};
 use widget_models::table::{Feed, TableBuilder, TableModel, Who, feed as key};
@@ -70,7 +70,7 @@ const OPTIONS: &[OptionSpec] = &[
     KINDS[16].0,
     KINDS[17].0,
 ];
-const READS: &[Read] = &[Read { dataset: &FEED_LOG, params: &[] }, LABELS, Read { dataset: &FEED_LOG, params: &[("campaign", Param::Campaign)] }];
+const READS: &[Read] = &[Read { dataset: &FEED_LOG, params: &[] }, LABELS];
 
 const COUNTRY_EVENT: &str = "Country event";
 const NEWS_EVENT: &str = "News event";
@@ -474,35 +474,34 @@ type Counts = Arc<[(Arc<str>, u64)]>;
 
 static COUNTED: Mutex<Option<((usize, i32, u64), Counts)>> = Mutex::new(None);
 
-fn tally_kinds<'p>(page: &'p Page) -> HashMap<&'p str, u64> {
-    let mut tally: HashMap<&'p str, u64> = HashMap::new();
-    let mut news: std::collections::HashSet<(i32, &'p str)> = std::collections::HashSet::new();
-    let mut war_index: HashMap<(i32, &'p str, Option<u64>), usize> = HashMap::new();
-    let mut wars: Vec<(i32, &'p str, Option<u64>, Vec<u64>)> = Vec::new();
-    for o in page.rows.iter().map(|row| &row.occurrence) {
+pub fn is_shown_kind(cell: &Cell) -> bool {
+    words(cell).is_some_and(|kind| KINDS.iter().any(|(_, k)| *k == kind))
+}
+
+pub fn count_occurrences<'a>(rows: impl IntoIterator<Item = &'a dataset::log::Occurrence>) -> Arc<[(Arc<str>, u64)]> {
+    let mut tally: HashMap<&str, u64> = HashMap::new();
+    let mut news: std::collections::HashSet<(i32, &str)> = std::collections::HashSet::new();
+    let mut wars: Vec<(i32, &str, Option<u64>, Vec<u64>)> = Vec::new();
+    let mut war_idx: HashMap<(i32, &str, Option<u64>), usize> = HashMap::new();
+    for o in rows {
         let Some(kind) = words(&o.cells[column::KIND]) else { continue };
-        if matches!(kind, OPTION_CHOSEN | EVENT_WINDOW) {
-            continue;
-        }
         let Some(kind) = KINDS.iter().map(|(_, k)| *k).find(|k| *k == kind) else { continue };
+        let hour = hour_of(&o.cells[column::DATE], o.born);
         match class_of(kind) {
             Class::Country => *tally.entry(kind).or_default() += 1,
             Class::News => {
-                let hour = hour_of(&o.cells[column::DATE], o.born);
-                let named = words(&o.cells[column::EVENT]).unwrap_or_default();
-                if news.insert((hour, named)) {
+                if news.insert((hour, words(&o.cells[column::EVENT]).unwrap_or_default())) {
                     *tally.entry(kind).or_default() += 1;
                 }
             }
             Class::War => {
-                let hour = hour_of(&o.cells[column::DATE], o.born);
                 let (actor, target) = (slot(&o.cells[column::ACTOR]), slot(&o.cells[column::TARGET]));
-                match war_index.get(&(hour, kind, actor)) {
+                match war_idx.get(&(hour, kind, actor)) {
                     Some(&at) => push(&mut wars[at].3, target),
                     None => {
                         let mut others = Vec::new();
                         push(&mut others, target);
-                        war_index.insert((hour, kind, actor), wars.len());
+                        war_idx.insert((hour, kind, actor), wars.len());
                         wars.push((hour, kind, actor, others));
                     }
                 }
@@ -521,10 +520,10 @@ fn tally_kinds<'p>(page: &'p Page) -> HashMap<&'p str, u64> {
             _ => true,
         };
         if keep {
-            *tally.entry(*kind).or_default() += 1;
+            *tally.entry(kind).or_default() += 1;
         }
     }
-    tally
+    KINDS.iter().map(|(spec, kind)| (Arc::from(spec.name), tally.get(kind).copied().unwrap_or(0))).collect()
 }
 
 fn counts(beside: &Beside<'_>) -> Option<Counts> {
@@ -537,8 +536,7 @@ fn counts(beside: &Beside<'_>) -> Option<Counts> {
         return Some(Arc::clone(counted));
     }
     let page = views::log::page(slice, slice.through).ok()?;
-    let tally = tally_kinds(&page);
-    let counted: Counts = KINDS.iter().map(|(spec, kind)| (Arc::from(spec.name), tally.get(kind).copied().unwrap_or(0))).collect();
+    let counted = count_occurrences(page.rows.iter().map(|row| &row.occurrence));
     if let Ok(mut held) = COUNTED.lock() {
         *held = Some((id, Arc::clone(&counted)));
     }
@@ -661,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn tally_kinds_matches_moments_and_shallow_naming_skips_non_news() {
+    fn counted_kinds_match_moments_and_shallow_naming_skips_non_news() {
         let rows = vec![
             row(1, 10, COUNTRY_EVENT, "Event A", Some(1), None),
             row(2, 10, COUNTRY_EVENT, "Event B", Some(2), None),
@@ -677,12 +675,16 @@ mod tests {
             row(12, 22, JOINED, "", Some(3), Some(2)),
         ];
         let page = Page { hour: 25, ask: Ask { offset: 0, limit: 100, filter: None }, total: rows.len() as u64, bounded: false, rows, gaps: Vec::new(), light: None, cost: Cost::default() };
-        let tallied = tally_kinds(&page);
-        let mut expected: HashMap<&str, u64> = HashMap::new();
-        for moment in moments(&page) {
-            *expected.entry(moment.kind).or_default() += 1;
+        let tallied = count_occurrences(page.rows.iter().map(|row| &row.occurrence));
+        let grouped = moments(&page);
+        let mut by_kind: HashMap<&str, u64> = HashMap::new();
+        for moment in &grouped {
+            *by_kind.entry(moment.kind).or_default() += 1;
         }
-        assert_eq!(tallied, expected, "shallow kind tally matches full moment grouping across events, news and wars");
+        let expected: Vec<(Arc<str>, u64)> = KINDS.iter().map(|(spec, kind)| (Arc::from(spec.name), by_kind.get(kind).copied().unwrap_or(0))).collect();
+        assert_eq!(&*tallied, expected.as_slice(), "shallow kind tally matches full moment grouping across events, news and wars");
+        assert_eq!(tallied.iter().map(|(_, n)| n).sum::<u64>(), grouped.len() as u64, "every grouped moment is of a counted kind");
+        assert!(!is_shown_kind(&Cell::Text(known(OPTION_CHOSEN))) && !is_shown_kind(&Cell::Text(known(EVENT_WINDOW))), "option-chosen and event-window rows are not counted as events");
 
         let facts = dataset::Facts::default();
         let key = NameKey::List(vec![NameKey::List(vec![NameKey::Hour(12)]), NameKey::Code(0)]);

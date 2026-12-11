@@ -23,3 +23,13 @@ pub mod trigger_keys;
 pub mod triggers;
 pub mod unit_stats;
 pub mod variable_builtins;
+
+pub type ExecutableTables = engine_executable::executable_tables::Tables;
+
+pub fn current_tables() -> Option<ExecutableTables> {
+    engine_executable::executable_tables::current()
+}
+
+pub fn scope_tables<T>(tables: Option<ExecutableTables>, work: impl FnOnce() -> T) -> T {
+    engine_executable::executable_tables::scope(tables, work)
+}

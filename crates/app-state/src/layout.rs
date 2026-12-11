@@ -571,6 +571,20 @@ impl Catalogue {
         options
     }
 
+    pub fn follows_header(&self, placement: &Placement) -> bool {
+        if self.resolve_country(placement, crate::country::Followed::Player, None).is_some_and(|resolved| !matches!(resolved.bound, BoundCountry::Pinned(_))) {
+            return true;
+        }
+        let Some(entry) = self.view(&placement.view) else { return false };
+        if !entry.options.iter().any(|option| option.name == FOLLOW_OPTION && option.kind == OptionKind::Country) {
+            return false;
+        }
+        let ranked = Self::countries_option(entry).is_none_or(|option| !matches!(placement.options.get(&option.name), Some(OptionValue::Countries(chosen)) if !chosen.is_empty()))
+            && matches!(placement.countries.group(), None | Some(Group::Top(_)));
+        let options = self.resolved(placement);
+        ranked && !matches!(options.get(FOLLOW_OPTION), Some(OptionValue::Country(Some(_)) | OptionValue::NoCountry))
+    }
+
     pub fn effective_options(&self, placement: &Placement, header: crate::country::Followed<'_>, player: Option<&str>) -> BTreeMap<String, OptionValue> {
         let mut options = self.resolved(placement);
         if let Some(resolved) = self.resolve_country(placement, header, player) {

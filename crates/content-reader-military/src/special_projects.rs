@@ -312,12 +312,19 @@ impl Catalog {
         let mut result = Self::default();
         let mut project_tokens = BTreeMap::<Token, String>::new();
         let names = layers.key_names()?;
-        for path in script_files::paths(
+        let reward_paths = script_files::paths(
             layers,
             "common/special_projects/prototype_rewards/",
             Some(".txt"),
-        )? {
-            match read_mode(&path.read(layers)?, false, true, Some(&names), None) {
+        )?;
+        let reward_parsed: Vec<io::Result<_>> =
+            content_reader_layers::parallel::map(&reward_paths, |path| {
+                let bytes = path.read(layers)?;
+                Ok(read_mode(&bytes, false, true, Some(&names), None))
+            });
+        for (path, item) in reward_paths.iter().zip(reward_parsed) {
+            let parsed = item?;
+            match parsed {
                 Ok(items) => {
                     for item in items {
                         let token = item.key_str().map_err(|error| invalid(error.to_string()))?;
@@ -345,13 +352,26 @@ impl Catalog {
             ("common/special_projects/projects/", false),
         ] {
             let mut registered = BTreeSet::new();
-            for path in script_files::paths(layers, folder, Some(".txt"))? {
-                let items = match read(
-                    &path.read(layers)?,
-                    specialization,
-                    Some(&names),
-                    Some(&registered),
-                ) {
+            let paths = script_files::paths(layers, folder, Some(".txt"))?;
+            let pre_parsed: Option<Vec<io::Result<_>>> =
+                (!specialization && paths.len() > 1).then(|| {
+                    content_reader_layers::parallel::map(&paths, |path| {
+                        let bytes = path.read(layers)?;
+                        Ok(read(&bytes, false, Some(&names), Some(&registered)))
+                    })
+                });
+            let mut pre_iter = pre_parsed.into_iter().flatten();
+            for path in paths {
+                let parsed = match pre_iter.next() {
+                    Some(res) => res?,
+                    None => read(
+                        &path.read(layers)?,
+                        specialization,
+                        Some(&names),
+                        Some(&registered),
+                    ),
+                };
+                let items = match parsed {
                     Ok(items) => items,
                     Err(error) => {
                         let reason = format!("Special projects: refused 1 file {path}: {error}");

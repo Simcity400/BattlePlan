@@ -30,14 +30,23 @@ pub struct Generation {
 
 pub struct Loading {
     graph: Arc<super::graph::Graph>,
+    packs: Vec<Arc<super::facts::Pack>>,
     open: std::sync::atomic::AtomicBool,
 }
 
 impl Loading {
     pub(super) fn new(graph: Arc<super::graph::Graph>) -> Self {
+        Self::with_packs(graph, Vec::new())
+    }
+
+    pub(super) fn with_packs(
+        graph: Arc<super::graph::Graph>,
+        packs: Vec<Arc<super::facts::Pack>>,
+    ) -> Self {
         graph.acquire();
         Self {
             graph,
+            packs,
             open: std::sync::atomic::AtomicBool::new(true),
         }
     }
@@ -45,6 +54,9 @@ impl Loading {
     pub fn finish(&self) -> bool {
         if self.open.swap(false, std::sync::atomic::Ordering::AcqRel) {
             self.graph.release();
+            for pack in &self.packs {
+                pack.release_loading();
+            }
             true
         } else {
             false

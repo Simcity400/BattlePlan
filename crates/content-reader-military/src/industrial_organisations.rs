@@ -39,62 +39,12 @@ enum Reader {
 }
 
 impl Database {
-    pub fn read_file(&mut self, bytes: &[u8], names: &KeyNames) -> Result<(), String> {
-        let mut seen: BTreeSet<_> = self
-            .templates
-            .keys()
-            .chain(self.refusals.keys())
-            .cloned()
-            .collect();
-        let mut current = None;
-        let mut duplicate_notes = Vec::new();
-        let read = native::read(
-            bytes,
-            native::Mode::KeepMark,
-            native::Top::Persistent(Reader::File),
-            Some(names),
-            &mut |reader, field| match reader {
-                Reader::File => {
-                    let name = field.key.c_str().to_ascii_lowercase();
-                    if seen.insert(name.clone()) {
-                        current = Some(name);
-                        Shape::Object(Reader::Template)
-                    } else {
-                        current = None;
-                        duplicate_notes.push(format!(
-                            "industrial organisation template {} at line {}: duplicate definition skipped (count: 1)",
-                            String::from_utf8_lossy(&name),
-                            field.key.line
-                        ));
-                        Shape::Skip
-                    }
-                }
-                Reader::Template => {
-                    if field.key.is_keyword("visible") {
-                        Shape::Trigger
-                    } else if field.key.is_keyword("include") {
-                        Shape::One
-                    } else if field.key.is_keyword("delete_included_values") {
-                        Shape::List
-                    } else if field.key.is_keyword("name") {
-                        Shape::One
-                    } else if field.key.is_keyword("initial_trait") {
-                        Shape::Object(Reader::InitialTrait)
-                    } else {
-                        Shape::SkipIfOpen
-                    }
-                }
-                Reader::InitialTrait => {
-                    if field.key.is_keyword("name") {
-                        Shape::One
-                    } else if field.key.is_keyword("delete_included_values") {
-                        Shape::List
-                    } else {
-                        Shape::SkipIfOpen
-                    }
-                }
-            },
-        );
+    fn apply_parsed(
+        &mut self,
+        read: native::Read,
+        duplicate_notes: Vec<String>,
+        current: Option<Vec<u8>>,
+    ) -> Result<(), String> {
         self.notes.extend(duplicate_notes);
         for (item, notes) in read.items.into_iter().zip(read.item_misreads) {
             let name = c_string(item.key.as_deref().unwrap_or_default()).to_ascii_lowercase();
@@ -191,6 +141,17 @@ impl Database {
         Ok(())
     }
 
+    pub fn read_file(&mut self, bytes: &[u8], names: &KeyNames) -> Result<(), String> {
+        let mut seen: BTreeSet<_> = self
+            .templates
+            .keys()
+            .chain(self.refusals.keys())
+            .cloned()
+            .collect();
+        let (read, duplicate_notes, current, _) = parse_file(bytes, names, &mut seen);
+        self.apply_parsed(read, duplicate_notes, current)
+    }
+
     pub fn template(&self, token: &[u8]) -> Result<&Template, String> {
         let name = token.to_ascii_lowercase();
         if let Some(why) = self.refusals.get(&name) {
@@ -251,15 +212,90 @@ impl Database {
     }
 }
 
+fn parse_file(
+    bytes: &[u8],
+    names: &KeyNames,
+    seen: &mut BTreeSet<Vec<u8>>,
+) -> (native::Read, Vec<String>, Option<Vec<u8>>, Vec<Vec<u8>>) {
+    let mut current = None;
+    let mut duplicate_notes = Vec::new();
+    let mut file_names = Vec::new();
+    let read = native::read(
+        bytes,
+        native::Mode::KeepMark,
+        native::Top::Persistent(Reader::File),
+        Some(names),
+        &mut |reader, field| match reader {
+            Reader::File => {
+                let name = field.key.c_str().to_ascii_lowercase();
+                file_names.push(name.clone());
+                if seen.insert(name.clone()) {
+                    current = Some(name);
+                    Shape::Object(Reader::Template)
+                } else {
+                    current = None;
+                    duplicate_notes.push(format!(
+                        "industrial organisation template {} at line {}: duplicate definition skipped (count: 1)",
+                        String::from_utf8_lossy(&name),
+                        field.key.line
+                    ));
+                    Shape::Skip
+                }
+            }
+            Reader::Template => {
+                if field.key.is_keyword("visible") {
+                    Shape::Trigger
+                } else if field.key.is_keyword("include") {
+                    Shape::One
+                } else if field.key.is_keyword("delete_included_values") {
+                    Shape::List
+                } else if field.key.is_keyword("name") {
+                    Shape::One
+                } else if field.key.is_keyword("initial_trait") {
+                    Shape::Object(Reader::InitialTrait)
+                } else {
+                    Shape::SkipIfOpen
+                }
+            }
+            Reader::InitialTrait => {
+                if field.key.is_keyword("name") {
+                    Shape::One
+                } else if field.key.is_keyword("delete_included_values") {
+                    Shape::List
+                } else {
+                    Shape::SkipIfOpen
+                }
+            }
+        },
+    );
+    (read, duplicate_notes, current, file_names)
+}
+
 pub fn read(layers: &ResolvedLayers, names: &KeyNames) -> io::Result<Database> {
     let mut database = Database::default();
-    for path in content_reader_layers::script_files::paths(
+    let paths = content_reader_layers::script_files::paths(
         layers,
         "common/military_industrial_organization/organizations/",
         Some(".txt"),
-    )? {
+    )?;
+    let parsed: Vec<io::Result<_>> = content_reader_layers::parallel::map(&paths, |path| {
+        let bytes = path.read(layers)?;
+        let mut seen = BTreeSet::new();
+        let (read, duplicate_notes, current, file_names) = parse_file(&bytes, names, &mut seen);
+        Ok((bytes, read, duplicate_notes, current, file_names))
+    });
+    for (path, item) in paths.iter().zip(parsed) {
+        let (bytes, read, duplicate_notes, current, file_names) = item?;
         let before = database.notes.len();
-        if let Err(why) = database.read_file(&path.read(layers)?, names) {
+        let collides = file_names
+            .iter()
+            .any(|name| database.templates.contains_key(name) || database.refusals.contains_key(name));
+        let res = if collides {
+            database.read_file(&bytes, names)
+        } else {
+            database.apply_parsed(read, duplicate_notes, current)
+        };
+        if let Err(why) = res {
             database.notes.push(why);
         }
         for note in &mut database.notes[before..] {

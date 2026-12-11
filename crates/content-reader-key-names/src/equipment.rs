@@ -710,13 +710,23 @@ impl Database {
     pub(crate) fn load_with_names(layers: &ResolvedLayers, names: &KeyNames) -> io::Result<Self> {
         let mut database = Self::default();
         let paths = files(layers)?;
-        let loaded: Vec<io::Result<(String, content_reader_layers::content::Bytes)>> =
+        let loaded: Vec<io::Result<(String, content_reader_layers::content::Bytes, native::Read, Reading)>> =
             content_reader_layers::parallel::map(&paths, |path| {
-                Ok((path.text().into_owned(), path.read(layers)?))
+                let text = path.text().into_owned();
+                let bytes = path.read(layers)?;
+                let mut reading = Reading::default();
+                let read = native::read(
+                    &bytes,
+                    native::Mode::KeepMark,
+                    native::Top::File(Node::Top),
+                    Some(names),
+                    &mut |node, field| shape(node, field, &mut reading),
+                );
+                Ok((text, bytes, read, reading))
             });
         for item in loaded {
-            let (text, bytes) = item?;
-            database.read_file(&bytes, &text, names);
+            let (text, bytes, read, reading) = item?;
+            database.read_file_with(&bytes, &text, names, read, reading);
             if database.lost.is_some() {
                 return Ok(database);
             }
@@ -776,38 +786,62 @@ impl Database {
         Ok(Some(equipment))
     }
 
+    #[cfg(test)]
     fn read_file(&mut self, bytes: &[u8], path: &str, names: &KeyNames) {
+        let mut reading = Reading::default();
+        let read = native::read(
+            bytes,
+            native::Mode::KeepMark,
+            native::Top::File(Node::Top),
+            Some(names),
+            &mut |node, field| shape(node, field, &mut reading),
+        );
+        self.read_file_with(bytes, path, names, read, reading);
+    }
+
+    fn read_file_with(
+        &mut self,
+        bytes: &[u8],
+        path: &str,
+        names: &KeyNames,
+        mut read: native::Read,
+        mut reading: Reading,
+    ) {
         let mut decided = BTreeMap::new();
         loop {
-            let mut reading = Reading {
+            if reading.assumed.is_empty() {
+                self.load_file(path, read, reading);
+                return;
+            }
+            let read_clean = read.unsettled.is_none() && read.misreads.is_empty() && !read.has_variables;
+            let mut loaded = self.clone();
+            let assumed = loaded.load_file(path, read, reading);
+            let wrong: Vec<usize> = assumed
+                .into_iter()
+                .filter(|index| loaded.slot_trace.get(*index) == Some(&true))
+                .collect();
+            if wrong.is_empty() {
+                *self = loaded;
+                return;
+            }
+            if read_clean && loaded.lost.is_none() {
+                for index in wrong {
+                    decided.insert(index, true);
+                }
+            } else {
+                decided.insert(wrong[0], true);
+            }
+            reading = Reading {
                 decided: decided.clone(),
                 ..Reading::default()
             };
-            let read = native::read(
+            read = native::read(
                 bytes,
                 native::Mode::KeepMark,
                 native::Top::File(Node::Top),
                 Some(names),
                 &mut |node, field| shape(node, field, &mut reading),
             );
-            if reading.assumed.is_empty() {
-                self.load_file(path, read, reading);
-                return;
-            }
-            let mut loaded = self.clone();
-            let assumed = loaded.load_file(path, read, reading);
-            match assumed
-                .into_iter()
-                .find(|index| loaded.slot_trace.get(*index) == Some(&true))
-            {
-                Some(index) => {
-                    decided.insert(index, true);
-                }
-                None => {
-                    *self = loaded;
-                    return;
-                }
-            }
         }
     }
 

@@ -202,7 +202,7 @@ impl Art {
     }
 }
 
-pub struct Reads(pub Arc<viewer_playback::reader_frames::Frames>);
+pub struct Reads(pub Arc<viewer_playback_support::reader_frames::Frames>);
 
 impl Hash for Reads {
     fn hash<H: Hasher>(&self, _: &mut H) {}

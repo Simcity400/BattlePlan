@@ -237,3 +237,50 @@ fn item_r3_13_every_holder_of_a_shared_tag_is_keyed_by_its_slot() {
     assert_eq!(keys(&[("AAA", Some(7))]), ["AAA"]);
     assert_eq!(keys(&[("AAA", None), ("AAA", None)]).len(), 2, "two holders without a slot stay two rows");
 }
+
+#[test]
+fn shown_set_sorted_matches_set_and_rejects_duplicate_keys_without_corrupting_state() {
+    let cols = vec![Column::new("name", "Name"), Column::new("count", "Count")];
+    let cell_n = |n: i128| Cell::Value(Value::known(Fixed::integer(n)));
+    let cell_t = |s: &str| Cell::Text(TextValue::from_option(Some(s), Reason::new("no name").unwrap()));
+
+    let mut via_sorted = crate::Shown::<u32>::new(cols.clone());
+    let mut via_set = crate::Shown::<u32>::new(cols.clone());
+    via_sorted.set_sorted(Vec::new());
+    let mut exported = Vec::new();
+    assert!(via_sorted.export(0, &mut |k, b| exported.push((k, b.to_vec()))));
+
+    let rows = vec![
+        (1u32, RowKey::from("AAA"), vec![cell_t("Alpha"), cell_n(10)]),
+        (2u32, RowKey::from("BBB"), vec![cell_t("Bravo"), cell_n(20)]),
+        (5u32, RowKey::from("CCC"), vec![cell_t("Charlie"), cell_n(30)]),
+    ];
+    via_sorted.set_sorted(rows.clone());
+    assert!(via_sorted.has(2));
+    assert!(!via_sorted.has(3));
+    for (id, key, cells) in rows {
+        via_set.set(id, key, cells);
+    }
+    let (mut out_sorted, mut out_set) = (Vec::new(), Vec::new());
+    assert_eq!(via_sorted.take(&mut out_sorted), via_set.take(&mut out_set));
+    assert_eq!(out_sorted, out_set);
+    let snap = via_sorted.state();
+    assert_eq!(*snap, *via_set.state());
+    via_sorted.set_cell(2, 1, cell_n(99));
+    via_set.set_cell(2, 1, cell_n(99));
+    assert!(via_sorted.take(&mut out_sorted));
+    assert!(via_set.take(&mut out_set));
+    assert_eq!(out_sorted, out_set);
+    assert_eq!(*via_sorted.state(), *via_set.state());
+    assert_ne!(*snap, *via_sorted.state());
+
+    let mut dup = crate::Shown::<u32>::new(cols);
+    dup.set_sorted(vec![
+        (1u32, RowKey::from("SAME"), vec![cell_t("One"), cell_n(1)]),
+        (2u32, RowKey::from("SAME"), vec![cell_t("Two"), cell_n(2)]),
+    ]);
+    let mut dup_out = Vec::new();
+    assert!(!dup.take(&mut dup_out));
+    assert!(dup.fault().is_some());
+    assert_eq!(dup.shown().table.len(), 0);
+}

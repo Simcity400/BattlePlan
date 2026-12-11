@@ -326,21 +326,30 @@ impl IconContent {
         let defines = crate::catalogue::defines_for_layers(&layers)?;
         let mut warnings = Vec::new();
         let names = equipment_graphics::Names::read(&layers, &default_map, &mut warnings)?;
-        let enablers = content_reader_military::technology::read_enablers(&layers, |limit| {
-            scripted
-                .as_ref()
-                .map_err(Clone::clone)?
-                .unrecorded_trigger_world()?
-                .evaluate(limit, crate::triggers::Scopes::empty())
-                .decided()
-        })?;
-        let pools = equipment_graphics::Content::load(&layers, &names)?;
-        let geography = equipment_graphics::context::Content::load(
-            &layers,
-            &default_map,
-            &provinces,
-            &defines,
-        )?;
+        let (enablers, pools, geography) = std::thread::scope(|scope| {
+            use content_reader_layers::parallel::{join, spawn};
+            let t_pools = spawn(scope, || equipment_graphics::Content::load(&layers, &names));
+            let t_geo = spawn(scope, || {
+                equipment_graphics::context::Content::load(
+                    &layers,
+                    &default_map,
+                    &provinces,
+                    &defines,
+                )
+            });
+            let enablers = content_reader_military::technology::read_enablers(&layers, |limit| {
+                scripted
+                    .as_ref()
+                    .map_err(Clone::clone)?
+                    .unrecorded_trigger_world()?
+                    .evaluate(limit, crate::triggers::Scopes::empty())
+                    .decided()
+            });
+            (enablers, join(t_pools), join(t_geo))
+        });
+        let enablers = enablers?;
+        let pools = pools?;
+        let geography = geography?;
         let dlc = layers.dlc_names()?;
         let sprites = registry.visible_sprites()
             .keys()
@@ -1235,13 +1244,30 @@ const MAX_CHOSEN_PICTURES: usize = 1_024;
 fn recorded_content(stack: &recording_facts::RecordedStack) -> Result<IconContent, String> {
     recording_facts::definitions::registries()?;
     let layers = &stack.content.layers;
-    let units = Database::shared_complete(layers).map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))?;
-    let scripted = crate::catalogue::read_scripted_content(Arc::clone(&stack.content), stack.language.clone());
-    let registry = content_reader_gui::gui::native::resources::Registry::load(layers.presentation()).map_err(|error| format!("The recording's interface sprites are unreadable: {error}"))?;
+    let (units, scripted, registry) = std::thread::scope(|scope| {
+        use content_reader_layers::parallel::{join, spawn};
+        let t_units = spawn(scope, || {
+            Database::shared_complete(layers)
+                .map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))
+        });
+        let t_registry = spawn(scope, || {
+            content_reader_gui::gui::native::resources::Registry::load_shared(layers.presentation())
+                .map_err(|error| format!("The recording's interface sprites are unreadable: {error}"))
+        });
+        let scripted = dashboard_text::scripted_text::ScriptedContent::read_triggers_only(
+            Arc::clone(&stack.content),
+            stack.language.clone(),
+        );
+        (join(t_units), scripted, join(t_registry))
+    });
+    let units = units?;
+    let registry = registry?;
     let built = IconContent::native(Arc::new(layers.clone()), units, &scripted, &registry).map_err(|error| format!("The recording's equipment graphics are unreadable: {error}"));
     drop(scripted);
     drop(registry);
-    layers.release_caches();
+    if !layers.is_loading() {
+        layers.release_caches();
+    }
     built
 }
 

@@ -65,8 +65,14 @@ impl Catalog {
             }
             catalog.append(&read.items, &registry, names);
         }
-        for path in layers.directory_files("common/technologies", ".txt")? {
-            let (read, undecided, refused) = read_templates(&path.read(layers)?, &registry, names);
+        let tech_paths = layers.directory_files("common/technologies", ".txt")?;
+        let tech_parsed: Vec<io::Result<_>> =
+            content_reader_layers::parallel::map(&tech_paths, |path| {
+                let bytes = path.read(layers)?;
+                Ok(read_templates(&bytes, &registry, names))
+            });
+        for (path, item) in tech_paths.iter().zip(tech_parsed) {
+            let (read, undecided, refused) = item?;
             catalog
                 .notes
                 .extend(read.misreads.iter().map(|note| format!("{path}: {note}")));

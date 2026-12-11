@@ -772,11 +772,15 @@ fn event_feed_view_shows_country_events_world_news_and_merged_war_and_diplomacy_
     };
     let every = drawn(&DEFAULT.options(every_on()).unwrap());
     let mut explained = BTreeSet::new();
+    let counted = native_politics::feed_view::count_occurrences(page.rows.iter().map(|row| &row.occurrence));
     for (spec, kind) in &KINDS {
         let without = drawn(&DEFAULT.options(every_on().chain([(spec.name.to_owned(), OptionValue::Toggle(false))])).unwrap());
         assert!(without.is_subset(&every), "turning {kind} off adds no row of another kind");
         let gone: BTreeSet<String> = every.difference(&without).cloned().collect();
         assert!(gone.is_disjoint(&explained), "{kind}'s switch hides only its own kind");
+        let expected_count = gone.len() as u64;
+        let got_count = counted.iter().find(|(name, _)| name.as_ref() == spec.name).map_or(0, |(_, n)| *n);
+        assert_eq!(got_count, expected_count, "count_occurrences matches grouped moment count for {kind}");
         explained.extend(gone);
     }
     assert_eq!(explained, every, "every row the feed draws is explained by exactly one switch");

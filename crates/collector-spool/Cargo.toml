@@ -82,7 +82,7 @@ world_input_changes = ["collector-observers/world_input_changes", "collector-map
 engine-native-memory.workspace = true
 engine-native-politics.workspace = true
 engine-native-air.workspace = true
-replay.workspace = true
+replay = { workspace = true, default-features = false, features = ["recorded"] }
 replay-capture-spool = { workspace = true, features = ["journal"] }
 replay-files = { workspace = true, features = ["recording"] }
 replay-journal = { workspace = true, features = ["journal"] }

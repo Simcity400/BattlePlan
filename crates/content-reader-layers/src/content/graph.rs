@@ -417,6 +417,10 @@ impl Graph {
         state.by_id.retain(|id, _| keep.contains(id));
     }
 
+    pub(super) fn is_loading(&self) -> bool {
+        self.loading.load(Ordering::Acquire)
+    }
+
     fn finish(&self) {
         if !self.loading.swap(false, Ordering::AcqRel) {
             return;

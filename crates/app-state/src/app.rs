@@ -564,6 +564,21 @@ impl App {
         self.header(role).map_or(Followed::Player, Header::followed)
     }
 
+    pub fn header_choosing(&self, role: Role) -> bool {
+        self.header(role).is_some_and(|header| matches!(header.state(), crate::country::HeaderCountry::Choosing { .. }))
+    }
+
+    pub fn header_resolving(&self) -> bool {
+        self.headers.values().any(|(_, header)| {
+            matches!(
+                header.state(),
+                crate::country::HeaderCountry::Choosing { .. }
+                    | crate::country::HeaderCountry::Picked { check: crate::country::Check::Asking(_), .. }
+                    | crate::country::HeaderCountry::Gone { check: crate::country::Check::Asking(_), .. }
+            )
+        })
+    }
+
     pub fn role_for(&self, reads: Reads) -> Role {
         match reads {
             Reads::Shown => self.campaigns.shown_role().unwrap_or(Role(0)),

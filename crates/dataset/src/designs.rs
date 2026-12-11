@@ -117,6 +117,7 @@ pub struct Designs {
     icon_columns: variant_icons::Columns,
     facts: Result<HourFacts, String>,
     memo: FastMap<u64, (Design, Arc<SharedKey>, DesignQuery)>,
+    name_memo: FastMap<u64, (TextValue, NameQuery)>,
     resolved: FastMap<DesignQuery, (Design, Arc<SharedKey>)>,
     by_lexical: FastMap<u32, FastSet<u64>>,
     by_slot: FastMap<u32, FastSet<u64>>,
@@ -143,6 +144,7 @@ impl Designs {
             icon_columns: variant_icons::Columns::default(),
             facts: Err("The hour's country facts for equipment icons are not read yet".to_owned()),
             memo: HashMap::with_hasher(FastHash),
+            name_memo: HashMap::with_hasher(FastHash),
             resolved: HashMap::with_hasher(FastHash),
             by_lexical: HashMap::with_hasher(FastHash),
             by_slot: HashMap::with_hasher(FastHash),
@@ -162,6 +164,7 @@ impl Designs {
 
     pub fn forget(&mut self) {
         self.memo.clear();
+        self.name_memo.clear();
         self.by_lexical.clear();
         self.by_slot.clear();
         self.unlinked.clear();
@@ -247,6 +250,7 @@ impl Designs {
         self.stale = false;
         if hard_all {
             self.memo.clear();
+            self.name_memo.clear();
             self.by_lexical.clear();
             self.by_slot.clear();
             self.unlinked.clear();
@@ -263,6 +267,7 @@ impl Designs {
         if soft_all {
             let Some(holders) = at.try_holders() else {
                 self.memo.clear();
+                self.name_memo.clear();
                 self.by_lexical.clear();
                 self.by_slot.clear();
                 self.unlinked.clear();
@@ -276,7 +281,12 @@ impl Designs {
                 }
             }
             let candidates: Vec<u64> = match dirty_slots {
-                None => self.memo.keys().copied().collect(),
+                None => {
+                    let mut list: Vec<u64> = self.memo.keys().copied().chain(self.name_memo.keys().copied()).collect();
+                    list.sort_unstable();
+                    list.dedup();
+                    list
+                }
                 Some(slots) => {
                     let mut list = if changed(&links) || facts_changed { self.unlinked.iter().copied().collect() } else { Vec::new() };
                     for slot in slots {
@@ -290,9 +300,20 @@ impl Designs {
                 }
             };
             for variant in candidates {
-                let (next_query, _, _, _, _) = self.query(at, holders, variant);
-                if self.memo.get(&variant).is_some_and(|(_, _, old)| *old != next_query) {
-                    variants.push(variant);
+                if let Some((_, _, old)) = self.memo.get(&variant) {
+                    let old = old.clone();
+                    let (next_query, token, slots, _, _) = self.query(at, holders, variant);
+                    self.index_variant(variant, token, slots);
+                    if old != next_query {
+                        variants.push(variant);
+                    }
+                } else if let Some((_, old_name)) = self.name_memo.get(&variant) {
+                    let old_name = old_name.clone();
+                    let (next_name, token, slots) = self.name_query(at, holders, variant);
+                    self.index_variant(variant, token, slots);
+                    if old_name != next_name {
+                        variants.push(variant);
+                    }
                 }
             }
         }
@@ -300,6 +321,7 @@ impl Designs {
         variants.dedup();
         for variant in &variants {
             self.memo.remove(variant);
+            self.name_memo.remove(variant);
         }
         Changed { all: false, variants }
     }
@@ -344,6 +366,71 @@ impl Designs {
 
     pub fn design(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> Design {
         self.held(at, holders, variant).0.clone()
+    }
+
+    fn index_variant(&mut self, variant: u64, token: Option<u32>, slots: Option<(Option<u32>, Option<u32>)>) {
+        if let Some(token) = token {
+            self.by_lexical.entry(token).or_insert_with(|| HashSet::with_hasher(FastHash)).insert(variant);
+        }
+        match slots {
+            Some((a, b)) => {
+                for slot in a.into_iter().chain(b) {
+                    self.by_slot.entry(slot).or_insert_with(|| HashSet::with_hasher(FastHash)).insert(variant);
+                }
+            }
+            None => {
+                self.unlinked.insert(variant);
+            }
+        }
+    }
+
+    fn name_query(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (NameQuery, Option<u32>, Option<(Option<u32>, Option<u32>)>) {
+        let definitions = self.input(at, DEFINITIONS);
+        if !definitions.complete() {
+            return (NameQuery::Failed(definitions.refusal()), None, None);
+        }
+        let Some(slot) = definitions.find(u128::from(variant)) else {
+            return (NameQuery::Failed(NOT_NAMED.to_owned()), None, None);
+        };
+        let variant_cols = self.variant;
+        let token = definitions.number(variant_cols[0], slot).unwrap_or(0) as u32;
+        let creator = definitions.number(variant_cols[1], slot).unwrap_or(0) as u32;
+        let origin = definitions.number(variant_cols[2], slot).unwrap_or(0) as u32;
+        let equipment = self.token_cached(at, token);
+        let name_query = self.name_with(at, holders, &definitions, slot, &equipment);
+        let links = self.input(at, LINKS);
+        let resolve_slot = |raw: u32| -> Result<Option<u32>, ()> {
+            if (raw as i32) <= 0 {
+                Ok(None)
+            } else {
+                linked(&links, self.link, raw).map(Some).map_err(|_| ())
+            }
+        };
+        let slots = match (resolve_slot(creator), resolve_slot(origin)) {
+            (Ok(a), Ok(b)) => Some((a, b)),
+            _ => None,
+        };
+        (name_query, Some(token), slots)
+    }
+
+    pub fn design_name(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> TextValue {
+        if let Some((design, _, _)) = self.memo.get(&variant) {
+            return design.name.clone();
+        }
+        if let Some((name, _)) = self.name_memo.get(&variant) {
+            return name.clone();
+        }
+        let (name_query, token, slots) = self.name_query(at, holders, variant);
+        let name = if let Some(cached) = self.name_cache.get(&name_query) {
+            cached.clone()
+        } else {
+            let made = name_query.text(&self.names);
+            self.name_cache.insert(name_query.clone(), made.clone());
+            made
+        };
+        self.index_variant(variant, token, slots);
+        self.name_memo.insert(variant, (name.clone(), name_query));
+        name
     }
 
     pub fn design_keyed(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (Design, NameKey) {
@@ -418,19 +505,7 @@ impl Designs {
                     (design, shared)
                 }
             };
-            if let Some(token) = token {
-                self.by_lexical.entry(token).or_insert_with(|| HashSet::with_hasher(FastHash)).insert(variant);
-            }
-            match slots {
-                Some((a, b)) => {
-                    for slot in a.into_iter().chain(b) {
-                        self.by_slot.entry(slot).or_insert_with(|| HashSet::with_hasher(FastHash)).insert(variant);
-                    }
-                }
-                None => {
-                    self.unlinked.insert(variant);
-                }
-            }
+            self.index_variant(variant, token, slots);
             self.memo.insert(variant, (design, shared, query));
         }
         &self.memo[&variant]
@@ -1173,5 +1248,58 @@ mod tests {
         assert_eq!(origin.entry, RecordedIcon::Inactive);
         assert_eq!(origin.designer, Ok(None), "only a pool entry asks about its designer");
         assert!(matches!(&origin.owner, Ok(Some(owner)) if owner.tag.as_deref() == Ok("PQQ") && owner.culture_2d.as_ref().is_err_and(|why| why.contains("PQQ has no recorded appearance"))), "the fallback names the origin country, and its missing appearance is named: {:?}", origin.owner);
+    }
+
+    #[test]
+    fn design_name_invalidates_when_only_country_appearance_name_tag_changes() {
+        let held = recording(1, |synthetic, hour| {
+            let (slot, tag) = match hour {
+                0 => (1, b"KRR".to_vec()),
+                1 => (2, b"KRR".to_vec()),
+                _ => (2, b"PQQ".to_vec()),
+            };
+            snapshot(synthetic, TableId::TagNames, &["KRR", "MNN", "PQQ"].iter().zip(0..).map(|(tag, number)| TagNameRow { number, tag: tag.as_bytes().to_vec() }).collect::<Vec<_>>());
+            snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN), holder("PQQ", 2, 2, PQQ)]);
+            snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: MNN, canonical_slot: slot }]);
+            snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 7, literal: b"zq_rifle_kit".to_vec() }]);
+            snapshot(synthetic, TableId::CountryAppearance, &[CountryAppearanceRow { country: MNN, name_tag: tag, ..Default::default() }]);
+            snapshot(synthetic, TableId::VariantDefinitions, &[VariantDefinitionRow {
+                id: ORIGINAL_TAG,
+                equipment_token: 7,
+                creator_link: MNN,
+                icon_active: 0,
+                ..Default::default()
+            }]);
+        });
+        let inputs: Vec<Input> = HOLDER_TABLES.into_iter().chain(INPUTS).collect();
+        let mut cursor = held.cursor(0, &inputs);
+        let mut identities = Identities::default();
+        identities.known(0, 1_000);
+        for (index, tag) in (0..).zip(["KRR", "MNN", "PQQ"]) {
+            identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(tag).unwrap()), paint: Paint::Series(index), art: None });
+        }
+        let mut holders = Holders::default();
+        let mut designs = Designs::new(Arc::new(names()), Arc::new(Definitions::default()), HOLDER_TABLES.len());
+
+        let at0 = cursor.at(0, true);
+        holders.update(&at0.input(0), &at0.input(1), at0.hour, &identities);
+        let at0 = at0.lending(&holders);
+        let c0 = designs.changes(&at0, true);
+        assert!(c0.all);
+        assert_eq!(designs.design_name(&at0, &holders, ORIGINAL_TAG), known("Korr pattern rifle"));
+
+        let at1 = cursor.at(1, false);
+        holders.update(&at1.input(0), &at1.input(1), at1.hour, &identities);
+        let at1 = at1.lending(&holders);
+        let c1 = designs.changes(&at1, false);
+        assert!(!c1.all && c1.variants.is_empty(), "moving slot with unchanged name keeps the name equal while re-indexing slot 2");
+        assert_eq!(designs.design_name(&at1, &holders, ORIGINAL_TAG), known("Korr pattern rifle"));
+
+        let at2 = cursor.at(2, false);
+        holders.update(&at2.input(0), &at2.input(1), at2.hour, &identities);
+        let at2 = at2.lending(&holders);
+        let c2 = designs.changes(&at2, false);
+        assert!(!c2.all && c2.variants == [ORIGINAL_TAG], "design_name must track moved slot invalidation: all={}, variants={:?}", c2.all, c2.variants);
+        assert_eq!(designs.design_name(&at2, &holders, ORIGINAL_TAG), known("Peqq pattern rifle"));
     }
 }

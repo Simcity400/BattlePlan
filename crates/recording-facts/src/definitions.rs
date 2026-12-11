@@ -64,6 +64,7 @@ pub trait Holder {
     fn names(&self) -> Result<&NameLists, String>;
     fn events(&self) -> Result<&LazyEvents, String>;
     fn refused(&self, _why: &str, _token: &str) {}
+    fn release_if_unheld(&self) {}
 }
 
 fn scoped<T>(from: &dyn Holder, work: impl FnOnce() -> T) -> T {
@@ -450,7 +451,7 @@ impl Decoded {
         loaded(&self.sprites, || {
             let layers = from.layers()?;
             let result = scoped(from, || content_reader_gfx::gfx::read(layers)).map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"));
-            layers.release_caches();
+            from.release_if_unheld();
             result
         })
     }
@@ -1898,6 +1899,18 @@ mod source {
 
         fn province_terrain(&self, province: u32) -> Result<Option<String>, String> {
             self.decoded.province_terrain(&*self.content, province)
+        }
+
+        fn hold_caches(&self) {
+            self.content.hold_caches();
+        }
+
+        fn has_caches(&self) -> bool {
+            self.content.has_caches()
+        }
+
+        fn release_caches(&self) {
+            self.content.release_caches();
         }
 
         fn digest(&self, hash: &mut Hasher) {

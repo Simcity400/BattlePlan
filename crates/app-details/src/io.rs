@@ -25,6 +25,8 @@ pub struct Reader {
     identity: Vec<u8>,
     pub choices: std::collections::BTreeMap<u64, u64>,
     countries: Mutex<Option<(u64, Result<Arc<crate::header::Countries>, String>)>>,
+    idea_presets: Mutex<Option<(u64, Vec<app_state::layout::PresetEntry>)>>,
+    feed_counts: Mutex<std::collections::BTreeMap<u64, Result<Option<Arc<[(Arc<str>, u64)]>>, String>>>,
     pub unheld: Arc<unheld::Unheld>,
     native: crate::native::Native,
 }
@@ -95,7 +97,11 @@ impl Reader {
         {
             return countries.clone();
         }
-        let countries = self.native.facts(branch).and_then(|facts| self.native.scoped(|| dashboard_base::stamps::span("header: countries", || crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities), crate::presets::idea_category_presets(&facts.definitions, &facts.names))))).map(Arc::new);
+        let countries = self
+            .native
+            .facts(branch)
+            .and_then(|facts| self.native.scoped(|| dashboard_base::stamps::span("header: countries", || crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities)))))
+            .map(Arc::new);
         *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, countries.clone()));
         countries
     }
@@ -105,13 +111,86 @@ impl Reader {
         self.native.live(branch)
     }
 
+    pub fn has_content_caches(&self) -> bool {
+        self.native.has_content_caches()
+    }
+
+    pub fn release_content_caches(&self) {
+        self.native.release_content_caches();
+    }
+
+    pub fn idea_presets(&self, branch: u64) -> Vec<app_state::layout::PresetEntry> {
+        off_frame();
+        if let Some((held, presets)) = self.idea_presets.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
+            && *held == branch
+        {
+            return presets.clone();
+        }
+        let presets = self
+            .native
+            .facts(branch)
+            .map(|facts| self.native.scoped(|| dashboard_base::stamps::span("catalogue: idea presets", || crate::presets::idea_category_presets(&facts.definitions, &facts.names))))
+            .unwrap_or_default();
+        *self.idea_presets.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, presets.clone()));
+        presets
+    }
+
     pub fn cached_idea_presets(&self) -> Option<Vec<app_state::layout::PresetEntry>> {
-        self.countries
+        self.idea_presets
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .and_then(|(_, result)| result.as_ref().ok())
-            .map(|countries| countries.idea_presets().to_vec())
+            .map(|(_, presets)| presets.clone())
+    }
+
+    pub fn cached_feed_kind_counts(&self, branch: u64) -> Option<Result<Option<Arc<[(Arc<str>, u64)]>>, String>> {
+        self.feed_counts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&branch)
+            .cloned()
+    }
+
+    pub fn record_feed_kind_counts_error(&self, branch: u64, why: String) {
+        self.feed_counts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(branch)
+            .or_insert(Err(why));
+    }
+
+    pub fn feed_kind_counts(&self, branch: u64) -> Result<Option<Arc<[(Arc<str>, u64)]>>, String> {
+        off_frame();
+        if let Some(counts) = self.cached_feed_kind_counts(branch) {
+            return counts;
+        }
+        let result = (|| -> Result<Option<Arc<[(Arc<str>, u64)]>>, String> {
+            let live = self.native.live(branch)?;
+            let on = live.reader();
+            let Some(span) = on.span() else {
+                return Ok(Some(native_politics::feed_view::count_occurrences(std::iter::empty())));
+            };
+            let instance = native_politics::feed::FEED_LOG.instance(native_politics::feed::FEED_LOG.defaults());
+            let rows = on
+                .scan_log_index_filtered(
+                    dataset::Registration::Stream(&native_politics::feed::DATASET),
+                    &instance,
+                    span.last(),
+                    native_politics::feed::column::KIND,
+                    native_politics::feed_view::is_shown_kind,
+                )
+                .map_err(|refusal| match refusal {
+                    dashboard_live::Refusal::Refused { detail, .. } => detail.to_string(),
+                    dashboard_live::Refusal::Gap(gap) => gap.reason.to_string(),
+                    other => format!("{other:?}"),
+                })?;
+            Ok(rows.map(|rows| native_politics::feed_view::count_occurrences(rows.iter())))
+        })();
+        self.feed_counts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(branch, result.clone());
+        result
     }
 }
 
@@ -213,7 +292,7 @@ fn open_native_with(
 ) -> Result<((Recording, Reader), bool), String> {
     let (crate::native::Opened { native, mut recording, identity, choices }, replaced_in_place) = crate::native::Native::open_with(path, id, joins, control)?;
     recording.map_levels = Box::new(dashboard_base::stamps::span("open: map levels", || map_levels(&native, &recording)));
-    let reader = Reader { id: recording.id.clone(), path: std::sync::RwLock::new(path.to_owned()), identity, choices, countries: Mutex::default(), unheld: Arc::default(), native };
+    let reader = Reader { id: recording.id.clone(), path: std::sync::RwLock::new(path.to_owned()), identity, choices, countries: Mutex::default(), idea_presets: Mutex::default(), feed_counts: Mutex::default(), unheld: Arc::default(), native };
     Ok(((recording, reader), replaced_in_place))
 }
 

@@ -996,10 +996,49 @@ pub fn catalogue(layers: &ResolvedLayers, officers: &[String]) -> io::Result<Arc
 
 pub fn characters(layers: &ResolvedLayers, officers: &[String]) -> io::Result<Arc<CharacterCatalogue>> {
     layers.retained_product("characters with political advisor templates", 1, &officer_key(officers), |layers| {
-        let ideas = catalogue(layers, officers)?;
-        let (characters, warnings) = characters::read(layers, (*ideas.advisors).clone())?;
+        let (ideas, per_file) = std::thread::scope(|scope| {
+            let ideas_task = content_reader_layers::parallel::spawn(scope, || catalogue(layers, officers));
+            let per_file = characters::read_files(layers);
+            let ideas = content_reader_layers::parallel::join(ideas_task);
+            (ideas, per_file)
+        });
+        let ideas = ideas?;
+        let per_file = per_file?;
+        let (characters, warnings) = characters::merge_files((*ideas.advisors).clone(), per_file);
         Ok(CharacterCatalogue { characters: Arc::new(characters), warnings })
     })
+}
+
+fn scan_group_identities(input: &[u8], names: &KeyNames) -> Vec<Vec<u8>> {
+    #[derive(Clone, Copy)]
+    enum Scan {
+        Top,
+        Groups,
+    }
+    let read = native::read(
+        input,
+        native::Mode::KeepMark,
+        native::Top::File(Scan::Top),
+        Some(names),
+        &mut |node, field| match node {
+            Scan::Top if field.keyword().as_deref() == Some(b"ideas") => {
+                Shape::Object(Scan::Groups)
+            }
+            Scan::Top => Shape::Skip,
+            Scan::Groups => Shape::SkipIfOpen,
+        },
+    );
+    let mut ids = Vec::new();
+    for root in &read.items {
+        if keyword(root).as_deref() == Some(b"ideas") {
+            for group in root.value.items().unwrap_or_default() {
+                if let Some(id) = identity(group.key.as_deref().unwrap_or_default()) {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    ids
 }
 
 pub fn read(
@@ -1026,14 +1065,62 @@ pub fn read(
             names.at(Point::Late),
         ),
     ] {
-        for path in script_files::paths(layers, folder, Some(".txt"))? {
+        let paths = script_files::paths(layers, folder, Some(".txt"))?;
+        let pre_parsed: Option<Vec<(content_reader_layers::content::Bytes, BTreeSet<Vec<u8>>, FileRead)>> =
+            if loader == Loader::Ideas && paths.len() > 1 {
+                let scanned: Vec<io::Result<(content_reader_layers::content::Bytes, Vec<Vec<u8>>)>> =
+                    content_reader_layers::parallel::map(&paths, |path| {
+                        let bytes = path.read(layers)?;
+                        let ids = scan_group_identities(&bytes, &names);
+                        Ok((bytes, ids))
+                    });
+                let mut running_known = database.groups(loader, officers).known;
+                let mut work = Vec::with_capacity(paths.len());
+                for item in scanned {
+                    let (bytes, ids) = item?;
+                    let before = running_known.clone();
+                    running_known.extend(ids);
+                    work.push((bytes, before));
+                }
+                let initial_unknown = database.unknown.clone();
+                let parsed: Vec<FileRead> =
+                    content_reader_layers::parallel::map(&work, |(bytes, known)| {
+                        read_file(
+                            bytes,
+                            Groups {
+                                loader,
+                                officers,
+                                known: known.clone(),
+                                unknown: initial_unknown.clone(),
+                            },
+                            &names,
+                        )
+                    });
+                Some(
+                    work.into_iter()
+                        .zip(parsed)
+                        .map(|((bytes, known), read)| (bytes, known, read))
+                        .collect(),
+                )
+            } else {
+                None
+            };
+        let initial_unknown = database.unknown.clone();
+        let mut pre_iter = pre_parsed.into_iter().flatten();
+        for path in paths {
             coverage.next_file();
             advisors.next_file();
-            let read = read_file(
-                &path.read(layers)?,
-                database.groups(loader, officers),
-                &names,
-            );
+            let read = match pre_iter.next() {
+                Some((bytes, expected_known, parsed)) => {
+                    let current = database.groups(loader, officers);
+                    if current.unknown == initial_unknown && current.known == expected_known {
+                        parsed
+                    } else {
+                        read_file(&bytes, current, &names)
+                    }
+                }
+                None => read_file(&path.read(layers)?, database.groups(loader, officers), &names),
+            };
             warnings.extend(
                 read.notes
                     .iter()

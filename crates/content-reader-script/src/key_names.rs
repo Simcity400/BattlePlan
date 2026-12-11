@@ -5,7 +5,7 @@ use std::{
 };
 
 use content_reader_parser::parser::c_string;
-use crate::{native::{self, Field, Kind, Shape}, scope::{self, Names, Scope}, trigger_keys::{self, CountTriggerNames, Dispatch, Dispatched, Key, Reader, ScopeStep}};
+use crate::{native::{self, Field, Kind, Shape}, scope::{self, Names, Scope}, trigger_keys::{self, CountTriggerNames, Reader, ScopeStep}};
 
 use crate::effect_names::EffectNames;
 
@@ -65,16 +65,11 @@ struct ScopeNames<'a> {
 impl Names for ScopeNames<'_> {
     fn is_country(&self, tag: &str) -> bool {
         self.names.countries.contains(tag.as_bytes())
-            || self
-                .names
-                .aliases
-                .contains(&tag.as_bytes().to_ascii_lowercase())
+            || native::fold_ascii(tag.as_bytes(), |folded| self.names.aliases.contains(folded))
     }
 
     fn is_character(&self, token: &str) -> bool {
-        self.names
-            .characters
-            .contains(&token.as_bytes().to_ascii_lowercase())
+        native::fold_ascii(token.as_bytes(), |folded| self.names.characters.contains(folded))
     }
 
     fn is_keyword(&self, text: &str) -> bool {
@@ -192,60 +187,65 @@ pub fn file_tags(input: &[u8]) -> Vec<Vec<u8>> {
 const UNNAMED: &str = "the reader was given no content names, so whether it names a scope, a content count or a scripted trigger is not known";
 
 pub fn load_key(names: Option<&KeyNames>, field: &Field<'_>) -> Load {
-    let keyword = field.keyword();
-    if matches!(keyword.as_deref(), Some(b"else" | b"else_if")) {
+    match field.keyword_bytes() {
+        Some(bytes) => native::fold_ascii(bytes, |folded| load_key_with(names, field, Some(folded))),
+        None => load_key_with(names, field, None),
+    }
+}
+
+pub(crate) fn load_key_with(names: Option<&KeyNames>, field: &Field<'_>, keyword: Option<&[u8]>) -> Load {
+    if matches!(keyword, Some(b"else" | b"else_if")) {
         return Load::Conditional;
     }
-    let dispatched = trigger_keys::dispatch(
-        Key {
-            keyword: keyword.as_deref(),
-            text: c_string(&field.key.text),
-            quoted: field.key.kind == Kind::Quoted,
-            opens: field.opens(),
-        },
-        |text, quoted| match names {
-            Some(names) => names.scope(text, quoted),
-            None => token_only_scope(text, quoted),
-        },
-        |keyword| match names {
+    if let Some(token) = keyword.and_then(trigger_keys::registered_trigger) {
+        return Load::Coded(
+            token,
+            trigger_keys::trigger_class(token)
+                .expect("every registered trigger has a class reader")
+                .1,
+        );
+    }
+    let text = c_string(&field.key.text);
+    let mut unless_scope = None;
+    if field.opens() {
+        let step = match names {
+            Some(names) => names.scope(text, field.key.kind == Kind::Quoted),
+            None => token_only_scope(text, field.key.kind == Kind::Quoted),
+        };
+        match step {
+            ScopeStep::Scope(_) => return Load::Scope,
+            ScopeStep::NotScope => {}
+            ScopeStep::Unknown(why) => unless_scope = Some(why),
+        }
+    }
+    if let Some(keyword) = keyword {
+        let count = match names {
             Some(names) => names.counts.count_kind(keyword),
             None => Err(UNNAMED.into()),
-        },
-        |text| {
-            names
-                .is_some_and(|names| {
-                    names
-                        .scripted
-                        .contains(&c_string(text).to_ascii_lowercase())
-                })
-                .then_some(())
-        },
-    );
-    let Dispatched {
-        dispatch,
-        unless_scope,
-    } = match dispatched {
-        Ok(dispatched) => dispatched,
-        Err(why) => return Load::Unknown(why),
-    };
-    match (dispatch, unless_scope) {
-        (Dispatch::Coded, _) => {
-            let token = keyword
-                .as_deref()
-                .and_then(trigger_keys::registered_trigger)
-                .unwrap_or_default();
-            Load::Coded(
-                token,
-                trigger_keys::trigger_class(token)
-                    .expect("every registered trigger has a class reader")
-                    .1,
-            )
+        };
+        match count {
+            Ok(Some(_)) => {
+                return match unless_scope {
+                    Some(why) => Load::Unknown(why),
+                    None => Load::OneValue,
+                };
+            }
+            Ok(None) => {}
+            Err(why) => return Load::Unknown(why),
         }
-        (Dispatch::Scope(_), _) => Load::Scope,
-        (_, Some(why)) => Load::Unknown(why),
-        (Dispatch::Count(_), None) | (Dispatch::Scripted(()), None) => Load::OneValue,
-        (Dispatch::Absent, None) if names.is_none() => Load::Unknown(UNNAMED.into()),
-        (Dispatch::Absent, None) => Load::Invalid,
+    }
+    if let Some(why) = unless_scope {
+        return Load::Unknown(why);
+    }
+    let is_scripted = names.is_some_and(|names| {
+        native::fold_ascii(text, |folded| names.scripted.contains(folded))
+    });
+    if is_scripted {
+        Load::OneValue
+    } else if names.is_none() {
+        Load::Unknown(UNNAMED.into())
+    } else {
+        Load::Invalid
     }
 }
 

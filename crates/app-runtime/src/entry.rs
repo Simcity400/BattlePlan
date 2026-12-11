@@ -144,7 +144,7 @@ fn run(args: Args) -> Result<(), String> {
             let prep = std::thread::Builder::new()
                 .name("battleplan prep".into())
                 .stack_size(crate::window::FRAME_STACK)
-                .spawn(move || Shell::prepare(folders, &prep_overrides, scale, prep_wake))
+                .spawn(move || Shell::prepare(folders, &prep_overrides, size, scale, prep_wake))
                 .map_err(|error| error.to_string())?;
             let gpu = Gpu::open_headless()?;
             dashboard_base::stamps::mark("device ready");
@@ -176,7 +176,7 @@ fn run(args: Args) -> Result<(), String> {
     let prep = std::thread::Builder::new()
         .name("battleplan prep".into())
         .stack_size(crate::window::FRAME_STACK)
-        .spawn(move || Shell::prepare(folders, &overrides, 1.0, prep_wake))
+        .spawn(move || Shell::prepare(folders, &overrides, size, 1.0, prep_wake))
         .map_err(|error| error.to_string())?;
     let build: crate::window::Build = Box::new(move |gpu, prepared_gpu, size, scale| {
         let prepared = prep.join().map_err(|_| "The shell preparation stopped unexpectedly.".to_owned())??;

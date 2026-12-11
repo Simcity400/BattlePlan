@@ -46,6 +46,7 @@ pub struct Localisation {
 #[derive(Clone)]
 enum Entries {
     Read(BTreeMap<String, String>),
+    Sorted(Vec<(String, String)>),
     Kept(content_reader_layers::kept::Table),
     Compressed(content_reader_layers::kept::CompressedTable),
 }
@@ -80,6 +81,10 @@ impl Entries {
     fn get(&self, key: &str) -> Option<&str> {
         match self {
             Self::Read(entries) => entries.get(key).map(String::as_str),
+            Self::Sorted(entries) => entries
+                .binary_search_by(|(candidate, _)| candidate.as_str().cmp(key))
+                .ok()
+                .map(|index| entries[index].1.as_str()),
             Self::Kept(table) => table
                 .find(key.as_bytes())
                 .and_then(|index| table.value(index))
@@ -93,6 +98,7 @@ impl Entries {
     fn len(&self) -> usize {
         match self {
             Self::Read(entries) => entries.len(),
+            Self::Sorted(entries) => entries.len(),
             Self::Kept(table) => table.len(),
             Self::Compressed(table) => table.len(),
         }
@@ -101,6 +107,11 @@ impl Entries {
     fn iter(&self) -> Box<dyn Iterator<Item = (&str, &str)> + '_> {
         match self {
             Self::Read(entries) => Box::new(
+                entries
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_str())),
+            ),
+            Self::Sorted(entries) => Box::new(
                 entries
                     .iter()
                     .map(|(key, value)| (key.as_str(), value.as_str())),
@@ -120,8 +131,9 @@ impl Entries {
         }
     }
 
+    #[cfg(test)]
     fn insert(&mut self, key: String, value: String) {
-        if matches!(self, Self::Kept(_) | Self::Compressed(_)) {
+        if !matches!(self, Self::Read(_)) {
             *self = self
                 .iter()
                 .map(|(key, value)| (key.to_owned(), value.to_owned()))
@@ -135,12 +147,12 @@ impl Entries {
 
 impl Localisation {
     pub fn packed(mut self) -> io::Result<Self> {
-        let Entries::Read(entries) = self.entries else {
-            return Ok(self);
+        let compressed = match self.entries {
+            Entries::Read(entries) => content_reader_layers::kept::CompressedTable::pack(entries.into_iter())?,
+            Entries::Sorted(entries) => content_reader_layers::kept::CompressedTable::pack(entries.into_iter())?,
+            Entries::Kept(_) | Entries::Compressed(_) => return Ok(self),
         };
-        self.entries = Entries::Compressed(content_reader_layers::kept::CompressedTable::pack(
-            entries.into_iter(),
-        )?);
+        self.entries = Entries::Compressed(compressed);
         Ok(self)
     }
 
@@ -992,49 +1004,75 @@ pub struct ParsedFile {
     pub refused: Vec<String>,
 }
 
+#[inline]
+fn file_space_ascii(byte: u8) -> bool {
+    matches!(byte, b'\t'..=b'\r' | 0x14 | 0x1c..=b' ')
+}
+
+#[inline]
 fn file_space(character: char) -> bool {
     matches!(character, '\t'..='\r' | '\u{14}' | '\u{1c}'..=' ' | '\u{a0}' | '\u{2007}' | '\u{202f}')
 }
 
-fn file_key(character: char) -> bool {
-    character.is_ascii_alphanumeric() || matches!(character, '\'' | '-' | '.' | '_')
+#[inline]
+fn file_key_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'\'' | b'-' | b'.' | b'_')
 }
 
-fn file_value(
-    body: &[char],
+#[inline]
+fn needs_store(text: &str) -> bool {
+    text.as_bytes().iter().any(|&b| matches!(b, b'@' | b'{' | 0xC2))
+}
+
+fn file_value_str(
+    body: &str,
     column: usize,
     line: u32,
     logged: &mut Vec<String>,
     keep: bool,
 ) -> String {
-    let mut decoded = String::new();
-    let mut index = 0;
-    while index < body.len() {
-        let character = body[index];
-        if character == '\\' && index + 1 < body.len() {
-            index += 1;
-            let value = match body[index] {
-                '"' => '"',
-                '\\' => '\\',
-                'n' | 'N' => '\n',
-                't' | 'T' => '\t',
-                other => {
-                    logged.push(format!(
-                        "{line}: unsupported escape character {} at column {}; escape kept without backslash",
-                        other as u32, column + index + 1
-                    ));
-                    other
+    let mut decoded = if keep { String::with_capacity(body.len()) } else { String::new() };
+    let mut chars = body.chars();
+    let mut char_index = 0usize;
+    while let Some(character) = chars.next() {
+        if character == '\\' {
+            if let Some(next) = chars.next() {
+                char_index += 1;
+                let value = match next {
+                    '"' => '"',
+                    '\\' => '\\',
+                    'n' | 'N' => '\n',
+                    't' | 'T' => '\t',
+                    other => {
+                        logged.push(format!(
+                            "{line}: unsupported escape character {} at column {}; escape kept without backslash",
+                            other as u32, column + char_index + 1
+                        ));
+                        other
+                    }
+                };
+                if keep {
+                    decoded.push(value);
                 }
-            };
-            if keep {
-                decoded.push(value);
+            } else if keep {
+                decoded.push('\\');
             }
         } else if keep {
             decoded.push(character);
         }
-        index += 1;
+        char_index += 1;
     }
-    store(decoded.split('\0').next().unwrap_or_default())
+    if !keep {
+        return String::new();
+    }
+    let trimmed = decoded.split('\0').next().unwrap_or_default();
+    if needs_store(trimmed) {
+        store(trimmed)
+    } else if trimmed.len() == decoded.len() {
+        decoded
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 pub fn parse_file(bytes: &[u8], language: &str) -> ParsedFile {
@@ -1055,10 +1093,11 @@ fn scan_file(bytes: &[u8], language: &str, headers: &mut Vec<String>) -> ParsedF
             .push("1: leading UTF-8 BOM is missing; file skipped".into());
         return parsed;
     };
-    let mut current = None;
-    let mut characters = Vec::new();
+    let mut current: Option<&str> = None;
+    let mut keep = false;
+    let mut last_text: &str = "";
     let mut rest = bytes;
-    let mut number = 0;
+    let mut number = 0u32;
     while !rest.is_empty() {
         number += 1;
         let end = rest
@@ -1067,79 +1106,126 @@ fn scan_file(bytes: &[u8], language: &str, headers: &mut Vec<String>) -> ParsedF
             .unwrap_or(rest.len());
         let line = &rest[..end];
         rest = rest.get(end + 1..).unwrap_or_default();
-        match std::str::from_utf8(line) {
+        let text = match std::str::from_utf8(line) {
             Ok(text) => {
-                characters.clear();
-                characters.extend(text.chars());
+                last_text = text;
+                text
             }
-            Err(_) => parsed.logged.push(format!(
-                "{number}: line is not valid UTF-8; previous decoded line reused"
-            )),
+            Err(_) => {
+                parsed.logged.push(format!(
+                    "{number}: line is not valid UTF-8; previous decoded line reused"
+                ));
+                last_text
+            }
+        };
+        let bytes_slice = text.as_bytes();
+        let mut start_bytes = 0usize;
+        let mut start_chars = 0usize;
+        while let Some(&b) = bytes_slice.get(start_bytes) {
+            if b < 0x80 {
+                if !file_space_ascii(b) {
+                    break;
+                }
+                start_bytes += 1;
+                start_chars += 1;
+            } else {
+                let c = text[start_bytes..].chars().next().unwrap();
+                if !file_space(c) {
+                    break;
+                }
+                start_bytes += c.len_utf8();
+                start_chars += 1;
+            }
         }
-        let start = characters.iter().take_while(|&&c| file_space(c)).count();
-        if characters.get(start) == Some(&'#') || start == line.len() {
+        if bytes_slice.get(start_bytes) == Some(&b'#') || start_chars == line.len() {
             continue;
         }
-        let key_end = start
-            + characters[start..]
-                .iter()
-                .take_while(|&&c| file_key(c))
-                .count();
-        if key_end == start {
+        let mut key_end_bytes = start_bytes;
+        while let Some(&b) = bytes_slice.get(key_end_bytes) {
+            if !file_key_byte(b) {
+                break;
+            }
+            key_end_bytes += 1;
+        }
+        let key_end_chars = start_chars + (key_end_bytes - start_bytes);
+        if key_end_bytes == start_bytes {
             parsed.logged.push(format!(
                 "{number}: invalid localisation key at column {}; remainder skipped",
-                key_end + 1
+                key_end_chars + 1
             ));
             break;
         }
-        if characters.get(key_end) != Some(&':') {
+        if bytes_slice.get(key_end_bytes) != Some(&b':') {
             parsed.logged.push(format!(
                 "{number}: key is missing its colon at column {}; remainder skipped",
-                key_end + 1
+                key_end_chars + 1
             ));
             break;
         }
-        let key: String = characters[start..key_end].iter().collect();
-        let mut value_start = key_end + 1;
-        while characters
-            .get(value_start)
-            .is_some_and(char::is_ascii_digit)
+        let key_str = &text[start_bytes..key_end_bytes];
+        let mut value_start_bytes = key_end_bytes + 1;
+        while bytes_slice
+            .get(value_start_bytes)
+            .is_some_and(u8::is_ascii_digit)
         {
-            value_start += 1;
+            value_start_bytes += 1;
         }
-        while characters.get(value_start).is_some_and(|&c| file_space(c)) {
-            value_start += 1;
+        while let Some(&b) = bytes_slice.get(value_start_bytes) {
+            if b < 0x80 {
+                if !file_space_ascii(b) {
+                    break;
+                }
+                value_start_bytes += 1;
+            } else {
+                let c = text[value_start_bytes..].chars().next().unwrap();
+                if !file_space(c) {
+                    break;
+                }
+                value_start_bytes += c.len_utf8();
+            }
         }
-        if value_start == characters.len() {
-            headers.push(key.clone());
-            current = Some(key);
+        if value_start_bytes == text.len() {
+            headers.push(key_str.to_owned());
+            keep = key_str.strip_prefix("l_") == Some(language);
+            current = Some(key_str);
             continue;
         }
-        if characters.get(value_start) != Some(&'"') {
+        if bytes_slice.get(value_start_bytes) != Some(&b'"') {
+            let col = start_chars + text[start_bytes..value_start_bytes].chars().count() + 1;
             parsed.logged.push(format!(
-                "{number}: value is missing its opening quote at column {}; remainder skipped",
-                value_start + 1
+                "{number}: value is missing its opening quote at column {col}; remainder skipped",
             ));
             break;
         }
         if current.is_none() {
-            parsed.refused.push(format!("{number}: entry {key} precedes any language header; language context is uninitialized and the remainder is refused"));
+            parsed.refused.push(format!("{number}: entry {key_str} precedes any language header; language context is uninitialized and the remainder is refused"));
             break;
         }
-        let body_start = value_start + 1;
-        let body_end = (body_start..characters.len())
-            .rev()
-            .find(|&at| characters[at] == '"')
-            .unwrap_or(0);
-        let body = if body_end > body_start {
-            &characters[body_start..body_end]
+        let body_start_bytes = value_start_bytes + 1;
+        let body_end_bytes = bytes_slice[body_start_bytes..]
+            .iter()
+            .rposition(|&b| b == b'"')
+            .map_or(body_start_bytes, |rel| body_start_bytes + rel);
+        let body = &text[body_start_bytes..body_end_bytes];
+        if !body.as_bytes().contains(&b'\\') {
+            if keep {
+                let trimmed = match body.as_bytes().iter().position(|&b| b == 0) {
+                    Some(zero) => &body[..zero],
+                    None => body,
+                };
+                let value = if needs_store(trimmed) {
+                    store(trimmed)
+                } else {
+                    trimmed.to_owned()
+                };
+                parsed.entries.push((key_str.to_owned(), value));
+            }
         } else {
-            &[]
-        };
-        let keep = current.as_deref().and_then(|key| key.strip_prefix("l_")) == Some(language);
-        let value = file_value(body, body_start, number, &mut parsed.logged, keep);
-        if keep {
-            parsed.entries.push((key, value));
+            let body_start_chars = start_chars + text[start_bytes..body_start_bytes].chars().count();
+            let value = file_value_str(body, body_start_chars, number, &mut parsed.logged, keep);
+            if keep {
+                parsed.entries.push((key_str.to_owned(), value));
+            }
         }
     }
     parsed
@@ -1156,6 +1242,7 @@ fn load_order(path: impl AsRef<[u8]>, layer: usize) -> (bool, usize, Vec<u8>) {
     (is_replace(path), layer, path.to_vec())
 }
 
+#[cfg(test)]
 fn merge_file(
     localisation: &mut Localisation,
     sources: &mut BTreeMap<String, String>,
@@ -1261,8 +1348,10 @@ fn localisation_files(
     }
     let mut files = Vec::new();
     for (path, layer) in layers.effective_paths()? {
-        let lower = path.to_ascii_lowercase();
-        if !lower.starts_with(b"localisation/") || !lower.ends_with(b".yml") {
+        if path.len() < 17
+            || !path[..13].eq_ignore_ascii_case(b"localisation/")
+            || !path[path.len() - 4..].eq_ignore_ascii_case(b".yml")
+        {
             continue;
         }
         files.push(load_order(path, layer));
@@ -1303,7 +1392,6 @@ fn read_with(
         language: language.to_owned(),
         ..Localisation::default()
     };
-    let mut sources = BTreeMap::new();
     let read = content_reader_layers::parallel::map(&files, |(_, _, path)| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let bytes = layers.read_path(&normalize_path(path)?)?;
@@ -1318,11 +1406,56 @@ fn read_with(
             ))
         })
     });
-    for ((replace, _, path), parsed) in files.iter().zip(read) {
-        let parsed = parsed?;
-        let path = String::from_utf8_lossy(path);
-        merge_file(&mut localisation, &mut sources, *replace, &path, parsed);
+    let parsed_files: Vec<ParsedFile> = read.into_iter().collect::<io::Result<Vec<_>>>()?;
+    let total_entries: usize = parsed_files.iter().map(|parsed| parsed.entries.len()).sum();
+    let mut map: std::collections::HashMap<String, (Option<usize>, String)> =
+        std::collections::HashMap::with_capacity(total_entries);
+    for (file_idx, ((replace, _, path), parsed)) in files.iter().zip(parsed_files).enumerate() {
+        let current = String::from_utf8_lossy(path);
+        for (key, value) in parsed.entries {
+            if *replace {
+                match map.get_mut(&key) {
+                    Some(slot) => slot.1 = value,
+                    None => {
+                        map.insert(key, (None, value));
+                    }
+                }
+                continue;
+            }
+            match map.entry(key) {
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    if let Some(kept_idx) = slot.get().0 {
+                        let kept = String::from_utf8_lossy(&files[kept_idx].2);
+                        localisation
+                            .duplicates
+                            .push(format!("{} {kept} {current}", slot.key()));
+                    } else {
+                        slot.get_mut().0 = Some(file_idx);
+                        slot.get_mut().1 = value;
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert((Some(file_idx), value));
+                }
+            }
+        }
+        if !parsed.logged.is_empty() {
+            localisation
+                .logged
+                .extend(parsed.logged.into_iter().map(|log| format!("{current}:{log}")));
+        }
+        if !parsed.refused.is_empty() {
+            localisation.refused.extend(
+                parsed
+                    .refused
+                    .into_iter()
+                    .map(|refusal| format!("{current}:{refusal}")),
+            );
+        }
     }
+    let mut sorted: Vec<(String, String)> = map.into_iter().map(|(key, (_, value))| (key, value)).collect();
+    sorted.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    localisation.entries = Entries::Sorted(sorted);
     Ok(localisation)
 }
 
@@ -1382,10 +1515,13 @@ pub fn read_cached(
         && context != [0u8; 32]
         && !layers.shows_visual_mods();
     let packed_key = use_packed.then(|| packed_cache_key(&context, build, language));
-    if let Some(key) = packed_key
-        && let Some(hit) = load_packed_localisation(cache_dir, key)
-    {
-        return Ok(hit);
+    if let Some(key) = packed_key {
+        if let Some(hit) = load_packed_localisation(cache_dir, key) {
+            return Ok(hit);
+        }
+        let packed = read(layers, language)?.packed()?;
+        save_packed_localisation(cache_dir, key, &packed);
+        return Ok(packed);
     }
     let path = cache_dir.join(format!("localisation-{language}-{program}.bin"));
     let memo = std::fs::read(&path)
@@ -1407,7 +1543,7 @@ pub fn read_cached(
     let used = used
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if packed_key.is_none() && (used.values().any(Option::is_some) || used.len() != memo.len()) {
+    if used.values().any(Option::is_some) || used.len() != memo.len() {
         let kept: BTreeMap<[u8; 32], ParsedFile> = used
             .into_iter()
             .filter_map(|(digest, parsed)| {
@@ -1415,11 +1551,6 @@ pub fn read_cached(
             })
             .collect();
         let _ = write_memo(&path, build, language, &kept);
-    }
-    if let Some(key) = packed_key {
-        let packed = localisation.packed()?;
-        save_packed_localisation(cache_dir, key, &packed);
-        return Ok(packed);
     }
     Ok(localisation)
 }
@@ -1754,11 +1885,11 @@ mod tests {
 
     #[test]
     fn other_languages_validate_escapes_without_building_values() {
-        let body: Vec<_> = "large value \\q \\n \\T".chars().collect();
+        let body = "large value \\q \\n \\T";
         let mut selected = Vec::new();
         let mut skipped = Vec::new();
-        assert!(!file_value(&body, 5, 8, &mut selected, true).is_empty());
-        assert!(file_value(&body, 5, 8, &mut skipped, false).is_empty());
+        assert!(!file_value_str(body, 5, 8, &mut selected, true).is_empty());
+        assert!(file_value_str(body, 5, 8, &mut skipped, false).is_empty());
         assert_eq!(selected, skipped);
         assert_eq!(skipped.len(), 1);
     }

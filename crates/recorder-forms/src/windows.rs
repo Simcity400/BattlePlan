@@ -561,6 +561,75 @@ pub fn page(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
     Ok(page_fresh(reader, line, generation, form, hour, ask, true)?.page)
 }
 
+pub fn scan_index_filtered(
+    reader: &Reader,
+    line: &Line,
+    generation: &Generation,
+    form: &LogForm,
+    hour: i32,
+    keep_col: usize,
+    keep: impl Fn(&widget_data::model::Cell) -> bool,
+) -> Result<Option<Vec<Occurrence>>, Refusal> {
+    let index = TableId::Form(form.index);
+    let head = line.stretches.first().map_or(hour, |stretch| stretch.first);
+    let (births, standings) = {
+        let mut batch = reader.batch(generation);
+        batch.follow(recording::Follow::Own);
+        let s_births = batch.carried(&at_of(reader, line, hour), form.index);
+        let s_standings = batch.standings(line, index, head..=hour);
+        let mut answers = batch.run(None);
+        (answers.take(s_births)?, answers.take(s_standings)?)
+    };
+    let mut incomplete = match &births.standing {
+        Standing::Complete => false,
+        Standing::Withheld(why) => return Err(refused(WITHHELD, format!("{} was withheld by the recorder: {why}", form.name))),
+        _ => true,
+    };
+    for run in &standings.runs {
+        if light(form.name, &run.stood)?.is_some()
+            || matches!(run.stood, Stood::Held { standing: Standing::Truncated { .. }, .. })
+        {
+            incomplete = true;
+        }
+    }
+    if incomplete {
+        return Ok(None);
+    }
+    let recording::Carried::Log { rows: births } = births.body else { return Err(damaged(form.name, "a log form read back as a table")) };
+    let keep_field = form.fields.get(keep_col).copied().flatten();
+    let mut out = Vec::new();
+    for (stretch, rows) in &births {
+        let stretch_idx = line.stretches.iter().position(|held| held == stretch).ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
+        let mut start = rows.start;
+        while start < rows.end {
+            let end = (start + SCANNED).min(rows.end);
+            let held = {
+                let mut batch = reader.batch(generation);
+                let slot = batch.line_log(&at_of(reader, line, hour), index, stretch_idx, start..end);
+                batch.run(None).take(slot)?
+            };
+            if held.rows.len() as u64 != end - start {
+                return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", stretch.run.0, held.rows.len(), end - start)));
+            }
+            for at in 0..held.rows.len() {
+                let (row, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+                if let Some(field) = keep_field {
+                    let raw = cells.get(usize::from(FIRST_CELL + field)).and_then(bytes).ok_or_else(|| damaged(form.name, "a cell with no bytes"))?;
+                    let cell = cells::cell(raw).map_err(|why| damaged(form.name, format!("{why:?}")))?;
+                    if !keep(&cell) {
+                        continue;
+                    }
+                }
+                if !form.hidden(cells)? {
+                    out.push(form.occurrence(row, cells, hour, false)?);
+                }
+            }
+            start = end;
+        }
+    }
+    Ok(Some(out))
+}
+
 fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask, include_children: bool) -> Result<LogCursor, Refusal> {
     let index = TableId::Form(form.index);
     let births = {

@@ -517,11 +517,10 @@ pub fn read_object_layers(layers: &ResolvedLayers) -> io::Result<Vec<SpriteFile>
 }
 
 fn read_paths(layers: &ResolvedLayers, order: Vec<Vec<u8>>) -> io::Result<Vec<SpriteFile>> {
-    DynamicTokens::read(layers)?;
+    let dynamic = DynamicTokens::read(layers)?;
     let files = content_reader_layers::parallel::map(&order, |bytes| {
         let path = String::from_utf8_lossy(bytes).into_owned();
         let file = layers.product("interface file", 2, bytes, |layers| {
-            let dynamic = DynamicTokens::read(layers)?;
             let mut file = read_sprites_with(&layers.read_path(bytes)?, &dynamic);
             if let Some(refusal) = refusals_of(&file)
                 && layers.supplied_by_visual_mod(bytes)

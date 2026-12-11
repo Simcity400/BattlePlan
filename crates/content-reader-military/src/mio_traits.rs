@@ -858,12 +858,27 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Catalog> {
     let names = layers.key_names()?;
     let mut result = Catalog::default();
     let mut seen = BTreeSet::new();
-    for path in script_files::paths(
+    let paths = script_files::paths(
         layers,
         "common/military_industrial_organization/organizations/",
         Some(".txt"),
-    )? {
-        match parse(&path.read(layers)?, &names, &mut seen) {
+    )?;
+    let parsed: Vec<io::Result<_>> = content_reader_layers::parallel::map(&paths, |path| {
+        let bytes = path.read(layers)?;
+        let mut local_seen = BTreeSet::new();
+        let res = parse(&bytes, &names, &mut local_seen);
+        Ok((bytes, res, local_seen))
+    });
+    for (path, item) in paths.iter().zip(parsed) {
+        let (bytes, res, local_seen) = item?;
+        let collides = local_seen.iter().any(|tok| seen.contains(tok));
+        let res = if collides {
+            parse(&bytes, &names, &mut seen)
+        } else {
+            seen.extend(local_seen);
+            res
+        };
+        match res {
             Ok((rows, warnings)) => {
                 result
                     .warnings

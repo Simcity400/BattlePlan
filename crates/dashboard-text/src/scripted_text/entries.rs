@@ -487,12 +487,16 @@ impl<'a> ScriptedText<'a> {
                 self.entry(object, name, scopes, active, event_active)
             });
         }
-        if let Some(unknown) = self.content.names.uncertain(name.as_bytes()) {
+        let names = self
+            .content
+            .names()
+            .map_err(|why| format!("{name}: {why}"))?;
+        if let Some(unknown) = names.uncertain(name.as_bytes()) {
             return Err(format!(
                 "{name}: scripted localisation definitions are uncertain: {unknown}"
             ));
         }
-        let Some(entry) = self.content.names.entries.get(name.as_bytes()) else {
+        let Some(entry) = names.get(name.as_bytes()) else {
             if matches!(object, Object::Country(_)) {
                 let folded = name.to_ascii_lowercase();
                 if let Some(getter) = folded.strip_prefix("get")

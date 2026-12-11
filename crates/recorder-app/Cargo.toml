@@ -25,7 +25,7 @@ replay-settings.workspace = true
 app-update.workspace = true
 content-reader-country-names.workspace = true
 replay-data.workspace = true
-recorder = { path = "../recorder" }
+recorder = { path = "../recorder", default-features = false }
 content-reader-image.workspace = true
 app-state.workspace = true
 chrome-controls.workspace = true
@@ -84,6 +84,7 @@ egui-winit = { version = "0.36.2", default-features = false, features = ["access
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
+recorder = { workspace = true, features = ["default", "oracle"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
 recorder-oracle-support = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
@@ -122,6 +123,7 @@ egui-winit = { version = "0.36.2", default-features = false, features = ["access
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
+recorder = { workspace = true, features = ["default", "oracle"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
 recorder-oracle-support = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }

@@ -401,6 +401,10 @@ impl Art {
         self.loader.clone()
     }
 
+    pub fn reading(&self) -> bool {
+        self.reading
+    }
+
     pub fn without_folders(&self) -> bool {
         self.set.as_ref().is_some_and(|set| set.game.is_none() || set.user.is_none())
     }

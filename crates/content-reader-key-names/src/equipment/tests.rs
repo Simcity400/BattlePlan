@@ -1432,3 +1432,50 @@ fn module_slots_and_module_designs_preserve_gfx_and_gui_category() {
     assert_eq!(module.gui_category, b"ship_light_battery");
     assert_eq!(module.gfx, b"dp_secondary_battery_1");
 }
+
+#[test]
+fn redeclared_slot_variable_retry_preserves_later_new_slot_body() {
+    let database = read(&[(
+        "hull.txt",
+        "@p = parent_a
+        equipments = {
+            parent_a = {
+                is_archetype = yes
+                type = screen_ship
+                module_slots = {
+                    gun = { required = no }
+                }
+            }
+            parent_b = {
+                is_archetype = yes
+                type = screen_ship
+                module_slots = {
+                    bomb = { required = no }
+                }
+            }
+            child_a = {
+                archetype = parent_a
+                parent = parent_a
+                module_slots = {
+                    gun = {
+                        @p = parent_b
+                    }
+                }
+            }
+            later_hull = {
+                archetype = parent_a
+                parent = @p
+                module_slots = {
+                    bomb = {
+                        required = yes
+                        gfx = bomb_gfx
+                    }
+                }
+            }
+        }",
+    )]);
+    assert!(database.lost.is_none(), "{:?}", database.lost);
+    let later = named(&database, "later_hull");
+    let bomb = later.module_slot_rules.iter().find(|r| r.gfx == b"bomb_gfx").expect("bomb slot kept");
+    assert!(bomb.required, "bomb slot must remain required after skipping duplicate gun removes @p");
+}

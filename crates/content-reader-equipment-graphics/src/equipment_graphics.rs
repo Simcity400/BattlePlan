@@ -399,9 +399,15 @@ impl Content {
     fn read(layers: &ResolvedLayers, names: &Names) -> io::Result<Self> {
         let mut content = Self::default();
         let key_names = layers.key_names()?;
-        for path in layers.directory_files("gfx/interface/equipmentdesigner/graphic_db", ".txt")? {
-            document(&path.read_uncovered(layers)?, names, &key_names)
-                .and_then(|items| content.read_document(&items, names, &path.text()))
+        let paths = layers.directory_files("gfx/interface/equipmentdesigner/graphic_db", ".txt")?;
+        let parsed: Vec<io::Result<_>> = content_reader_layers::parallel::map(&paths, |path| {
+            let bytes = path.read_uncovered(layers)?;
+            document(&bytes, names, &key_names)
+                .map_err(|error| invalid(format!("{path}: {error}")))
+        });
+        for (path, items) in paths.iter().zip(parsed) {
+            content
+                .read_document(&items?, names, &path.text())
                 .map_err(|error| invalid(format!("{path}: {error}")))?;
         }
         Ok(content)

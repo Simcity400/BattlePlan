@@ -10,7 +10,7 @@ license.workspace = true
 doctest = false
 
 [features]
-recording = ["replay/recording"]
+recording = []
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
@@ -23,7 +23,7 @@ replay-capture-spool.workspace = true
 replay-frame.workspace = true
 
 [dependencies]
-replay.workspace = true
+replay = { workspace = true, default-features = false, features = ["recorded"] }
 replay-data.workspace = true
 replay-settings.workspace = true
 

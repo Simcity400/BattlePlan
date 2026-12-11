@@ -128,6 +128,47 @@ def summarize_runs(runs: list[tuple[float, dict]]) -> dict:
         })
     first_frame = next((p for p in phases if p["name"] == "first frame drawn"), None)
     widgets_ready = next((p for p in phases if p["name"] == "every visible widget at the hour"), None)
+    pictured = [
+        report.get("steps", {}).get("pictured")
+        for _, report in runs
+    ]
+    startups = [
+        report.get("steps", {}).get("startup")
+        for _, report in runs
+    ]
+    all_first_frame_present = all(
+        any(
+            s.get("name") == "first frame drawn" and s.get("msFromProcessStart") is not None
+            for s in report["timeline"].get("stamps", ())
+        )
+        for _, report in runs
+    )
+    all_widgets_ready_present = all(
+        any(
+            s.get("name") == "every visible widget at the hour" and s.get("msFromProcessStart") is not None
+            for s in report["timeline"].get("stamps", ())
+        )
+        for _, report in runs
+    )
+    all_pictured_valid = bool(runs) and all(
+        isinstance(p, dict)
+        and p.get("done") is True
+        and p.get("failed") is None
+        and isinstance(p.get("visible"), int)
+        and p["visible"] > 0
+        and p.get("pending") == 0
+        and p.get("frames") == 1
+        and isinstance(p.get("page"), str)
+        and bool(p["page"])
+        and isinstance(s, dict)
+        and s.get("frames") == 1
+        for p, s in zip(pictured, startups)
+    )
+    pic_frames = [p["frames"] for p in pictured if isinstance(p, dict) and p.get("frames") is not None]
+    pic_pending = [p["pending"] for p in pictured if isinstance(p, dict) and p.get("pending") is not None]
+    pic_visible = [p["visible"] for p in pictured if isinstance(p, dict) and p.get("visible") is not None]
+    pic_pages = sorted({p["page"] for p in pictured if isinstance(p, dict) and isinstance(p.get("page"), str)})
+    startup_frames = [s["frames"] for s in startups if isinstance(s, dict) and s.get("frames") is not None]
     return {
         "count": len(runs),
         "adapter": adapter,
@@ -137,6 +178,14 @@ def summarize_runs(runs: list[tuple[float, dict]]) -> dict:
         "firstFrameWorstMs": first_frame["atWorstMs"] if first_frame else None,
         "widgetsReadyMedianMs": widgets_ready["atMedianMs"] if widgets_ready else None,
         "widgetsReadyWorstMs": widgets_ready["atWorstMs"] if widgets_ready else None,
+        "allFirstFramePresent": all_first_frame_present,
+        "allWidgetsReadyPresent": all_widgets_ready_present,
+        "allPicturedValid": all_pictured_valid,
+        "picturedFramesWorst": max(pic_frames) if len(pic_frames) == len(runs) and pic_frames else None,
+        "startupFramesWorst": max(startup_frames) if len(startup_frames) == len(runs) and startup_frames else None,
+        "picturedPendingWorst": max(pic_pending) if len(pic_pending) == len(runs) and pic_pending else None,
+        "picturedVisibleMedian": round(statistics.median(pic_visible), 1) if pic_visible else None,
+        "picturedPages": pic_pages,
         "phases": phases,
     }
 
@@ -194,8 +243,8 @@ def run_benchmark(exe: Path, work_dir: Path, recording_path: Path | None,
         {"startup-report": {"name": "library"}},
     ]), encoding="utf-8")
 
-    scenarios: list[tuple[str, Path, Path, Path, bool]] = [
-        ("empty_library", empty_data, empty_lib, s_lib_time, False),
+    scenarios: list[tuple[str, Path, Path, Path, bool, str | None]] = [
+        ("empty_library", empty_data, empty_lib, s_lib_time, False, None),
     ]
 
     if recording_path is not None:
@@ -206,7 +255,7 @@ def run_benchmark(exe: Path, work_dir: Path, recording_path: Path | None,
 
         lib_data = work_dir / "recording_lib_data"
         lib_data.mkdir()
-        scenarios.append(("library_with_recording", lib_data, rec_lib, s_lib_time, False))
+        scenarios.append(("library_with_recording", lib_data, rec_lib, s_lib_time, False, None))
 
         relaunch_data = work_dir / "relaunch_data"
         relaunch_data.mkdir()
@@ -220,15 +269,86 @@ def run_benchmark(exe: Path, work_dir: Path, recording_path: Path | None,
 
         s_relaunch_time = work_dir / "script_relaunch_time.json"
         s_relaunch_time.write_text(json.dumps([
-            {"frames": {"count": 1, "dt": 0.0}},
-            {"until-pictured": {"name": "relaunch", "seconds": 30}},
-            {"startup-report": {"name": "relaunch"}},
+            {"until-pictured": {"name": "pictured", "seconds": 30}},
+            {"startup-report": {"name": "startup"}},
         ]), encoding="utf-8")
-        scenarios.append(("relaunch_analytics", relaunch_data, rec_lib, s_relaunch_time, True))
+        scenarios.append(("relaunch_analytics", relaunch_data, rec_lib, s_relaunch_time, True, "overview"))
+
+        all_widgets_data = work_dir / "all_widgets_data"
+        shutil.copytree(relaunch_data, all_widgets_data)
+        save_pages_script = work_dir / "save_pages.json"
+        save_pages_script.write_text(json.dumps([
+            {"app": {"Pages": {"Show": "politics"}}},
+            {"frames": {"count": 1, "dt": 0.0}},
+            {"app": {"Pages": {"Show": "overview"}}},
+            {"frames": {"count": 1, "dt": 0.0}},
+            "settle",
+            {"startup-report": {"name": "save"}},
+            {"app": {"Leave": "Close"}},
+        ]), encoding="utf-8")
+        run_once(exe, all_widgets_data, rec_lib, save_pages_script, work_dir)
+        pages_path = all_widgets_data / "BattlePlan" / "pages.json"
+        if not pages_path.is_file():
+            raise RuntimeError(f"Expected {pages_path} after seeding pages for relaunch_all_widgets")
+        doc = json.loads(pages_path.read_text(encoding="utf-8"))
+        pages = doc.get("document", {}).get("pages", [])
+        all_placements = []
+        seen_views = set()
+        next_id = 1
+        col = 0
+        for page in pages:
+            for pl in page.get("layouts", [{}])[0].get("placements", []):
+                vk = (pl["view"]["kind"], pl["view"]["view"])
+                if vk in seen_views or vk[0] == "map":
+                    continue
+                seen_views.add(vk)
+                cloned = dict(pl)
+                cloned["id"] = next_id
+                cloned["cell"] = {"x": (col % 4) * 3, "y": (col // 4) * 4, "w": 3, "h": 4}
+                all_placements.append(cloned)
+                next_id += 1
+                col += 1
+        if not pages or len(all_placements) < 150:
+            raise RuntimeError(
+                f"Expected full all-widgets page (>=150 distinct non-map widgets), got {len(all_placements)} from {len(pages)} pages"
+            )
+        template = dict(pages[0])
+        layout = dict(template["layouts"][0])
+        layout["placements"] = all_placements
+        template["id"] = "all-widgets"
+        template["label"] = "All Widgets"
+        template["layouts"] = [layout]
+        pages.append(template)
+        doc["document"]["shown"] = "all-widgets"
+        pages_path.write_text(json.dumps(doc), encoding="utf-8")
+        scenarios.append(("relaunch_all_widgets", all_widgets_data, rec_lib, s_relaunch_time, True, "all-widgets"))
+
+    def check_summary(summary: dict, is_analytics: bool, expected_page: str | None) -> bool:
+        first_med = summary["firstFrameMedianMs"]
+        ok = (
+            summary["count"] > 0
+            and summary["allFirstFramePresent"]
+            and first_med is not None
+            and first_med <= budget_ms
+        )
+        if is_analytics:
+            widgets_med = summary["widgetsReadyMedianMs"]
+            ok = (
+                ok
+                and summary["allWidgetsReadyPresent"]
+                and summary["allPicturedValid"]
+                and widgets_med is not None
+                and widgets_med <= budget_ms
+                and summary["picturedFramesWorst"] == 1
+                and summary["startupFramesWorst"] == 1
+                and summary["picturedPendingWorst"] == 0
+                and (expected_page is None or summary["picturedPages"] == [expected_page])
+            )
+        return ok
 
     results = {}
     passed = True
-    for name, data_dir, lib_dir, script, is_analytics in scenarios:
+    for name, data_dir, lib_dir, script, is_analytics, expected_page in scenarios:
         cold_samples = []
         for _ in range(cold_runs):
             clear_startup_caches(data_dir)
@@ -243,14 +363,32 @@ def run_benchmark(exe: Path, work_dir: Path, recording_path: Path | None,
             print(format_table(f"{name} [truly cold]", cold_summary), flush=True)
         print(format_table(f"{name} [normal relaunch]", relaunch_summary), flush=True)
 
-        first_med = relaunch_summary["firstFrameMedianMs"]
-        ok = first_med is not None and first_med <= budget_ms
-        print(
-            f"{'PASS' if ok else 'FAIL'} {name} normal relaunch: "
-            f"first frame med {first_med:.1f} ms (worst {relaunch_summary['firstFrameWorstMs']:.1f} ms), "
-            f"budget <= {budget_ms:g} ms",
-            flush=True,
-        )
+        cold_ok = check_summary(cold_summary, is_analytics, expected_page) if cold_summary is not None else True
+        relaunch_ok = check_summary(relaunch_summary, is_analytics, expected_page)
+        ok = cold_ok and relaunch_ok
+        for label, summary, sub_ok in (
+            ([("truly cold", cold_summary, cold_ok)] if cold_summary is not None else [])
+            + [("normal relaunch", relaunch_summary, relaunch_ok)]
+        ):
+            first_med = summary["firstFrameMedianMs"]
+            widgets_med = summary["widgetsReadyMedianMs"]
+            extra = ""
+            if is_analytics and widgets_med is not None:
+                extra = (
+                    f", widgets ready med {widgets_med:.1f} ms "
+                    f"(worst {summary['widgetsReadyWorstMs']:.1f} ms), "
+                    f"frames={summary['picturedFramesWorst']}/{summary['startupFramesWorst']}, "
+                    f"pending={summary['picturedPendingWorst']}, pages={summary['picturedPages']}"
+                )
+            first_str = f"{first_med:.1f} ms" if first_med is not None else "missing"
+            worst_val = summary["firstFrameWorstMs"]
+            worst_str = f"{worst_val:.1f} ms" if worst_val is not None else "missing"
+            print(
+                f"{'PASS' if sub_ok else 'FAIL'} {name} {label}: "
+                f"first frame med {first_str} (worst {worst_str})"
+                f"{extra}, budget <= {budget_ms:g} ms",
+                flush=True,
+            )
         passed &= ok
         results[name] = {
             "cold": cold_summary,

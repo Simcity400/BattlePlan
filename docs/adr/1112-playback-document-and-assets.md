@@ -21,7 +21,7 @@ Fallback belongs to the exact recording source, recording revision and visual-mo
 
 A new refusal with mods starts a probe without them. The probe measures as many settled frames as the modded view reached, counting only frames that drew the requested hour without errors or queued decoding. If the recording alone shows every failure, the mods return and those failures are treated as intrinsic to the recording. Otherwise the unmodded view stays after the exposure and keeps watching; a later observation of every failure still restores the mods. All reports from one frame reduce together, so the same failure observed on one map wins over another map finishing the probe that frame. Reports from an older content build, another recording or another revision have no effect.
 
-[Visual fallback](../../crates/viewer-playback/src/visual_fallback.rs)
+[Visual fallback](../../crates/viewer-playback-support/src/visual_fallback.rs)
 
 ## Local settings are presentation preferences
 Local settings govern interface scale, rendering, map options and audio. Unreadable client display operands warn and use a neutral scale of 1.0. Half resolution affects the HDR scene while output and interface stay full-size. The power-of-two texture setting affects texture decode and its global defines. Initial asset discovery uses the client's settings viewport; each map then reads windows at its own viewport from the same asset set. Window, dump and picker start from the same map options. Missing optional assets and unloaded sections are named limitations in window and dump.
@@ -36,12 +36,12 @@ A seek to an exact hour distinguishes a recorded gap from a read error or a miss
 
 Background native reads use below-normal-priority workers, leaving capacity for rendering, the driver and the game. The regular playback source may apply deltas in place once it no longer owns a previous frame; other owners of displayed data keep immutable frames.
 
-[Playback](../../crates/viewer-playback/src/playback.rs) · [Native map source](../../crates/viewer-playback/src/map_source.rs)
+[Playback](../../crates/viewer-playback/src/playback.rs) · [Native map source](../../crates/viewer-playback-support/src/map_source.rs)
 
 ## Map icon resources load before windows
 Map icon resources load before native GUI windows are placed, and the initial set does not depend on a view's viewport. `WindowCache` places each window at its own viewport. Shared GUI registries let later font and color overrides affect both GUI and map text. Static icon pages have stable indices; the localisation pass adds GUI resources after all other static pages, drawing both registries' extra labels and keycaps from one harvest. Flags and portraits decode on first draw from retained content layers. A refused sprite, font or window resource names why.
 
-[Map icon assets](../../crates/viewer-playback/src/map_icons.rs)
+[Map icon assets](../../crates/viewer-playback-support/src/map_icons.rs)
 
 ## Window and dump draw one scene
 Window frames and headless dumps draw the same scene and negotiate the same adapter features. A dump checks adapter support before loading the document, uses complete placed models and the hour's own rows, and writes an RGBA PNG from the rendered texture. The unverified-content banner follows the resulting picture. Demilitarized zones are a named dump option because their flag is absent from the recording. The headless path warms pipeline caches before measuring steady-state work, and measures command encoding separately from the drain to GPU completion because it has no swap chain. Allocation retries leave the requested clocks unchanged. Settling may advance effects before capture; profiling and model-history diagnostics run after the PNG because some effects cannot be rewound. Parity diagnostics may inspect ungraded output before PNG quantization.

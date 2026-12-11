@@ -272,6 +272,21 @@ impl OnReader {
         timeline::Span::new(first, last)
     }
 
+    pub fn scan_log_index_filtered(
+        &self,
+        registration: Registration,
+        instance: &Instance,
+        hour: i32,
+        keep_col: usize,
+        keep: impl Fn(&widget_data::model::Cell) -> bool,
+    ) -> Result<Option<Vec<dataset::log::Occurrence>>, Refusal> {
+        let Route::Form(decl) = back::route(registration) else {
+            return Err(refused(NOT_LIVE, format!("{} has no stored log form", registration.name())));
+        };
+        let form = recorder_forms::windows::log_form(&self.reader, decl, registration, instance, &self.facts).map_err(refusal)?;
+        self.scoped(|| recorder_forms::windows::scan_index_filtered(&self.reader, &self.line, &Generation::new(0), &form, hour, keep_col, keep).map_err(refusal))
+    }
+
     fn before(&self, hour: i32) -> Option<At> {
         self.line.stretches.iter().find(|stretch| stretch.first <= hour && hour <= stretch.last).filter(|stretch| stretch.first < hour).map(|_| self.at(hour - 1))
     }
@@ -366,7 +381,8 @@ impl OnReader {
                 None => {}
             }
         }
-        if forms.iter().any(|&(_, decl, registration)| back::needs_countries(decl, registration)) {
+        let need_countries = forms.iter().any(|&(_, decl, registration)| back::needs_countries(decl, registration));
+        if need_countries {
             positions.push(None);
             rows.push((countries, &countries_instance));
         }
@@ -388,20 +404,64 @@ impl OnReader {
                 }
             }
         }
-        let planned = (!distinct.is_empty()).then(|| {
+        let split_countries = if need_countries && distinct.len() > 1 {
+            distinct.iter().position(|(_, inst)| **inst == countries_instance)
+        } else {
+            None
+        };
+        let (countries_plan, other_plan) = if let Some(c_idx) = split_countries {
             let kept = self.take_kept(&distinct);
-            let asked_rows = distinct.iter().zip(kept).map(|((registration, instance), kept)| Asked { registration: *registration, instance: (*instance).clone(), kept }).collect();
-            Rows::plan(&mut pre, &mut batch, asked_rows, &self.facts, run, before.as_ref(), &reading)
-        });
-        let hours_read = planned.as_ref().map_or(1, |plan| plan.hours().max(1));
+            let mut c_asked = Vec::with_capacity(1);
+            let mut o_asked = Vec::with_capacity(distinct.len() - 1);
+            for (idx, ((registration, instance), kept)) in distinct.iter().zip(kept).enumerate() {
+                let item = Asked { registration: *registration, instance: (*instance).clone(), kept };
+                if idx == c_idx {
+                    c_asked.push(item);
+                } else {
+                    o_asked.push(item);
+                }
+            }
+            (
+                Some(Rows::plan(&mut pre, &mut batch, c_asked, &self.facts, run, before.as_ref(), &reading)),
+                Some(Rows::plan(&mut pre, &mut batch, o_asked, &self.facts, run, before.as_ref(), &reading)),
+            )
+        } else {
+            let planned = (!distinct.is_empty()).then(|| {
+                let kept = self.take_kept(&distinct);
+                let asked_rows = distinct.iter().zip(kept).map(|((registration, instance), kept)| Asked { registration: *registration, instance: (*instance).clone(), kept }).collect();
+                Rows::plan(&mut pre, &mut batch, asked_rows, &self.facts, run, before.as_ref(), &reading)
+            });
+            (None, planned)
+        };
+        let hours_read = countries_plan.as_ref().map_or(1, |p| p.hours().max(1)).max(other_plan.as_ref().map_or(1, |p| p.hours().max(1)));
         let mut work = Work::default();
-        let planned = planned.map(|mut plan| {
+        let any_seeds = countries_plan.as_ref().is_some_and(Rows::has_seeds) || other_plan.as_ref().is_some_and(Rows::has_seeds);
+        let mut seeds_answers = if any_seeds {
+            work.batches += 1;
+            Some(pre.run(deadline))
+        } else {
+            None
+        };
+        let countries_plan = countries_plan.map(|mut plan| {
             if !plan.has_seeds() {
                 return Ok(plan);
             }
-            let mut seeds = pre.run(deadline);
-            work.batches += 1;
-            match guarded(|| plan.seed(&mut seeds, &self.reader, &self.facts, &mut work)) {
+            let seeds = seeds_answers.as_mut().expect("seeded above");
+            match guarded(|| plan.seed(seeds, &self.reader, &self.facts, &mut work)) {
+                Ok(Ok(())) => Ok(plan),
+                Ok(Err(refusal)) => {
+                    self.put_kept(plan.kept());
+                    Err(refusal)
+                }
+                Err(said) => Err(before_stopped(hour, &said)),
+            }
+        });
+        let other_plan = other_plan.map(|mut plan| {
+            if !plan.has_seeds() {
+                return Ok(plan);
+            }
+            let seeds = seeds_answers.as_mut().expect("seeded above");
+            match guarded(|| plan.seed(seeds, &self.reader, &self.facts, &mut work)) {
                 Ok(Ok(())) => Ok(plan),
                 Ok(Err(refusal)) => {
                     self.put_kept(plan.kept());
@@ -414,188 +474,307 @@ impl OnReader {
         self.counting.batches.fetch_add(1, Ordering::Relaxed);
         self.counting.hours_read.fetch_add(hours_read, Ordering::Relaxed);
         let mut answers = batch.run(deadline);
-        let assembled = planned.map(|plan| {
+        let countries_ready = countries_plan.map(|plan| match plan {
+            Ok(plan) => match plan.take(&mut answers) {
+                Ok(ready) => Ok(ready),
+                Err((refused_here, kept)) => {
+                    self.put_kept(kept);
+                    Err(refusal(refused_here))
+                }
+            },
+            Err(err) => Err(refusal(err)),
+        });
+        let other_ready = other_plan.map(|plan| match plan {
+            Ok(plan) => match plan.take(&mut answers) {
+                Ok(ready) => Ok(ready),
+                Err((refused_here, kept)) => {
+                    self.put_kept(kept);
+                    Err(refusal(refused_here))
+                }
+            },
+            Err(err) => Err(refusal(err)),
+        });
+        let mut formed_reads: Option<Vec<(usize, Result<FormedRead, recording::Refusal>)>> = Some(formed.into_iter().map(|(position, f)| (position, f.and_then(|f| f.take(&mut answers)))).collect());
+        drop(answers);
+
+        let mut out: Vec<Result<(Arc<State>, crate::live::Standing), Refusal>> = at.iter().map(|_| Err(refused(UNREADABLE, format!("nothing was assembled at hour {hour}")))).collect();
+        let mut countries_state: Option<Arc<State>> = None;
+        let run_forms = |formed_reads: Vec<(usize, Result<FormedRead, recording::Refusal>)>, countries_state: &mut Option<Arc<State>>| -> Vec<(usize, Result<(Arc<State>, crate::live::Standing), Refusal>)> {
+            let mut form_out: Vec<(usize, Result<(Arc<State>, crate::live::Standing), Refusal>)> = Vec::new();
+            type PendingForm = (Vec<usize>, Instance, FormedRead, Option<(Arc<State>, FormCache, i32)>, Option<Arc<State>>);
+            let mut to_assemble: Vec<PendingForm> = Vec::new();
+            {
+                let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(now) = countries_state.take() {
+                    let reuse = kept.countries.as_ref().filter(|(rev, r, prev)| *rev == reading.revision && *r == run && back::countries_same_identities(prev, &now)).map(|(_, _, prev)| Arc::clone(prev));
+                    let held = match reuse {
+                        Some(prev) => prev,
+                        None => {
+                            kept.countries = Some((reading.revision, run, Arc::clone(&now)));
+                            now
+                        }
+                    };
+                    *countries_state = Some(held);
+                }
+                kept.formed.retain(|entry| entry.revision == reading.revision);
+                kept.tick += 1;
+                let tick = kept.tick;
+                for (position, read) in formed_reads {
+                    let instance = &asks[at[position]].instance;
+                    match read {
+                        Err(err) => form_out.push((position, Err(refusal(err)))),
+                        Ok(read) => {
+                            if let Some((positions, ..)) = to_assemble.iter_mut().find(|(_, queued, ..)| queued == instance) {
+                                positions.push(position);
+                                continue;
+                            }
+                            let standing = read.standing();
+                            let mut prev_for_inc: Option<(Arc<State>, FormCache, i32)> = None;
+                            let mut prev_state_for_dedup: Option<Arc<State>> = None;
+                            let matched = kept.formed.iter_mut().find(|entry| {
+                                entry.instance == *instance
+                                    && entry.run == run
+                                    && entry.standing == standing
+                                    && (!read.uses_identities() || !self.facts.identities.changes_in(entry.hour.min(hour), entry.hour.max(hour)))
+                                    && (!read.needs_countries()
+                                        || match (&entry.countries, countries_state.as_ref()) {
+                                            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                                            (None, None) => true,
+                                            _ => false,
+                                        })
+                            });
+                            if let Some(entry) = matched {
+                                if read.unchanged_since(entry.hour) {
+                                    entry.hour = hour;
+                                    entry.tick = tick;
+                                    form_out.push((position, Ok((Arc::clone(&entry.state), entry.standing.clone()))));
+                                    continue;
+                                }
+                                prev_state_for_dedup = Some(Arc::clone(&entry.state));
+                                if read.attrs_unchanged_since(entry.hour)
+                                    && let Some(cache) = entry.cache.take()
+                                {
+                                    prev_for_inc = Some((Arc::clone(&entry.state), cache, entry.hour));
+                                }
+                            }
+                            to_assemble.push((vec![position], instance.clone(), read, prev_for_inc, prev_state_for_dedup));
+                        }
+                    }
+                }
+            }
+            if !to_assemble.is_empty() {
+                let tables = self.tables;
+                let countries_ref = countries_state.as_deref();
+                let results = self.reader.spread(to_assemble, |(positions, instance, read, prev, prev_dedup)| {
+                    let needs = read.needs_countries();
+                    let res = tables
+                        .run(|| {
+                            guarded(|| match prev {
+                                Some((prev_state, prev_cache, prev_hour)) => read.assemble_incremental(&prev_state, prev_cache, prev_hour, &self.reader, run, countries_ref, &self.facts).map_err(refusal),
+                                None => read.assemble_with_cache(&self.reader, run, countries_ref, &self.facts).map_err(refusal),
+                            })
+                        })
+                        .unwrap_or_else(|said| Err(stopped(&instance, hour, &said)))
+                        .map(|(state, cache, standing)| {
+                            let state = match prev_dedup {
+                                Some(prev) if prev.as_ref() == state.as_ref() => prev,
+                                _ => state,
+                            };
+                            (state, cache, standing)
+                        });
+                    (positions, instance, needs, res)
+                });
+                let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+                kept.tick += 1;
+                let tick = kept.tick;
+                for (positions, instance, needs, res) in results {
+                    let res = match res {
+                        Ok((state, cache, standing)) => {
+                            let cached_countries = needs.then(|| countries_state.clone()).flatten();
+                            let held_cache = (cache.bytes() <= FORMED_CACHE_BYTES).then_some(cache);
+                            let bytes = state_bytes(&state);
+                            if let Some(entry) = kept.formed.iter_mut().find(|entry| entry.instance == instance) {
+                                entry.revision = reading.revision;
+                                entry.run = run;
+                                entry.hour = hour;
+                                entry.state = Arc::clone(&state);
+                                entry.standing = standing.clone();
+                                entry.countries = cached_countries;
+                                entry.cache = held_cache;
+                                entry.tick = tick;
+                                entry.bytes = bytes;
+                            } else {
+                                kept.formed.push(KeptForm {
+                                    instance,
+                                    revision: reading.revision,
+                                    run,
+                                    hour,
+                                    state: Arc::clone(&state),
+                                    standing: standing.clone(),
+                                    countries: cached_countries,
+                                    cache: held_cache,
+                                    tick,
+                                    bytes,
+                                });
+                            }
+                            Ok((state, standing))
+                        }
+                        Err(err) => Err(err),
+                    };
+                    for &position in &positions {
+                        form_out.push((position, res.clone()));
+                    }
+                }
+                let mut total_bytes: usize = kept.formed.iter().map(|e| e.bytes).sum();
+                while kept.formed.len() > FORMED_KEPT || (kept.formed.len() > 1 && total_bytes > FORMED_BYTES) {
+                    let Some(oldest) = kept.formed.iter().enumerate().filter(|(_, e)| e.tick != tick).min_by_key(|(_, e)| e.tick).map(|(idx, _)| idx) else { break };
+                    total_bytes = total_bytes.saturating_sub(kept.formed.swap_remove(oldest).bytes);
+                }
+                let mut cache_bytes: usize = kept.formed.iter().filter_map(|e| e.cache.as_ref().map(FormCache::bytes)).sum();
+                while cache_bytes > FORMED_CACHE_BYTES {
+                    let Some(oldest) = kept.formed.iter().enumerate().filter(|(_, e)| e.cache.is_some() && e.tick != tick).min_by_key(|(_, e)| e.tick).map(|(idx, _)| idx) else { break };
+                    if let Some(dropped) = kept.formed[oldest].cache.take() {
+                        cache_bytes = cache_bytes.saturating_sub(dropped.bytes());
+                    }
+                }
+            }
+            form_out
+        };
+
+        let other_indices: Vec<usize> = match split_countries {
+            Some(c_idx) => (0..rows.len()).filter(|&i| asked_at[i] != c_idx).collect(),
+            None => (0..rows.len()).collect(),
+        };
+        let other_local: Vec<usize> = match split_countries {
+            Some(c_idx) => other_indices.iter().map(|&i| { let d = asked_at[i]; if d > c_idx { d - 1 } else { d } }).collect(),
+            None => asked_at.clone(),
+        };
+        let run_other = |ready: Result<recorder_forms::back::ReadyRows<'_>, Refusal>, local_work: &mut Work| {
             guarded(|| {
-                let followed = match plan.map_err(refusal)?.assemble(&mut answers, &self.reader, asked, deadline, &self.facts, &mut work) {
+                let followed = match ready?.run(&self.reader, asked, deadline, &self.facts, local_work) {
                     Ok(followed) => followed,
                     Err((refused_here, kept)) => {
                         self.put_kept(kept);
                         return Err(refusal(refused_here));
                     }
                 };
-                let assembled: Vec<Assembled> = asked_at.iter().map(|&at| followed[at].assembled()).collect();
+                let assembled: Vec<Assembled> = other_local.iter().map(|&at| followed[at].assembled()).collect();
                 self.put_kept(followed);
                 Ok(assembled)
             })
-        });
+        };
+
+        let overlap_forms = formed_reads.as_ref().is_some_and(|r| !r.is_empty()) && (other_ready.is_some() || countries_ready.is_some()) && (!need_countries || split_countries.is_some());
+        let (countries_assembled, other_assembled, other_work, form_results) = if overlap_forms {
+            let reads_for_forms = formed_reads.take().unwrap_or_default();
+            let (indep_forms, dep_forms): (Vec<_>, Vec<_>) = reads_for_forms
+                .into_iter()
+                .partition(|(_, read)| !read.as_ref().is_ok_and(FormedRead::needs_countries));
+            let tables = self.tables;
+            std::thread::scope(|scope| {
+                let t_other = other_ready.map(|ready| {
+                    scope.spawn(|| {
+                        let mut local_work = Work::default();
+                        let res = tables.run(|| run_other(ready, &mut local_work));
+                        (res, local_work)
+                    })
+                });
+                let t_indep = (!indep_forms.is_empty()).then(|| {
+                    scope.spawn(|| {
+                        let mut no_countries = None;
+                        tables.run(|| run_forms(indep_forms, &mut no_countries))
+                    })
+                });
+                let c_res = countries_ready.map(|ready| {
+                    guarded(|| {
+                        let followed = match ready?.run(&self.reader, asked, deadline, &self.facts, &mut work) {
+                            Ok(followed) => followed,
+                            Err((refused_here, kept)) => {
+                                self.put_kept(kept);
+                                return Err(refusal(refused_here));
+                            }
+                        };
+                        let assembled = followed.into_iter().next().map(|f| {
+                            let a = f.assembled();
+                            self.put_kept(vec![f]);
+                            a
+                        });
+                        Ok(assembled)
+                    })
+                });
+                let c_answer = match c_res {
+                    Some(Ok(Ok(Some(made)))) => Some(shown(made, &countries_instance, hour)),
+                    Some(Ok(Err(whole))) => Some(Err(whole)),
+                    Some(Err(said)) => Some(Err(stopped(&countries_instance, hour, &said))),
+                    _ => None,
+                };
+                if let Some(Ok((state, _))) = &c_answer {
+                    countries_state = Some(Arc::clone(state));
+                }
+                let mut form_out = if dep_forms.is_empty() {
+                    Vec::new()
+                } else {
+                    run_forms(dep_forms, &mut countries_state)
+                };
+                if let Some(handle) = t_indep {
+                    form_out.extend(handle.join().unwrap_or_default());
+                }
+                let (o_res, o_work) = match t_other {
+                    Some(handle) => {
+                        let (res, local_work) = handle.join().unwrap_or_else(|_| (Err("row assembly panicked".into()), Work::default()));
+                        (Some(res), local_work)
+                    }
+                    None => (None, Work::default()),
+                };
+                (c_answer, o_res, o_work, Some(form_out))
+            })
+        } else {
+            let o_res = other_ready.map(|ready| run_other(ready, &mut work));
+            (None, o_res, Work::default(), None)
+        };
+        work += other_work;
         self.counting.batches.fetch_add(work.batches, Ordering::Relaxed);
         self.counting.hours_fed.fetch_add(work.hours_fed, Ordering::Relaxed);
         *self.counting.work.lock().unwrap_or_else(PoisonError::into_inner) += work;
-        let mut out: Vec<Result<(Arc<State>, crate::live::Standing), Refusal>> = at.iter().map(|_| Err(refused(UNREADABLE, format!("nothing was assembled at hour {hour}")))).collect();
-        let mut countries_state: Option<Arc<State>> = None;
         let mut place = |position: Option<usize>, answer: Result<(Arc<State>, crate::live::Standing), Refusal>| match position {
             Some(position) => out[position] = answer,
             None => countries_state = answer.ok().map(|(state, _)| state),
         };
-        match assembled {
+        if let Some(c_idx) = split_countries
+            && let Some(c_answer) = countries_assembled
+        {
+            for (&at_distinct, &position) in asked_at.iter().zip(&positions) {
+                if at_distinct == c_idx {
+                    place(position, c_answer.clone());
+                }
+            }
+        }
+        match other_assembled {
             Some(Ok(Ok(assembled))) => {
-                for ((made, (_, instance)), &position) in assembled.into_iter().zip(&rows).zip(&positions) {
-                    place(position, shown(made, instance, hour));
+                for (made, &i) in assembled.into_iter().zip(&other_indices) {
+                    place(positions[i], shown(made, rows[i].1, hour));
                 }
             }
-            Some(Ok(Err(whole))) if rows.len() == 1 || matches!(whole, Refusal::Cancelled | Refusal::Late) => {
-                for &position in &positions {
-                    place(position, Err(whole.clone()));
+            Some(Ok(Err(whole))) if other_indices.len() == 1 || matches!(whole, Refusal::Cancelled | Refusal::Late) => {
+                for &i in &other_indices {
+                    place(positions[i], Err(whole.clone()));
                 }
             }
-            Some(Err(said)) if rows.len() == 1 => {
-                for (&position, (_, instance)) in positions.iter().zip(&rows) {
-                    place(position, Err(stopped(instance, hour, &said)));
+            Some(Err(said)) if other_indices.len() == 1 => {
+                for &i in &other_indices {
+                    place(positions[i], Err(stopped(rows[i].1, hour, &said)));
                 }
             }
             Some(_) => {
-                for (&row, &position) in rows.iter().zip(&positions) {
-                    place(position, self.alone(row, hour, run, before.as_ref(), &reading, asked, deadline));
+                for &i in &other_indices {
+                    place(positions[i], self.alone(rows[i], hour, run, before.as_ref(), &reading, asked, deadline));
                 }
             }
             None => {}
         }
-        type PendingForm = (Vec<usize>, Instance, FormedRead, Option<(Arc<State>, FormCache, i32)>, Option<Arc<State>>);
-        let mut to_assemble: Vec<PendingForm> = Vec::new();
-        {
-            let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(now) = countries_state.take() {
-                let reuse = kept.countries.as_ref().filter(|(rev, r, prev)| *rev == reading.revision && *r == run && back::countries_same_identities(prev, &now)).map(|(_, _, prev)| Arc::clone(prev));
-                let held = match reuse {
-                    Some(prev) => prev,
-                    None => {
-                        kept.countries = Some((reading.revision, run, Arc::clone(&now)));
-                        now
-                    }
-                };
-                countries_state = Some(held);
-            }
-            kept.formed.retain(|entry| entry.revision == reading.revision);
-            kept.tick += 1;
-            let tick = kept.tick;
-            for (position, formed) in formed {
-                let instance = &asks[at[position]].instance;
-                match formed.and_then(|formed| formed.take(&mut answers)) {
-                    Err(err) => out[position] = Err(refusal(err)),
-                    Ok(read) => {
-                        if let Some((positions, ..)) = to_assemble.iter_mut().find(|(_, queued, ..)| queued == instance) {
-                            positions.push(position);
-                            continue;
-                        }
-                        let standing = read.standing();
-                        let mut prev_for_inc: Option<(Arc<State>, FormCache, i32)> = None;
-                        let mut prev_state_for_dedup: Option<Arc<State>> = None;
-                        let matched = kept.formed.iter_mut().find(|entry| {
-                            entry.instance == *instance
-                                && entry.run == run
-                                && entry.standing == standing
-                                && (!read.uses_identities() || !self.facts.identities.changes_in(entry.hour.min(hour), entry.hour.max(hour)))
-                                && (!read.needs_countries()
-                                    || match (&entry.countries, &countries_state) {
-                                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                                        (None, None) => true,
-                                        _ => false,
-                                    })
-                        });
-                        if let Some(entry) = matched {
-                            if read.unchanged_since(entry.hour) {
-                                entry.hour = hour;
-                                entry.tick = tick;
-                                out[position] = Ok((Arc::clone(&entry.state), entry.standing.clone()));
-                                continue;
-                            }
-                            prev_state_for_dedup = Some(Arc::clone(&entry.state));
-                            if read.attrs_unchanged_since(entry.hour)
-                                && let Some(cache) = entry.cache.take()
-                            {
-                                prev_for_inc = Some((Arc::clone(&entry.state), cache, entry.hour));
-                            }
-                        }
-                        to_assemble.push((vec![position], instance.clone(), read, prev_for_inc, prev_state_for_dedup));
-                    }
-                }
-            }
-        }
-        if !to_assemble.is_empty() {
-            let tables = self.tables;
-            let countries_ref = countries_state.as_deref();
-            let results = self.reader.spread(to_assemble, |(positions, instance, read, prev, prev_dedup)| {
-                let needs = read.needs_countries();
-                let res = tables
-                    .run(|| {
-                        guarded(|| match prev {
-                            Some((prev_state, prev_cache, prev_hour)) => read.assemble_incremental(&prev_state, prev_cache, prev_hour, &self.reader, run, countries_ref, &self.facts).map_err(refusal),
-                            None => read.assemble_with_cache(&self.reader, run, countries_ref, &self.facts).map_err(refusal),
-                        })
-                    })
-                    .unwrap_or_else(|said| Err(stopped(&instance, hour, &said)))
-                    .map(|(state, cache, standing)| {
-                        let state = match prev_dedup {
-                            Some(prev) if prev.as_ref() == state.as_ref() => prev,
-                            _ => state,
-                        };
-                        (state, cache, standing)
-                    });
-                (positions, instance, needs, res)
-            });
-            let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-            kept.tick += 1;
-            let tick = kept.tick;
-            for (positions, instance, needs, res) in results {
-                let res = match res {
-                    Ok((state, cache, standing)) => {
-                        let cached_countries = needs.then(|| countries_state.clone()).flatten();
-                        let held_cache = (cache.bytes() <= FORMED_CACHE_BYTES).then_some(cache);
-                        let bytes = state_bytes(&state);
-                        if let Some(entry) = kept.formed.iter_mut().find(|entry| entry.instance == instance) {
-                            entry.revision = reading.revision;
-                            entry.run = run;
-                            entry.hour = hour;
-                            entry.state = Arc::clone(&state);
-                            entry.standing = standing.clone();
-                            entry.countries = cached_countries;
-                            entry.cache = held_cache;
-                            entry.tick = tick;
-                            entry.bytes = bytes;
-                        } else {
-                            kept.formed.push(KeptForm {
-                                instance,
-                                revision: reading.revision,
-                                run,
-                                hour,
-                                state: Arc::clone(&state),
-                                standing: standing.clone(),
-                                countries: cached_countries,
-                                cache: held_cache,
-                                tick,
-                                bytes,
-                            });
-                        }
-                        Ok((state, standing))
-                    }
-                    Err(err) => Err(err),
-                };
-                for &position in &positions {
-                    out[position] = res.clone();
-                }
-            }
-            let mut total_bytes: usize = kept.formed.iter().map(|e| e.bytes).sum();
-            while kept.formed.len() > FORMED_KEPT || (kept.formed.len() > 1 && total_bytes > FORMED_BYTES) {
-                let Some(oldest) = kept.formed.iter().enumerate().filter(|(_, e)| e.tick != tick).min_by_key(|(_, e)| e.tick).map(|(idx, _)| idx) else { break };
-                total_bytes = total_bytes.saturating_sub(kept.formed.swap_remove(oldest).bytes);
-            }
-            let mut cache_bytes: usize = kept.formed.iter().filter_map(|e| e.cache.as_ref().map(FormCache::bytes)).sum();
-            while cache_bytes > FORMED_CACHE_BYTES {
-                let Some(oldest) = kept.formed.iter().enumerate().filter(|(_, e)| e.cache.is_some() && e.tick != tick).min_by_key(|(_, e)| e.tick).map(|(idx, _)| idx) else { break };
-                if let Some(dropped) = kept.formed[oldest].cache.take() {
-                    cache_bytes = cache_bytes.saturating_sub(dropped.bytes());
-                }
-            }
+        let form_results = form_results.unwrap_or_else(|| run_forms(formed_reads.take().unwrap_or_default(), &mut countries_state));
+        for (position, res) in form_results {
+            out[position] = res;
         }
         for &(position, dataset) in &walked {
             let instance = &asks[at[position]].instance;

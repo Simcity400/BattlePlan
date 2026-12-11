@@ -3,7 +3,10 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use replay_identity::Identity;
@@ -25,7 +28,8 @@ const VERSION: u16 = 1;
 const ART_POLICY: u32 = 1;
 const CHUNK_BYTES: usize = 2 << 20;
 const LEVEL: i32 = 19;
-const KEPT_CHUNKS: usize = 1;
+pub(crate) const KEPT_CHUNKS: usize = 1;
+pub(crate) const LOADING_KEPT_CHUNKS: usize = 16;
 const MAX_MANIFEST: usize = 1 << 30;
 
 static FACTS_ZSTD: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("fact-pack");
@@ -183,7 +187,9 @@ pub struct Pack {
     chunks: Vec<Chunk>,
     source: Arc<dyn PackSource>,
     kept: Mutex<Vec<(usize, Arc<Vec<u8>>)>>,
-    keeps: usize,
+    chunk_locks: Vec<Mutex<()>>,
+    keeps: AtomicUsize,
+    loading_holders: AtomicUsize,
     tables: std::sync::OnceLock<Result<engine_executable::executable_tables::Tables, String>>,
 }
 
@@ -437,10 +443,12 @@ impl Pack {
             bytes: length,
             art_policy,
             files,
+            chunk_locks: (0..chunks.len()).map(|_| Mutex::new(())).collect(),
             chunks,
             source,
             kept: Mutex::new(Vec::new()),
-            keeps: KEPT_CHUNKS,
+            keeps: AtomicUsize::new(KEPT_CHUNKS),
+            loading_holders: AtomicUsize::new(0),
             tables: Default::default(),
         })
     }
@@ -482,9 +490,11 @@ impl Pack {
             art_policy: ART_POLICY,
             files: Vec::new(),
             chunks: Vec::new(),
+            chunk_locks: Vec::new(),
             source: Arc::new(Vec::new()),
             kept: Mutex::new(Vec::new()),
-            keeps: KEPT_CHUNKS,
+            keeps: AtomicUsize::new(KEPT_CHUNKS),
+            loading_holders: AtomicUsize::new(0),
             tables: Default::default(),
         }
     }
@@ -512,9 +522,35 @@ impl Pack {
         None
     }
 
-    pub fn keeping(mut self, chunks: usize) -> Self {
-        self.keeps = chunks;
+    pub fn keeping(self, chunks: usize) -> Self {
+        self.set_keeps(chunks);
         self
+    }
+
+    pub fn set_keeps(&self, chunks: usize) {
+        let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+        self.keeps.store(chunks, Ordering::Release);
+        while kept.len() > chunks {
+            kept.remove(0);
+        }
+    }
+
+    pub(crate) fn acquire_loading(&self) {
+        let kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+        if self.loading_holders.fetch_add(1, Ordering::AcqRel) == 0 {
+            self.keeps.store(LOADING_KEPT_CHUNKS, Ordering::Release);
+        }
+        drop(kept);
+    }
+
+    pub(crate) fn release_loading(&self) {
+        let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+        if self.loading_holders.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.keeps.store(KEPT_CHUNKS, Ordering::Release);
+            while kept.len() > KEPT_CHUNKS {
+                kept.remove(0);
+            }
+        }
     }
 
     pub fn clear_kept(&self) {
@@ -614,7 +650,24 @@ impl Pack {
     }
 
     fn decompressed(&self, index: usize, chunk: Chunk, keep: bool) -> io::Result<Arc<Vec<u8>>> {
-        {
+        let keeps = self.keeps.load(Ordering::Acquire);
+        if keep && keeps > 0 {
+            let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(at) = kept.iter().position(|(kept, _)| *kept == index) {
+                let entry = kept.remove(at);
+                let raw = Arc::clone(&entry.1);
+                kept.push(entry);
+                return Ok(raw);
+            }
+        }
+        let _chunk_guard = if keep && keeps > 0 {
+            self.chunk_locks
+                .get(index)
+                .map(|lock| lock.lock().unwrap_or_else(|error| error.into_inner()))
+        } else {
+            None
+        };
+        if keep && keeps > 0 {
             let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
             if let Some(at) = kept.iter().position(|(kept, _)| *kept == index) {
                 let entry = kept.remove(at);
@@ -630,12 +683,16 @@ impl Pack {
             return Err(invalid("a fact pack chunk is damaged"));
         }
         let raw = Arc::new(raw);
-        if !keep || self.keeps == 0 {
+        if !keep {
             return Ok(raw);
         }
         let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+        let keeps = self.keeps.load(Ordering::Acquire);
+        if keeps == 0 {
+            return Ok(raw);
+        }
         if !kept.iter().any(|(kept, _)| *kept == index) {
-            while kept.len() >= self.keeps {
+            while kept.len() >= keeps {
                 kept.remove(0);
             }
             kept.push((index, Arc::clone(&raw)));
@@ -1288,10 +1345,12 @@ mod tests {
             bytes: bytes.len() as u64,
             art_policy: ART_POLICY,
             files: vec![FileEntry { digest: digest.unwrap_or(own), offset: from, length: to - from }],
+            chunk_locks: (0..chunks.len()).map(|_| Mutex::new(())).collect(),
             chunks,
             source: Arc::new(bytes),
             kept: Mutex::new(Vec::new()),
-            keeps: KEPT_CHUNKS,
+            keeps: AtomicUsize::new(KEPT_CHUNKS),
+            loading_holders: AtomicUsize::new(0),
             tables: Default::default(),
         }
     }
@@ -1299,7 +1358,7 @@ mod tests {
     #[test]
     fn a_fact_read_in_pieces_is_the_fact_read_whole_and_keeps_no_chunk() {
         let raws: [&[u8]; 3] = [b"0123456789", b"abcdefghij", b"KLMNOPQRST"];
-        let read = pack(&raws, 4, 26, None);
+        let read = pack(&raws, 4, 26, None).keeping(1);
         let mut pieces = Vec::new();
         read.read_pieces(0, &mut |piece| {
             pieces.push(piece.to_vec());

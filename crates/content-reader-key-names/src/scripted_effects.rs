@@ -83,9 +83,13 @@ pub fn read(
 }
 
 pub fn names(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
+    let paths =
+        content_reader_layers::script_files::paths(layers, "common/scripted_effects/", Some(".txt"))?;
+    let per_file: Vec<io::Result<BTreeSet<Vec<u8>>>> =
+        content_reader_layers::parallel::map(&paths, |path| Ok(file_names(&path.read(layers)?)));
     let mut names = BTreeSet::new();
-    for path in content_reader_layers::script_files::paths(layers, "common/scripted_effects/", Some(".txt"))? {
-        names.extend(file_names(&path.read(layers)?));
+    for found in per_file {
+        names.extend(found?);
     }
     Ok(names)
 }

@@ -187,6 +187,7 @@ fn same_groups(held: &BTreeMap<Role, crate::groups::Held>, now: &BTreeMap<Role, 
 
 struct Inputs {
     follows: Vec<Follows>,
+    choosing: Vec<bool>,
     player: Option<String>,
     countries: Option<Arc<[crate::header::Country]>>,
     editing: bool,
@@ -214,6 +215,7 @@ pub struct Shown<'a> {
     pub groups: &'a BTreeMap<Role, crate::groups::Held>,
     pub group_hours: Vec<Option<i32>>,
     pub compared: Vec<Track>,
+    pub choosing: Vec<bool>,
 }
 
 pub struct Asks {
@@ -642,6 +644,7 @@ impl Dashboard {
             && same_groups(&inputs.groups, shown.groups)
             && inputs.group_hours == shown.group_hours
             && inputs.compared == shown.compared
+            && inputs.choosing == shown.choosing
             && inputs.follows.len() == shown.placements.len()
             && inputs.follows.iter().zip(shown.placements).all(|(held, placement)| held.is(&followed(placement)))
             && self.same_lane_counts(shown.placements, &inputs.lanes)
@@ -671,6 +674,7 @@ impl Dashboard {
     pub fn remember<'a>(&mut self, shown: &Shown<'_>, followed: impl Fn(&Placement) -> app_state::country::Followed<'a>) {
         self.inputs = Some(Inputs {
             follows: shown.placements.iter().map(|placement| Follows::of(&followed(placement))).collect(),
+            choosing: shown.choosing.clone(),
             player: shown.player.map(str::to_owned),
             countries: shown.countries.map(Arc::clone),
             editing: shown.editing,
@@ -812,12 +816,26 @@ impl Dashboard {
     fn reveal(&mut self) {
         let area = self.area;
         let offset = self.offset;
+        let mut main_updates: Vec<(usize, bool)> = Vec::new();
+        let mut part_updates: Vec<Vec<(usize, bool)>> = vec![Vec::new(); self.parts.len()];
         for widget in &mut self.widgets {
             let rect = Rect::new(widget.rect.x0, widget.rect.y0 - offset, widget.rect.x1, widget.rect.y1 - offset);
             widget.hidden = widget.excluded || (!is_preview(widget.placement) && !rect.intersects(&area));
-            if let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &widget.drawn) {
-                page.show(index, !widget.hidden);
+            match widget.drawn {
+                Drawn::Engine(index) => main_updates.push((index, !widget.hidden)),
+                Drawn::Part(part, index) => {
+                    if let Some(updates) = part_updates.get_mut(part) {
+                        updates.push((index, !widget.hidden));
+                    }
+                }
+                Drawn::Alone(_) => {}
             }
+        }
+        if let Some(page) = self.page.as_mut() {
+            page.show_batch(main_updates);
+        }
+        for (part, updates) in self.parts.iter_mut().zip(part_updates) {
+            part.page.show_batch(updates);
         }
     }
 
@@ -1104,6 +1122,13 @@ impl Dashboard {
 
     pub fn shown_hour(&self, at: usize) -> Option<dashboard_engine::Shown> {
         self.hosted(at)?.shown()
+    }
+
+    pub fn hour_offset(&self, at: usize) -> i32 {
+        match self.widgets.get(at).map(|widget| &widget.drawn) {
+            Some(Drawn::Part(part, _)) => self.parts.get(*part).and_then(|part| part.track.offset).unwrap_or(0),
+            _ => 0,
+        }
     }
 
     pub fn drawn(&self, at: usize) -> Vec<widget_core::fact::Drawn> {
