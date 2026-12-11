@@ -623,14 +623,19 @@ fn since(model: &TimeChartModel) -> Option<String> {
     let parts: Vec<&RowKey> = model.keys().filter(|k| !matches!(model.role(k), Role::Tail | Role::Ceiling | Role::Part)).collect();
     let whole = |k: &RowKey| valued(model.answer(k, model.hour()), Scale::Linear).is_some_and(|(_, v)| v != 0.0);
     let [held] = parts.iter().copied().filter(|k| whole(k)).collect::<Vec<_>>()[..] else { return None };
+    let covered = model.covered();
     let mut from = 0u64;
-    for k in parts.iter().filter(|k| **k != held) {
-        let trace = model.trace(k)?;
-        trace.runs(0, model.covered(), |_, end, r| {
-            if r.and_then(widget_core::model::series::Reading::drawn).is_some_and(|v| v != 0.0) {
-                from = from.max(end);
-            }
-        });
+    for trace in parts.iter().filter(|k| **k != held).filter_map(|k| model.trace(k)) {
+        let quiet = |a: u64| {
+            let s = trace.scaled(Scale::Linear).range(a, covered, 0);
+            !s.has_value() || (s.drawn_min() == 0.0 && s.drawn_max() == 0.0)
+        };
+        let (mut lo, mut hi) = (0u64, covered);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if quiet(mid) { hi = mid } else { lo = mid + 1 }
+        }
+        from = from.max(lo);
     }
     (from > 0 && from < model.covered()).then(|| widget_core::date::clock(model.hour_of(from)).map(|d| format!("{} {SINCE} {}", name_of(model.name(held)).drawn, widget_core::date::format_date(d))))?
 }

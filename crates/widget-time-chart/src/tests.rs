@@ -3747,9 +3747,13 @@ fn a_chart_of_paired_lines_says_what_its_dash_means_even_when_its_legend_folds_a
     let m = b.build().unwrap().into_model();
     for (w, h) in [(560.0, 300.0), (1180.0, 640.0)] {
         let d = draw(&kit, &m, None, &ChartState::default(), w, h);
-        let (_, entries, _) = d.layout.legend.as_ref().expect("a chart of paired lines shows its key");
+        let (rect, entries, _) = d.layout.legend.as_ref().expect("a chart of paired lines shows its key");
         let said: Vec<(&str, Option<(f32, f32)>)> = entries.iter().filter(|e| e.id.is_none()).map(|e| (e.label.as_str(), e.dash)).collect();
         assert_eq!(said, [("Raids Made", None), ("Raids Suffered", Some((st.paired_dash, st.paired_gap)))], "at {w}x{h}: {entries:?}");
+        let places = widget_core::paint::legend_places(entries, *rect, None, d.layout.placed, &kit.cx());
+        for (e, r) in entries.iter().zip(&places).filter(|(e, _)| e.id.is_none()) {
+            assert!(r.y1 <= rect.y1 + 0.5 && r.x1 <= rect.x1 + 0.5 && r.height() > 0.0, "at {w}x{h}: the key {} is drawn inside the legend {rect:?}, not on a row it cuts: {r:?}", e.label);
+        }
     }
 }
 
@@ -3791,6 +3795,13 @@ fn a_share_names_every_state_it_drew_in_view_and_says_since_when_one_state_has_h
     let scope = crate::layout::foot(&m, &ChartState::default()).scope.map(|s| s.text).unwrap_or_default();
     let since = widget_core::date::format_date(widget_core::date::clock(calm).unwrap());
     assert!(scope.ends_with(&format!("In Supply Since {since}")), "the foot says since when the whole has been in one state: {scope}");
+    let mut b = TimeChartBuilder::share(H1936, end, "Supply health", Format::Integer);
+    b.step().unit("Divisions");
+    b.line("strained", who("Strained", 1)).readings((0..2_000).map(|d| (H1936 + d * 24, known(if d < 400 { 3 + i64::from(d % 2) } else { 0 }))));
+    b.line("in", who("In Supply", 2)).readings((0..2_000).map(|d| (H1936 + d * 24, known(if d < 400 { 6 + i64::from(d % 3) } else { 10 }))));
+    let long = b.build().unwrap().into_model();
+    let scope = crate::layout::foot(&long, &ChartState::default()).scope.map(|s| s.text).unwrap_or_default();
+    assert!(scope.contains("In Supply Since"), "a long history whose early hours are folded into its prefix still says since when: {scope}");
     let mut b = TimeChartBuilder::share(H1936, end, "Supply health", Format::Integer);
     b.step().unit("Divisions");
     b.line("strained", who("Strained", 1)).readings([(H1936, known(3)), (end, known(1))]);
