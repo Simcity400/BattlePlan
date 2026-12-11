@@ -3173,11 +3173,15 @@ fn shown_truly(m: &TableModel, s: &TableState, l: &TableLayout) -> Result<(), St
     {
         return Err(format!("the followed row {:?} is not kept under top {n}", o.lines[f].id));
     }
+    let laid = l.top.unwrap_or(n);
+    if laid < n || (laid > n && l.extent > l.viewport + 0.5) {
+        return Err(format!("top {n} is laid as top {laid}, which a page may only grow to the rows it holds whole: {} in {}", l.extent, l.viewport));
+    }
     for pane in &l.panes {
         let roots = l.nav.iter().filter(|&&(p, x)| p == pane.index && o.lines[x].is_row() && o.lines[x].level == 1 && !m.rows.info(o.lines[x].row as usize).total).count();
         let extra = usize::from(followed.is_some_and(|f| pane.lines.contains(&f)));
-        if roots > n as usize + extra {
-            return Err(format!("pane {} keeps {roots} rows under top {n}", pane.index));
+        if roots > laid as usize + extra {
+            return Err(format!("pane {} keeps {roots} rows under top {laid}", pane.index));
         }
     }
     Ok(())
@@ -3361,6 +3365,13 @@ fn a_free_wheel_on_a_log_lands_exactly_where_it_was_sent() {
     };
     let changes = vec![(KStep::Flip, vec![]), (KStep::Repane(0), vec![KPoke::Wheel(0.0, 3.325_694_8)])];
     kept_case(spec, &changes, false, (280.0, 120.0), 0).unwrap();
+}
+
+#[test]
+fn a_top_one_table_grown_in_a_wide_frame_keeps_only_the_rows_it_lays_whole() {
+    let spec = KSpec { rows: vec![], hour: 1000, gaps: vec![], sorted: None, grouped: false, ranks: 0, top: Some(1), shape: 0, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't'] };
+    let changes = vec![(KStep::Reverse, vec![]), (KStep::Grow, vec![])];
+    kept_case(spec, &changes, false, (849.62366, 366.13016), 1).unwrap();
 }
 
 #[test]
