@@ -178,23 +178,25 @@ class Pool(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             state = Path(folder)
             group = bt.pool_name(state, bt.SNAPSHOT)
-            (state / "lane.vm").write_text("second")
+            (state / "lane.vm").write_text("first")
+            (state / "large.vm").write_text("second")
             listing = (None, [{"sandboxes": [dict(id=key, name=group, state=value, type="large") for key, value in [
                 ("first", "ready"), ("second", "ready"), ("third", "stopped"),
             ]]}])
             with mock.patch.object(bt, "boat", side_effect=[listing, (None, [])]):
                 vm, lock = bt.select_vm(state, "lane", "large", set())
                 with lock:
-                    self.assertEqual(vm, "first")
-            with bt.hold_lock(state / "first.lock"), mock.patch.object(bt, "boat", return_value=listing) as command, \
+                    self.assertEqual(vm, "second")
+            with bt.hold_lock(state / "second.lock"), mock.patch.object(bt, "boat", return_value=listing) as command, \
                     mock.patch.object(bt.time, "sleep", side_effect=[None, StopIteration]):
                 with self.assertRaises(StopIteration):
-                    bt.select_vm(state, "lane", "large", set())
+                    bt.select_vm(state, "other lane", "large", set())
                 self.assertEqual({call.args[0] for call in command.call_args_list}, {"list"})
             with mock.patch.object(bt, "boat", side_effect=[listing, (None, [])]):
-                vm, lock = bt.select_vm(state, "lane", "large", {"first"})
+                vm, lock = bt.select_vm(state, "lane", "large", {"second"})
                 with lock:
-                    self.assertEqual(vm, "second")
+                    self.assertEqual(vm, "first")
+            self.assertEqual((state / "large.vm").read_text(), "first")
 
 
 class Room(unittest.TestCase):
