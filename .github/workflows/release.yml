@@ -165,7 +165,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CHANNEL: ${{ inputs.channel || 'nightly' }}
           COMMIT: ${{ needs.resolve.outputs.commit }}
-          VERSION: ${{ inputs.channel == 'stable' && needs.resolve.outputs.version || '' }}
+          VERSION: ${{ inputs.channel != 'preview' && needs.resolve.outputs.version || '' }}
           DRAFT: ${{ inputs.draft && '--draft' || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}

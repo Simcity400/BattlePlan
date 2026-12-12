@@ -34,7 +34,8 @@ as the workspace version, over SSH with the release deploy key the checkout carr
 commit on main after the nightly feed's whose CI is green, and is due when there is one, unless
 PAUSE_NIGHTLY is true, another nightly release run is going or main's last whole-workspace CI run
 failed or is going; a scheduled one is also due at most once a UTC day, by the date its feed was
-published, and not for a stable release's version bump alone. A stable
+published, and not for a stable release's version bump alone. When no new nightly is due, a run
+can finish publishing the current nightly's feeds from its original candidate. A stable
 takes the commit the nightly feed offers unless `--sha` names one. A preview, a draft with no feed,
 takes main's head or `--sha`. `resolve --prepare` builds a stable candidate ahead, so its release
 only promotes. `publish --draft` is the dry run: everything goes to a new draft
@@ -109,6 +110,7 @@ BUMP_AUTHOR = "github-actions[bot]"
 BUMP_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 BUMP = re.compile(r"Release: v\S+ is the workspace version")
 SIGNED = re.compile(r"Signed installer SHA-256: ([0-9a-f]{64})\.")
+CANDIDATE_RUN = re.compile(r" Candidate run (\d+)\.\s*\Z")
 SETTLED = ("success", "skipped", "neutral")
 RELEASE_VERSION = re.compile(r"\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?")
 
@@ -750,10 +752,17 @@ def produced(repo, artifact):
     return f"{state['path']} on {state['event']} does not build release candidates"
 
 
-def find_candidate(repo, name):
+def find_candidate(repo, name, published=None):
     """The id of the newest run of this repository's main that built and kept the artifact `name`,
-    or None and why there is none."""
+    or None and why there is none. A published release names its original run; older releases
+    can only have used a candidate built before publication."""
     found = json.loads(run(["gh", "api", f"repos/{repo}/actions/artifacts?name={name}&per_page=100"]).stdout)["artifacts"]
+    if published:
+        hint = CANDIDATE_RUN.search(published.get("body") or "")
+        if hint:
+            found = [item for item in found if item["workflow_run"]["id"] == int(hint[1])]
+        if published.get("published_at"):
+            found = [item for item in found if item["created_at"] <= published["published_at"]]
     if not found:
         return None, f"no candidate {name} was built"
     reasons = []
@@ -846,6 +855,26 @@ def nightly_going(repo):
     return min(others, default=None)
 
 
+def partial_nightly(repo, feed):
+    """The release whose Windows feed moved before a later feed upload failed. An older
+    Windows-only release has no Linux packages to offer."""
+    index = pr.load_index()
+    version = feed["version"]
+    for name in feed_names(index):
+        if name == WINDOWS_FEED:
+            continue
+        other = read_feed(repo, "nightly", name)
+        if other and (other["commit"], other["version"]) == (feed["commit"], version):
+            continue
+        published = release_by_tag(repo, f"v{version}")
+        if not published or newest_release(repo, "nightly") != version:
+            return None
+        assets = {asset["name"] for asset in published["assets"]}
+        if all(pr.asset_name(index, platform, version) in assets for platform in index["channels"]["nightly"]):
+            return published
+    return None
+
+
 def resolve(args):
     """Whether a release of the channel is due, from which commit, and which artifact holds its
     candidate. A stable candidate can be prepared ahead (`--prepare`), so its release only promotes."""
@@ -869,32 +898,39 @@ def resolve(args):
             return outputs(found, args.github_output) or 0
         if not args.draft and (going := nightly_going(repo)):
             return not_yet(f"nightly release run {going} is going")
-        feed = read_feed(repo, "nightly")
-        if args.scheduled and feed and published_today(feed_uploaded(repo, "nightly"), datetime.datetime.now(datetime.UTC)):
-            say(f"Today's nightly, {feed['version']}, is out; the next is due tomorrow (UTC).")
-            return outputs(found, args.github_output) or 0
         if not args.draft and (why := whole_run_state(repo)):
             return not_yet(why)
-        since = feed["commit"] if feed and not args.draft else None
-        if args.sha:
-            commit = on_main(args.sha, "nightly")
-            if since and run(["git", "merge-base", "--is-ancestor", commit, since], check=False).returncode == 0:
+        feed = None if args.draft else read_feed(repo, "nightly")
+        since = feed["commit"] if feed else None
+        today = args.scheduled and feed and published_today(feed_uploaded(repo, "nightly"), datetime.datetime.now(datetime.UTC))
+        requested = on_main(args.sha, "nightly") if args.sha else None
+        green = None if requested or today else newest_green(repo, since)
+        bump = args.scheduled and since and green and only_bumps(since, green)
+        selected = requested or (None if bump else green)
+        partial = partial_nightly(repo, feed) if since and selected in (None, since) else None
+        if today and not partial:
+            return not_yet(f"today's nightly, {feed['version']}, is out; the next is due tomorrow (UTC)")
+        if requested or partial:
+            commit = requested or on_main(since, "nightly")
+            if since and not partial and run(["git", "merge-base", "--is-ancestor", commit, since], check=False).returncode == 0:
                 say(f"{commit[:12]} is already in the nightly of {since[:12]}.")
                 return outputs(found, args.github_output) or 0
             if why := ci_state(repo, commit):
                 return not_yet(f"{commit[:12]}'s CI is not green: {why}")
         else:
-            green = newest_green(repo, since)
             if green is None:
                 return not_yet("no commit on main" + (f" since the nightly of {since[:12]}" if since else "")
                                + " has green CI and main's workflows")
             commit = on_main(green, "nightly")
-            if args.scheduled and since and only_bumps(since, commit):
-                say(f"No release yet: from the nightly of {since[:12]} to {commit[:12]}, main's newest green commit, "
-                    "only a stable release's version bump landed.")
-                return outputs(found, args.github_output) or 0
+            if bump:
+                return not_yet(f"from the nightly of {since[:12]} to {commit[:12]}, main's newest green commit, "
+                               "only a stable release's version bump landed")
         name = artifact_name("nightly", commit)
-        built, _ = find_candidate(repo, name)
+        built, why = find_candidate(repo, name, partial)
+        if partial:
+            if not built:
+                raise Refused(f"The feeds for {feed['version']} are incomplete and its original candidate is unavailable: {why}.")
+            found["version"] = feed["version"]
         found.update(due="true", commit=commit, artifact=name, candidate_run=str(built or ""),
                      build="false" if built else "true", publish="true")
     elif args.channel == "stable":
@@ -989,10 +1025,8 @@ def release_order(repo, channel, version, commit, tag, draft, names=(WINDOWS_FEE
             raise Refused(f"The feed offers {version}, but its tag {tag} no longer names {commit[:12]}.")
         raise Refused(f"The tag {tag} already names {tagged[:12]}, not {commit[:12]}.")
     existing = release_by_tag(repo, tag) if tagged else None
-    if any(offered.values()):
-        if existing is None:
-            raise Refused(f"The {channel} feed offers {version}, but {repo} has no release {tag}.")
-        return feeds, existing, offered
+    if any(offered.values()) and existing is None:
+        raise Refused(f"The {channel} feed offers {version}, but {repo} has no release {tag}.")
     newest = newest_release(repo, channel)
     if not (existing and newest == version):
         refuse_older(version, newest, f"the newest {channel} release")
@@ -1149,9 +1183,10 @@ def publish(args):
                 feeds[WINDOWS_FEED]["commit"] if feeds.get(WINDOWS_FEED) else "")
             notes = release_notes(repo, version, previous, since, commit, date)
             (dist / "notes.json").write_text(json.dumps(notes, indent=2) + "\n", encoding="utf-8", newline="\n")
+            source = f" Candidate run {chosen['run']}." if chosen.get("run") else ""
             (work / "body.md").write_text(
                 render_notes(notes) + verification_text(version, public_key, packages)
-                + f"\nBuilt from commit {commit}. Signed installer SHA-256: {sha256(packages[WINDOWS])}.\n",
+                + f"\nBuilt from commit {commit}. Signed installer SHA-256: {sha256(packages[WINDOWS])}.{source}\n",
                 encoding="utf-8", newline="\n")
         history = {name: feed_history(notes, feeds.get(name) or feeds.get(WINDOWS_FEED)) for name in names}
         urls = {platform: f"https://github.com/{repo}/releases/download/{tag}/{path.name}" for platform, path in packages.items()}

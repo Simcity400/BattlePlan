@@ -146,6 +146,8 @@ class ReleaseOrder(unittest.TestCase):
                          ({"latest.json": None, "latest-linux.json": None}, published, {"latest.json": False, "latest-linux.json": False}))
         with self.assertRaisesRegex(release.Refused, "1.4.3 is not newer than 1.4.4"):
             self.order("b" * 40, published, newest="1.4.4")
+        with self.assertRaisesRegex(release.Refused, "1.4.3 is not newer than 1.4.4"):
+            self.order("b" * 40, published, newest="1.4.4", feed={"commit": "b" * 40, "version": "1.4.3"})
         with self.assertRaisesRegex(release.Refused, "1.4.3 is not newer than 1.4.3"):
             self.order(None, None, newest="1.4.3")
 
@@ -233,6 +235,8 @@ class MainCi(unittest.TestCase):
             self.assertIn("has expired", release.find_candidate("owner/repo", "candidate-nightly-b")[1])
         with mock.patch.object(release, "run", answers(json.dumps({"artifacts": []}))):
             self.assertIn("no candidate", release.find_candidate("owner/repo", "candidate-nightly-b")[1])
+        with mock.patch.multiple(release, run=answers(listing), produced=mock.Mock(return_value=None)):
+            self.assertEqual(release.find_candidate("owner/repo", "candidate-nightly-b", {"published_at": "2026-11-20"}), (7, None))
 
     def test_only_mains_candidate_workflow_or_the_release_build_job_produces_a_candidate(self):
         def artifact(branch="main", head=1):
@@ -285,6 +289,13 @@ class Resolve(unittest.TestCase):
         green.assert_called_once_with("owner/repo", "a" * 40)
         kept = self.resolve(find_candidate=mock.Mock(return_value=(9, None)))
         self.assertEqual((kept["due"], kept["candidate_run"], kept["build"], kept["publish"]), ("true", "9", "false", "true"))
+        previous = {"commit": "a" * 40, "version": "1.4.3-nightly.20261121.900"}
+        windows_only = mock.Mock(side_effect=lambda repo, channel, name="latest.json": previous if name == "latest.json" else None)
+        index = package_release.load_index()
+        assets = [{"name": package_release.asset_name(index, platform, previous["version"])} for platform in index["channels"]["nightly"]]
+        after_expiry = self.resolve(read_feed=windows_only, release_by_tag=mock.Mock(return_value={"assets": assets}),
+                                    newest_release=mock.Mock(return_value=previous["version"]))
+        self.assertEqual(after_expiry["commit"], "b" * 40, "a new nightly can advance both feeds after an older candidate expired")
         self.assertEqual(self.resolve(newest_green=mock.Mock(return_value=None))["due"], "false")
         everything = mock.Mock(return_value="b" * 40)
         self.assertEqual(self.resolve(draft=True, newest_green=everything)["due"], "true")
@@ -636,7 +647,7 @@ class Publishing(package_release_test.Fixture):
         environment = {"TAURI_SIGNING_PRIVATE_KEY": fixture_secret_key(private, self.key_id),
                        "TAURI_SIGNING_PRIVATE_KEY_PASSWORD": "fixture password", "FIXTURE_SIGNER_LOG": str(self.calls),
                        "LEAK_GATE_TERMS": json.dumps(["fixture-private-term"]), "GROQ_API_KEY": "", "GITHUB_STEP_SUMMARY": "",
-                       "RUNNER_TEMP": str(self.root)}
+                       "RUNNER_TEMP": str(self.root), "GITHUB_RUN_ID": "7"}
         for name in release.AZURE:
             environment[name] = ""
         patches = [mock.patch.dict(os.environ, environment),
@@ -659,9 +670,9 @@ class Publishing(package_release_test.Fixture):
     def notes(self, repo, version, previous, since, until, date):
         return {"version": version, "since": previous, "date": date, "changes": 0, "highlights": [], "more": 0, "pulls": []}
 
-    def publish(self):
+    def publish(self, version=""):
         return release.publish(argparse.Namespace(channel="nightly", candidate=self.root / "candidate", commit=package_release_test.COMMIT,
-                                                  version="", draft=False, public_key=None, signer=[sys.executable, str(self.signer)]))
+                                                  version=version, draft=False, public_key=None, signer=[sys.executable, str(self.signer)]))
 
     def signer_calls(self):
         return [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
@@ -747,6 +758,45 @@ class Publishing(package_release_test.Fixture):
                 self.store.events.clear()
                 self.assertEqual(self.publish(), 0)
                 self.assertEqual(self.store.events, [], "both feeds offer it, so nothing moves")
+
+    def test_a_fresh_nightly_finishes_a_partial_release_with_the_original_candidate(self):
+        commit, version = package_release_test.COMMIT, package_release_test.VERSION
+        self.store.fail_once.add("latest-linux.json")
+        with self.assertRaisesRegex(release.Refused, "uploading latest-linux.json was cut off"):
+            self.publish()
+        self.store.events.clear()
+        signed = len(self.signer_calls())
+        today = datetime.datetime.now(datetime.UTC).isoformat()
+        artifacts = [{"expired": False, "created_at": f"2026-12-02T{run:02d}:00:00Z", "workflow_run": {"id": run}}
+                     for run in (7, 9)]
+
+        def resolve(sha=""):
+            args = argparse.Namespace(channel="nightly", sha=sha, version="", scheduled=not sha, draft=False,
+                                      prepare=False, github_output=False)
+            with mock.patch.multiple(release, nightly_going=mock.Mock(return_value=None), feed_uploaded=mock.Mock(return_value=today),
+                                     ci_state=mock.Mock(return_value=None), newest_green=mock.Mock(return_value=None),
+                                     run=answers(json.dumps({"artifacts": artifacts})), produced=mock.Mock(return_value=None),
+                                     outputs=mock.Mock()):
+                release.resolve(args)
+                return release.outputs.call_args.args[0]
+
+        due = resolve()
+        self.assertEqual((due["commit"], due["version"], due["candidate_run"], due["build"], due["publish"]),
+                         (commit, version, "7", "false", "true"))
+        self.assertEqual(resolve(commit), due)
+        stale = self.root / "latest-linux.json"
+        stale.write_text(json.dumps({"version": "0.2.0-nightly.20261201.4", "commit": "b" * 40}))
+        with mock.patch.dict(self.store.releases["nightly"]["assets"], {"latest-linux.json": stale}):
+            self.assertEqual(resolve(), due)
+        with self.assertRaisesRegex(release.Refused, "not the .* that was resolved"):
+            self.publish("0.2.0-nightly.20261203.5")
+        self.assertEqual(self.publish(due["version"]), 0)
+        self.assertEqual(self.store.events, [("upload", "nightly", "latest-linux.json")])
+        self.assertEqual(len(self.signer_calls()), signed + 1, "only the preflight probe signs")
+        for name in FEEDS:
+            feed = self.store.read_feed(self.REPO, "nightly", name)
+            self.assertEqual((feed["commit"], feed["version"]), (commit, version))
+        self.assertEqual(resolve()["due"], "false")
 
     def test_a_published_package_that_changed_is_refused_when_the_release_is_taken_up(self):
         self.store.fail_once.add("latest-linux.json")
