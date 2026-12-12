@@ -1015,7 +1015,9 @@ fn politics_event_choices_holds_the_bakes_property_and_its_pin() {
 
 use replay_journal::synthetic::stores;
 
-fn log_taken_up_after(dataset: &'static StreamDataset, hours: u32, write: fn(&mut Synthetic, u32), stop: Option<usize>) -> Vec<(i32, Vec<u8>)> {
+type LogHour = (i32, Vec<u8>, Vec<(u128, Vec<u8>)>);
+
+fn log_taken_up_after(dataset: &'static StreamDataset, hours: u32, write: fn(&mut Synthetic, u32), stop: Option<usize>) -> Vec<LogHour> {
     let facts = Facts::default();
     let instance = dataset.descriptor.instance(dataset.descriptor.defaults());
     let tables: Vec<(TableId, Vec<usize>, bool)> = dataset
@@ -1060,16 +1062,16 @@ fn log_taken_up_after(dataset: &'static StreamDataset, hours: u32, write: fn(&mu
         held_inputs.statuses(store, &mut before);
         let mut bytes = Vec::new();
         log.take(&mut bytes);
-        took.push((hour, bytes));
+        let mut records = Vec::new();
+        assert!(log.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "{} hands over its state", dataset.descriptor.name);
         recorded += 1;
         if stop == Some(recorded) {
-            let mut records = Vec::new();
-            assert!(log.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "{} hands over its state", dataset.descriptor.name);
             log = (dataset.open)(&instance, &facts);
             log.import(&records).unwrap_or_else(|why| panic!("hour {hour}: {why}"));
             held = Some((held_inputs.listings(), before.clone()));
             inputs = None;
         }
+        took.push((hour, bytes, records));
     });
     took
 }
@@ -1086,6 +1088,9 @@ fn refused_holders(s: &mut Synthetic, ord: u32) {
     if ord >= 3 {
         events.push(edge(3, 3, feed_logs::SELECTED, MNN, KRR, "synth_dec_border"));
         events.push(edge(4, 3, feed_logs::NEWS_EVENT, 0, KRR, "synth_news_comet"));
+    }
+    if ord >= 6 {
+        events.drain(..2);
     }
     snapshot(s, TableId::FeedEvents, &events);
 }

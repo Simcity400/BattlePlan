@@ -42,7 +42,7 @@ pub const STACK: ParamSpec = ParamSpec {
 
 pub static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
     name: "land.losses-month-totals",
-    version: 7,
+    version: 8,
     title: "Army manpower losses of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month the log holds nothing for, for each slot held in it",
@@ -550,6 +550,7 @@ const KEPT_ROWS: u8 = handover::OWN + 1;
 const OPEN_ROWS: u8 = handover::OWN + 2;
 const READ_SINCE: u8 = handover::OWN + 5;
 const UNLOGGED: u8 = handover::OWN + 6;
+const OPEN_IDS: u8 = handover::OWN + 7;
 const MAX_CELL_CACHE: usize = 2_048;
 
 type KeptRow = (Arc<str>, Arc<SharedKey>, Value);
@@ -560,15 +561,19 @@ fn put_kept_row((part_text, key, value): &KeptRow, w: &mut Writer) {
     Cell::Value(value.clone()).encode(w);
 }
 
-fn kept_row_of(r: &mut Reader<'_>) -> Result<KeptRow, CodecError> {
-    let raw_part = r.str()?;
-    let part_text = if raw_part.is_empty() { empty_part() } else { raw_part };
-    let key = match NameKey::take(r)? {
+fn shared_key(key: NameKey) -> Arc<SharedKey> {
+    match key {
         NameKey::Code(QUIET_NAME) => quiet_shared_key(),
         NameKey::Code(WHOLE_MONTH_NAME) => whole_month_shared_key(),
         NameKey::Code(part @ 0..=2) => source_shared_key(u64::from(part)),
         other => SharedKey::new(other),
-    };
+    }
+}
+
+fn kept_row_of(r: &mut Reader<'_>) -> Result<KeptRow, CodecError> {
+    let raw_part = r.str()?;
+    let part_text = if raw_part.is_empty() { empty_part() } else { raw_part };
+    let key = shared_key(NameKey::take(r)?);
     let value = match Cell::decode(r)? {
         Cell::Value(v) => v,
         _ => return Err(CodecError::BadTag(0)),
@@ -586,6 +591,7 @@ pub struct Carried {
     unlogged: Kept<Group, u8>,
     kept_rows: Kept<Id, KeptRow>,
     open_rows: BTreeMap<Id, KeptRow>,
+    told_open_ids: Scalars,
     refused: bool,
     kept_open: bool,
     published: Option<i32>,
@@ -608,6 +614,7 @@ impl Carried {
             unlogged: Kept::new(),
             kept_rows: Kept::new(),
             open_rows: BTreeMap::new(),
+            told_open_ids: Scalars::default(),
             refused: false,
             kept_open: false,
             published: None,
@@ -873,6 +880,47 @@ impl Carried {
         }))
     }
 
+    fn open_ids(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.usize(self.open_rows.len());
+            for &id in self.open_rows.keys() {
+                handover::StateKey::put(id, w);
+            }
+        })
+    }
+
+    fn restore_rows(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let mut open = BTreeSet::new();
+        for (_, bytes) in handover::of(records, OPEN_IDS) {
+            open.extend(handover::read("losses month totals' open IDs", bytes, |r| r.list(<Id as handover::StateKey>::take))?);
+        }
+        let view = self.shown.view();
+        let mut scratch = Vec::new();
+        for (at, id) in self.shown.ids().enumerate() {
+            let entry = view
+                .with_row(at, &mut scratch, |row, cells| {
+                    let part = row.splitn(3, '/').nth(2)?;
+                    let part_text = if part.is_empty() { empty_part() } else { Arc::from(part) };
+                    let key = self.keyed.get_str(row)?;
+                    let Cell::Value(amount) = cells.get(4)? else { return None };
+                    Some((part_text, shared_key(key), amount.clone()))
+                })
+                .ok_or_else(|| format!("the handed-over loss row {id:?} lacks a part, name key or amount"))?;
+            if open.remove(&id) {
+                self.open_rows.insert(id, entry);
+            } else {
+                self.kept_rows.insert(id, entry);
+            }
+        }
+        if !open.is_empty() {
+            return Err("the handed-over open losses include a missing row".to_owned());
+        }
+        self.kept_rows.settle();
+        self.kept_open = self.refused && !self.open_rows.is_empty();
+        self.told_open_ids.import();
+        Ok(())
+    }
+
     pub fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.keyed.settle();
         self.frozen.settle();
@@ -937,11 +985,12 @@ impl Carried {
 
     pub fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(READ_SINCE, 0), self.since_record().as_slice());
+        out(handover::key(OPEN_IDS, 0), &self.open_ids());
         self.shown.export(handover::SHOWN, out) && self.frozen.export(handover::OWN, out, |_, _| {}) && self.unlogged.export(UNLOGGED, out, |code, w| w.u8(*code)) && self.keyed.export(out)
     }
 
     pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::KEYS, PLACED, GROUP_NAMES, READ_SINCE, UNLOGGED])?;
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::KEYS, PLACED, GROUP_NAMES, READ_SINCE, UNLOGGED, OPEN_IDS])?;
         self.import_since(records)?;
         self.shown.import(handover::SHOWN, records)?;
         self.frozen.import(handover::OWN, records, |_| Ok(()))?;
@@ -949,16 +998,17 @@ impl Carried {
         self.keyed.import(records)?;
         self.refused = self.shown.is_missing();
         self.logged_month = None;
-        Ok(())
+        self.restore_rows(records)
     }
 
     pub fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let since = self.told_since.changed(handover::key(READ_SINCE, 0), self.since_record(), out);
+        let open = self.told_open_ids.changed(handover::key(OPEN_IDS, 0), self.open_ids(), out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let frozen = self.frozen.changed(handover::OWN, out, |_, _| {});
         let unlogged = self.unlogged.changed(UNLOGGED, out, |code, w| w.u8(*code));
         let keyed = self.keyed.changed(out);
-        since && shown && frozen && unlogged && keyed
+        since && open && shown && frozen && unlogged && keyed
     }
 
     pub fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -1353,5 +1403,46 @@ impl Fold for MonthTotals {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.carried.state()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recorder_oracle_freezing_month_totals_preserves_both_departed_and_live_armies() {
+        let facts = Facts::default();
+        let mut original = Carried::new(&facts, &COLUMNS);
+        let held = Holding::default();
+        let month = month_index(1);
+        let losses = |slot| ((slot, month, 0), (Arc::from("ground"), source_shared_key(0), whole_value(12)));
+        original.publish(1, Rows::from([losses(1), losses(2)]), &held);
+        original.publish(2, Rows::from([losses(2)]), &held);
+        original.settle();
+        let mut snapshot = Vec::new();
+        assert!(original.export(&mut |key, bytes| snapshot.push((key, bytes.to_vec()))));
+        let mut resumed = Carried::new(&facts, &COLUMNS);
+        resumed.import(&snapshot).unwrap();
+        let carry = |state: &Carried| {
+            let mut records = BTreeMap::new();
+            assert!(state.export_kept(&mut |key, bytes| {
+                records.insert(key, bytes.to_vec());
+            }));
+            records
+        };
+        assert_eq!(carry(&resumed), carry(&original));
+        snapshot.retain(|(key, _)| handover::part(*key) != OPEN_IDS);
+        let mut legacy = Carried::new(&facts, &COLUMNS);
+        legacy.import(&snapshot).unwrap();
+        legacy.publish(3, Rows::from([losses(2)]), &held);
+        legacy.settle();
+        assert_eq!(carry(&legacy), carry(&original));
+        for state in [&mut original, &mut resumed, &mut legacy] {
+            state.refuse(Some("missing combat log"));
+            state.settle();
+        }
+        assert_eq!(carry(&resumed), carry(&original));
+        assert_eq!(carry(&legacy), carry(&original));
     }
 }

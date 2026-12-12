@@ -128,7 +128,7 @@ const CHOICE_INPUTS: [Input; 4] = [
 
 pub static DECISIONS: Descriptor = Descriptor {
     name: "politics.decisions",
-    version: 7,
+    version: 8,
     title: "Decisions",
     shape: Shape::Log,
     key: "One occurrence for every decision the recording saw taken or activated, born at its first recorded event; its child rows are the decision's dated events, linked by the recording's opener",
@@ -158,7 +158,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 13,
+    version: 14,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every pending event the recording saw fire for a country, born at its firing; the option chosen is its child row, linked by the game's instance of the pending event",
@@ -2090,16 +2090,19 @@ impl Stream for FeedLog {
         }
         self.light(at.hour);
         let first = self.first.unwrap_or(at.hour);
-        if !events.whole {
+        let mut rows = if events.whole && !events.resumed {
+            let rows = events.rows();
+            if !self.seen.is_empty() {
+                let live: HashSet<u128> = rows.iter().map(|&(_, key)| key).collect();
+                self.seen.retain(|key, _| live.contains(key));
+            }
+            rows
+        } else {
             for &(_, key) in events.deleted() {
                 self.seen.remove(&key);
             }
-        }
-        let mut rows = if events.whole && !events.resumed { events.rows() } else { events.touched() };
-        if events.whole && !events.resumed && !self.seen.is_empty() {
-            let live: HashSet<u128> = rows.iter().map(|&(_, key)| key).collect();
-            self.seen.retain(|key, _| live.contains(key));
-        }
+            events.touched()
+        };
         rows.sort_unstable_by_key(|&(_, key)| key);
         let [_, read_col, kind_col, .., coverage_col, _, _, _, _] = self.fields;
         let complete_code = i64::from(EventFeedCoverage::Complete as u32);
