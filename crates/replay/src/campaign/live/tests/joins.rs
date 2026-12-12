@@ -163,10 +163,18 @@ fn a_second_session_on_the_same_recording_with_missing_clocks_joins_the_first_pr
 
 #[test]
 fn a_load_outside_every_earlier_session_goes_on_from_the_play_recorded_before_it() {
-    let (_folder, reader) = recorded_new("join-unrecorded", &[opening(0..=20, Count::Unread), load(2, 39, 40..=50, Count::Unread)]);
+    let plays = [
+        opening(0..=20, Count::Unread),
+        load(2, 39, 40..=50, Count::Unread),
+        load(3, 38, 45..=55, Count::Unread),
+    ];
+    let (_folder, reader) = recorded_new("join-unrecorded", &plays);
     assert_eq!(parent(&reader, 1), Some((0, 40, UNRECORDED, false)));
     assert_eq!(candidates(&reader, 1), [(0, 40, UNRECORDED)]);
     assert_eq!(line(&reader, 1, &Choices::default()), [(0, 0, 20), (1, 40, 50)]);
+    assert_eq!(parent(&reader, 2), Some((0, 39, UNRECORDED, false)), "the intervening session began after the loaded save");
+    assert_eq!(candidates(&reader, 2), [(0, 39, UNRECORDED)]);
+    assert_eq!(line(&reader, 2, &Choices::default()), [(0, 0, 20), (2, 45, 55)]);
 }
 
 #[test]

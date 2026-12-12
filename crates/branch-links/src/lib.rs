@@ -57,30 +57,26 @@ fn clock_column(name: &str) -> Option<usize> {
     (0..TableId::Clock.schema().len()).find(|&column| TableId::Clock.field_name(column) == Some(name))
 }
 
-fn clock_row(value: impl Fn(&str) -> Option<i64>) -> ClockRow {
-    let signed = |name: &str| value(name).map(|held| held as i32);
-    ClockRow {
-        debug_current_ref_id: value("debug_current_ref_id").map(|held| held as u32),
-        unit: signed("unit"),
-        order_index: signed("order_index"),
-        front_index: signed("front_index"),
-        theatre_index: signed("theatre_index"),
-        theater_group_index: signed("theater_group_index"),
-        military_deployment_line_index: signed("military_deployment_line_index"),
-        military_deployment_conveyor_index: signed("military_deployment_conveyor_index"),
-        equipment_variant_index: signed("equipment_variant_index"),
-        country_leader_index: signed("country_leader_index"),
-        navy_id: signed("navy_id"),
-        land_combat_id: signed("land_combat_id"),
-        multiplayer_random_count: signed("multiplayer_random_count"),
-        ..ClockRow::default()
-    }
-}
+const COUNTER_FIELDS: [&str; 13] = [
+    "debug_current_ref_id",
+    "unit",
+    "order_index",
+    "front_index",
+    "theatre_index",
+    "theater_group_index",
+    "military_deployment_line_index",
+    "military_deployment_conveyor_index",
+    "equipment_variant_index",
+    "country_leader_index",
+    "navy_id",
+    "land_combat_id",
+    "multiplayer_random_count",
+];
 
 pub fn store_counters(store: &Store) -> Option<Counters> {
     let view = store.view(TableId::Clock.index());
     let slot = view.rows().next()?;
-    Some(counters(&clock_row(|name| view.number(clock_column(name)?, slot))))
+    Some(COUNTER_FIELDS.map(|name| view.number(clock_column(name)?, slot).map(|value| value as u32)))
 }
 
 pub fn run_counters(file: &RecordingFile, dir: &RunDir, hour: Hour) -> Option<Counters> {
@@ -89,14 +85,18 @@ pub fn run_counters(file: &RecordingFile, dir: &RunDir, hour: Hour) -> Option<Co
     let spec = &dir.tables[at].spec;
     let alive = scan::column_at(file, dir, at, spec.column(Field::Alive)?, hour).ok()??;
     let ordinal = alive.iter().position(|cell| matches!(cell, OwnedCell::Number(_)))?;
-    let value = |name: &str| -> Option<i64> {
-        let column = spec.column(Field::Value(u16::try_from(clock_column(name)?).ok()?))?;
-        match scan::column_at(file, dir, at, column, hour).ok()??.get(ordinal) {
-            Some(&OwnedCell::Number(held)) if held != recording_format::cell::OPTIONAL_NONE => Some(held),
+    let mut held = [None; COUNTER_FIELDS.len()];
+    for (counter, name) in held.iter_mut().zip(COUNTER_FIELDS) {
+        let field = Field::Value(u16::try_from(clock_column(name)?).ok()?);
+        let Some(column) = spec.column(field) else { continue };
+        let cells = scan::column_at(file, dir, at, column, hour).ok()??;
+        *counter = match cells.get(ordinal)? {
+            &OwnedCell::Number(value) if value != recording_format::cell::OPTIONAL_NONE => Some(value as u32),
+            OwnedCell::Bytes(_) => return None,
             _ => None,
-        }
-    };
-    Some(counters(&clock_row(value)))
+        };
+    }
+    Some(held)
 }
 
 pub fn follows(before: &Counters, seen: &Counters) -> bool {
@@ -156,6 +156,10 @@ impl Extent {
     }
 }
 
+pub fn join_hour(start: &BranchStart, first_recorded: Hour) -> Hour {
+    start.loaded_hour.filter(|hour| *hour < first_recorded).map_or(first_recorded, |hour| hour + 1)
+}
+
 pub fn found_link(
     clocks: &mut dyn Clocks,
     earlier: &[Extent],
@@ -164,7 +168,6 @@ pub fn found_link(
     extent: &Extent,
 ) -> Link {
     let id = extent.start.id;
-    let cut = extent.first;
     let none = Link {
         segment: id,
         parent: None,
@@ -174,17 +177,14 @@ pub fn found_link(
     let Some(seen_hour) = extent.first_recorded() else {
         return none;
     };
-    let saved = extent
-        .start
-        .loaded_hour
-        .filter(|hour| *hour < seen_hour)
-        .unwrap_or(seen_hour.saturating_sub(1));
+    let cut = join_hour(&extent.start, seen_hour);
+    let saved = cut.saturating_sub(1);
     let seen = clocks.at(id, seen_hour);
 
     if extent.start.reason == BranchReason::HourDiscontinuity
         && let Some(before) = earlier.last()
         && before.start.session == extent.start.session
-        && before.last < cut
+        && before.last < extent.first
         && !starts
             .iter()
             .any(|&held| before.start.id < held && held < id)
@@ -284,7 +284,9 @@ pub fn found_link(
 
 #[cfg(test)]
 mod tests {
-    use super::{Counters, Verdict, verdict};
+    use super::{ClockRow, Counters, Field, RecordingFile, TableId, Verdict, clock_column, counters, run_counters, verdict};
+    use recording_format::{Cell, Class, ColumnKind, FileWriter, Refresh, RunId, RunStart, StartReason, TableSpec};
+    use std::sync::Arc;
 
     fn clock(count: u32, random: i32) -> Counters {
         let mut held = [Some(count); 13];
@@ -305,5 +307,37 @@ mod tests {
         assert_eq!(verdict(&unread, &clock(1, 1)), Verdict::Unknown);
         unread[3] = Some(5);
         assert_eq!(verdict(&unread, &clock(4, 1)), Verdict::Contradicts);
+    }
+
+    #[test]
+    fn a_damaged_counter_cannot_turn_a_contradiction_into_a_confirmed_load() {
+        let mut writer = FileWriter::create(Vec::new()).unwrap();
+        let run = RunId(0);
+        let start = RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None };
+        let started = writer.begin_run(run, start).unwrap();
+        let unit = clock_column("unit").unwrap() as u16;
+        let order = clock_column("order_index").unwrap() as u16;
+        let fields = vec![(ColumnKind::Number, Class::Hourly); usize::from(order) + 1];
+        let index = started.declare(TableSpec::state(TableId::Clock.into(), Refresh::Hourly, false, &fields));
+        let clock = started.state(index).unwrap();
+        let row = clock.born(0);
+        clock.set(row, clock_column("debug_current_ref_id").unwrap() as u16, Cell::number(recording_format::cell::OPTIONAL_NONE));
+        clock.set(row, unit, Cell::number(100));
+        clock.set(row, order, Cell::number(5));
+        writer.end_hour(run, 0).unwrap();
+        writer.finish_run(run).unwrap();
+
+        let mut bytes = writer.into_sink();
+        let file = RecordingFile::open(Arc::new(bytes.clone())).unwrap();
+        let dir = file.run_dir(run).unwrap();
+        let before = run_counters(&file, &dir, 0).expect("a missing optional counter and absent trailing columns still allow comparison");
+        assert_eq!(before, counters(&ClockRow { unit: Some(100), order_index: Some(5), ..Default::default() }));
+        let seen = counters(&ClockRow { unit: Some(90), order_index: Some(6), ..Default::default() });
+        assert_eq!(verdict(&before, &seen), Verdict::Contradicts);
+        let column = dir.tables[index as usize].spec.column(Field::Value(unit)).unwrap();
+        let extent = file.epoch_entry(&dir, index as usize, column, 0).unwrap().unwrap().parts[0].extent;
+        bytes[extent.offset as usize] ^= 0x5A;
+        let damaged = RecordingFile::open(Arc::new(bytes)).unwrap();
+        assert_eq!(run_counters(&damaged, &dir, 0), None, "the advancing order counter alone would wrongly confirm this load");
     }
 }

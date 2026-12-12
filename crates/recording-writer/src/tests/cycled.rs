@@ -1264,7 +1264,7 @@ fn laid(bytes: &[u8], snapshot: u64, from: u64) -> Image {
 
 fn install_settled<S: Sink + Send>(writer: &mut HourWriter<S>, image: Image) -> io::Result<Option<Revision>> {
     let Some(revision) = writer.file().install(image)? else { return Ok(None) };
-    let settled = writer.file().settle(CHAINS)?;
+    let settled = writer.file().settle(CHAINS, 0)?;
     writer.rebased();
     Ok(Some(settled.unwrap_or(revision)))
 }

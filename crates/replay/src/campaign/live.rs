@@ -202,7 +202,7 @@ pub struct Spent {
     pub ending: std::time::Duration,
 }
 
-fn open_for_writing(options: &fs::OpenOptions, path: &Path) -> io::Result<File> {
+pub(super) fn open_for_writing(options: &fs::OpenOptions, path: &Path) -> io::Result<File> {
     let busy = || io::Error::new(io::ErrorKind::ResourceBusy, format!("{}: another writer has this recording open", path.display()));
     #[cfg(windows)]
     let file = {
@@ -217,10 +217,18 @@ fn open_for_writing(options: &fs::OpenOptions, path: &Path) -> io::Result<File> 
     #[cfg(not(windows))]
     let file = options.open(path)?;
     #[cfg(unix)]
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => return Err(busy()),
-        Err(std::fs::TryLockError::Error(error)) => return Err(error),
+    {
+        use std::os::unix::fs::MetadataExt;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Err(busy()),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        }
+        let held = file.metadata()?;
+        let named = fs::metadata(path)?;
+        if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+            return Err(busy());
+        }
     }
     Ok(file)
 }
@@ -815,6 +823,10 @@ impl LiveWriter {
             }
             return Ok(());
         }
+        if let Saved::Earlier(revision) = saved {
+            self.saved = Some(revision);
+        }
+        self.set_cycle_floor(recording.revision(), writer.facts_floor());
         self.cycles.taken_up(&mut writer)?;
         let recording = match self.cycles.newest() {
             Some(_) => RecordingFile::open(Arc::new(reading(&self.path)?))?,
@@ -825,11 +837,9 @@ impl LiveWriter {
             self.kept = Some(taken);
         }
         let mut refused = None;
-        self.saved = match saved {
-            Saved::No => None,
-            Saved::This => Some(taken),
-            Saved::Earlier(revision) => Some(revision),
-        };
+        if matches!(saved, Saved::This) {
+            self.saved = Some(taken);
+        }
         if self.finished {
             drop(recording);
             self.file = Some(writer);
@@ -1496,7 +1506,7 @@ impl LiveWriter {
         let Some(extent) = earlier.iter().find(|extent| extent.start.id == parent) else { return Ok((None, Vec::new())) };
         let hour = match link.evidence {
             Links::Process => extent.last + 1,
-            _ => start.loaded_hour.filter(|hour| *hour < run.first_hour).map_or(run.first_hour, |hour| hour + 1),
+            _ => branch_links::join_hour(start, run.first_hour),
         };
         let before = |branch: BranchId| runs.iter().rev().find(|(entry, _)| entry.branch == branch && entry.first_hour < hour).map(|(entry, _)| entry.run);
         let open = link.evidence.open();
@@ -1605,19 +1615,20 @@ impl LiveWriter {
         Ok(revision)
     }
 
-    fn cycle(&mut self, revision: Revision, end: bool) -> io::Result<Revision> {
-        if !end && self.defer_compactions {
-            return Ok(revision);
-        }
-        let facts_floor = self.file.as_ref().map_or(0, HourWriter::facts_floor);
+    fn set_cycle_floor(&mut self, revision: Revision, facts_floor: u64) {
         let floor = [self.kept, self.saved.filter(|saved| *saved != revision)]
             .into_iter()
             .flatten()
             .map(|held| held.length)
-            .chain([facts_floor])
-            .max()
-            .unwrap_or(0);
+            .fold(facts_floor, u64::max);
         self.cycles.floor(floor);
+    }
+
+    fn cycle(&mut self, revision: Revision, end: bool) -> io::Result<Revision> {
+        if !end && self.defer_compactions {
+            return Ok(revision);
+        }
+        self.set_cycle_floor(revision, self.file.as_ref().map_or(0, HourWriter::facts_floor));
         let path = self.path.clone();
         let reader = move |_: &Disk| -> io::Result<Arc<dyn ReadAt + Send + Sync>> { Ok(Arc::new(reading(&path)?)) };
         let Some(file) = self.file.as_mut() else { return Ok(revision) };

@@ -1298,6 +1298,67 @@ fn an_hour_naming_another_campaign_is_refused_as_it_is_written() {
     assert!(error.to_string().contains("campaign identity differs"), "{error}");
 }
 
+fn compacting_session(folder: &Folder, timing: Timing) -> (LiveWriter, Journal) {
+    let mut records = vec![session(), branch(1, 100)];
+    records.extend(hours(1, 100..=139, 19));
+    records.push(detach(139));
+    fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records], true).unwrap();
+    let mut writer = folder.open_cycled(0, Cycles::new(CODEC).every(24).timed(timing));
+    writer.set_cadence(2, u64::MAX);
+    let mut journal = Journal::open(&folder.journal(), 0);
+    journal.start(writer.segments()).unwrap();
+    (writer, journal)
+}
+
+#[test]
+fn recorder_oracle_turning_off_auto_save_while_compaction_runs_preserves_the_last_saved_revision() {
+    let folder = Folder::new("recorder-oracle-saved-during-compaction");
+    let path = folder.recording();
+    let (mut writer, mut journal) = compacting_session(&folder, Timing::Background);
+    let mut host = Deciding::everything(true);
+    while !writer.compaction_running() {
+        assert_eq!(writer.advance(&mut journal, &mut host, &|| true).unwrap(), Progress::Paused);
+    }
+    let saved = writer.saved().unwrap();
+    let hours_saved = host.hours;
+    host.saves = false;
+    assert_eq!(writer.advance(&mut journal, &mut host, &|| false).unwrap(), Progress::Finished);
+    drop(writer);
+    assert!(host.hours > hours_saved);
+    assert_eq!(super::newest(&path).unwrap().saved, Some(saved));
+    super::cut_back(&path, saved).expect("discard can return to the last auto-save");
+    assert_eq!(recorded(&newest(&path)), hours_saved);
+}
+
+#[test]
+fn recorder_oracle_resuming_an_interrupted_compaction_preserves_the_last_saved_revision() {
+    let folder = Folder::new("recorder-oracle-saved-before-settle");
+    let path = folder.recording();
+    let (mut writer, mut journal) = compacting_session(&folder, Timing::Inline);
+    let states = keeping_every_state(&writer);
+    assert_eq!(writer.advance(&mut journal, &mut Deciding::everything(true), &|| false).unwrap(), Progress::Finished);
+    drop(writer);
+
+    let Writes { mut began, ops } = std::mem::take(&mut *states.lock().unwrap());
+    for (kind, _, bytes) in ops {
+        match kind {
+            0 => began.extend_from_slice(&bytes),
+            1 => {}
+            _ => break,
+        }
+    }
+    fs::write(&path, began).unwrap();
+    let file = opened(&path);
+    assert!(recording_format::writer::cycle::Settled::of(&file).unwrap().moving.is_some());
+    let saved = file.revision();
+    drop(file);
+    let hours_saved = recorded(&newest(&path));
+    super::revise(&path, None, None, false).unwrap();
+    drop(folder.open(0));
+    super::cut_back(&path, saved).expect("discard can return to the saved revision after recovery");
+    assert_eq!(recorded(&newest(&path)), hours_saved);
+}
+
 #[test]
 fn unsaved_hours_are_appended_in_place_and_cut_back_to_the_saved_revision() {
     let folder = Folder::new("saved");
@@ -1600,6 +1661,27 @@ mod definitions {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn refresh_respects_unverified_session_definitions_in_rebuilt_forms() {
+        use replay_data::rows::UnitLeaderRow;
+        let folder = Folder::new("unverified-rebuild");
+        let path = folder.recording();
+        let mut first = frame(1, FIRST, 19);
+        let leader = UnitLeaderRow { id: 1, reference_type: 7, owner: 3000, kind: 1, skill_valid: 1, skill_level: 3, ..Default::default() };
+        first.tables[TableId::UnitLeaders.index()] = TableUpdate::Snapshot(TableRows::UnitLeaders(vec![leader]));
+        let records = vec![session(), branch(1, FIRST), Spooled::Frame(first), detach(FIRST)];
+        fixtures::record(&path, recorder_derive::writers(), CAMPAIGN, &[records]).unwrap();
+        let name = "land.leader-career";
+        let written = form_cells(&path, name, FIRST);
+        assert!(written.iter().any(|cell| cell.contains(recording_facts::WITHHELD)), "{written:?}");
+
+        let output = folder.0.join("rebuilt.battleplan");
+        let options = recorder_forms::rebuild::RebuildOptions { force_stale: [name.to_owned()].into(), ..Default::default() };
+        let report = crate::campaign::recorded::rebuild_forms_file(&path, &output, &options).unwrap();
+        assert_eq!(report.rebuilt_groups, 1);
+        assert_eq!(form_cells(&output, name, FIRST), written, "rebuilding must preserve the refusal from the unverified session");
     }
 
     #[test]

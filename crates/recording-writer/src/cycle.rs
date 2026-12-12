@@ -177,6 +177,12 @@ impl Cycles {
 
     fn install_pending<S: Sink + Send>(&mut self, writer: &mut HourWriter<S>, reader: &Reader<S>) -> io::Result<()> {
         let Some(pending) = writer.file().pending()? else { return Ok(()) };
+        if pending.from < self.floor {
+            self.stop();
+            writer.file().unlay();
+            self.outcomes.push(Outcome::Dropped);
+            return Ok(());
+        }
         let laid = match self.job.take() {
             Some(job) => self.finish(job),
             None => Err(io::Error::other("the cycle was laid out by a recorder that stopped")),
@@ -213,9 +219,10 @@ impl Cycles {
 
     fn install<S: Sink + Send>(&mut self, writer: &mut HourWriter<S>, image: Image) -> io::Result<()> {
         let file = writer.file();
+        let floor = self.floor;
         let installed = on_own_thread(move || -> io::Result<Option<(Revision, Option<Revision>)>> {
             let Some(revision) = file.install(image)? else { return Ok(None) };
-            let settled = file.settle(CHAINS)?;
+            let settled = file.settle(CHAINS, floor)?;
             Ok(Some((revision, settled)))
         })?;
         writer.rebased();
@@ -242,7 +249,8 @@ impl Cycles {
 
     pub fn taken_up<S: Sink + Send>(&mut self, writer: &mut HourWriter<S>) -> io::Result<()> {
         let file = writer.file();
-        let settled = on_own_thread(move || file.settle(CHAINS))?;
+        let floor = self.floor;
+        let settled = on_own_thread(move || file.settle(CHAINS, floor))?;
         writer.rebased();
         if let Some(revision) = settled {
             self.newest = Some(revision);

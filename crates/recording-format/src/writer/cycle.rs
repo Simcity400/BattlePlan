@@ -1053,10 +1053,10 @@ impl<S: Sink> FileWriter<S> {
         Ok(chunks)
     }
 
-    pub fn settle(&mut self, chains: &[&str]) -> io::Result<Option<Revision>> {
+    pub fn settle(&mut self, chains: &[&str], floor: u64) -> io::Result<Option<Revision>> {
         let settled = self.settled()?;
         let Some(moving) = settled.moving else { return Ok(None) };
-        if !self.at_rest() || self.named_extent(PENDING).is_some() {
+        if moving.from < floor || !self.at_rest() || self.named_extent(PENDING).is_some() {
             return Ok(None);
         }
         let (from, dead) = (moving.from, moving.dead);
