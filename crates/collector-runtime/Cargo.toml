@@ -262,7 +262,7 @@ collector-workers = { workspace = true, features = ["test-support"] }
 engine-equipment.workspace = true
 engine-native = { workspace = true, features = ["batch-fallback-test-counts"] }
 recorder-replay.workspace = true
-syn = { version = "2.0.119", features = ["full", "visit"] }
+syn = { version = "3.0.5", features = ["full", "visit"] }
 synthetic-game.workspace = true
 
 [lints]

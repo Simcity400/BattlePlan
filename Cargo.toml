@@ -398,13 +398,13 @@ content-reader-save = { path = "crates/content-reader-save" }
 content-reader-save-core = { path = "crates/content-reader-save-core" }
 libmimalloc-sys = { version = "0.1.49", default-features = false }
 png = "0.18"
-gif = { version = "0.13", default-features = false, features = ["std"] }
-color_quant = "1.1"
-webp-animation = { version = "0.9", default-features = false }
+gif = { version = "0.14", default-features = false, features = ["std"] }
+color_quant = "2.0"
+webp-animation = { version = "0.10", default-features = false }
 pollster = "1"
 taffy = "0.16.1"
-accesskit = "0.24.1"
-accesskit_consumer = "0.38.0"
+accesskit = "0.25.2"
+accesskit_consumer = "0.39.3"
 job-priority = { path = "crates/job-priority" }
 platform = { path = "crates/platform" }
 replay = { path = "crates/replay", default-features = false }
@@ -451,21 +451,21 @@ replay-rows-politics = { path = "crates/replay-rows-politics" }
 replay-rows-derived = { path = "crates/replay-rows-derived" }
 replay-identity = { path = "crates/replay-identity" }
 libc = "0.2.189"
-libloading = "0.8.9"
-egui = { version = "0.36.2", default-features = false, features = ["bytemuck", "default_fonts"] }
+libloading = "0.9.1"
+egui = { version = "0.37.0", default-features = false, features = ["bytemuck", "default_fonts"] }
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
-egui-wgpu = { version = "0.36.2", features = ["capture"] }
-rfd = "0.17"
+egui-wgpu = { version = "0.37.0", features = ["capture"] }
+rfd = "0.18"
 wgpu = "30.0.1"
 rmp-serde = "1"
-notify = { version = "8", default-features = false }
+notify = { version = "9", default-features = false }
 same-file = "1.0.6"
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 stacker = "0.1.25"
 uuid = "1"
-windows-sys = { version = "0.61.2", features = [
+windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
